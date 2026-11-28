@@ -854,7 +854,11 @@ pub async fn create_device(
             .map(str::to_string);
         if let Some(did) = created_id {
             if let Ok(wh) = client.get(&format!("/devices/{}/webhook-url", did)).await {
-                if let Some(url) = wh.get("webhook_url").or_else(|| wh.get("url")).and_then(|v| v.as_str()) {
+                if let Some(url) = wh
+                    .get("webhook_url")
+                    .or_else(|| wh.get("url"))
+                    .and_then(|v| v.as_str())
+                {
                     if let Some(obj) = data.as_object_mut() {
                         obj.insert("webhook_url".to_string(), json!(url));
                         obj.insert(
@@ -1590,7 +1594,7 @@ pub async fn update_device_type(
     let existing = client.get(&format!("/device-types/{}", id)).await?;
     let cur = existing
         .get("device_type")
-        .and_then(|v| if v.is_object() { Some(v) } else { None })
+        .filter(|v| v.is_object())
         .unwrap_or(&existing);
 
     let final_name = name
@@ -1676,20 +1680,41 @@ pub async fn delete_device_type(client: &ApiClient, id: &str) -> Result<CliRespo
     ))
 }
 
+/// RFC-3986 percent-encode a single URL path segment.
+fn encode_path_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
 /// Trigger payload field analysis for a pending draft device.
 pub async fn analyze_draft(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
+    let enc_id = encode_path_segment(device_id);
     let data = client
-        .post(&format!("/devices/drafts/{}/analyze", device_id), &json!({}))
+        .post(&format!("/devices/drafts/{}/analyze", enc_id), &json!({}))
         .await?;
     Ok(CliResponse::success(data, "Draft payload analyzed"))
 }
 
 /// Suggest matching existing device types for a pending draft device.
 pub async fn suggest_draft_types(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
+    let enc_id = encode_path_segment(device_id);
     let data = client
-        .get(&format!("/devices/drafts/{}/suggest-types", device_id))
+        .get(&format!("/devices/drafts/{}/suggest-types", enc_id))
         .await?;
-    Ok(CliResponse::success(data, "Matching device types suggested"))
+    Ok(CliResponse::success(
+        data,
+        "Matching device types suggested",
+    ))
 }
 
 /// List pending device drafts (auto-discovered devices awaiting approval)

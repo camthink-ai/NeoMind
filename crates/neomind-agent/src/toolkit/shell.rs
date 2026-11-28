@@ -99,8 +99,8 @@ const DOMAIN_INDEX: &str = r#"
 - connector: list get create update delete enable disable test subscribe subscriptions unsubscribe (external MQTT data ingestion / subscriptions; outbound webhook or MQTT data targets use push)
 - extension: list get install uninstall status logs config reload create build market-list market-install validate commands invoke
 - transform: list get create update delete enable disable metrics test-code data-sources executions (executions = recent run records; check it when a transform outputs nothing or fails)
-- widget: list get create install uninstall bundle market-list market-install (`widget list` aggregates built-in, custom/market, and extension widgets; `widget get <id>` returns `config_schema` and a copy-ready `usage_example` for `dashboard add-components`)
-- message: list get send read delete channel-list channel-get channel-types channel-type-schema channel-create channel-update channel-delete channel-test (`message send` creates a platform message — NOT for talking to agents; to act on any device use `device get <id> --commands` then `device control <id> <command>`)
+- widget: list get create validate install uninstall bundle market-list market-install (`widget list` aggregates built-in, custom/market, and extension widgets; `widget get <id>` returns `config_schema` and a copy-ready `usage_example` for `dashboard add-components`)
+- message: list get send read delete channel-list channel-get channel-types channel-type-schema channel-create channel-update channel-enable channel-disable channel-filter channel-recipients channel-delete channel-test (`message send` creates a platform message — NOT for talking to agents; to act on any device use `device get <id> --commands` then `device control <id> <command>`)
 - push: list get create update delete enable disable start stop test logs stats
 - llm: list get models create update delete activate test
 - settings: timezone set-timezone timezones retention set-retention cleanup

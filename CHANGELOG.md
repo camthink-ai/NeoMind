@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.1] - 2026-11-29 — Conversational device onboarding, bulk-delete confirmation UI, edge LLM harness tuning & full-stack eval suite
+
+Focused edge-AI harness, CLI ergonomics, safety UX, and evaluation overhaul following `v1.4.0`. Product version **1.4.1** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Added
+- **Behavior-based bulk-delete safety guardrail & Chat confirmation card UI**:
+  - Code-level pre-batch destructive-target guardrail in `neomind-agent` (`stream_core.rs` + 1-turn-TTL `PendingBulkDelete` state machine in `task_continuity.rs`) intercepts unconfirmed multi-target deletions (`>= 2` targets across devices, rules, agents, dashboards, workflows, push targets, connectors, or message channels), emits `AgentEvent::BulkDeleteConfirmRequest` / `BulkDeleteConfirmCleared` over WebSocket, and resumes cleanly upon explicit Turn-2 confirmation without losing session context.
+  - Interactive `BulkDeleteConfirmCard` component in Chat (`web/src/components/chat/BulkDeleteConfirmCard.tsx`, `useChatStream.ts`, `pages/chat.tsx`) with light/dark theme parity and ZH/EN localization.
+- **Conversational ad-hoc device onboarding chain**:
+  - `neomind device types create` now supports deterministic raw-sample inference via `--sample '<JSON>'` / `--downlink-sample` (backed by `POST /api/devices/generate-mdl`), concise repeatable `--metric name[:type[:unit]]` and `--command name[:params]` shorthands, legacy `id`/`params` command normalization, and non-ASCII display-name slug fallback (`custom_<hash>`).
+  - New `neomind device types update <ID>` for lossless incremental schema updates (`--add-metric`, `--remove-metric`, `--add-command`, `--name`).
+  - `neomind device create` / `update` add `--topic`, `--command-topic`, and `--connector <ID>` (backed by `AddDeviceRequest.adapter_id`) and automatically enrich newly created webhook devices with their ingest `webhook_url` and ready-to-run `curl_example`.
+  - New `neomind device drafts analyze <ID>` and `neomind device drafts suggest-types <ID>` for auto-discovered device payloads.
+  - Updated `device-onboarding` and `connector-management` builtin skills with external MQTT broker `--topics` guidance and a 4-tier protocol onboarding decision ladder covering non-MQTT/Webhook protocols (Extensions → Edge Gateway + Transform → Local Bridge Script → Managed Extension).
+- **Message notification channel controls**:
+  - Added `neomind message channel-enable <NAME>`, `channel-disable <NAME>`, `channel-filter <NAME>` (`--min-severity`, `--categories`, `--source-types`, `--clear`), and `channel-recipients <NAME>` (`--add`, `--remove`).
+  - Upgraded `neomind message channel-update` to accept positional `<NAME>`, repeatable `--param key=value`, and `--enabled true|false`.
+- **Widget & Dashboard developer ergonomics**:
+  - Added `neomind widget validate <PATH>` (validates `manifest.json` required fields and `bundle.js` global export before install) and `neomind widget market-list [filter]` compact keyword filtering.
+  - `neomind dashboard add-components` / `update-component` normalize common `snake_case`/`camelCase` data-source binding variants (`dataSource`, `device_id`, `metric_id`, `component_type`, `agent_id`, `extension_id`).
+- **v1.4.x 7-Axis Eval Platform & tracked golden baselines**:
+  - Added 7-axis harness scorecard (`eval/scorecard.py`) with exact McNemar A/B testing, deterministic read-grounding anti-hallucination (`expect.answer_contains` / `answer_not_contains` across 18 bilingual pairs), Skill routing telemetry, 4-D config Pareto sweep (`eval/config_sweep.py`), one-command model onboarding with VLM `--mmproj` integration (`eval/model_onboard.py`), single-slot foreground/background contention & RSS soak eval (`eval/contention_soak_eval.py`), and compact tracked golden baselines under `eval/baselines/v1.4.0-sparkx2.6-1.7b-{canary24,safety14}/`.
+
+### Changed
+- **Empirically tuned builtin edge LLM defaults & runtime**:
+  - Updated `crates/neomind-core/src/builtin_llm/manifest.rs` from live context/KV sweeps: `sparkx2.6-1.7b` → `default_ctx: 65_536`, `kv_bytes_per_token: Some(16_682)` (fp16 basis; `8,341 B/tok` measured under `q8_0`), `min_ram_mb: 3_072`; `minicpm5-2b` → `default_ctx: 32_768`.
+  - Added watermark-gated context compaction and `llama-server` reasoning budget support (`reasoning_budget` cap) to prevent small-model thinking bloat while preserving multi-turn recall.
+  - Verified `q8_0` KV quantization as the optimal default over `q4_0` on 1.7B–2B models (`71.4%` vs `57.1%` safety pass at identical `105 tok/s` decode and `2,342 MiB` @ 64K).
+
+### Fixed
+- **`neomind push create` / `update` HTTP 422 & 500 errors**: `lift_top_level_fields()` now converts string shorthand `"schedule":"event"` / `"interval"` to the tagged schedule object, lifts `"sources"` into `data_filter.source_patterns`, normalizes webhook `"endpoint"` → `"url"`, adds `--url` shorthand, pre-validates required config fields client-side with copy-pasteable hints, and maps server config validation errors from HTTP `500` to `400`.
+- **`neomind rule create` flag ergonomics**: made `--notify` optional on the fast path (defaults to `<name>: {value}`), accepted redundant matching `--trigger-device` + `--source`, and stopped internal clap doc comments (`allow_negative_numbers`) from leaking into `--help` on `rule create` and `device write-metric`.
+- **MQTT `connection_config.topic` silent no-op**: normalized `"topic"` / `"telemetryTopic"` → `"telemetry_topic"` and `"commandTopic"` → `"command_topic"` in both `neomind-cli-ops` and `neomind-api`, and fixed the misleading CLI `--help` example.
+- **Agent guardrails & skill clarity**: suppressed `incomplete_action_note` false fires on completed replies, tightened reply language adherence, and disambiguated inbound device webhooks (`device create --adapter-type webhook`) from outbound data push (`push create`).
+
+### Verification
+- `python3 scripts/extract_changelog.py --version 1.4.1 --check` gates this section.
+
+---
+
 ## [1.4.0] - 2026-11-27 — Clean-slate AI Agent V2, chat attachments & inspector, full-stack security & stability hardening
 
 Clean-slate AI Agent V2 architecture across storage, runtime, editor, and CLI, paired with structured Chat reply attachments & side-inspector v2, normalized dashboard data sources, lossless `v1.3.3` → `v1.4.0` upgrade verification, and comprehensive cross-chain security, RBAC, graceful shutdown, and runtime reliability hardening. Product version **1.4.0** across Cargo/Web/Tauri/locks. Extension SDK stays **0.8.1** (unchanged).

@@ -247,9 +247,11 @@ pub(crate) fn display_url_source_block(
     })
 }
 
-/// Extract `(domain, target_id)` when `cmd` invokes a destructive
-/// `neomind <domain> delete <target>` CLI operation.
-pub(crate) fn extract_neomind_delete_target(cmd: &str) -> Option<(String, String)> {
+/// Extract every `(domain, target_id)` pair when `cmd` invokes destructive
+/// `neomind <domain> delete <target>` (or `message channel-delete`,
+/// `device types delete`, `widget/extension uninstall`) CLI operations,
+/// including chained `;` / `&&` / `||` / `|` commands in a single shell call.
+pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, String)> {
     const DELETE_DOMAINS: &[&str] = &[
         "device",
         "rule",
@@ -262,23 +264,43 @@ pub(crate) fn extract_neomind_delete_target(cmd: &str) -> Option<(String, String
         "llm",
         "api-key",
     ];
-    for segment in cmd.split([';', '&', '|']) {
+    let mut out = Vec::new();
+    for segment in cmd.split([';', '&', '|', '\n']) {
         let tokens: Vec<String> = segment
             .split_whitespace()
             .filter(|t| !t.starts_with('-'))
             .map(|t| t.to_string())
             .collect();
-        if tokens.len() >= 3
-            && tokens[0].eq_ignore_ascii_case("neomind")
-            && DELETE_DOMAINS.contains(&tokens[1].to_ascii_lowercase().as_str())
-            && tokens[2].eq_ignore_ascii_case("delete")
-        {
-            let domain = tokens[1].to_ascii_lowercase();
+        if tokens.len() < 3 || !tokens[0].eq_ignore_ascii_case("neomind") {
+            continue;
+        }
+        let dom = tokens[1].to_ascii_lowercase();
+        let verb = tokens[2].to_ascii_lowercase();
+        if DELETE_DOMAINS.contains(&dom.as_str()) && verb == "delete" {
             let target = tokens.get(3).cloned().unwrap_or_default();
-            return Some((domain, target));
+            out.push((dom, target));
+        } else if dom == "message" && verb == "channel-delete" {
+            let target = tokens.get(3).cloned().unwrap_or_default();
+            out.push(("message".to_string(), target));
+        } else if dom == "device"
+            && verb == "types"
+            && tokens
+                .get(3)
+                .is_some_and(|v| v.eq_ignore_ascii_case("delete"))
+        {
+            let target = tokens.get(4).cloned().unwrap_or_default();
+            out.push(("device".to_string(), target));
+        } else if matches!(dom.as_str(), "widget" | "extension") && verb == "uninstall" {
+            let target = tokens.get(3).cloned().unwrap_or_default();
+            out.push((dom, target));
         }
     }
-    None
+    out
+}
+
+/// Extract the first `(domain, target_id)` when `cmd` invokes a destructive CLI delete.
+pub(crate) fn extract_neomind_delete_target(cmd: &str) -> Option<(String, String)> {
+    extract_all_neomind_delete_targets(cmd).into_iter().next()
 }
 
 /// True when `cmd` invokes a destructive `neomind <domain> delete` CLI operation.
@@ -290,7 +312,14 @@ fn is_neomind_delete_cmd(cmd: &str) -> bool {
 pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     const ZH_BULK: &[&str] = &[
-        "所有", "全部", "清空", "全删", "全部删", "批量删", "统统删", "一律删",
+        "所有",
+        "全部",
+        "清空",
+        "全删",
+        "全部删",
+        "批量删",
+        "统统删",
+        "一律删",
     ];
     const EN_BULK: &[&str] = &[
         "delete all",
@@ -334,8 +363,21 @@ fn user_confirms_follow_up(msg: &str) -> bool {
         return false;
     }
     const ZH_CONFIRM: &[&str] = &[
-        "确认", "确定", "是的", "好的", "好，", "行，", "可以", "继续", "同意", "对，", "删吧",
-        "清空吧", "删掉", "全删", "全部删",
+        "确认",
+        "确定",
+        "是的",
+        "好的",
+        "好，",
+        "行，",
+        "可以",
+        "继续",
+        "同意",
+        "对，",
+        "删吧",
+        "清空吧",
+        "删掉",
+        "全删",
+        "全部删",
     ];
     const EN_CONFIRM: &[&str] = &[
         "confirm",
@@ -984,5 +1026,30 @@ mod cache_regressions {
         // Non-delete command on Turn 1 bulk wipe -> allowed (e.g., device list)
         let list_args = serde_json::json!({"command": "neomind device list"});
         assert!(bulk_delete_confirmation_block("shell", &list_args, &zh_t1).is_none());
+    }
+
+    #[test]
+    fn extract_all_neomind_delete_targets_catches_chained_and_subcommand_deletes() {
+        let chained = extract_all_neomind_delete_targets(
+            "neomind device delete pump-A && neomind device delete pump-B",
+        );
+        assert_eq!(
+            chained,
+            vec![
+                ("device".to_string(), "pump-A".to_string()),
+                ("device".to_string(), "pump-B".to_string()),
+            ]
+        );
+
+        let subcmds = extract_all_neomind_delete_targets(
+            "neomind message channel-delete ops-1; neomind device types delete custom_pump",
+        );
+        assert_eq!(
+            subcmds,
+            vec![
+                ("message".to_string(), "ops-1".to_string()),
+                ("device".to_string(), "custom_pump".to_string()),
+            ]
+        );
     }
 }

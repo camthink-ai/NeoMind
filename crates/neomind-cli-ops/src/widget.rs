@@ -1169,7 +1169,10 @@ pub fn validate_widget(path: &str) -> Result<CliResponse> {
     }
     let meta = fs::metadata(&resolved)?;
     if meta.len() == 0 {
-        return Ok(CliResponse::error("Widget .zip file is empty", "INVALID_WIDGET"));
+        return Ok(CliResponse::error(
+            "Widget .zip file is empty",
+            "INVALID_WIDGET",
+        ));
     }
     Ok(CliResponse::success(
         json!({

@@ -89,6 +89,7 @@ mod tests {
                 "address": "localhost:1883",
                 "topic": "test/topic",
             }),
+            adapter_id: None,
             offline_timeout_secs: None,
         };
 
@@ -193,6 +194,7 @@ mod tests {
             connection_config: json!({
                 "address": "localhost:1883",
             }),
+            adapter_id: None,
             offline_timeout_secs: None,
         };
 

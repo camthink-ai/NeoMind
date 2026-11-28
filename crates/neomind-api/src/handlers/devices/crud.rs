@@ -914,8 +914,8 @@ pub async fn add_device_handler(
     }
 
     // Parse connection_config JSON into ConnectionConfig
-    let connection_config: neomind_devices::ConnectionConfig =
-        serde_json::from_value(raw_conn).map_err(|e| {
+    let connection_config: neomind_devices::ConnectionConfig = serde_json::from_value(raw_conn)
+        .map_err(|e| {
             ErrorResponse::bad_request(format!("Invalid connection_config: {}", e)).with_hint(
                 "connection_config is an object of OPTIONAL adapter fields: MQTT — \
                  telemetry_topic, command_topic, json_path; Home Assistant — entity_id. \

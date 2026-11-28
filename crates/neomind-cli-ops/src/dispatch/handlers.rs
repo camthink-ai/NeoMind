@@ -1155,8 +1155,8 @@ pub async fn run_push_cmd_with_context(
             let t_type = target_type.as_deref().unwrap_or("webhook");
             let merged_cfg: String = if let Some(u) = url {
                 let base = config.as_deref().unwrap_or("{}");
-                let mut val = crate::json_arg::parse_json_arg(base)
-                    .unwrap_or_else(|_| serde_json::json!({}));
+                let mut val =
+                    crate::json_arg::parse_json_arg(base).unwrap_or_else(|_| serde_json::json!({}));
                 if let Some(obj) = val.as_object_mut() {
                     obj.entry("url".to_string())
                         .or_insert_with(|| serde_json::json!(u));

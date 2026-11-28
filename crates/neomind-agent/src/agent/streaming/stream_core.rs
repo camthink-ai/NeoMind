@@ -1833,8 +1833,8 @@ pub(super) fn drive_react_stream(
                                 if let Some(cmd) =
                                     canonical.get("command").and_then(|v| v.as_str())
                                 {
-                                    if let Some((domain, target)) =
-                                        super::tool_exec::extract_neomind_delete_target(cmd)
+                                    for (domain, target) in
+                                        super::tool_exec::extract_all_neomind_delete_targets(cmd)
                                     {
                                         let entry = batch_by_domain.entry(domain).or_default();
                                         if !target.is_empty() && !entry.contains(&target) {
@@ -1991,8 +1991,8 @@ pub(super) fn drive_react_stream(
                                 if let Some(cmd) =
                                     canonical.get("command").and_then(|v| v.as_str())
                                 {
-                                    if let Some((domain, _)) =
-                                        super::tool_exec::extract_neomind_delete_target(cmd)
+                                    for (domain, _) in
+                                        super::tool_exec::extract_all_neomind_delete_targets(cmd)
                                     {
                                         if let Some(targets) = blocked_bulk_domains.get(&domain) {
                                             let latest = recent_user_messages

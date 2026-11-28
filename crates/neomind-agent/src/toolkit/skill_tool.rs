@@ -391,10 +391,10 @@ impl Tool for SkillTool {
     fn description(&self) -> &str {
         // PURPOSE CATALOG: one line per skill matching frontmatter `summary`
         // (pinned by `description_catalog_matches_frontmatter_summaries`).
-        r#"Load workflow guides on demand (skip for plain CRUD/reads or `--help`). Pick an id/alias below for `load` in one call; use `search` only when unsure:
+        r#"Load workflow guides on demand (skip for plain reads/`--help`). Pick an id/alias below for `load`; `search` only if unsure:
 - device-onboarding (device): Register devices and verify telemetry arrival (MQTT/webhook/BLE); send device control commands.
 - connector-management (connector): Configure and diagnose external broker connections.
-- data-push-management (push): Push platform data out to external systems (webhook/mqtt).
+- data-push-management (push): Forward data OUT to external systems (outbound webhook/mqtt; not device onboarding).
 - rule-management (rule): Create, modify, and diagnose condition-triggered automation rules.
 - transform-management (transform): Convert input data into new metrics and verify the output.
 - agent-management (agent): Create and operate recurring or scheduled AI agents.

@@ -205,6 +205,23 @@ pub async fn create_channel(
     Ok(CliResponse::success(data, "Channel created"))
 }
 
+/// RFC-3986 percent-encode a single URL path segment (channel names & emails
+/// may contain non-ASCII chars, `@`, `+`, spaces, `?`, `#`, `/`).
+fn encode_path_segment(seg: &str) -> String {
+    let mut out = String::with_capacity(seg.len());
+    for b in seg.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => {
+                out.push_str(&format!("%{:02X}", b));
+            }
+        }
+    }
+    out
+}
+
 /// Update a channel's configuration (and/or enabled state)
 pub async fn update_channel(
     client: &ApiClient,
@@ -212,6 +229,7 @@ pub async fn update_channel(
     config: Option<&str>,
     enabled: Option<bool>,
 ) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let mut last_data = json!({ "name": name });
     if let Some(cfg) = config {
         let config_value = match crate::json_arg::parse_json_arg(cfg) {
@@ -226,7 +244,7 @@ pub async fn update_channel(
         };
         let body = json!({ "config": config_value });
         last_data = client
-            .put(&format!("/messages/channels/{}", name), &body)
+            .put(&format!("/messages/channels/{}", enc_name), &body)
             .await?;
     }
     if let Some(en) = enabled {
@@ -251,9 +269,10 @@ pub async fn toggle_channel_enabled(
     name: &str,
     enabled: bool,
 ) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let data = client
         .put(
-            &format!("/messages/channels/{}/enabled", name),
+            &format!("/messages/channels/{}/enabled", enc_name),
             &json!({ "enabled": enabled }),
         )
         .await?;
@@ -267,8 +286,9 @@ pub async fn toggle_channel_enabled(
 
 /// Get a channel's delivery filter.
 pub async fn get_channel_filter(client: &ApiClient, name: &str) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let data = client
-        .get(&format!("/messages/channels/{}/filter", name))
+        .get(&format!("/messages/channels/{}/filter", enc_name))
         .await?;
     Ok(CliResponse::success(data, "Channel filter retrieved"))
 }
@@ -282,6 +302,7 @@ pub async fn update_channel_filter(
     source_types: Option<&str>,
     clear: bool,
 ) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let split_csv = |s: &str| -> Vec<String> {
         s.split(',')
             .map(|p| p.trim().to_string())
@@ -293,7 +314,7 @@ pub async fn update_channel_filter(
         (Vec::new(), Vec::new(), None)
     } else {
         match client
-            .get(&format!("/messages/channels/{}/filter", name))
+            .get(&format!("/messages/channels/{}/filter", enc_name))
             .await
         {
             Ok(cur) => {
@@ -346,7 +367,7 @@ pub async fn update_channel_filter(
         "min_severity": cur_sev,
     });
     let data = client
-        .put(&format!("/messages/channels/{}/filter", name), &body)
+        .put(&format!("/messages/channels/{}/filter", enc_name), &body)
         .await?;
     Ok(CliResponse::success(data, "Channel filter updated"))
 }
@@ -358,9 +379,10 @@ pub async fn manage_channel_recipients(
     add: &[String],
     remove: &[String],
 ) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     if add.is_empty() && remove.is_empty() {
         let data = client
-            .get(&format!("/messages/channels/{}/recipients", name))
+            .get(&format!("/messages/channels/{}/recipients", enc_name))
             .await?;
         return Ok(CliResponse::success(data, "Channel recipients listed"));
     }
@@ -370,7 +392,7 @@ pub async fn manage_channel_recipients(
         if !e.is_empty() {
             last = client
                 .post(
-                    &format!("/messages/channels/{}/recipients", name),
+                    &format!("/messages/channels/{}/recipients", enc_name),
                     &json!({ "email": e }),
                 )
                 .await?;
@@ -379,11 +401,11 @@ pub async fn manage_channel_recipients(
     for email in remove {
         let e = email.trim();
         if !e.is_empty() {
-            let encoded = e.replace('@', "%40").replace('+', "%2B");
+            let enc_email = encode_path_segment(e);
             last = client
                 .delete(&format!(
                     "/messages/channels/{}/recipients/{}",
-                    name, encoded
+                    enc_name, enc_email
                 ))
                 .await?;
         }

@@ -124,7 +124,8 @@ fn normalize_data_source(ds: &mut serde_json::Value) {
         .and_then(|v| v.as_str())
         .map(str::to_string);
     if let Some(did) = dev_id {
-        obj.entry("sourceId".to_string()).or_insert_with(|| json!(did));
+        obj.entry("sourceId".to_string())
+            .or_insert_with(|| json!(did));
         obj.entry("id".to_string()).or_insert_with(|| json!(did));
         if obj
             .get("type")
@@ -146,7 +147,8 @@ fn normalize_data_source(ds: &mut serde_json::Value) {
         .and_then(|v| v.as_str())
         .map(str::to_string);
     if let Some(m) = metric {
-        obj.entry("metricId".to_string()).or_insert_with(|| json!(m));
+        obj.entry("metricId".to_string())
+            .or_insert_with(|| json!(m));
         obj.entry("field".to_string()).or_insert_with(|| json!(m));
     }
     // Agent / Extension aliases
@@ -168,7 +170,10 @@ fn normalize_component_obj(comp: &mut serde_json::Value) {
         return;
     };
     if !obj.contains_key("type") {
-        if let Some(ct) = obj.remove("component_type").or_else(|| obj.remove("componentType")) {
+        if let Some(ct) = obj
+            .remove("component_type")
+            .or_else(|| obj.remove("componentType"))
+        {
             obj.insert("type".to_string(), ct);
         }
     }

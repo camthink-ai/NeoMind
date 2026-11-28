@@ -250,6 +250,7 @@ mod event_publish_tests {
                 device_type: "rest-write-type".to_string(),
                 adapter_type: "webhook".to_string(),
                 connection_config: serde_json::json!({}),
+                adapter_id: None,
                 offline_timeout_secs: None,
             }),
         )
