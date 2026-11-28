@@ -56,25 +56,27 @@ use std::path::PathBuf;
 /// `recommended`); a runtime fix ships as a channel edit, no product release
 /// needed (the b11960 macOS Metal breakage class). The self-hosted variants
 /// have their own fallback pins below.
-/// Official llama.cpp v1.0.0 (2026-11-13). Semver release `v1.0.0` publishes
-/// binaries under the matching nightly build tag `b12359` (see that release's
+/// Official llama.cpp v1.1.0 (2026-11-26). Semver release `v1.1.0` publishes
+/// binaries under the matching nightly build tag `b12774` (see that release's
 /// `nightly-tag.txt`); NeoMind's pin/cache/URL shape stays the canonical
-/// `bNNNN` tag.
-pub const LLAMA_CPP_VERSION: &str = "b12359";
+/// `bNNNN` tag. Adds Inkling 2 family support, token-aware chat parsing,
+/// named tool_choice, slot-scheduling refactor, and ggml v1.1.1.
+pub const LLAMA_CPP_VERSION: &str = "b12774";
 
 /// Fallback pin for OUR Jetson runtime (the only Jetson build that exists —
 /// armv8.2-a + sm_87; see JETSON_RUNTIME_SHA256 for the build recipe).
 /// Decoupled from LLAMA_CPP_VERSION so the official-platform pin can move
-/// while the Jetson asset catches up at its own cadence. b12359 aligned
-/// with LLAMA_CPP_VERSION (asset smoke-tested on an NG4520/Orin 2026-11-18).
+/// while the Jetson asset catches up at its own cadence. Stays at b12359
+/// (smoke-tested on an NG4520/Orin 2026-11-18) until `runtime-b12774` is
+/// built & published on `camthink-ai/NeoMind-Runtimes`.
 pub const JETSON_RUNTIME_VERSION: &str = "b12359";
 
 /// Fallback pin for OUR Linux x64 CUDA runtime. Official ubuntu-cuda assets
 /// exist but require glibc 2.38; ours keeps the 22.04 floor (T4-class
 /// fleet), so it moves only when we rebuild it. Other CUDA platforms
-/// (Windows) use the official assets under LLAMA_CPP_VERSION. b12359
-/// aligned with LLAMA_CPP_VERSION (asset smoke-tested on a Tesla T4
-/// 2026-11-18).
+/// (Windows) use the official assets under LLAMA_CPP_VERSION. Stays at b12359
+/// (smoke-tested on a Tesla T4 2026-11-18) until `runtime-b12774` is built &
+/// published on `camthink-ai/NeoMind-Runtimes`.
 pub const LINUX_CUDA_RUNTIME_VERSION: &str = "b12359";
 
 /// The compiled fallback pin for a platform/variant. The RUNTIME effective
