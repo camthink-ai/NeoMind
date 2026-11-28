@@ -579,7 +579,7 @@ pub enum ExtensionCommand {
         /// Extension ID (lowercase, hyphens only).
         #[arg(required = true)]
         name: String,
-        /// Extension type.
+        /// Extension type: tool | data-source | widget | hybrid.
         #[arg(short, long, default_value = "tool")]
         extension_type: String,
         /// Output directory.
@@ -805,17 +805,26 @@ pub enum DeviceCommand {
         /// silently swap it for an auto-generated one.
         #[arg(long = "id", alias = "device-id")]
         device_id: Option<String>,
-        /// Connection config JSON. For MQTT: '{"topic":"sensor/data"}'.
+        /// MQTT uplink telemetry topic shorthand (sets `connection_config.telemetry_topic`).
+        #[arg(long)]
+        topic: Option<String>,
+        /// MQTT downlink command topic shorthand (sets `connection_config.command_topic`).
+        #[arg(long)]
+        command_topic: Option<String>,
+        /// Optional external MQTT connector ID (from `neomind connector list`) to bind to.
+        #[arg(long, alias = "adapter-id")]
+        connector: Option<String>,
+        /// Connection config JSON. For MQTT: '{"telemetry_topic":"sensor/data"}'.
         /// For webhook: omit (auto-generated URL).
         #[arg(short, long)]
         config: Option<String>,
     },
     /// Update device.
     ///
-    /// Modify device name or connection config.
+    /// Modify device name, MQTT topics, external connector, or connection config.
     ///
     /// Workflow: Find ID with `device list`, update fields as needed.
-    /// To change MQTT topic: `device update <ID> --config '{"topic":"new/topic"}'`.
+    /// To change MQTT topic: `device update <ID> --topic "new/topic"`.
     ///
     /// Example: `neomind device update device-001 --name "Kitchen Sensor"`
     Update {
@@ -825,6 +834,15 @@ pub enum DeviceCommand {
         /// New name.
         #[arg(short, long)]
         name: Option<String>,
+        /// Updated MQTT uplink telemetry topic shorthand.
+        #[arg(long)]
+        topic: Option<String>,
+        /// Updated MQTT downlink command topic shorthand.
+        #[arg(long)]
+        command_topic: Option<String>,
+        /// External MQTT connector ID to bind this device to.
+        #[arg(long, alias = "adapter-id")]
+        connector: Option<String>,
         /// Connection config JSON.
         #[arg(short, long)]
         config: Option<String>,
@@ -933,8 +951,8 @@ pub enum DeviceCommand {
         /// Metric name (must match device type definition).
         #[arg(long)]
         metric: String,
-        /// Value (number, string, or "true"/"false").
-        /// `allow_negative_numbers`: frozen-chain HACCP writes use `--value -20`.
+        /// Value (number, string, or "true"/"false"; supports negative numbers like -20).
+        // `allow_negative_numbers`: frozen-chain HACCP writes use `--value -20`.
         #[arg(long, allow_negative_numbers = true)]
         value: String,
         /// Timestamp in milliseconds (defaults to now).
@@ -1012,6 +1030,20 @@ pub enum DraftCommand {
         #[arg(required = true)]
         id: String,
     },
+    /// Analyze a pending draft's raw telemetry samples to infer metrics and schema.
+    /// Example: `neomind device drafts analyze <DEVICE_ID>`
+    Analyze {
+        /// Device ID of the draft.
+        #[arg(required = true)]
+        id: String,
+    },
+    /// Suggest matching existing device types for a pending draft device.
+    /// Example: `neomind device drafts suggest-types <DEVICE_ID>`
+    SuggestTypes {
+        /// Device ID of the draft.
+        #[arg(required = true)]
+        id: String,
+    },
     /// View or configure auto-discovery settings.
     ///
     /// Without flags: shows current config.
@@ -1054,22 +1086,65 @@ pub enum DeviceTypeCommand {
         #[arg(required = true)]
         id: String,
     },
-    /// Create a new device type.
+    /// Create a custom device type on the fly (from flags, raw JSON sample, or full JSON).
     ///
-    /// Example:
-    ///   neomind device types create --name "TempSensor" --metrics '[{"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"}]'
-    ///   neomind device types create --id temp_humidity --name "TempHumidity Sensor" --metrics '[{"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"},{"name":"rh","display_name":"Humidity","data_type":"String","unit":"%"}]'
+    /// Shorthand (fastest for ad-hoc devices):
+    ///   neomind device types create --id smart_pump --name "Smart Pump" --metric temp_c:float:°C --metric running:bool --command stop --command set_speed:speed=float
+    /// From a real uplink JSON sample (auto-infers fields, types, and units):
+    ///   neomind device types create --id custom_env --name "Env Probe" --sample '{"temp_c":24.5,"humidity_pct":60}'
+    /// Full JSON form:
+    ///   neomind device types create --id temp_humidity --name "TempHumidity" --metrics '[{"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"}]'
     Create {
-        /// Unique type ID (auto-generated from name if omitted, e.g., "TempSensor" -> "temp_sensor").
+        /// Unique type ID (auto-generated from name if omitted; safe fallback for non-ASCII names).
         #[arg(short, long)]
         id: Option<String>,
         /// Type display name (e.g., "Temperature Sensor").
         #[arg(short, long)]
         name: String,
-        /// Metrics JSON array. Each: {"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"}
+        /// Repeatable metric shorthand: `name[:type[:unit]]` (e.g., `temp_c:float:°C`, `running:bool`).
+        #[arg(long, value_name = "NAME[:TYPE[:UNIT]]")]
+        metric: Vec<String>,
+        /// Repeatable command shorthand: `name[:param1[=type],param2]` (e.g., `stop`, `set_speed:speed=float`).
+        #[arg(long, value_name = "NAME[:PARAMS]")]
+        command: Vec<String>,
+        /// Raw uplink JSON sample to auto-infer metrics, data types, and units via backend MDL parser.
         #[arg(long)]
-        metrics: String,
-        /// Commands JSON array (optional). Each: {"id":"on","name":"Turn On","params":[]}
+        sample: Option<String>,
+        /// Optional downlink JSON sample paired with `--sample` to infer commands.
+        #[arg(long)]
+        downlink_sample: Option<String>,
+        /// Metrics JSON array (optional if `--metric` or `--sample` is given).
+        /// Each: {"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"}
+        #[arg(long)]
+        metrics: Option<String>,
+        /// Commands JSON array (optional). Each: {"name":"on","display_name":"Turn On","parameters":[]}
+        #[arg(long)]
+        commands: Option<String>,
+    },
+    /// Incrementally update an existing device type (add/remove metrics or commands without wiping others).
+    ///
+    /// Example:
+    ///   neomind device types update smart_pump --add-metric current_a:float:A --add-command calibrate
+    Update {
+        /// Device type ID to update.
+        #[arg(required = true)]
+        id: String,
+        /// Updated display name (optional).
+        #[arg(short, long)]
+        name: Option<String>,
+        /// Metric shorthand to add or replace (`name[:type[:unit]]`). Repeatable.
+        #[arg(long, value_name = "NAME[:TYPE[:UNIT]]")]
+        add_metric: Vec<String>,
+        /// Metric name to remove. Repeatable.
+        #[arg(long, value_name = "METRIC_NAME")]
+        remove_metric: Vec<String>,
+        /// Command shorthand to add or replace (`name[:param1,param2]`). Repeatable.
+        #[arg(long, value_name = "NAME[:PARAMS]")]
+        add_command: Vec<String>,
+        /// Full replacement metrics JSON array (optional).
+        #[arg(long)]
+        metrics: Option<String>,
+        /// Full replacement commands JSON array (optional).
         #[arg(long)]
         commands: Option<String>,
     },
@@ -2206,17 +2281,76 @@ pub enum MessageCommand {
         #[arg(long, default_value_t = true)]
         enabled: bool,
     },
-    /// Update channel configuration.
+    /// Update channel configuration or enabled state.
     ///
-    /// Updates the channel's configuration. Does not change the channel type.
-    /// Example: `neomind message channel-update --name "alerts" --config '{"url":"https://new-url.com"}'`
+    /// Accepts positional `<NAME>` or `--name <NAME>`, and `--param key=value` or `--config '<JSON>'`.
+    /// Example: `neomind message channel-update alerts --param url=https://new-url.com`
     ChannelUpdate {
-        /// Channel name.
-        #[arg(long)]
-        name: String,
+        /// Channel name (positional).
+        #[arg(required_unless_present = "name_flag")]
+        name: Option<String>,
+        /// Channel name (flag form — backward compatible).
+        #[arg(long = "name", value_name = "NAME", conflicts_with = "name")]
+        name_flag: Option<String>,
         /// New config (JSON string).
         #[arg(long)]
-        config: String,
+        config: Option<String>,
+        /// Config field as key=value (repeatable; avoids JSON quoting).
+        #[arg(long, value_name = "KEY=VALUE")]
+        param: Vec<String>,
+        /// Optionally enable or disable the channel (`--enabled=true` / `--enabled=false`).
+        #[arg(long)]
+        enabled: Option<bool>,
+    },
+    /// Enable a notification channel.
+    /// Example: `neomind message channel-enable slack-alerts`
+    ChannelEnable {
+        /// Channel name.
+        #[arg(required = true)]
+        name: String,
+    },
+    /// Disable a notification channel without deleting it.
+    /// Example: `neomind message channel-disable slack-alerts`
+    ChannelDisable {
+        /// Channel name.
+        #[arg(required = true)]
+        name: String,
+    },
+    /// View or update a channel's delivery filter (severity / categories / source types).
+    ///
+    /// Without filter flags: prints the current filter.
+    /// With flags: updates the channel filter (e.g. only deliver critical alerts).
+    /// Example: `neomind message channel-filter slack-alerts --min-severity critical`
+    ChannelFilter {
+        /// Channel name.
+        #[arg(required = true)]
+        name: String,
+        /// Minimum severity to deliver: info | warning | error | critical | none.
+        #[arg(long)]
+        min_severity: Option<String>,
+        /// Comma-separated message categories to allow (empty = all).
+        #[arg(long)]
+        categories: Option<String>,
+        /// Comma-separated source types to allow (e.g. `rule,agent,device`; empty = all).
+        #[arg(long)]
+        source_types: Option<String>,
+        /// Clear all filters (accept all messages).
+        #[arg(long)]
+        clear: bool,
+    },
+    /// List, add, or remove recipients on an email notification channel.
+    ///
+    /// Example: `neomind message channel-recipients ops-email --add oncall@example.com`
+    ChannelRecipients {
+        /// Channel name.
+        #[arg(required = true)]
+        name: String,
+        /// Email address to add (repeatable).
+        #[arg(long, value_name = "EMAIL")]
+        add: Vec<String>,
+        /// Email address to remove (repeatable).
+        #[arg(long, value_name = "EMAIL")]
+        remove: Vec<String>,
     },
     /// Delete a message channel.
     ///
@@ -2475,11 +2609,21 @@ pub enum WidgetCommand {
         #[arg(required = true)]
         id: String,
     },
-    /// List marketplace widgets.
+    /// Validate a local widget directory or `.zip` package before installing.
+    /// Example: `neomind widget validate ./my-chart/`
+    Validate {
+        /// Path to widget directory, widget ID, or `.zip` package.
+        #[arg(required = true)]
+        path: String,
+    },
+    /// List marketplace widgets (compact, with optional keyword filter).
     ///
-    /// Shows all widgets available in the marketplace registry.
-    /// Example: `neomind widget market-list`
-    MarketList {},
+    /// Give a search term to filter by id/name/description:
+    /// Example: `neomind widget market-list chart`
+    MarketList {
+        /// Optional case-insensitive substring filter over id/name/description.
+        filter: Option<String>,
+    },
     /// Install widget from marketplace.
     ///
     /// Downloads and installs a widget from the marketplace registry.

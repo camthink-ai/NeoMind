@@ -387,13 +387,16 @@
    ],
    "create": [
     "--adapter-type",
+    "--command-topic",
     "--config",
+    "--connector",
     "--device-type",
     "--format",
     "--help",
     "--id",
     "--json",
     "--name",
+    "--topic",
     "--verbose"
    ],
    "delete": [
@@ -445,11 +448,14 @@
     "--verbose"
    ],
    "update": [
+    "--command-topic",
     "--config",
+    "--connector",
     "--format",
     "--help",
     "--json",
     "--name",
+    "--topic",
     "--verbose"
    ],
    "webhook-url": [
@@ -663,6 +669,28 @@
     "--json",
     "--verbose"
    ],
+   "channel-disable": [
+    "--format",
+    "--help",
+    "--json",
+    "--verbose"
+   ],
+   "channel-enable": [
+    "--format",
+    "--help",
+    "--json",
+    "--verbose"
+   ],
+   "channel-filter": [
+    "--categories",
+    "--clear",
+    "--format",
+    "--help",
+    "--json",
+    "--min-severity",
+    "--source-types",
+    "--verbose"
+   ],
    "channel-get": [
     "--format",
     "--help",
@@ -673,6 +701,14 @@
     "--format",
     "--help",
     "--json",
+    "--verbose"
+   ],
+   "channel-recipients": [
+    "--add",
+    "--format",
+    "--help",
+    "--json",
+    "--remove",
     "--verbose"
    ],
    "channel-test": [
@@ -696,10 +732,12 @@
    ],
    "channel-update": [
     "--config",
+    "--enabled",
     "--format",
     "--help",
     "--json",
     "--name",
+    "--param",
     "--verbose"
    ],
    "delete": [
@@ -1153,6 +1191,12 @@
     "--verbose"
    ],
    "uninstall": [
+    "--format",
+    "--help",
+    "--json",
+    "--verbose"
+   ],
+   "validate": [
     "--format",
     "--help",
     "--json",

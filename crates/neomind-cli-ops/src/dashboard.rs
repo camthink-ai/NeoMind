@@ -106,13 +106,105 @@ fn parse_expires_in_hours(raw: &str) -> Result<Option<i64>> {
     anyhow::bail!("invalid --expires '{raw}': expected integer hours (e.g. 24), 24h, 7d, or never")
 }
 
-/// Normalize `--components` JSON: wrap a single component object into a 1-element array.
-fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
-    if val.is_object() {
-        serde_json::Value::Array(vec![val])
-    } else {
-        val
+/// Normalize a single `data_source` object so common snake_case / camelCase
+/// variants written by models (`device_id`/`deviceId`, `metric`/`metric_id`,
+/// `agent_id`, `extension_id`) map cleanly to the canonical fields expected by
+/// the dashboard renderer (`sourceId`/`id`, `field`/`metricId`, `agentId`, …).
+fn normalize_data_source(ds: &mut serde_json::Value) {
+    let Some(obj) = ds.as_object_mut() else {
+        return;
+    };
+    // Device ID aliases → sourceId + id
+    let dev_id = obj
+        .get("sourceId")
+        .or_else(|| obj.get("deviceId"))
+        .or_else(|| obj.get("device_id"))
+        .or_else(|| obj.get("source_id"))
+        .or_else(|| obj.get("id"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if let Some(did) = dev_id {
+        obj.entry("sourceId".to_string()).or_insert_with(|| json!(did));
+        obj.entry("id".to_string()).or_insert_with(|| json!(did));
+        if obj
+            .get("type")
+            .and_then(|v| v.as_str())
+            .map(|t| t == "device")
+            .unwrap_or(false)
+            && obj.get("source").is_none()
+        {
+            obj.insert("source".to_string(), json!("device"));
+        }
     }
+    // Metric aliases → field + metricId
+    let metric = obj
+        .get("metricId")
+        .or_else(|| obj.get("metric_id"))
+        .or_else(|| obj.get("field"))
+        .or_else(|| obj.get("metric"))
+        .or_else(|| obj.get("metric_name"))
+        .and_then(|v| v.as_str())
+        .map(str::to_string);
+    if let Some(m) = metric {
+        obj.entry("metricId".to_string()).or_insert_with(|| json!(m));
+        obj.entry("field".to_string()).or_insert_with(|| json!(m));
+    }
+    // Agent / Extension aliases
+    if !obj.contains_key("agentId") {
+        if let Some(aid) = obj.remove("agent_id") {
+            obj.insert("agentId".to_string(), aid);
+        }
+    }
+    if !obj.contains_key("extensionId") {
+        if let Some(eid) = obj.remove("extension_id") {
+            obj.insert("extensionId".to_string(), eid);
+        }
+    }
+}
+
+/// Normalize one component object (or `update-component --set` patch).
+fn normalize_component_obj(comp: &mut serde_json::Value) {
+    let Some(obj) = comp.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("type") {
+        if let Some(ct) = obj.remove("component_type").or_else(|| obj.remove("componentType")) {
+            obj.insert("type".to_string(), ct);
+        }
+    }
+    if !obj.contains_key("data_source") {
+        if let Some(ds) = obj.remove("dataSource") {
+            obj.insert("data_source".to_string(), ds);
+        }
+    }
+    if let Some(ds) = obj.get_mut("data_source") {
+        normalize_data_source(ds);
+    }
+    if let Some(cfg) = obj.get_mut("config").and_then(|v| v.as_object_mut()) {
+        if !cfg.contains_key("data_source") {
+            if let Some(ds) = cfg.get_mut("dataSource") {
+                normalize_data_source(ds);
+            }
+        } else if let Some(ds) = cfg.get_mut("data_source") {
+            normalize_data_source(ds);
+        }
+    }
+}
+
+/// Normalize `--components` JSON: wrap a single component object into a 1-element
+/// array and canonicalize common `data_source` / `component_type` key variants.
+fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
+    let mut arr = if val.is_object() {
+        vec![val]
+    } else if let serde_json::Value::Array(a) = val {
+        a
+    } else {
+        return val;
+    };
+    for item in &mut arr {
+        normalize_component_obj(item);
+    }
+    serde_json::Value::Array(arr)
 }
 
 /// Compact grid-occupancy summary computed from a dashboard's components —
@@ -364,8 +456,9 @@ pub async fn update_component(
     client: &ApiClient,
     id: &str,
     component_id: &str,
-    set: serde_json::Value,
+    mut set: serde_json::Value,
 ) -> Result<CliResponse> {
+    normalize_component_obj(&mut set);
     let body = json!({ "set": set });
     let enc_id = encode_path_segment(id);
     let enc_cid = encode_path_segment(component_id);
@@ -508,5 +601,26 @@ mod tests {
             json!({"id": "c3", "type": "markdown-display", "config": {"content": "hello"}}),
         ];
         assert_eq!(unbound_component_ids(&comps), vec!["c2 (line-chart)"]);
+    }
+
+    #[test]
+    fn normalize_components_array_fixes_snake_and_camel_data_source_keys() {
+        let input = json!({
+            "id": "c1",
+            "component_type": "value-card",
+            "dataSource": {
+                "type": "device",
+                "device_id": "pump-A",
+                "metric_id": "temp_c"
+            }
+        });
+        let out = normalize_components_array(input);
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr[0]["type"], "value-card");
+        assert_eq!(arr[0]["data_source"]["sourceId"], "pump-A");
+        assert_eq!(arr[0]["data_source"]["id"], "pump-A");
+        assert_eq!(arr[0]["data_source"]["field"], "temp_c");
+        assert_eq!(arr[0]["data_source"]["metricId"], "temp_c");
+        assert_eq!(arr[0]["data_source"]["source"], "device");
     }
 }

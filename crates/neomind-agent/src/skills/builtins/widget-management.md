@@ -31,9 +31,10 @@ Load package, installation, or troubleshooting reference sections for details.
 | `neomind widget list` | List all ready-to-use widgets across built-in types, installed custom/market widgets, and extension-provided components |
 | `neomind widget get <id>` | Get manifest, `config_schema`, `default_config`, and a copy-ready `usage_example` (for built-in, custom/market, or extension widgets) |
 | `neomind widget bundle <id>` | Get a widget's bundle (JS/CSS) |
+| `neomind widget validate <path>` | Validate `manifest.json` + `bundle.js` (or `.zip`) before installing |
 | `neomind widget install <path>` | Install from a scaffolded dir or `.zip`. Use DATA-RELATIVE paths (`frontend-components/<id>`) — absolute macOS paths contain a space ("Application Support") and must be quoted; relative sidesteps it. A BARE widget id (`widget install gauge-3832`) also resolves into the store dir |
 | `neomind widget uninstall <id>` | Uninstall a widget |
-| `neomind widget market-list` | List widgets available in the marketplace |
+| `neomind widget market-list [filter]` | List marketplace widgets (pass a keyword to filter compactly) |
 | `neomind widget market-install <id>` | Install a widget from the marketplace |
 | `neomind widget create` | Scaffold a NEW widget (dev — see `widget-development` skill; add `--install` to scaffold+register in one step) |
 
@@ -62,9 +63,10 @@ Manage dashboard widgets and the widget marketplace. (For *developing* a widget 
 | `neomind widget list` | List all ready-to-use widgets (built-in, installed custom/market, extension) |
 | `neomind widget get <id>` | Show manifest, `config_schema`, `default_config`, and copy-ready `usage_example` |
 | `neomind widget bundle <id>` | Get a widget's bundle (JS/CSS) |
+| `neomind widget validate <path>` | Validate `manifest.json` + `bundle.js` (or `.zip`) before installing |
 | `neomind widget install <path>` | Install from a scaffolded dir or `.zip`. Use DATA-RELATIVE paths (`frontend-components/<id>`) — absolute macOS paths contain a space ("Application Support") and must be quoted; relative sidesteps it. A BARE widget id (`widget install gauge-3832`) also resolves into the store dir |
 | `neomind widget uninstall <id>` | Uninstall a widget |
-| `neomind widget market-list` | List widgets available in the marketplace |
+| `neomind widget market-list [filter]` | List marketplace widgets (pass a keyword to filter compactly) |
 | `neomind widget market-install <id>` | Install a widget from the marketplace |
 | `neomind widget create` | Scaffold a NEW widget (dev — see `widget-development` skill; add `--install` to scaffold+register in one step) |
 

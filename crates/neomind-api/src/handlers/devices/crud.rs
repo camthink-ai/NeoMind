@@ -896,14 +896,29 @@ pub async fn add_device_handler(
     neomind_devices::registry::validate_device_id(&device_id)
         .map_err(|e| ErrorResponse::bad_request(e.to_string()))?;
 
+    // Normalize common MQTT topic key aliases before deserialization so callers
+    // passing `"topic"` or `"telemetryTopic"` still bind cleanly instead of
+    // silently landing in extra metadata.
+    let mut raw_conn = req.connection_config;
+    if let Some(obj) = raw_conn.as_object_mut() {
+        if !obj.contains_key("telemetry_topic") {
+            if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
+                obj.insert("telemetry_topic".to_string(), v);
+            }
+        }
+        if !obj.contains_key("command_topic") {
+            if let Some(v) = obj.remove("commandTopic") {
+                obj.insert("command_topic".to_string(), v);
+            }
+        }
+    }
+
     // Parse connection_config JSON into ConnectionConfig
     let connection_config: neomind_devices::ConnectionConfig =
-        serde_json::from_value(req.connection_config).map_err(|e| {
+        serde_json::from_value(raw_conn).map_err(|e| {
             ErrorResponse::bad_request(format!("Invalid connection_config: {}", e)).with_hint(
                 "connection_config is an object of OPTIONAL adapter fields: MQTT — \
                  telemetry_topic, command_topic, json_path; Home Assistant — entity_id. \
-                 Typos are NOT rejected (extra keys are stored as metadata): spellings like \
-                 'topic' or 'telemetryTopic' silently create a device that never receives data. \
                  Example: {\"connection_config\":{\"telemetry_topic\":\"devices/sensor1/uplink\"}}",
             )
         })?;
@@ -920,7 +935,7 @@ pub async fn add_device_handler(
         device_type: req.device_type,
         adapter_type: req.adapter_type,
         connection_config,
-        adapter_id: None, // Will be set by adapter when registered
+        adapter_id: req.adapter_id,
         last_seen: 0,
         offline_timeout_secs: req.offline_timeout_secs,
     };

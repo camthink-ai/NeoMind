@@ -64,8 +64,9 @@ file_edit(path="frontend-components/<widget-id>/bundle.js", old_string="Hello", 
 ```
 
 ```bash
-# Step 3: Install (re-run after each edit to apply changes; the bare
+# Step 3: Validate & Install (re-run after each edit to apply changes; the bare
 # widget-id from `widget create`/`widget list` output also works)
+neomind widget validate frontend-components/<widget-id>
 neomind widget install frontend-components/<widget-id>
   (data-relative — NEVER paste the absolute ~/Library/Application Support/... path: it contains a space and an unquoted space splits the command; relative is the canonical form)
 

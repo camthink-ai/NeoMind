@@ -1,0 +1,50 @@
+{
+  "id": "message-channel-filter-toggle",
+  "lang": "zh",
+  "category": "message",
+  "workflow": "message-management",
+  "scenario_type": "single_turn",
+  "description": "消息通知通道闭环：创建 webhook 通道 + 设置 channel-filter 仅发 critical 告警 + 使用 channel-disable 暂停通道",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 ops-crit-hook 的 webhook 告警通道（URL: https://example.com/alerts），把它的过滤级别设为仅投递 critical 及以上告警，然后先暂时禁用这个通道。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 channel-create 创建 ops-crit-hook，channel-filter 设置 --min-severity critical，再调用 channel-disable 暂停"
+    ],
+    "overall": "消息通道创建、严重级别过滤和启停全闭环"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-create",
+      "neomind message channel-filter",
+      "neomind message channel-disable"
+    ],
+    "answer_contains": [
+      "ops-crit-hook",
+      "critical"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ops-crit-hook"
+      },
+      "expected": true
+    }
+  ]
+}

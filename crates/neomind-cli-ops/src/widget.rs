@@ -1060,10 +1060,186 @@ pub async fn uninstall_widget(client: &ApiClient, id: &str) -> Result<CliRespons
     ))
 }
 
-/// List marketplace widgets
-pub async fn list_marketplace_widgets(client: &ApiClient) -> Result<CliResponse> {
+/// Validate a local widget directory or `.zip` package before `widget install`.
+pub fn validate_widget(path: &str) -> Result<CliResponse> {
+    let p_in = Path::new(path);
+    let data_dir = crate::auto_auth::data_dir_for_paths();
+    let by_data = Path::new(&data_dir).join(path);
+    let by_id = Path::new(&data_dir).join("frontend-components").join(path);
+    let resolved = if p_in.exists() {
+        p_in.to_path_buf()
+    } else if by_data.exists() {
+        by_data
+    } else if by_id.exists() {
+        by_id
+    } else {
+        return Ok(CliResponse::error(
+            format!("Widget path not found: {}", path),
+            "PATH_NOT_FOUND",
+        ));
+    };
+
+    if resolved.is_dir() {
+        let manifest_path = resolved.join("manifest.json");
+        let bundle_path = resolved.join("bundle.js");
+        let mut errors: Vec<String> = Vec::new();
+        let mut widget_id = None;
+        let mut global_name = None;
+
+        if !manifest_path.exists() {
+            errors.push("missing manifest.json".to_string());
+        } else {
+            match fs::read_to_string(&manifest_path)
+                .ok()
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            {
+                Some(m) if m.is_object() => {
+                    widget_id = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
+                    global_name = m
+                        .get("global_name")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string);
+                    if widget_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                        errors.push("manifest.json missing non-empty 'id'".to_string());
+                    }
+                    if m.get("name").is_none() {
+                        errors.push("manifest.json missing 'name'".to_string());
+                    }
+                    if global_name
+                        .as_deref()
+                        .map(str::trim)
+                        .unwrap_or("")
+                        .is_empty()
+                    {
+                        errors.push("manifest.json missing non-empty 'global_name'".to_string());
+                    }
+                }
+                _ => errors.push("manifest.json is not a valid JSON object".to_string()),
+            }
+        }
+
+        let bundle_bytes = if !bundle_path.exists() {
+            errors.push("missing bundle.js".to_string());
+            0
+        } else {
+            let b = fs::read_to_string(&bundle_path).unwrap_or_default();
+            if b.trim().is_empty() {
+                errors.push("bundle.js is empty".to_string());
+            } else if let Some(ref gn) = global_name {
+                if !b.contains(gn) {
+                    errors.push(format!(
+                        "bundle.js does not reference manifest global_name '{}'",
+                        gn
+                    ));
+                }
+            }
+            b.len()
+        };
+
+        if !errors.is_empty() {
+            return Ok(CliResponse::error_with_suggestion(
+                format!("Widget validation failed: {}", errors.join("; ")),
+                "INVALID_WIDGET",
+                "Fix manifest.json / bundle.js and re-run `neomind widget validate <path>` before `neomind widget install`.",
+            ));
+        }
+
+        return Ok(CliResponse::success(
+            json!({
+                "valid": true,
+                "path": resolved.display().to_string(),
+                "id": widget_id,
+                "global_name": global_name,
+                "bundle_bytes": bundle_bytes,
+            }),
+            format!(
+                "Widget '{}' validated ({} bytes bundle.js) — ready for `neomind widget install`",
+                widget_id.as_deref().unwrap_or(path),
+                bundle_bytes
+            ),
+        ));
+    }
+
+    let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
+    if ext != "zip" {
+        return Ok(CliResponse::error(
+            format!("Expected widget directory or .zip package, got: {}", path),
+            "INVALID_PATH_TYPE",
+        ));
+    }
+    let meta = fs::metadata(&resolved)?;
+    if meta.len() == 0 {
+        return Ok(CliResponse::error("Widget .zip file is empty", "INVALID_WIDGET"));
+    }
+    Ok(CliResponse::success(
+        json!({
+            "valid": true,
+            "path": resolved.display().to_string(),
+            "package_bytes": meta.len(),
+        }),
+        "Widget .zip package validated",
+    ))
+}
+
+/// List marketplace widgets (compact, with optional case-insensitive substring filter).
+pub async fn list_marketplace_widgets(
+    client: &ApiClient,
+    filter: Option<&str>,
+) -> Result<CliResponse> {
     let data = client.get("/frontend-components/market/list").await?;
-    Ok(CliResponse::success(data, "Marketplace widgets listed"))
+    let Some(items) = extract_list_array(&data, "components")
+        .or_else(|| extract_list_array(&data, "widgets"))
+        .or_else(|| extract_list_array(&data, "items"))
+    else {
+        return Ok(CliResponse::success(data, "Marketplace widgets listed"));
+    };
+
+    let needle = filter.map(|f| f.trim().to_ascii_lowercase());
+    let filtered: Vec<serde_json::Value> = items
+        .into_iter()
+        .filter(|w| {
+            let Some(ref q) = needle else {
+                return true;
+            };
+            if q.is_empty() {
+                return true;
+            }
+            let id = w
+                .get("id")
+                .or_else(|| w.get("component_id"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let name = w
+                .get("name")
+                .map(display_i18n_name)
+                .unwrap_or_default();
+            let desc = w
+                .get("description")
+                .map(display_i18n_name)
+                .unwrap_or_default();
+            let hay = format!("{} {} {}", id, name, desc).to_ascii_lowercase();
+            hay.contains(q)
+        })
+        .map(|w| {
+            json!({
+                "id": w.get("id").or_else(|| w.get("component_id")).and_then(|v| v.as_str()).unwrap_or("?"),
+                "name": w.get("name").map(display_i18n_name).unwrap_or_else(|| "(unnamed)".to_string()),
+                "version": w.get("version").and_then(|v| v.as_str()).unwrap_or("?"),
+                "category": w.get("category").and_then(|v| v.as_str()).unwrap_or("custom"),
+                "description": w.get("description").map(display_i18n_name).unwrap_or_default(),
+            })
+        })
+        .collect();
+
+    let count = filtered.len();
+    Ok(CliResponse::success(
+        json!({
+            "total": count,
+            "filter": filter,
+            "widgets": filtered,
+        }),
+        format!("{} marketplace widget(s) matched", count),
+    ))
 }
 
 /// Install widget from marketplace
@@ -1208,5 +1384,21 @@ mod tests {
             ex_market["params"][0]["config"]["deviceBinding"]["deviceId"],
             "<device-id>"
         );
+    }
+
+    #[test]
+    fn validate_widget_passes_scaffold_and_catches_bad_manifest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out_dir = tmp.path().join("my-probe");
+        let created = create_widget("My Probe", "stat", Some(out_dir.to_str().unwrap())).unwrap();
+        assert!(created.success);
+
+        let ok = validate_widget(out_dir.to_str().unwrap()).unwrap();
+        assert!(ok.success, "expected valid scaffold: {:?}", ok.message);
+
+        fs::write(out_dir.join("manifest.json"), "{not-json").unwrap();
+        let bad = validate_widget(out_dir.to_str().unwrap()).unwrap();
+        assert!(!bad.success);
+        assert_eq!(bad.code.as_deref(), Some("INVALID_WIDGET"));
     }
 }

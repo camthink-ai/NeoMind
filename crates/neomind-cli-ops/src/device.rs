@@ -777,7 +777,42 @@ fn filter_single_metric(data: &mut serde_json::Value, field: &str) {
     }
 }
 
+/// Merge optional `--topic` / `--command-topic` flags and normalize common
+/// MQTT topic key aliases (`topic` / `telemetryTopic` → `telemetry_topic`,
+/// `commandTopic` → `command_topic`) inside `connection_config`.
+pub fn build_connection_config(
+    config: Option<serde_json::Value>,
+    topic: Option<&str>,
+    command_topic: Option<&str>,
+) -> serde_json::Value {
+    let mut cfg = match config {
+        Some(serde_json::Value::Object(map)) => serde_json::Value::Object(map),
+        Some(other) => other,
+        None => json!({}),
+    };
+    if let Some(obj) = cfg.as_object_mut() {
+        if !obj.contains_key("telemetry_topic") {
+            if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
+                obj.insert("telemetry_topic".to_string(), v);
+            }
+        }
+        if !obj.contains_key("command_topic") {
+            if let Some(v) = obj.remove("commandTopic") {
+                obj.insert("command_topic".to_string(), v);
+            }
+        }
+        if let Some(t) = topic.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("telemetry_topic".to_string(), json!(t));
+        }
+        if let Some(ct) = command_topic.map(str::trim).filter(|s| !s.is_empty()) {
+            obj.insert("command_topic".to_string(), json!(ct));
+        }
+    }
+    cfg
+}
+
 /// Create a new device
+#[allow(clippy::too_many_arguments)]
 pub async fn create_device(
     client: &ApiClient,
     name: &str,
@@ -785,12 +820,14 @@ pub async fn create_device(
     adapter_type: &str,
     device_id: Option<&str>,
     connection_config: Option<serde_json::Value>,
+    adapter_id: Option<&str>,
 ) -> Result<CliResponse> {
+    let conn_cfg = build_connection_config(connection_config, None, None);
     let mut body = json!({
         "name": name,
         "device_type": device_type,
         "adapter_type": adapter_type,
-        "connection_config": {}
+        "connection_config": conn_cfg
     });
     if let Some(id) = device_id {
         // Only forward non-empty strings — clap passes empty string when the
@@ -799,13 +836,42 @@ pub async fn create_device(
             body["device_id"] = json!(id);
         }
     }
-    if let Some(config) = connection_config {
-        body["connection_config"] = config;
+    if let Some(cid) = adapter_id.map(str::trim).filter(|s| !s.is_empty()) {
+        body["adapter_id"] = json!(cid);
     }
 
-    let data = client.post("/devices", &body).await?;
+    let mut data = client.post("/devices", &body).await?;
 
-    Ok(CliResponse::success(data, "Device created"))
+    // For webhook devices, automatically enrich with the ingest webhook URL so
+    // the caller immediately gets a ready-to-test endpoint in one turn.
+    let mut msg = "Device created".to_string();
+    if adapter_type.eq_ignore_ascii_case("webhook") {
+        let created_id = data
+            .get("device_id")
+            .or_else(|| data.get("id"))
+            .and_then(|v| v.as_str())
+            .or(device_id)
+            .map(str::to_string);
+        if let Some(did) = created_id {
+            if let Ok(wh) = client.get(&format!("/devices/{}/webhook-url", did)).await {
+                if let Some(url) = wh.get("webhook_url").or_else(|| wh.get("url")).and_then(|v| v.as_str()) {
+                    if let Some(obj) = data.as_object_mut() {
+                        obj.insert("webhook_url".to_string(), json!(url));
+                        obj.insert(
+                            "curl_example".to_string(),
+                            json!(format!(
+                                "curl -X POST '{}' -H 'Content-Type: application/json' -d '{{\"data\":{{}}}}'",
+                                url
+                            )),
+                        );
+                    }
+                    msg = format!("Device created (webhook ingest URL: {})", url);
+                }
+            }
+        }
+    }
+
+    Ok(CliResponse::success(data, msg))
 }
 
 /// Update device
@@ -814,13 +880,17 @@ pub async fn update_device(
     id: &str,
     name: Option<&str>,
     connection_config: Option<serde_json::Value>,
+    adapter_id: Option<&str>,
 ) -> Result<CliResponse> {
     let mut body = json!({});
     if let Some(n) = name {
         body["name"] = json!(n);
     }
     if let Some(config) = connection_config {
-        body["connection_config"] = config;
+        body["connection_config"] = build_connection_config(Some(config), None, None);
+    }
+    if let Some(cid) = adapter_id.map(str::trim).filter(|s| !s.is_empty()) {
+        body["adapter_id"] = json!(cid);
     }
 
     let data = client.put(&format!("/devices/{}", id), &body).await?;
@@ -1227,10 +1297,10 @@ pub async fn get_device_type(client: &ApiClient, id: &str) -> Result<CliResponse
     Ok(CliResponse::success(data, "Device type retrieved"))
 }
 
-/// Convert a display name to a snake_case device type ID.
-/// E.g., "温湿度传感器" -> "wen_shi_du_chuan_gan_qi", "TempSensor" -> "temp_sensor"
+/// Convert a display name to a snake_case ASCII device type ID.
+/// Non-ASCII names (e.g., "温湿度传感器") fall back to a deterministic slug
+/// (`custom_<8-hex>`) so `--id` omission never produces an empty ID.
 fn name_to_type_id(name: &str) -> String {
-    // Use a simple approach: lowercase, replace non-alphanumeric with underscore, collapse
     let id: String = name
         .chars()
         .map(|c| {
@@ -1241,7 +1311,6 @@ fn name_to_type_id(name: &str) -> String {
             }
         })
         .collect();
-    // Collapse multiple underscores
     let mut result = String::new();
     let mut prev_underscore = false;
     for ch in id.chars() {
@@ -1255,39 +1324,347 @@ fn name_to_type_id(name: &str) -> String {
             prev_underscore = false;
         }
     }
-    // Trim leading/trailing underscores
-    result.trim_matches('_').to_string()
+    let trimmed = result.trim_matches('_').to_string();
+    if !trimmed.is_empty() {
+        return trimmed;
+    }
+    // Deterministic FNV-1a 32-bit fallback for purely non-ASCII names.
+    let mut h: u32 = 0x811c9dc5;
+    for b in name.as_bytes() {
+        h ^= *b as u32;
+        h = h.wrapping_mul(0x01000193);
+    }
+    format!("custom_{:08x}", h)
 }
 
-/// Create a new device type
+/// Normalize metric data type aliases into canonical `MetricDataType` strings.
+fn normalize_metric_data_type(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "int" | "integer" | "i64" | "i32" | "u32" | "u64" => "Integer",
+        "bool" | "boolean" => "Boolean",
+        "str" | "string" | "text" => "String",
+        "binary" | "bytes" => "Binary",
+        "array" | "list" => "Array",
+        _ => "Float",
+    }
+}
+
+/// Parse a concise metric shorthand: `<name>[:<type>[:<unit>]]`
+/// Examples: `"temp_c:float:°C"`, `"humidity:Float:%"`, `"running:bool"`, `"pressure"`
+pub fn parse_metric_shorthand(spec: &str) -> Result<serde_json::Value> {
+    let parts: Vec<&str> = spec.splitn(3, ':').map(str::trim).collect();
+    let name = parts.first().copied().unwrap_or("");
+    if name.is_empty() {
+        anyhow::bail!("empty metric name in --metric '{}'", spec);
+    }
+    let data_type = parts
+        .get(1)
+        .filter(|s| !s.is_empty())
+        .map(|s| normalize_metric_data_type(s))
+        .unwrap_or("Float");
+    let unit = parts.get(2).copied().unwrap_or("");
+    Ok(json!({
+        "name": name,
+        "display_name": name,
+        "data_type": data_type,
+        "unit": unit,
+    }))
+}
+
+/// Parse a concise command shorthand: `<name>[:<param1>[,<param2>...]]`
+/// Examples: `"stop"`, `"reboot"`, `"set_speed:speed"`, `"set_rgb:r,g,b"`
+pub fn parse_command_shorthand(spec: &str) -> Result<serde_json::Value> {
+    let mut parts = spec.splitn(2, ':');
+    let name = parts.next().unwrap_or("").trim();
+    if name.is_empty() {
+        anyhow::bail!("empty command name in --command '{}'", spec);
+    }
+    let params: Vec<serde_json::Value> = parts
+        .next()
+        .map(|raw| {
+            raw.split(',')
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| {
+                    let mut kv = p.splitn(2, '=');
+                    let pname = kv.next().unwrap_or("").trim();
+                    let ptype = kv
+                        .next()
+                        .map(normalize_metric_data_type)
+                        .unwrap_or("String");
+                    json!({
+                        "name": pname,
+                        "display_name": pname,
+                        "data_type": ptype,
+                        "required": true,
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    let payload_template = if params.is_empty() {
+        format!(r#"{{"command":"{}"}}"#, name)
+    } else {
+        let fields: Vec<String> = params
+            .iter()
+            .filter_map(|p| p.get("name").and_then(|v| v.as_str()))
+            .map(|n| format!(r#""{}":"${{{}}}""#, n, n))
+            .collect();
+        format!(r#"{{"command":"{}",{}}}"#, name, fields.join(","))
+    };
+
+    Ok(json!({
+        "name": name,
+        "display_name": name,
+        "description": "",
+        "payload_template": payload_template,
+        "parameters": params,
+    }))
+}
+
+/// Normalize legacy/loose command objects (`{"id":"on","name":"Turn On","params":[]}`)
+/// into canonical `CommandDefinition` (`name`, `display_name`, `parameters`).
+fn normalize_commands_array(val: serde_json::Value) -> Vec<serde_json::Value> {
+    let arr = match val {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(_) => vec![val],
+        _ => return Vec::new(),
+    };
+    arr.into_iter()
+        .map(|mut item| {
+            if let Some(obj) = item.as_object_mut() {
+                if let Some(id) = obj.remove("id") {
+                    if let Some(prev_name) = obj.get("name").cloned() {
+                        obj.entry("display_name".to_string()).or_insert(prev_name);
+                    }
+                    obj.insert("name".to_string(), id);
+                }
+                if !obj.contains_key("parameters") {
+                    if let Some(p) = obj.remove("params") {
+                        obj.insert("parameters".to_string(), p);
+                    }
+                }
+                if !obj.contains_key("display_name") {
+                    if let Some(n) = obj.get("name").cloned() {
+                        obj.insert("display_name".to_string(), n);
+                    }
+                }
+            }
+            item
+        })
+        .collect()
+}
+
+/// Create a new device type (supports `--sample` MDL inference, `--metric`/`--command`
+/// shorthands, and/or full `--metrics`/`--commands` JSON).
+#[allow(clippy::too_many_arguments)]
 pub async fn create_device_type(
     client: &ApiClient,
     id: Option<&str>,
     name: &str,
-    metrics: serde_json::Value,
+    metrics: Option<serde_json::Value>,
     commands: Option<serde_json::Value>,
+    metric_specs: &[String],
+    command_specs: &[String],
+    sample_uplink: Option<&str>,
+    sample_downlink: Option<&str>,
 ) -> Result<CliResponse> {
     let device_type = id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
         .map(|s| s.to_string())
         .unwrap_or_else(|| name_to_type_id(name));
 
-    let mut body = json!({
+    let mut merged_metrics: Vec<serde_json::Value> = Vec::new();
+    let mut merged_commands: Vec<serde_json::Value> = Vec::new();
+    let mut uplink_samples: Vec<serde_json::Value> = Vec::new();
+
+    // 1. If a raw JSON sample is supplied, run deterministic backend MDL inference.
+    if let Some(sample) = sample_uplink.map(str::trim).filter(|s| !s.is_empty()) {
+        let gen_body = json!({
+            "device_name": name,
+            "description": "",
+            "uplink_example": sample,
+            "downlink_example": sample_downlink.unwrap_or(""),
+        });
+        let generated = client.post("/devices/generate-mdl", &gen_body).await?;
+        let inner = generated.get("data").unwrap_or(&generated);
+        if let Some(arr) = inner
+            .get("uplink")
+            .and_then(|u| u.get("metrics"))
+            .or_else(|| inner.get("metrics"))
+            .and_then(|v| v.as_array())
+        {
+            merged_metrics.extend(arr.iter().cloned());
+        }
+        if let Some(arr) = inner
+            .get("downlink")
+            .and_then(|d| d.get("commands"))
+            .or_else(|| inner.get("commands"))
+            .and_then(|v| v.as_array())
+        {
+            merged_commands.extend(arr.iter().cloned());
+        }
+        if let Ok(parsed) = serde_json::from_str::<serde_json::Value>(sample) {
+            uplink_samples.push(parsed);
+        }
+    }
+
+    // 2. Append explicit JSON metrics / commands if provided.
+    if let Some(m) = metrics {
+        match m {
+            serde_json::Value::Array(arr) => merged_metrics.extend(arr),
+            serde_json::Value::Object(_) => merged_metrics.push(m),
+            _ => {}
+        }
+    }
+    if let Some(c) = commands {
+        merged_commands.extend(normalize_commands_array(c));
+    }
+
+    // 3. Append concise `--metric` / `--command` shorthands (dedup by name).
+    for spec in metric_specs {
+        let item = parse_metric_shorthand(spec)?;
+        let mname = item["name"].as_str().unwrap_or("");
+        merged_metrics.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(mname));
+        merged_metrics.push(item);
+    }
+    for spec in command_specs {
+        let item = parse_command_shorthand(spec)?;
+        let cname = item["name"].as_str().unwrap_or("");
+        merged_commands.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(cname));
+        merged_commands.push(item);
+    }
+
+    if merged_metrics.is_empty() && merged_commands.is_empty() {
+        return Ok(CliResponse::error_with_suggestion(
+            "Provide at least one metric or command via --sample '<JSON>', --metric name[:type[:unit]], or --metrics '[...]'.",
+            "MISSING_SCHEMA",
+            r#"Example: neomind device types create --id custom_pump --name "Pump" --metric temp_c:float:°C --command stop"#,
+        ));
+    }
+
+    let body = json!({
         "device_type": device_type,
         "name": name,
         "description": "",
         "categories": [],
         "mode": "simple",
-        "metrics": metrics,
-        "uplink_samples": [],
+        "metrics": merged_metrics,
+        "uplink_samples": uplink_samples,
         "parameters": [],
-        "commands": [],
+        "commands": merged_commands,
     });
-    if let Some(cmds) = commands {
-        body["commands"] = cmds;
-    }
 
     let data = client.post("/device-types", &body).await?;
-    Ok(CliResponse::success(data, "Device type created"))
+    Ok(CliResponse::success(
+        json!({
+            "device_type": device_type,
+            "name": name,
+            "metric_count": body["metrics"].as_array().map(|a| a.len()).unwrap_or(0),
+            "command_count": body["commands"].as_array().map(|a| a.len()).unwrap_or(0),
+            "result": data,
+        }),
+        format!(
+            "Device type '{}' created ({} metric(s), {} command(s))",
+            device_type,
+            body["metrics"].as_array().map(|a| a.len()).unwrap_or(0),
+            body["commands"].as_array().map(|a| a.len()).unwrap_or(0),
+        ),
+    ))
+}
+
+/// Incrementally update an existing device type (GET → merge → POST upsert).
+#[allow(clippy::too_many_arguments)]
+pub async fn update_device_type(
+    client: &ApiClient,
+    id: &str,
+    name: Option<&str>,
+    add_metrics: &[String],
+    remove_metrics: &[String],
+    add_commands: &[String],
+    metrics_override: Option<serde_json::Value>,
+    commands_override: Option<serde_json::Value>,
+) -> Result<CliResponse> {
+    let existing = client.get(&format!("/device-types/{}", id)).await?;
+    let cur = existing
+        .get("device_type")
+        .and_then(|v| if v.is_object() { Some(v) } else { None })
+        .unwrap_or(&existing);
+
+    let final_name = name
+        .map(|s| s.to_string())
+        .or_else(|| cur.get("name").and_then(|v| v.as_str()).map(str::to_string))
+        .unwrap_or_else(|| id.to_string());
+
+    let mut metrics: Vec<serde_json::Value> = if let Some(ov) = metrics_override {
+        match ov {
+            serde_json::Value::Array(a) => a,
+            serde_json::Value::Object(_) => vec![ov],
+            _ => Vec::new(),
+        }
+    } else {
+        cur.get("metrics")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+
+    for rm in remove_metrics {
+        let target = rm.trim();
+        metrics.retain(|m| m.get("name").and_then(|v| v.as_str()) != Some(target));
+    }
+    for spec in add_metrics {
+        let item = parse_metric_shorthand(spec)?;
+        let mname = item["name"].as_str().unwrap_or("");
+        metrics.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(mname));
+        metrics.push(item);
+    }
+
+    let mut commands: Vec<serde_json::Value> = if let Some(ov) = commands_override {
+        normalize_commands_array(ov)
+    } else {
+        cur.get("commands")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default()
+    };
+    for spec in add_commands {
+        let item = parse_command_shorthand(spec)?;
+        let cname = item["name"].as_str().unwrap_or("");
+        commands.retain(|x| x.get("name").and_then(|v| v.as_str()) != Some(cname));
+        commands.push(item);
+    }
+
+    let body = json!({
+        "device_type": id,
+        "name": final_name,
+        "description": cur.get("description").and_then(|v| v.as_str()).unwrap_or(""),
+        "categories": cur.get("categories").cloned().unwrap_or_else(|| json!([])),
+        "mode": cur.get("mode").and_then(|v| v.as_str()).unwrap_or("simple"),
+        "metrics": metrics,
+        "uplink_samples": cur.get("uplink_samples").cloned().unwrap_or_else(|| json!([])),
+        "parameters": cur.get("parameters").cloned().unwrap_or_else(|| json!([])),
+        "commands": commands,
+    });
+
+    let data = client.post("/device-types", &body).await?;
+    Ok(CliResponse::success(
+        json!({
+            "device_type": id,
+            "name": final_name,
+            "metric_count": body["metrics"].as_array().map(|a| a.len()).unwrap_or(0),
+            "command_count": body["commands"].as_array().map(|a| a.len()).unwrap_or(0),
+            "result": data,
+        }),
+        format!(
+            "Device type '{}' updated ({} metric(s), {} command(s))",
+            id,
+            body["metrics"].as_array().map(|a| a.len()).unwrap_or(0),
+            body["commands"].as_array().map(|a| a.len()).unwrap_or(0),
+        ),
+    ))
 }
 
 /// Delete device type
@@ -1297,6 +1674,22 @@ pub async fn delete_device_type(client: &ApiClient, id: &str) -> Result<CliRespo
         json!({ "id": id }),
         "Device type deleted",
     ))
+}
+
+/// Trigger payload field analysis for a pending draft device.
+pub async fn analyze_draft(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
+    let data = client
+        .post(&format!("/devices/drafts/{}/analyze", device_id), &json!({}))
+        .await?;
+    Ok(CliResponse::success(data, "Draft payload analyzed"))
+}
+
+/// Suggest matching existing device types for a pending draft device.
+pub async fn suggest_draft_types(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
+    let data = client
+        .get(&format!("/devices/drafts/{}/suggest-types", device_id))
+        .await?;
+    Ok(CliResponse::success(data, "Matching device types suggested"))
 }
 
 /// List pending device drafts (auto-discovered devices awaiting approval)
@@ -2510,5 +2903,42 @@ mod tests {
             Some(v) => std::env::set_var("NEOMIND_DATA_DIR", v),
             None => std::env::remove_var("NEOMIND_DATA_DIR"),
         }
+    }
+
+    #[test]
+    fn name_to_type_id_handles_non_ascii_names() {
+        assert_eq!(name_to_type_id("Temp Sensor"), "temp_sensor");
+        let zh = name_to_type_id("温湿度传感器");
+        assert!(zh.starts_with("custom_"), "got {zh}");
+        assert_eq!(zh.len(), "custom_".len() + 8);
+    }
+
+    #[test]
+    fn metric_and_command_shorthand_parsers_build_canonical_mdl() {
+        let m = parse_metric_shorthand("temp_c:float:°C").unwrap();
+        assert_eq!(m["name"], "temp_c");
+        assert_eq!(m["data_type"], "Float");
+        assert_eq!(m["unit"], "°C");
+
+        let b = parse_metric_shorthand("running:bool").unwrap();
+        assert_eq!(b["data_type"], "Boolean");
+
+        let c = parse_command_shorthand("set_speed:speed=float,mode").unwrap();
+        assert_eq!(c["name"], "set_speed");
+        assert_eq!(c["parameters"].as_array().unwrap().len(), 2);
+        assert_eq!(c["parameters"][0]["data_type"], "Float");
+        assert_eq!(c["parameters"][1]["data_type"], "String");
+    }
+
+    #[test]
+    fn build_connection_config_normalizes_topic_and_merges_flags() {
+        let cfg = build_connection_config(
+            Some(json!({"topic": "old/up", "commandTopic": "old/down"})),
+            Some("factory/pump1/up"),
+            None,
+        );
+        assert_eq!(cfg["telemetry_topic"], "factory/pump1/up");
+        assert_eq!(cfg["command_topic"], "old/down");
+        assert!(cfg.get("topic").is_none());
     }
 }

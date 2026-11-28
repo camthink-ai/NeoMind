@@ -143,6 +143,9 @@ pub struct AddDeviceRequest {
     pub adapter_type: String,
     /// Connection configuration (protocol-specific)
     pub connection_config: serde_json::Value,
+    /// Optional external adapter / connector ID to bind this device to.
+    #[serde(default)]
+    pub adapter_id: Option<String>,
     /// Per-device override for offline timeout (seconds); absent = the
     /// template/global default. Accepted since the TS create type declares
     /// it — it used to be silently dropped by serde.

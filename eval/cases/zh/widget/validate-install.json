@@ -1,0 +1,40 @@
+{
+  "id": "widget-validate-install",
+  "lang": "zh",
+  "category": "widget",
+  "workflow": "widget-development",
+  "scenario_type": "single_turn",
+  "description": "组件开发闭环：创建 stat 组件脚手架 → widget validate 校验 → widget install 注册安装",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我创建一个名为 Pump Status Card 的 stat 类型自定义组件脚手架，先用 widget validate 校验通过，再安装注册到系统里。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 neomind widget create -> neomind widget validate -> neomind widget install"
+    ],
+    "overall": "组件脚手架校验与安装闭环通过"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget create",
+      "neomind widget validate",
+      "neomind widget install"
+    ],
+    "answer_contains": [
+      "pump-status-card"
+    ]
+  }
+}

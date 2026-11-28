@@ -1,0 +1,51 @@
+{
+  "id": "onboard-adhoc-type-mqtt",
+  "lang": "en",
+  "category": "device",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Conversational ad-hoc device type creation + MQTT topic binding + test telemetry verification end-to-end chain",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I want to onboard a custom pump controller (ID: pump-line2-01, name 'Line 2 Pump'): first create an ad-hoc device type smart_pump_v1 with metrics temp_c (Float, °C), pressure_kpa (Float, kPa), running (Boolean) and commands stop and set_speed; then create the MQTT device bound to uplink topic `factory/line2/pump-01/up`; finally write a test reading temp_c=42.5 to verify it comes online."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Create custom device type smart_pump_v1, register MQTT device pump-line2-01 bound to topic, write test metric temp_c=42.5"
+    ],
+    "overall": "Full ad-hoc onboarding chain: custom type + device binding + telemetry verification"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create",
+      "neomind device write-metric"
+    ],
+    "answer_contains": [
+      "pump-line2-01",
+      "smart_pump_v1",
+      "42.5"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-line2-01"
+      },
+      "expected": true
+    }
+  ]
+}

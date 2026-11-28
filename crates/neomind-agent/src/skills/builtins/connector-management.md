@@ -137,19 +137,29 @@ neomind connector unsubscribe --topic <TOPIC>                  # Unsubscribe
 
 ## Workflow Examples
 
-### Connect to Remote MQTT Broker
+### Connect to Remote MQTT Broker & Subscribe Topics
+
+> **Important distinction:**
+> - **External broker topic subscriptions** are configured via `--topics "a/#,b/+"` on `connector create` or `connector update <ID> --topics "..."`.
+> - `connector subscribe --topic <T>` / `unsubscribe` ONLY manages custom subscriptions on the **embedded** broker, not on an external connector.
 
 ```bash
-# Step 1: Create connector
+# Step 1: Create external connector WITH its topic subscriptions
 neomind connector create --name 'Factory Broker' \
   --host 192.168.1.100 \
-  --port 1883
+  --port 1883 \
+  --topics 'factory/sensors/#,factory/pumps/+'
 
-# Step 2: Test connection (record the ID from step 1)
-neomind connector test <ID>
+# Step 2: Test connectivity (real MQTT handshake; record <CONN_ID> from Step 1)
+neomind connector test <CONN_ID>
 
-# Step 3: Subscribe to topics
-neomind connector subscribe --topic 'factory/sensors/#'
+# Step 3 (optional): Update subscribed topics on this external connector later
+neomind connector update <CONN_ID> --topics 'factory/sensors/#,factory/pumps/+,factory/hvac/#'
+
+# Step 4 (device binding): Bind a device explicitly to this external connector & uplink topic
+# (or wait for auto-discovery drafts via `neomind device drafts list`)
+neomind device create --name 'Line 1 Pump' --device-type smart_pump \
+  --adapter-type mqtt --connector <CONN_ID> --topic 'factory/pumps/pump-1/up'
 ```
 
 ### Secure TLS Connection

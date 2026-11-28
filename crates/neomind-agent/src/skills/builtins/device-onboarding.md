@@ -22,27 +22,33 @@ anti_triggers:
 
 # device-onboarding
 
-**Guided sensor setup**: `neomind device types list` → `neomind device create --name … --device-type … --adapter-type mqtt` → report endpoint/topic from `neomind system info`.
-Determine the requested protocol and target; ask only for missing connection information. Inspect existing devices/types before creating anything.
-MQTT: discovery creates a candidate, not an approved device. Shared topics may carry multiple JSON identities. Preserve explicit bindings and configured identity fields; do not reject topics based on guessed uplink/downlink words. Approval and association use the real device identity.
-Webhook (inbound device → NeoMind over HTTP POST): `neomind device create --name … --device-type … --adapter-type webhook` → `neomind device webhook-url <id>` to obtain its ingest URL (do NOT use `neomind push`, which is outbound NeoMind → external server). A saved configuration does not prove data is arriving.
-For control, inspect supported commands and parameters first (`neomind device get <id> --commands`). If a command takes NO parameters (e.g. `stop`, `reboot`, `calibrate`), run `neomind device control <ID> <CMD>` with NO `--param`/`--params` flags at all (never pass dummy `--param key=value`). Only when parameters are required, pass `{ "command": "neomind device control <ID> <CMD>", "params": {…} }` or `--param key=value`. Read delivery evidence: accepted is not physical completion. Validation errors contain command/schema hints.
-Verify incoming telemetry after connection. If offline, report configuration and missing telemetry separately. Do not invent metrics or credentials.
+**Conversational end-to-end onboarding chain** (prefer creating ad-hoc custom device types directly from the user's conversation or sample payload — built-in/cloud templates are only a subset):
+1. **Model the device type on the fly**: inspect `neomind device types list`; if no exact match exists, immediately create a custom type via `neomind device types create --id <type_id> --name "<N>" --metric name:type:unit [--command cmd[:params]]` (or `--sample '<raw_json>'` to auto-infer fields/types/units from a real payload). Refine anytime with `neomind device types update <type_id> --add-metric ... --add-command ...`.
+2. **Bind transport & register device**:
+   - **Embedded MQTT**: `neomind system info` (broker URL/auth) → `neomind device create --name "<N>" --device-type <type_id> --adapter-type mqtt [--id <id>] [--topic <uplink_topic>] [--command-topic <downlink_topic>]`
+   - **External MQTT Broker**: `neomind connector create ...` + `neomind connector test <conn_id>` → `neomind device create --name "<N>" --device-type <type_id> --adapter-type mqtt --connector <conn_id> --topic <uplink_topic>`
+   - **HTTP Webhook** (inbound device → NeoMind): `neomind device create --name "<N>" --device-type <type_id> --adapter-type webhook [--id <id>]` (auto-returns ingest URL + curl example; or `neomind device webhook-url <id>`). Never use `neomind push` (that is outbound).
+   - **Auto-discovered drafts**: `neomind device drafts list` → `neomind device drafts get <id>` / `analyze <id>` / `suggest-types <id>` → create/update custom type if needed → `neomind device drafts approve <id> --name "<N>" --type <type_id>`.
+   - **Payload decoding / unit conversion**: if raw payloads need decoding or derived metrics, chain directly into `neomind transform create` + `neomind transform test-code`.
+3. **Verify telemetry & commands**: verify data arrival with `neomind device get <id>` (or simulate/test with `neomind device write-metric <id> --metric <m> --value <v>`). If offline, report configuration and missing telemetry separately.
+For control, inspect supported commands and parameters first (`neomind device get <id> --commands`). If a command takes NO parameters (e.g. `stop`, `reboot`, `calibrate`), run `neomind device control <ID> <CMD>` with NO `--param`/`--params` flags at all (never pass dummy `--param key=value`). Only when parameters are required, pass `{ "command": "neomind device control <ID> <CMD>", "params": {…} }` or `--param key=value`. Read delivery evidence: accepted is not physical completion.
 
 ## Commands
 | Command | Purpose |
 |---|---|
 | `neomind device list` | List all devices (grouped by type) |
 | `neomind device get <id> [--commands] [--metric <f>]` | Details: metadata + commands + metrics (`--commands` omits metrics for fast command discovery) |
-| `neomind device create --name <N> --device-type <TYPE> [--id <id>] [--adapter-type <a>]` | Create a device |
-| `neomind device update <id>` | Update a device |
+| `neomind device create --name <N> --device-type <TYPE> [--id <id>] [--adapter-type <a>] [--topic <T>] [--connector <CID>]` | Create a device and bind topic / external connector |
+| `neomind device update <id> [--name <N>] [--topic <T>] [--connector <CID>]` | Update a device |
 | `neomind device delete <id>` | Delete a device |
 | `neomind device history <id>` | Telemetry history |
 | `neomind device control <id> <COMMAND>` | Send a control command to a device |
-| `neomind device types list` | List device-type templates |
+| `neomind device types list` | List existing device-type templates |
+| `neomind device types create --name <N> [--id <T>] [--metric name:type:unit] [--command cmd] [--sample '<JSON>']` | Create an ad-hoc custom device type from flags or raw JSON sample |
+| `neomind device types update <type_id> [--add-metric ...] [--remove-metric ...] [--add-command ...]` | Incrementally evolve a custom device type |
 | `neomind device write-metric <ID> --metric <METRIC> --value <VALUE> [--timestamp <ms_epoch>]` | Write a metric data point — THE tool for virtual-device simulation / test reporting (any metric name, device goes online). ⚠️ `--metric`/`--value` are FLAGS (only `<ID>` is positional); value may be a number or "true"/"false" |
 | `neomind device webhook-url <id>` | Get the webhook URL for a device |
-| `neomind device drafts` | Manage auto-discovery drafts |
+| `neomind device drafts list` | List auto-discovered device drafts (`get` / `analyze` / `suggest-types` / `approve` / `reject`) |
 
 ## Detailed reference
 Use skill(action="load", id="device-onboarding", section="<exact returned title>") only for the needed detail. Section titles are returned with this overview.
@@ -365,13 +371,51 @@ Content-Type: application/json
 
 ---
 
-### Scenario D: Existing MQTT Broker
+### Scenario D: Existing / External MQTT Broker (EMQX, Mosquitto, Cloud MQTT)
 
-**User already has an MQTT broker (e.g., EMQX, Mosquitto).**
+**User already has an external MQTT broker and wants NeoMind to subscribe and onboard devices from it.**
 
-1. NeoMind supports connecting to external brokers.
-2. The external broker can be configured via the Web UI (Settings > MQTT).
-3. Once configured, NeoMind subscribes to the external broker and auto-discovers devices.
+```bash
+# Step 1: Create external connector WITH comma-separated topic subscriptions
+# (External broker subscriptions use --topics on connector create/update — NOT connector subscribe, which is embedded-broker only)
+neomind connector create --name "Factory EMQX" --host 192.168.1.100 --port 1883 --topics "factory/#"
+# For TLS + auth: add --tls=true --port 8883 --username <U> --password <P>
+
+# Step 2: Verify real MQTT handshake (record <CONN_ID> from Step 1)
+neomind connector test <CONN_ID>
+
+# Step 3a (known schema): Create ad-hoc device type and bind device directly to this connector + uplink topic
+neomind device types create --id custom_pump --name "Pump" --metric temp_c:float:°C --command stop
+neomind device create --name "Pump 1" --device-type custom_pump --adapter-type mqtt --connector <CONN_ID> --topic "factory/pump-1/up"
+
+# Step 3b (unknown payload): Let auto-discovery capture drafts, analyze payload, then approve
+neomind device drafts list
+neomind device drafts analyze <DRAFT_ID>
+neomind device drafts approve <DRAFT_ID> --name "Pump 1" --type custom_pump
+```
+
+---
+
+### Scenario F: Non-MQTT & Non-Webhook Protocols (Modbus, OPC-UA, BACnet, Serial/RS485, HTTP Polling, BLE, RTSP, Custom TCP/UDP)
+
+`device create --adapter-type` natively supports `mqtt` and `webhook` ONLY — NEVER invent unsupported values like `--adapter-type modbus` or `--adapter-type serial`. Follow this **4-tier decision ladder** from lowest to highest effort:
+
+1. **Tier 1 — Reuse an Extension (zero code)**:
+   First check installed & marketplace protocol/integration extensions (Home Assistant, RTSP/ONVIF cameras, cloud APIs, industrial adapters):
+   ```bash
+   neomind extension list
+   neomind extension market-list <protocol-or-vendor-keyword>
+   ```
+   If a matching extension exists, install (`neomind extension market-install <id>`) and configure (`neomind extension config <id> --set '...'`). Its metrics flow natively into rules, dashboards, and agents.
+2. **Tier 2 — Edge Gateway + Transform (standard industrial path)**:
+   If the site has a gateway (ChirpStack/TTN LoRaWAN, Zigbee2MQTT, Node-RED, Modbus-to-MQTT DTU), point the gateway at NeoMind's embedded/external MQTT broker or a device Webhook URL. When raw payloads are hex-encoded or deeply nested, chain `neomind transform create` + `neomind transform test-code` to decode/scale into clean metrics on an ad-hoc custom device type.
+3. **Tier 3 — Ad-hoc Local Bridge Script (fastest zero-extension path)**:
+   When no extension or gateway exists but the host can reach the device over LAN/USB (Modbus TCP/RTU, HTTP REST polling, RS485 serial, BLE, custom TCP/UDP):
+   - Create an ad-hoc device type (`neomind device types create ...`) and an inbound webhook device (`neomind device create --adapter-type webhook ...`, which returns the ingest URL).
+   - Provide a minimal, runnable Python bridge script (e.g., `pymodbus` / `requests` / `pyserial`) that polls/reads the device and POSTs JSON into that Webhook URL (or publishes to the embedded MQTT broker).
+4. **Tier 4 — Managed Native Extension (long-term production / bidirectional control)**:
+   When the protocol needs long-lived process supervision, health/logs, UI configuration, multi-device reuse, or bidirectional command dispatch, switch to the `extension-development` skill:
+   `neomind extension create <id> --extension-type data-source` (or `hybrid`) → implement → `neomind extension build` → `validate` → `install`.
 
 ---
 
@@ -435,8 +479,8 @@ neomind device control <ID> <command> --param key=value
 ```
 Commands are sent via MQTT to `{device_topic}/command` or `{device_topic}/downlink`.
 
-### "What about Modbus/Serial/Zigbee/LoRa devices?"
-These typically require a **gateway** that translates the protocol to MQTT or HTTP. The gateway sends data to NeoMind via MQTT or webhook.
+### "What about Modbus/OPC-UA/BACnet/Serial/BLE/HTTP-polling/RTSP devices?"
+Follow **Scenario F (4-tier protocol ladder)** above: (1) check `neomind extension list` / `extension market-list <keyword>`, (2) bridge via gateway + `neomind transform` if hex/nested, (3) create an ad-hoc device type + webhook device and run a minimal local Python bridge script, or (4) package as a managed `extension` (`extension-development` skill) for long-term/bidirectional production use. Never invent unsupported `--adapter-type` values.
 
 ---
 

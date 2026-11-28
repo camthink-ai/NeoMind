@@ -205,23 +205,190 @@ pub async fn create_channel(
     Ok(CliResponse::success(data, "Channel created"))
 }
 
-/// Update a channel's configuration
-pub async fn update_channel(client: &ApiClient, name: &str, config: &str) -> Result<CliResponse> {
-    let config_value = match crate::json_arg::parse_json_arg(config) {
-        Ok(v) => v,
-        Err(e) => {
-            return Ok(CliResponse::error_with_suggestion(
-                format!("Invalid channel config JSON: {}", e),
-                "INVALID_JSON",
-                r#"Pass a JSON object for --config, e.g. --config {"url":"https://example.com/hook"}."#,
-            ));
+/// Update a channel's configuration (and/or enabled state)
+pub async fn update_channel(
+    client: &ApiClient,
+    name: &str,
+    config: Option<&str>,
+    enabled: Option<bool>,
+) -> Result<CliResponse> {
+    let mut last_data = json!({ "name": name });
+    if let Some(cfg) = config {
+        let config_value = match crate::json_arg::parse_json_arg(cfg) {
+            Ok(v) => v,
+            Err(e) => {
+                return Ok(CliResponse::error_with_suggestion(
+                    format!("Invalid channel config JSON: {}", e),
+                    "INVALID_JSON",
+                    r#"Pass a JSON object for --config or repeatable --param key=value."#,
+                ));
+            }
+        };
+        let body = json!({ "config": config_value });
+        last_data = client
+            .put(&format!("/messages/channels/{}", name), &body)
+            .await?;
+    }
+    if let Some(en) = enabled {
+        let res = toggle_channel_enabled(client, name, en).await?;
+        if config.is_none() {
+            return Ok(res);
+        }
+    }
+    if config.is_none() && enabled.is_none() {
+        return Ok(CliResponse::error_with_suggestion(
+            "Provide --config '<JSON>', --param key=value, or --enabled true|false.",
+            "MISSING_UPDATE",
+            "Example: neomind message channel-update alerts --param url=https://new.example.com/hook",
+        ));
+    }
+    Ok(CliResponse::success(last_data, "Channel updated"))
+}
+
+/// Enable or disable a message channel.
+pub async fn toggle_channel_enabled(
+    client: &ApiClient,
+    name: &str,
+    enabled: bool,
+) -> Result<CliResponse> {
+    let data = client
+        .put(
+            &format!("/messages/channels/{}/enabled", name),
+            &json!({ "enabled": enabled }),
+        )
+        .await?;
+    let msg = if enabled {
+        format!("Channel '{}' enabled", name)
+    } else {
+        format!("Channel '{}' disabled", name)
+    };
+    Ok(CliResponse::success(data, msg))
+}
+
+/// Get a channel's delivery filter.
+pub async fn get_channel_filter(client: &ApiClient, name: &str) -> Result<CliResponse> {
+    let data = client
+        .get(&format!("/messages/channels/{}/filter", name))
+        .await?;
+    Ok(CliResponse::success(data, "Channel filter retrieved"))
+}
+
+/// Update a channel's delivery filter (preserving unspecified fields unless `clear` is set).
+pub async fn update_channel_filter(
+    client: &ApiClient,
+    name: &str,
+    min_severity: Option<&str>,
+    categories: Option<&str>,
+    source_types: Option<&str>,
+    clear: bool,
+) -> Result<CliResponse> {
+    let split_csv = |s: &str| -> Vec<String> {
+        s.split(',')
+            .map(|p| p.trim().to_string())
+            .filter(|p| !p.is_empty())
+            .collect()
+    };
+
+    let (mut cur_sources, mut cur_cats, mut cur_sev) = if clear {
+        (Vec::new(), Vec::new(), None)
+    } else {
+        match client
+            .get(&format!("/messages/channels/{}/filter", name))
+            .await
+        {
+            Ok(cur) => {
+                let s = cur
+                    .get("source_types")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let c = cur
+                    .get("categories")
+                    .and_then(|v| v.as_array())
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|x| x.as_str().map(str::to_string))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let sev = cur
+                    .get("min_severity")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                (s, c, sev)
+            }
+            Err(_) => (Vec::new(), Vec::new(), None),
         }
     };
-    let body = json!({ "config": config_value });
+
+    if let Some(st) = source_types {
+        cur_sources = split_csv(st);
+    }
+    if let Some(ct) = categories {
+        cur_cats = split_csv(ct);
+    }
+    if let Some(sev) = min_severity {
+        let t = sev.trim();
+        cur_sev = if t.is_empty() || t.eq_ignore_ascii_case("none") {
+            None
+        } else {
+            Some(t.to_ascii_lowercase())
+        };
+    }
+
+    let body = json!({
+        "source_types": cur_sources,
+        "categories": cur_cats,
+        "min_severity": cur_sev,
+    });
     let data = client
-        .put(&format!("/messages/channels/{}", name), &body)
+        .put(&format!("/messages/channels/{}/filter", name), &body)
         .await?;
-    Ok(CliResponse::success(data, "Channel updated"))
+    Ok(CliResponse::success(data, "Channel filter updated"))
+}
+
+/// List, add, or remove recipients on an email notification channel.
+pub async fn manage_channel_recipients(
+    client: &ApiClient,
+    name: &str,
+    add: &[String],
+    remove: &[String],
+) -> Result<CliResponse> {
+    if add.is_empty() && remove.is_empty() {
+        let data = client
+            .get(&format!("/messages/channels/{}/recipients", name))
+            .await?;
+        return Ok(CliResponse::success(data, "Channel recipients listed"));
+    }
+    let mut last = json!({ "channel": name });
+    for email in add {
+        let e = email.trim();
+        if !e.is_empty() {
+            last = client
+                .post(
+                    &format!("/messages/channels/{}/recipients", name),
+                    &json!({ "email": e }),
+                )
+                .await?;
+        }
+    }
+    for email in remove {
+        let e = email.trim();
+        if !e.is_empty() {
+            let encoded = e.replace('@', "%40").replace('+', "%2B");
+            last = client
+                .delete(&format!(
+                    "/messages/channels/{}/recipients/{}",
+                    name, encoded
+                ))
+                .await?;
+        }
+    }
+    Ok(CliResponse::success(last, "Channel recipients updated"))
 }
 
 /// Delete a message channel

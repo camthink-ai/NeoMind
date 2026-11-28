@@ -38,7 +38,11 @@ Read/update/delete only the intended message or channel. Preserve credentials an
 | `neomind message channel-types` | List available channel types |
 | `neomind message channel-type-schema <TYPE>` | Config schema + examples for a channel type |
 | `neomind message channel-create` | Create a notification channel |
-| `neomind message channel-update --name <NAME> --config '<JSON>'` | Update channel configuration (⚠️ flags, no positional id) |
+| `neomind message channel-update <NAME> --param key=value` | Update channel config (`--param`, `--config`, or `--enabled true\|false`) |
+| `neomind message channel-enable <NAME>` | Enable a notification channel |
+| `neomind message channel-disable <NAME>` | Disable a notification channel without deleting it |
+| `neomind message channel-filter <NAME> [--min-severity <S>] [--categories <C>] [--source-types <T>]` | View or configure channel severity/category/source filters |
+| `neomind message channel-recipients <NAME> [--add <EMAIL>] [--remove <EMAIL>]` | Manage recipients on an email channel |
 | `neomind message channel-delete <id>` | Delete a channel |
 | `neomind message channel-test <id>` | Test a notification channel |
 
@@ -67,7 +71,11 @@ Always RUN the command yourself and report the real output.
 | `neomind message channel-types` | List available channel types |
 | `neomind message channel-type-schema <TYPE>` | Config schema + examples for a channel type |
 | `neomind message channel-create` | Create a notification channel |
-| `neomind message channel-update --name <NAME> --config '<JSON>'` | Update channel configuration (⚠️ flags, no positional id) |
+| `neomind message channel-update <NAME> --param key=value` | Update channel config (`--param`, `--config`, or `--enabled true\|false`) |
+| `neomind message channel-enable <NAME>` | Enable a notification channel |
+| `neomind message channel-disable <NAME>` | Disable a notification channel without deleting it |
+| `neomind message channel-filter <NAME> [--min-severity <S>] [--categories <C>] [--source-types <T>]` | View or configure channel severity/category/source filters |
+| `neomind message channel-recipients <NAME> [--add <EMAIL>] [--remove <EMAIL>]` | Manage recipients on an email channel |
 | `neomind message channel-delete <id>` | Delete a channel |
 | `neomind message channel-test <id>` | Test a notification channel |
 

@@ -241,13 +241,21 @@ pub async fn run_device_cmd_with_context(
             device_type,
             adapter_type,
             device_id,
+            topic,
+            command_topic,
+            connector,
             config,
         } => {
-            let connection_config = if let Some(config_str) = config {
+            let parsed_cfg = if let Some(config_str) = config {
                 Some(crate::json_arg::parse_json_arg(&config_str)?)
             } else {
                 None
             };
+            let connection_config = Some(build_connection_config(
+                parsed_cfg,
+                topic.as_deref(),
+                command_topic.as_deref(),
+            ));
             (
                 create_device(
                     &client,
@@ -256,19 +264,44 @@ pub async fn run_device_cmd_with_context(
                     &adapter_type,
                     device_id.as_deref(),
                     connection_config,
+                    connector.as_deref(),
                 )
                 .await?,
                 base_format,
             )
         }
-        DeviceCommand::Update { id, name, config } => {
-            let connection_config = if let Some(config_str) = config {
+        DeviceCommand::Update {
+            id,
+            name,
+            topic,
+            command_topic,
+            connector,
+            config,
+        } => {
+            let parsed_cfg = if let Some(config_str) = config {
                 Some(crate::json_arg::parse_json_arg(&config_str)?)
             } else {
                 None
             };
+            let connection_config =
+                if parsed_cfg.is_some() || topic.is_some() || command_topic.is_some() {
+                    Some(build_connection_config(
+                        parsed_cfg,
+                        topic.as_deref(),
+                        command_topic.as_deref(),
+                    ))
+                } else {
+                    None
+                };
             (
-                update_device(&client, &id, name.as_deref(), connection_config).await?,
+                update_device(
+                    &client,
+                    &id,
+                    name.as_deref(),
+                    connection_config,
+                    connector.as_deref(),
+                )
+                .await?,
                 base_format,
             )
         }
@@ -371,6 +404,10 @@ pub async fn run_draft_cmd_with_context(
             base_format,
         ),
         DraftCommand::Reject { id } => (reject_draft(&client, &id).await?, base_format),
+        DraftCommand::Analyze { id } => (analyze_draft(&client, &id).await?, base_format),
+        DraftCommand::SuggestTypes { id } => {
+            (suggest_draft_types(&client, &id).await?, base_format)
+        }
         DraftCommand::Config {
             enabled,
             max_samples,
@@ -403,16 +440,66 @@ pub async fn run_device_type_cmd(
         DeviceTypeCommand::Create {
             id,
             name,
+            metric,
+            command,
+            sample,
+            downlink_sample,
             metrics,
             commands,
         } => {
-            let metrics_json = crate::json_arg::parse_json_arg(&metrics)?;
+            let metrics_json = if let Some(m_str) = metrics {
+                Some(crate::json_arg::parse_json_arg(&m_str)?)
+            } else {
+                None
+            };
             let commands_json = if let Some(cmds_str) = commands {
                 Some(crate::json_arg::parse_json_arg(&cmds_str)?)
             } else {
                 None
             };
-            create_device_type(&client, id.as_deref(), &name, metrics_json, commands_json).await?
+            create_device_type(
+                &client,
+                id.as_deref(),
+                &name,
+                metrics_json,
+                commands_json,
+                &metric,
+                &command,
+                sample.as_deref(),
+                downlink_sample.as_deref(),
+            )
+            .await?
+        }
+        DeviceTypeCommand::Update {
+            id,
+            name,
+            add_metric,
+            remove_metric,
+            add_command,
+            metrics,
+            commands,
+        } => {
+            let metrics_json = if let Some(m_str) = metrics {
+                Some(crate::json_arg::parse_json_arg(&m_str)?)
+            } else {
+                None
+            };
+            let commands_json = if let Some(c_str) = commands {
+                Some(crate::json_arg::parse_json_arg(&c_str)?)
+            } else {
+                None
+            };
+            update_device_type(
+                &client,
+                &id,
+                name.as_deref(),
+                &add_metric,
+                &remove_metric,
+                &add_command,
+                metrics_json,
+                commands_json,
+            )
+            .await?
         }
         DeviceTypeCommand::Delete { id } => delete_device_type(&client, &id).await?,
     };
@@ -985,8 +1072,52 @@ pub async fn run_message_cmd_with_context(
             let config_json = merge_channel_config(config.as_deref(), &param)?;
             create_channel(&client, &name, &channel_type, &config_json, enabled).await?
         }
-        MessageCommand::ChannelUpdate { name, config } => {
-            update_channel(&client, &name, &config).await?
+        MessageCommand::ChannelUpdate {
+            name,
+            name_flag,
+            config,
+            param,
+            enabled,
+        } => {
+            let ch_name = name
+                .or(name_flag)
+                .ok_or_else(|| anyhow::anyhow!("channel name is required"))?;
+            let cfg = if config.is_some() || !param.is_empty() {
+                Some(merge_channel_config(config.as_deref(), &param)?)
+            } else {
+                None
+            };
+            update_channel(&client, &ch_name, cfg.as_deref(), enabled).await?
+        }
+        MessageCommand::ChannelEnable { name } => {
+            toggle_channel_enabled(&client, &name, true).await?
+        }
+        MessageCommand::ChannelDisable { name } => {
+            toggle_channel_enabled(&client, &name, false).await?
+        }
+        MessageCommand::ChannelFilter {
+            name,
+            min_severity,
+            categories,
+            source_types,
+            clear,
+        } => {
+            if clear || min_severity.is_some() || categories.is_some() || source_types.is_some() {
+                update_channel_filter(
+                    &client,
+                    &name,
+                    min_severity.as_deref(),
+                    categories.as_deref(),
+                    source_types.as_deref(),
+                    clear,
+                )
+                .await?
+            } else {
+                get_channel_filter(&client, &name).await?
+            }
+        }
+        MessageCommand::ChannelRecipients { name, add, remove } => {
+            manage_channel_recipients(&client, &name, &add, &remove).await?
         }
         MessageCommand::ChannelDelete { name } => delete_channel(&client, &name).await?,
         MessageCommand::ChannelTest { name } => test_channel(&client, &name).await?,
@@ -1135,8 +1266,9 @@ pub async fn run_widget_cmd_with_context(
             (install_widget_file(&client, &file).await?, output_format)
         }
         WidgetCommand::Uninstall { id } => (uninstall_widget(&client, &id).await?, output_format),
-        WidgetCommand::MarketList {} => {
-            let resp = list_marketplace_widgets(&client).await?;
+        WidgetCommand::Validate { path } => (validate_widget(&path)?, output_format),
+        WidgetCommand::MarketList { filter } => {
+            let resp = list_marketplace_widgets(&client, filter.as_deref()).await?;
             (resp, output_format)
         }
         WidgetCommand::MarketInstall { id, version } => (

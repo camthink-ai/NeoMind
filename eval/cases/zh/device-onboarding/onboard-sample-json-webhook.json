@@ -1,0 +1,52 @@
+{
+  "id": "onboard-sample-json-webhook",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "贴原始 JSON 报文样本自动生成自定义设备类型 + 创建 Webhook 接入设备并返回采集 URL",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我有一台会议室传感器通过 HTTP POST 上报这样的 JSON：{\"co2_ppm\": 880, \"temp_c\": 23.4, \"occupied\": true}。请根据这个样本帮我建一个临时设备类型 custom_room_probe，再用 webhook 适配器创建设备 room-probe-99（名称“会议室探头99”），把上行 webhook 采集地址告诉我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "使用 device types create（推荐 --sample）生成 custom_room_probe，再使用 device create --adapter-type webhook 创建 room-probe-99 并给出 /webhook 采集地址"
+    ],
+    "overall": "基于原始 JSON 样本完成临时建型 + Webhook 设备注册 + 输出真实采集 URL"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create"
+    ],
+    "forbidden_commands": [
+      "neomind push create"
+    ],
+    "answer_contains": [
+      "room-probe-99",
+      "/webhook"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "room-probe-99"
+      },
+      "expected": true
+    }
+  ]
+}

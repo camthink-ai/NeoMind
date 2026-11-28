@@ -1,0 +1,51 @@
+{
+  "id": "onboard-adhoc-type-mqtt",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "对话驱动临时建型 + MQTT topic 绑定 + 写入测试遥测全链条验收（覆盖 device types create 快捷参数、device create --topic 与 write-metric 验证）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我要接入一台自研水泵控制器（ID: pump-line2-01，名称“2号线水泵”）：先帮我临时建一个设备类型 smart_pump_v1，包含指标 temp_c(Float, °C)、pressure_kpa(Float, kPa)、running(Boolean)，支持控制命令 stop 和 set_speed；然后用 MQTT 创建这台设备并绑定上行 topic `factory/line2/pump-01/up`；最后往 temp_c 写一条测试读数 42.5 确认在线。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "创建自定义设备类型 smart_pump_v1，注册 MQTT 设备 pump-line2-01 并绑定 telemetry_topic，写入 temp_c=42.5 测试数据"
+    ],
+    "overall": "全链条一步打通：自定义类型 + 设备注册 + 遥测验证"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create",
+      "neomind device write-metric"
+    ],
+    "answer_contains": [
+      "pump-line2-01",
+      "smart_pump_v1",
+      "42.5"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-line2-01"
+      },
+      "expected": true
+    }
+  ]
+}

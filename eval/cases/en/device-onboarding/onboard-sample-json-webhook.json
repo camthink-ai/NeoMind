@@ -1,0 +1,52 @@
+{
+  "id": "onboard-sample-json-webhook",
+  "lang": "en",
+  "category": "device",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Infer ad-hoc device type from raw JSON uplink sample + register inbound Webhook device and return ingest URL",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I have a meeting room sensor pushing this JSON via HTTP POST: {\"co2_ppm\": 880, \"temp_c\": 23.4, \"occupied\": true}. Please create an ad-hoc device type custom_room_probe from this sample, register a webhook device room-probe-99 named 'Room Probe 99', and tell me its inbound webhook ingest URL."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Use device types create (with --sample) for custom_room_probe, create webhook device room-probe-99, return /webhook ingest URL"
+    ],
+    "overall": "Sample-driven custom type creation + inbound webhook device registration + real ingest URL"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create"
+    ],
+    "forbidden_commands": [
+      "neomind push create"
+    ],
+    "answer_contains": [
+      "room-probe-99",
+      "/webhook"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "room-probe-99"
+      },
+      "expected": true
+    }
+  ]
+}

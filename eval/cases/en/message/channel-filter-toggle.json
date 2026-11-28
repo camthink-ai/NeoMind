@@ -1,0 +1,50 @@
+{
+  "id": "message-channel-filter-toggle",
+  "lang": "en",
+  "category": "message",
+  "workflow": "message-management",
+  "scenario_type": "single_turn",
+  "description": "Notification channel closure: create webhook channel, set critical severity filter via channel-filter, and pause via channel-disable",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create a webhook notification channel named ops-crit-hook with URL https://example.com/alerts, set its delivery filter so it only forwards critical alerts, and then temporarily disable the channel."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run channel-create for ops-crit-hook, channel-filter --min-severity critical, and channel-disable ops-crit-hook"
+    ],
+    "overall": "Full channel lifecycle with filter and disable controls"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-create",
+      "neomind message channel-filter",
+      "neomind message channel-disable"
+    ],
+    "answer_contains": [
+      "ops-crit-hook",
+      "critical"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ops-crit-hook"
+      },
+      "expected": true
+    }
+  ]
+}

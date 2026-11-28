@@ -1,0 +1,46 @@
+{
+  "id": "onboard-type-iterate-update",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "多轮迭代临时设备类型：先建 custom_valve，再增量 update 新增指标 current_a 与命令 calibrate",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先帮我临时建一个设备类型 custom_valve（名称“智能阀门”），带指标 flow_lpm(Float, L/min) 和命令 close。"
+    },
+    {
+      "user": "新固件还多上报了电流 current_a(Float, A)，也支持 calibrate 校准命令，请在不丢失 flow_lpm 的前提下增量更新 custom_valve，然后查一下详情确认。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Turn 1: neomind device types create 建 custom_valve",
+      "Turn 2: neomind device types update custom_valve 增量添加 current_a 和 calibrate 并核验"
+    ],
+    "overall": "临时设备类型支持无损增量演进"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device types update"
+    ],
+    "answer_contains": [
+      "custom_valve",
+      "current_a",
+      "calibrate"
+    ]
+  }
+}
