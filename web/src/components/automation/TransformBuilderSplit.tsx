@@ -617,7 +617,8 @@ function VariablesRail({
               <Button type="button" variant="ghost" size="sm" className="text-muted-foreground">
                 <Plus className="mr-1.5 h-4 w-4" />
                 {tBuilder('selectSources')}
-              </Button>            </PopoverTrigger>
+              </Button>
+            </PopoverTrigger>
             <PopoverContent className="w-72 max-h-80 overflow-auto p-3" align="end">
               {extensions.length === 0 ? (
                 <div className="py-4 text-center text-sm text-muted-foreground">

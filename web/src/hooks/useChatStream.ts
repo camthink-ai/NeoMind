@@ -37,6 +37,7 @@ import {
   upsertPendingConfirm,
   type AuthorizeNewOperationConfirm,
 } from "@/lib/chat/authorizeNewOperation"
+import type { PendingBulkDeleteConfirm } from "@/components/chat/BulkDeleteConfirmCard"
 import { plausiblePromptTokenMeter } from "@/lib/contextUsage"
 import { generateId } from "@/lib/id"
 import { ws } from "@/lib/websocket"
@@ -192,6 +193,8 @@ export function useChatStream(options: UseChatStreamOptions) {
   const [pendingAuthorizeConfirms, setPendingAuthorizeConfirms] = useState<
     AuthorizeNewOperationConfirm[]
   >([])
+  const [pendingBulkDeleteConfirm, setPendingBulkDeleteConfirm] =
+    useState<PendingBulkDeleteConfirm | null>(null)
   const [roundContents, setRoundContents] = useState<Record<number, string>>({})
   const [streamingRoundThinking, setStreamingRoundThinking] = useState<Record<number, string>>({})
   const [currentRound, setCurrentRound] = useState(1)
@@ -427,6 +430,7 @@ export function useChatStream(options: UseChatStreamOptions) {
       }
       // Session-scoped: drop confirm chips on every switch (streaming or idle).
       setPendingAuthorizeConfirms([])
+      setPendingBulkDeleteConfirm(null)
       prevSessionRef.current = current
     }
     // hardReset is a stable useCallback (empty deps) — listing it satisfies
@@ -671,6 +675,21 @@ export function useChatStream(options: UseChatStreamOptions) {
         )
         break
 
+      case "BulkDeleteConfirmRequest":
+        setPendingBulkDeleteConfirm({
+          actionId: data.actionId,
+          domain: data.domain,
+          targets: Array.isArray(data.targets) ? data.targets : [],
+          message: data.message || "",
+        })
+        break
+
+      case "BulkDeleteConfirmCleared":
+        setPendingBulkDeleteConfirm((prev) =>
+          prev && prev.actionId === data.actionId ? null : prev,
+        )
+        break
+
       default:
         optionsRef.current.onRawEvent?.(data)
         break
@@ -691,6 +710,10 @@ export function useChatStream(options: UseChatStreamOptions) {
     setPendingAuthorizeConfirms((prev) => removePendingConfirm(prev, requestId))
   }, [])
 
+  const dismissBulkDeleteConfirm = useCallback(() => {
+    setPendingBulkDeleteConfirm(null)
+  }, [])
+
   const activePendingAuthorizeConfirms = filterActivePendingConfirms(
     pendingAuthorizeConfirms,
   )
@@ -705,6 +728,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamingThinking,
     streamingToolCalls,
     pendingAuthorizeConfirms: activePendingAuthorizeConfirms,
+    pendingBulkDeleteConfirm,
     roundContents,
     streamingRoundThinking,
     currentRound,
@@ -714,5 +738,6 @@ export function useChatStream(options: UseChatStreamOptions) {
     restore,
     restoreIfBehind,
     dismissAuthorizeConfirm,
+    dismissBulkDeleteConfirm,
   }
 }

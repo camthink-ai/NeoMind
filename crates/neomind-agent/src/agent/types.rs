@@ -178,6 +178,20 @@ pub enum AgentEvent {
         request_id: String,
         reason: String,
     },
+    /// Behavior-based bulk-delete confirmation request for the UI confirmation card.
+    BulkDeleteConfirmRequest {
+        #[serde(rename = "actionId")]
+        action_id: String,
+        domain: String,
+        targets: Vec<String>,
+        message: String,
+    },
+    /// Pending bulk-delete confirmation cleared (confirmed / cancelled / expired).
+    BulkDeleteConfirmCleared {
+        #[serde(rename = "actionId")]
+        action_id: String,
+        reason: String,
+    },
 }
 
 impl AgentEvent {

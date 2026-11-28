@@ -283,5 +283,12 @@
     "pickOne": "Multiple blocked operations — pick which to re-run",
     "button": "Re-run {{opId}}",
     "buttonWithTarget": "Re-run {{opId}} · {{target}}"
+  },
+  "bulkDeleteConfirm": {
+    "title": "Confirm Bulk Deletion",
+    "warning": "This operation will permanently delete multiple resources and cannot be undone.",
+    "confirm": "Confirm Delete",
+    "confirmWithCount": "Confirm Delete ({{count}})",
+    "cancel": "Cancel"
   }
 }

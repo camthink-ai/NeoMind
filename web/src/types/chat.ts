@@ -210,6 +210,16 @@ export type ServerMessage =
       sessionId: string
     }
   | { type: 'AuthorizeConfirmRemoved'; requestId: string; reason: string; sessionId: string }
+  // Behavior-based bulk-delete confirmation card events
+  | {
+      type: 'BulkDeleteConfirmRequest'
+      actionId: string
+      domain: string
+      targets: string[]
+      message: string
+      sessionId: string
+    }
+  | { type: 'BulkDeleteConfirmCleared'; actionId: string; reason: string; sessionId: string }
   /** Server receive-ack for a clientRequestId — NOT the same as local ws.send/queue. */
   | {
       type: 'MessageReceived'

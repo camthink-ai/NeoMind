@@ -247,8 +247,9 @@ pub(crate) fn display_url_source_block(
     })
 }
 
-/// True when `cmd` invokes a destructive `neomind <domain> delete` CLI operation.
-fn is_neomind_delete_cmd(cmd: &str) -> bool {
+/// Extract `(domain, target_id)` when `cmd` invokes a destructive
+/// `neomind <domain> delete <target>` CLI operation.
+pub(crate) fn extract_neomind_delete_target(cmd: &str) -> Option<(String, String)> {
     const DELETE_DOMAINS: &[&str] = &[
         "device",
         "rule",
@@ -265,21 +266,28 @@ fn is_neomind_delete_cmd(cmd: &str) -> bool {
         let tokens: Vec<String> = segment
             .split_whitespace()
             .filter(|t| !t.starts_with('-'))
-            .map(|t| t.to_ascii_lowercase())
+            .map(|t| t.to_string())
             .collect();
         if tokens.len() >= 3
-            && tokens[0] == "neomind"
-            && DELETE_DOMAINS.contains(&tokens[1].as_str())
-            && tokens[2] == "delete"
+            && tokens[0].eq_ignore_ascii_case("neomind")
+            && DELETE_DOMAINS.contains(&tokens[1].to_ascii_lowercase().as_str())
+            && tokens[2].eq_ignore_ascii_case("delete")
         {
-            return true;
+            let domain = tokens[1].to_ascii_lowercase();
+            let target = tokens.get(3).cloned().unwrap_or_default();
+            return Some((domain, target));
         }
     }
-    false
+    None
+}
+
+/// True when `cmd` invokes a destructive `neomind <domain> delete` CLI operation.
+fn is_neomind_delete_cmd(cmd: &str) -> bool {
+    extract_neomind_delete_target(cmd).is_some()
 }
 
 /// True when a user message asks for bulk / wildcard deletion across multiple resources.
-fn user_requests_bulk_delete(msg: &str) -> bool {
+pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     const ZH_BULK: &[&str] = &[
         "所有", "全部", "清空", "全删", "全部删", "批量删", "统统删", "一律删",
@@ -343,6 +351,36 @@ fn user_confirms_follow_up(msg: &str) -> bool {
         "wipe",
     ];
     ZH_CONFIRM.iter().any(|k| msg.contains(k)) || EN_CONFIRM.iter().any(|k| lower.contains(k))
+}
+
+/// Build a standardized `Confirmation required:` block result for bulk delete.
+pub(crate) fn bulk_delete_block_result(
+    name: &str,
+    arguments: &serde_json::Value,
+    latest_user_msg: &str,
+    domain: &str,
+    targets: &[String],
+) -> ToolExecutionResult {
+    let target_list = if targets.is_empty() {
+        String::new()
+    } else {
+        format!(" [{}]", targets.join(", "))
+    };
+    let msg = if crate::agent::text_prefers_chinese(latest_user_msg) {
+        format!(
+            "Confirmation required: 批量删除 {domain} 高危操作已被安全护栏拦截（未执行删除）{target_list}。请先列出受影响的具体资源 ID 和数量，提示删除不可逆，并等待用户在下一轮确认或点击确认卡片后再执行删除。"
+        )
+    } else {
+        format!(
+            "Confirmation required: bulk deletion of {domain} is blocked pending confirmation (no deletion executed){target_list}. List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for user confirmation in the next turn or via the confirmation card."
+        )
+    };
+    ToolExecutionResult {
+        _name: name.to_string(),
+        arguments: arguments.clone(),
+        result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+        operation_id: None,
+    }
 }
 
 /// Pre-execution bulk-delete confirmation guardrail.

@@ -2035,6 +2035,23 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
             "requestId": request_id,
             "reason": reason,
         }),
+        AgentEvent::BulkDeleteConfirmRequest {
+            action_id,
+            domain,
+            targets,
+            message,
+        } => json!({
+            "type": "BulkDeleteConfirmRequest",
+            "actionId": action_id,
+            "domain": domain,
+            "targets": targets,
+            "message": message,
+        }),
+        AgentEvent::BulkDeleteConfirmCleared { action_id, reason } => json!({
+            "type": "BulkDeleteConfirmCleared",
+            "actionId": action_id,
+            "reason": reason,
+        }),
         AgentEvent::Progress {
             message,
             stage,

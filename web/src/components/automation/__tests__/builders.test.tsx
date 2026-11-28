@@ -4,6 +4,7 @@
 /// affordances; deep field-level behavior stays with manual QA.
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { api } from '@/lib/api'
 import { SimpleRuleBuilderSplit } from '../SimpleRuleBuilderSplit'
 import { TransformBuilder as TransformBuilderSplit } from '../TransformBuilderSplit'
 
@@ -259,5 +260,30 @@ describe('TransformBuilderSplit', () => {
     const overlay = document.querySelector('.fixed.inset-0') as HTMLElement
     const input = overlay.querySelector('input') as HTMLInputElement
     expect(input?.value).toBe('温度均值')
+  })
+
+  it('switches to the extension tab without throwing React.Children.only', async () => {
+    const listAllDataSourcesSpy = vi.spyOn(api, 'listAllDataSources').mockResolvedValue([])
+    const listExtensionsSpy = vi.spyOn(api, 'listExtensions').mockResolvedValue([])
+    try {
+      render(
+        <TransformBuilderSplit
+          open
+          onOpenChange={noop}
+          transform={null}
+          devices={devices}
+          onSave={noop}
+        />,
+      )
+      const overlay = document.querySelector('.fixed.inset-0') as HTMLElement
+      const extensionTab = await waitFor(() =>
+        within(overlay).getByRole('button', { name: /transformBuilder\.extension$/ })
+      )
+      fireEvent.click(extensionTab)
+      expect(within(overlay).getByRole('button', { name: /selectSources/ })).toBeInTheDocument()
+    } finally {
+      listAllDataSourcesSpy.mockRestore()
+      listExtensionsSpy.mockRestore()
+    }
   })
 })

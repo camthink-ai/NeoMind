@@ -448,6 +448,25 @@ pub(super) fn drive_react_stream(
             // ops are abandoned on interrupt/drop/timeout — never sibling turns.
             let stream_owner = super::super::task_continuity::new_stream_owner();
             let call_site_turn = call_site_turn;
+            // Track distinct delete targets per domain across tool rounds in THIS turn
+            // for the behavior-based bulk-delete guardrail (>= 2 distinct targets).
+            let mut turn_delete_targets: std::collections::HashMap<String, Vec<String>> =
+                std::collections::HashMap::new();
+            // Auto-expire stale (>1 turn old) or user-cancelled PendingBulkDelete so
+            // follow-up unrelated tasks never break context or get stuck.
+            {
+                let expired = {
+                    let mut st = internal_state.write().await;
+                    st.task_state
+                        .expire_stale_pending_bulk_delete(call_site_turn, user_message.as_str())
+                };
+                if let Some((pending, reason)) = expired {
+                    yield AgentEvent::BulkDeleteConfirmCleared {
+                        action_id: pending.action_id,
+                        reason: reason.to_string(),
+                    };
+                }
+            }
             let has_user_images =
                 matches!(&mode, InitialStreamMode::Multimodal { has_images: true });
             let lease_drop_reason = match &mode {
@@ -1790,6 +1809,107 @@ pub(super) fn drive_react_stream(
                             })
                             .collect();
 
+                    // Pre-batch behavior-based bulk-delete scan:
+                    // Inspect ALL `neomind <domain> delete <target>` calls in this batch
+                    // combined with prior rounds of this turn. If >= 2 distinct targets
+                    // in a domain (or Turn-1 explicit bulk phrase) are attempted without
+                    // a 1-turn-TTL PendingBulkDelete confirmation, block the ENTIRE batch
+                    // before executing even the first delete and emit BulkDeleteConfirmRequest
+                    // for the UI confirmation card.
+                    let mut blocked_bulk_domains: std::collections::HashMap<String, Vec<String>> =
+                        std::collections::HashMap::new();
+                    let mut confirmed_bulk_domains: std::collections::HashSet<String> =
+                        std::collections::HashSet::new();
+                    {
+                        let latest_user = recent_user_messages.last().map(String::as_str).unwrap_or("");
+                        let mut batch_by_domain: std::collections::HashMap<String, Vec<String>> =
+                            std::collections::HashMap::new();
+                        for (_, name, arguments, _) in &tool_inputs {
+                            if crate::tools::resolve_tool_name(name) == "shell" {
+                                let canonical =
+                                    crate::agent::task_continuity::canonicalize_tool_arguments(
+                                        name, arguments,
+                                    );
+                                if let Some(cmd) =
+                                    canonical.get("command").and_then(|v| v.as_str())
+                                {
+                                    if let Some((domain, target)) =
+                                        super::tool_exec::extract_neomind_delete_target(cmd)
+                                    {
+                                        let entry = batch_by_domain.entry(domain).or_default();
+                                        if !target.is_empty() && !entry.contains(&target) {
+                                            entry.push(target);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        for (domain, batch_targets) in batch_by_domain {
+                            let seen = turn_delete_targets.entry(domain.clone()).or_default();
+                            for t in &batch_targets {
+                                if !seen.contains(t) {
+                                    seen.push(t.clone());
+                                }
+                            }
+                            let all_targets = seen.clone();
+                            let bulk_behavior = all_targets.len() >= 2
+                                || super::tool_exec::user_requests_bulk_delete(latest_user);
+                            if !bulk_behavior {
+                                continue;
+                            }
+                            let (confirmed, pending_to_clear) = {
+                                let mut st = internal_state.write().await;
+                                if st.task_state.is_bulk_delete_confirmed(
+                                    &domain,
+                                    call_site_turn,
+                                    latest_user,
+                                ) {
+                                    (true, st.task_state.clear_pending_bulk_delete())
+                                } else {
+                                    (false, None)
+                                }
+                            };
+                            if confirmed {
+                                confirmed_bulk_domains.insert(domain.clone());
+                                if let Some(cleared) = pending_to_clear {
+                                    yield AgentEvent::BulkDeleteConfirmCleared {
+                                        action_id: cleared.action_id,
+                                        reason: "confirmed".to_string(),
+                                    };
+                                }
+                            } else {
+                                let pending = {
+                                    let mut st = internal_state.write().await;
+                                    st.task_state.record_pending_bulk_delete(
+                                        domain.clone(),
+                                        all_targets.clone(),
+                                        call_site_turn,
+                                    )
+                                };
+                                let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
+                                    format!(
+                                        "即将永久删除 {} 个 {} 资源，请确认后继续。",
+                                        pending.targets.len().max(1),
+                                        pending.domain
+                                    )
+                                } else {
+                                    format!(
+                                        "About to permanently delete {} {} resource(s). Please confirm to proceed.",
+                                        pending.targets.len().max(1),
+                                        pending.domain
+                                    )
+                                };
+                                yield AgentEvent::BulkDeleteConfirmRequest {
+                                    action_id: pending.action_id,
+                                    domain: pending.domain,
+                                    targets: pending.targets.clone(),
+                                    message: ui_msg,
+                                };
+                                blocked_bulk_domains.insert(domain, all_targets);
+                            }
+                        }
+                    }
+
                     let reuse_map = executed_tool_signatures.clone();
                     let failed_map = failed_tool_signatures.clone();
                     let state_for_write_gate = internal_state.clone();
@@ -1798,6 +1918,8 @@ pub(super) fn drive_react_stream(
                     let turn_loaded_skills_for_tools = turn_loaded_skills.clone();
                     let recent_user_messages_for_tools = recent_user_messages.clone();
                     let interrupt_signal_for_tools = safeguards.interrupt_signal.clone();
+                    let blocked_bulk_domains_for_tools = std::sync::Arc::new(blocked_bulk_domains);
+                    let confirmed_bulk_domains_for_tools = std::sync::Arc::new(confirmed_bulk_domains);
                     let tool_futures = futures::stream::iter(tool_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
                         let tools_clone = tools.clone();
                         let cache_clone = cache.clone();
@@ -1809,6 +1931,8 @@ pub(super) fn drive_react_stream(
                         let turn_loaded_skills = turn_loaded_skills_for_tools.clone();
                         let recent_user_messages = recent_user_messages_for_tools.clone();
                         let mut tool_interrupt_rx = interrupt_signal_for_tools.clone();
+                        let blocked_bulk_domains = blocked_bulk_domains_for_tools.clone();
+                        let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
 
                         async move {
                             // `$cached:` read-back: served from the cache in
@@ -1856,14 +1980,46 @@ pub(super) fn drive_react_stream(
                             ) {
                                 return (i, name.clone(), blocked);
                             }
-                            // Pre-execution bulk-delete confirmation guardrail: block
-                            // unconfirmed bulk/wildcard `neomind <domain> delete` on turn 1.
-                            if let Some(blocked) = super::tool_exec::bulk_delete_confirmation_block(
-                                &name,
-                                &arguments,
-                                &recent_user_messages,
-                            ) {
-                                return (i, name.clone(), blocked);
+                            // Pre-execution bulk-delete confirmation guardrail:
+                            // 1) Behavior-based batch block (zero keywords needed when >= 2 targets)
+                            // 2) Fallback turn-1 phrase guard (skipped when confirmed via TaskState)
+                            if crate::tools::resolve_tool_name(&name) == "shell" {
+                                let canonical =
+                                    crate::agent::task_continuity::canonicalize_tool_arguments(
+                                        &name, &arguments,
+                                    );
+                                if let Some(cmd) =
+                                    canonical.get("command").and_then(|v| v.as_str())
+                                {
+                                    if let Some((domain, _)) =
+                                        super::tool_exec::extract_neomind_delete_target(cmd)
+                                    {
+                                        if let Some(targets) = blocked_bulk_domains.get(&domain) {
+                                            let latest = recent_user_messages
+                                                .last()
+                                                .map(String::as_str)
+                                                .unwrap_or("");
+                                            return (
+                                                i,
+                                                name.clone(),
+                                                super::tool_exec::bulk_delete_block_result(
+                                                    &name, &arguments, latest, &domain, targets,
+                                                ),
+                                            );
+                                        }
+                                        if !confirmed_bulk_domains.contains(&domain) {
+                                            if let Some(blocked) =
+                                                super::tool_exec::bulk_delete_confirmation_block(
+                                                    &name,
+                                                    &arguments,
+                                                    &recent_user_messages,
+                                                )
+                                            {
+                                                return (i, name.clone(), blocked);
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             // =========================================================

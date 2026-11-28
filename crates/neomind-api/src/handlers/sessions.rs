@@ -537,6 +537,29 @@ async fn process_stream_to_channel(
                             "sessionId": session_id,
                         })
                     }
+                    AgentEvent::BulkDeleteConfirmRequest {
+                        action_id,
+                        domain,
+                        targets,
+                        message,
+                    } => {
+                        json!({
+                            "type": "BulkDeleteConfirmRequest",
+                            "actionId": action_id,
+                            "domain": domain,
+                            "targets": targets,
+                            "message": message,
+                            "sessionId": session_id,
+                        })
+                    }
+                    AgentEvent::BulkDeleteConfirmCleared { action_id, reason } => {
+                        json!({
+                            "type": "BulkDeleteConfirmCleared",
+                            "actionId": action_id,
+                            "reason": reason,
+                            "sessionId": session_id,
+                        })
+                    }
                     AgentEvent::Progress {
                         message,
                         stage,

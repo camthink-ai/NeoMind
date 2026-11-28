@@ -837,6 +837,43 @@ pub struct GoalEvidence {
     pub summary: String,
 }
 
+/// One-turn-TTL pending bulk-delete confirmation slot.
+///
+/// Recorded when the pre-execution behavior guardrail intercepts an
+/// unconfirmed bulk/multi-resource `neomind <domain> delete`. Unlocks on the
+/// immediately following turn (`turn == pending.turn + 1`) unless the user
+/// cancels, and silently expires on any later turn or topic switch so
+/// follow-up tasks never lose context or deadlock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingBulkDelete {
+    pub action_id: String,
+    pub domain: String,
+    pub targets: Vec<String>,
+    pub turn: u64,
+}
+
+impl PendingBulkDelete {
+    pub fn is_cancel_message(msg: &str) -> bool {
+        let lower = msg.to_ascii_lowercase();
+        const CANCEL_CUES: &[&str] = &[
+            "取消",
+            "算了",
+            "不要删",
+            "别删",
+            "停止",
+            "cancel",
+            "abort",
+            "don't delete",
+            "do not delete",
+            "never mind",
+            "nevermind",
+        ];
+        CANCEL_CUES
+            .iter()
+            .any(|k| msg.contains(k) || lower.contains(k))
+    }
+}
+
 /// Lightweight cross-turn task state (G2) + Round 2 operation ledger.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskState {
@@ -879,6 +916,9 @@ pub struct TaskState {
     /// malformed authorize — never silent downgrade).
     #[serde(skip)]
     pub pending_system_notes: Vec<String>,
+    /// One-turn-TTL pending bulk-delete confirmation (behavior-based guardrail).
+    #[serde(skip)]
+    pub pending_bulk_delete: Option<PendingBulkDelete>,
 }
 
 impl Default for TaskState {
@@ -901,7 +941,84 @@ impl Default for TaskState {
             pending_confirm_requests: Vec::new(),
             confirm_lifecycle_notices: Vec::new(),
             pending_system_notes: Vec::new(),
+            pending_bulk_delete: None,
         }
+    }
+}
+
+impl TaskState {
+    /// Record (or merge targets into) a pending bulk-delete confirmation for `turn`.
+    pub fn record_pending_bulk_delete(
+        &mut self,
+        domain: String,
+        targets: Vec<String>,
+        turn: u64,
+    ) -> PendingBulkDelete {
+        if let Some(existing) = self.pending_bulk_delete.as_mut() {
+            if existing.turn == turn && existing.domain == domain {
+                for t in targets {
+                    if !t.is_empty() && !existing.targets.contains(&t) {
+                        existing.targets.push(t);
+                    }
+                }
+                return existing.clone();
+            }
+        }
+        let action_id = format!("bulk-del-{}-{}", domain, Self::now_ms());
+        let pending = PendingBulkDelete {
+            action_id,
+            domain,
+            targets,
+            turn,
+        };
+        self.pending_bulk_delete = Some(pending.clone());
+        pending
+    }
+
+    /// True when a previous turn recorded a bulk-delete confirmation for `domain`,
+    /// `current_turn` is the immediately following turn (`pending.turn + 1`), and
+    /// `latest_user_msg` is NOT a cancellation. No brittle Turn-2 keyword list
+    /// required — even "嗯" / "ok" / clicking the UI confirm card unlocks it.
+    pub fn is_bulk_delete_confirmed(
+        &self,
+        domain: &str,
+        current_turn: u64,
+        latest_user_msg: &str,
+    ) -> bool {
+        let Some(p) = self.pending_bulk_delete.as_ref() else {
+            return false;
+        };
+        if p.domain != domain || current_turn != p.turn.saturating_add(1) {
+            return false;
+        }
+        !PendingBulkDelete::is_cancel_message(latest_user_msg)
+    }
+
+    /// Auto-expire stale or cancelled pending bulk-delete state so unrelated
+    /// follow-up tasks never break context or get stuck.
+    pub fn expire_stale_pending_bulk_delete(
+        &mut self,
+        current_turn: u64,
+        latest_user_msg: &str,
+    ) -> Option<(PendingBulkDelete, &'static str)> {
+        let reason = {
+            let p = self.pending_bulk_delete.as_ref()?;
+            if current_turn > p.turn.saturating_add(1) {
+                Some("expired")
+            } else if current_turn == p.turn.saturating_add(1)
+                && PendingBulkDelete::is_cancel_message(latest_user_msg)
+            {
+                Some("cancelled")
+            } else {
+                None
+            }
+        }?;
+        self.pending_bulk_delete.take().map(|p| (p, reason))
+    }
+
+    /// Clear pending bulk-delete state after confirmed execution.
+    pub fn clear_pending_bulk_delete(&mut self) -> Option<PendingBulkDelete> {
+        self.pending_bulk_delete.take()
     }
 }
 

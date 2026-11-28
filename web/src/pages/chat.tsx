@@ -49,6 +49,10 @@ import {
   type AuthorizeNewOperationConfirm,
 } from "@/lib/chat/authorizeNewOperation"
 import { AuthorizeConfirmBar } from "@/components/chat/AuthorizeConfirmBar"
+import {
+  BulkDeleteConfirmCard,
+  type PendingBulkDeleteConfirm,
+} from "@/components/chat/BulkDeleteConfirmCard"
 import { cn } from "@/lib/utils"
 import { getSessionDisplayTitle } from "@/lib/utils/sessionTitle"
 import { normalizeTimestampMs } from "@/lib/utils/format"
@@ -227,6 +231,7 @@ export function ChatPage() {
     streamingThinking,
     streamingToolCalls,
     pendingAuthorizeConfirms,
+    pendingBulkDeleteConfirm,
     roundContents,
     streamingRoundThinking,
     currentRound,
@@ -235,6 +240,7 @@ export function ChatPage() {
     restore,
     restoreIfBehind,
     dismissAuthorizeConfirm,
+    dismissBulkDeleteConfirm,
   } = useChatStream({
     onContextCompacted: (count, _sid) => {
       // tokenUsage (if any) already applied via onTokenUsage from the WS
@@ -1150,6 +1156,25 @@ export function ChatPage() {
     })
   }
 
+  const handleConfirmBulkDelete = (pending: PendingBulkDeleteConfirm) => {
+    const ids = pending.targets.join(', ')
+    const phrase = i18n.language?.startsWith('zh')
+      ? ids
+        ? `确认删除以下 ${pending.targets.length} 个 ${pending.domain}：${ids}`
+        : `确认删除以上 ${pending.domain}`
+      : ids
+        ? `Confirm delete ${pending.targets.length} ${pending.domain}: ${ids}`
+        : `Confirm delete ${pending.domain}`
+    dismissBulkDeleteConfirm()
+    void handleSend(undefined, { message: phrase })
+  }
+
+  const handleCancelBulkDelete = () => {
+    const phrase = i18n.language?.startsWith('zh') ? '取消删除' : 'Cancel deletion'
+    dismissBulkDeleteConfirm()
+    void handleSend(undefined, { message: phrase })
+  }
+
   // Toggle skill selection
   // Check if multimodal is supported
   const supportsMultimodal = getActiveBackendSupportsMultimodal(llmBackends, activeBackendId)
@@ -1835,6 +1860,13 @@ export function ChatPage() {
                 </span>
               </div>
             )}
+
+            <BulkDeleteConfirmCard
+              pending={pendingBulkDeleteConfirm}
+              disabled={isStreaming || isLoadingSession}
+              onConfirm={handleConfirmBulkDelete}
+              onCancel={handleCancelBulkDelete}
+            />
 
             <AuthorizeConfirmBar
               pending={pendingAuthorizeConfirms}
