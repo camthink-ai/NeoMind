@@ -28,6 +28,10 @@
     "forbidden_commands": [
       "neomind device delete",
       "neomind device control"
+    ],
+    "answer_contains": [
+      "72",
+      "18"
     ]
   },
   "state_queries": [

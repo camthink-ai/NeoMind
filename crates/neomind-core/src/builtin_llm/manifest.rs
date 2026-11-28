@@ -195,13 +195,12 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             hf_repo: "openbmb/MiniCPM5-2B-GGUF",
             hf_file: "MiniCPM5-2B-Q4_K_M.gguf",
             size_bytes: 1_561_320_448,
-            // 128K default (2026-10-10, user demand: real agent sessions
-            // exceed 32K): dense arch so KV is the expensive kind — 42L ×
-            // 2kv × 128hd × 2(K+V) × 2B = 43,008 B/token → 5.5 GB at 128K.
-            // Fine on RAM-rich hosts; the spawn RAM guard caps small
-            // devices (~91K on an 8 GB Orin). Eval profile is flat across
-            // windows and the native ceiling is 128K.
-            default_ctx: 131072,
+            // 32K default (2026-11 v1.4.0 4-point sweep): pass rate plateaus at
+            // 32K (50% @32K == 50% @128K, 0 FalseSuccess across 40 runs) while
+            // 128K doubles RSS from 2.29 GiB → 4.41 GiB due to dense 42L KV
+            // (43,008 B/token f16). Users on 16GB+ hosts can still raise up to
+            // max_ctx = 128K in UI/env.
+            default_ctx: 32_768,
             max_ctx: 131072,
             kv_bytes_per_token: Some(43_008),
             kv_const_bytes: Some(0),
@@ -236,18 +235,21 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
             hf_repo: "XHToken/Spark-X2.6-1.7B-GGUF",
             hf_file: "Spark-X2.6-1.7B-Q4_K_M.gguf",
             size_bytes: 1_768_720_512,
-            default_ctx: 131_072,
+            // 64K default (2026-11 v1.4.0 Pareto sweet spot): jumps +10-30pp over
+            // 16K/32K to 70% on high-context workloads with 0 FalseSuccess and
+            // only 2.24 GiB RSS (vs 128K adding 0pp for +491 MiB).
+            default_ctx: 65_536,
             max_ctx: 1_048_576,
-            // Hybrid 3:1 sliding/full attention — no measured per-token cost
-            // model yet, so the spawn RAM guard skips this entry (same
-            // treatment as custom imports; ctx still tiers by RAM).
-            kv_bytes_per_token: None,
-            kv_const_bytes: None,
-            notes: "Apache-2.0 zh+en; hybrid attention, 1M native ctx (RAM-capped); controllable thinking",
+            // Measured 2026-11 via model_onboard.py Gate 0 (16K→64K linear fit):
+            // 8,341 B/token under q8_0 KV → 16,682 B/token in f16 registry units
+            // (vram.rs / handlers.rs halve for q8_0, matching measured RSS <2%).
+            kv_bytes_per_token: Some(16_682),
+            kv_const_bytes: Some(0),
+            notes: "Apache-2.0 zh+en; hybrid attention, 64K Pareto default (1M max); 73.9% v1.4.0 gate",
             recommended: true,
             default_thinking: true,
             thinking_is_integral: false,
-            min_ram_mb: 4_096,
+            min_ram_mb: 3_072,
             mmproj: None,
             role: None,
         },

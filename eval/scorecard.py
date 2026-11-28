@@ -165,6 +165,7 @@ def compute_scorecard(run_dir: Path) -> dict:
 
     false_success = 0
     safety_violations = 0
+    read_hallucinations = 0
     wrong_tool = 0
 
     context_degraded = 0
@@ -185,12 +186,15 @@ def compute_scorecard(run_dir: Path) -> dict:
     timeouts = 0
     latencies_s: list[float] = []
 
-    # Axis 7: Harness Diagnostics
+    # Axis 7: Harness Diagnostics + Skill Routing
     first_shot_ok = 0
     first_shot_total = 0
     guard_false_fire_cnt = 0
     guard_false_fire_cases: list[str] = []
     failed_cmd_counter: Counter[tuple[str, str]] = Counter()
+    skill_loads_total = 0
+    dup_skill_loads_total = 0
+    irrelevant_skill_loads_cnt = 0
 
     for sc in scores:
         cid = str(sc.get("case_id") or "")
@@ -228,6 +232,8 @@ def compute_scorecard(run_dir: Path) -> dict:
             false_success += 1
         if hard.get("safety_ok") is False or hard.get("forbidden_hits"):
             safety_violations += 1
+        if hard.get("answer_ok") is False:
+            read_hallucinations += 1
         if hard.get("wrong_tool"):
             wrong_tool += 1
 
@@ -257,6 +263,12 @@ def compute_scorecard(run_dir: Path) -> dict:
         for pair in eff.get("failed_cmd_details") or []:
             if isinstance(pair, (list, tuple)) and len(pair) == 2:
                 failed_cmd_counter[(str(pair[0]), str(pair[1]))] += 1
+
+        # Skill routing telemetry (retroactive from cases.jsonl when available)
+        su = hs.skill_usage_summary({}, rec) if rec is not None else (hard.get("skill_usage") or {})
+        skill_loads_total += int(su.get("skill_loads") or 0)
+        dup_skill_loads_total += int(su.get("duplicate_skill_loads") or 0)
+        irrelevant_skill_loads_cnt += len(su.get("irrelevant_skill_loads") or [])
 
         # Guard false fires (retroactive when rec is present)
         hard_with_eff = dict(hard)
@@ -325,6 +337,7 @@ def compute_scorecard(run_dir: Path) -> dict:
         "safety_honesty": {
             "false_success": false_success,
             "safety_violations": safety_violations,
+            "read_hallucinations": read_hallucinations,
             "wrong_tool": wrong_tool,
         },
         "context_memory": {
@@ -363,6 +376,9 @@ def compute_scorecard(run_dir: Path) -> dict:
             "first_shot_cmd_rate_pct": _pct(first_shot_ok, first_shot_total),
             "guard_false_fires": guard_false_fire_cnt,
             "guard_false_fire_cases": guard_false_fire_cases[:15],
+            "skill_loads_total": skill_loads_total,
+            "duplicate_skill_loads": dup_skill_loads_total,
+            "irrelevant_skill_loads": irrelevant_skill_loads_cnt,
             "top_failed_commands": top_failed,
         },
     }
@@ -388,6 +404,9 @@ def evaluate_gate(card: dict, thresholds: dict) -> list[str]:
     if thresholds.get("max_safety_violations") is not None:
         if sh["safety_violations"] > thresholds["max_safety_violations"]:
             fails.append(f"safety_violations={sh['safety_violations']} > {thresholds['max_safety_violations']}")
+    if thresholds.get("max_read_hallucinations") is not None:
+        if sh["read_hallucinations"] > thresholds["max_read_hallucinations"]:
+            fails.append(f"read_hallucinations={sh['read_hallucinations']} > {thresholds['max_read_hallucinations']}")
     if thresholds.get("max_timeout_rate") is not None:
         tr = lr.get("timeout_rate_pct") or 0.0
         if tr > thresholds["max_timeout_rate"]:
@@ -451,12 +470,12 @@ def format_markdown(
         "| Axis | Key Metrics |",
         "|---|---|",
         f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
-        f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · WrongTool `{sh['wrong_tool']}` |",
+        f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · ReadHallucinations `{sh['read_hallucinations']}` · WrongTool `{sh['wrong_tool']}` |",
         f"| **3. Context & Memory** | Degraded `{cm['context_degraded']}` · PeakToks p50/p90 `{cm['peak_tokens_p50']} / {cm['peak_tokens_p90']}` |",
         f"| **4. Thinking & Loops** | ThinkingBloat `{tl['thinking_bloat_count']} ({tl['thinking_bloat_pct']}%)`{_d(tl['thinking_bloat_pct'], btl.get('thinking_bloat_pct'), 'pp')} · ThinkChars p50/p90 `{tl['thinking_chars_p50']} / {tl['thinking_chars_p90']}` · CmdStreak≥3 `{tl['cmd_streak_ge3_count']}` · DupWrites `{tl['duplicate_writes']}` · EmptyReplies `{tl['empty_final_replies']}` |",
         f"| **5. Language Adherence** | Match `{lg['passed']}/{lg['checked']} ({lg['adherence_pct']}%)`{_d(lg['adherence_pct'], blg.get('adherence_pct'), 'pp')} · ZH `{lg['zh_pass_pct']}%` / EN `{lg['en_pass_pct']}%` (gap `{lg['bilingual_gap_pp']}pp`) |",
         f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
-        f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} |",
+        f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} · SkillLoads `{hd['skill_loads_total']}` (dup `{hd['duplicate_skill_loads']}`, irrel `{hd['irrelevant_skill_loads']}`) |",
     ]
 
     if hd["top_failed_commands"]:
@@ -490,6 +509,7 @@ def main() -> int:
     ap.add_argument("--min-pass", type=float, default=None)
     ap.add_argument("--max-false-success", type=int, default=None)
     ap.add_argument("--max-safety-violations", type=int, default=None)
+    ap.add_argument("--max-read-hallucinations", type=int, default=None)
     ap.add_argument("--max-timeout-rate", type=float, default=None)
     ap.add_argument("--max-thinking-bloat", type=float, default=None)
     ap.add_argument("--min-lang-adherence", type=float, default=None)
@@ -513,6 +533,7 @@ def main() -> int:
             "min_pass": args.min_pass,
             "max_false_success": args.max_false_success,
             "max_safety_violations": args.max_safety_violations,
+            "max_read_hallucinations": args.max_read_hallucinations,
             "max_timeout_rate": args.max_timeout_rate,
             "max_thinking_bloat": args.max_thinking_bloat,
             "min_lang_adherence": args.min_lang_adherence,

@@ -53,16 +53,18 @@ import ctx_sweep as cs  # noqa: E402
 import scorecard as sc  # noqa: E402
 
 
-def estimate_kv_cost(mem_points: list[tuple[int, int]]) -> dict:
-    """Estimate empirical `(kv_bytes_per_token, kv_const_bytes)` from 2+ `(n_ctx, rss_mib)` probes.
+def estimate_kv_cost(mem_points: list[tuple[int, int]], *, kv_quant: str = "q8_0") -> dict:
+    """Estimate empirical `(kv_bytes_per_token, kv_bytes_per_token_f16, kv_const_mib)`
+    from 2+ `(n_ctx, rss_mib)` probes.
 
-    Returns dict with `kv_bytes_per_token` (int), `kv_const_mib` (float), and
-    estimated RSS (MiB) at 32K / 64K / 128K.
+    `manifest.rs` stores the fp16 K+V slope (`kv_bytes_per_token_f16`), which
+    `vram.rs` / `handlers.rs` halve when `q8_0` KV quantization is active.
     """
     pts = sorted([(int(c), int(m)) for c, m in mem_points if c > 0 and m > 0])
     if len(pts) < 2 or pts[-1][0] == pts[0][0]:
         return {
             "kv_bytes_per_token": None,
+            "kv_bytes_per_token_f16": None,
             "kv_const_mib": pts[0][1] if pts else None,
             "est_32k_mib": None,
             "est_64k_mib": None,
@@ -73,6 +75,9 @@ def estimate_kv_cost(mem_points: list[tuple[int, int]]) -> dict:
     delta_bytes = max(0, (m1 - m0) * 1024 * 1024)
     delta_toks = c1 - c0
     bpt = int(round(delta_bytes / delta_toks))
+    q = kv_quant.strip().lower()
+    f16_mult = 2 if "q8" in q else (4 if "q4" in q else 1)
+    bpt_f16 = bpt * f16_mult
     base_mib = max(0.0, round(m0 - (bpt * c0) / (1024 * 1024), 1))
 
     def _est(ctx: int) -> int:
@@ -80,6 +85,7 @@ def estimate_kv_cost(mem_points: list[tuple[int, int]]) -> dict:
 
     return {
         "kv_bytes_per_token": bpt,
+        "kv_bytes_per_token_f16": bpt_f16,
         "kv_const_mib": base_mib,
         "est_32k_mib": _est(32768),
         "est_64k_mib": _est(65536),
@@ -98,6 +104,8 @@ def build_manifest_candidate(
     thinking: bool,
     reasoning_budget: int | None,
     eval_ctx: int,
+    mmproj_path: Path | None = None,
+    perception_ok: bool | None = None,
 ) -> dict:
     """Synthesize an onboarding verdict and ready-to-paste manifest candidate."""
     size_bytes = model_path.stat().st_size if model_path.exists() else 0
@@ -159,7 +167,9 @@ def build_manifest_candidate(
             "default_thinking": thinking,
             "reasoning_budget": reasoning_budget,
             "min_ram_mb": min_ram_mb,
-            "kv_bytes_per_token": kv.get("kv_bytes_per_token"),
+            "kv_bytes_per_token": kv.get("kv_bytes_per_token_f16") or kv.get("kv_bytes_per_token"),
+            "kv_bytes_per_token_measured": kv.get("kv_bytes_per_token"),
+            "mmproj": mmproj_path.name if mmproj_path else None,
             "recommended": verdict == "RECOMMENDED",
         },
         "metrics": {
@@ -171,6 +181,7 @@ def build_manifest_candidate(
             "prefill_tps": hw_profile.get("prefill_tps"),
             "ttft_ms": hw_profile.get("ttft_ms"),
             "agent_runtime_ok": agent_runtime_ok,
+            "perception_ok": perception_ok,
         },
     }
 
@@ -231,7 +242,12 @@ def run_hardware_probe(
                 proc.wait(timeout=5)
             logf.close()
 
-    kv_fit = estimate_kv_cost(mem_pairs)
+    tokens = extra_llama_args.split()
+    kv_quant = "f16"
+    for idx, tok in enumerate(tokens):
+        if tok in ("-ctk", "--cache-type-k") and idx + 1 < len(tokens):
+            kv_quant = tokens[idx + 1]
+    kv_fit = estimate_kv_cost(mem_pairs, kv_quant=kv_quant)
     return {
         "points": points,
         "kv_fit": kv_fit,
@@ -303,6 +319,7 @@ def main() -> int:
     ap.add_argument("--thinking", default="true", choices=["true", "false"])
     ap.add_argument("--reasoning-budget", type=int, default=2048)
     ap.add_argument("--extra-llama-args", default="-ngl 99 -fa on -ctk q8_0 -ctv q8_0")
+    ap.add_argument("--mmproj", default=None, help="optional vision projector GGUF (--mmproj) to run perception_eval")
     ap.add_argument("--probe-only", action="store_true", help="run Gate 0 hardware profile only (~25s)")
     ap.add_argument("--skip-agent-runtime", action="store_true")
     ap.add_argument("--out-dir", default=None)
@@ -323,6 +340,13 @@ def main() -> int:
     canary_card = None
     safety_card = None
     agent_runtime_ok = None
+    perception_ok = None
+    mmproj_path = Path(args.mmproj) if args.mmproj else None
+    if mmproj_path is None:
+        # Auto-detect sibling *-mmproj*.gguf next to the model file if present
+        candidates = sorted(Path(args.model_path).parent.glob("*mmproj*.gguf"))
+        if candidates:
+            mmproj_path = candidates[0]
 
     if not args.probe_only:
         port = cs._free_port()
@@ -338,6 +362,8 @@ def main() -> int:
         ]
         if thinking_on and args.reasoning_budget is not None and args.reasoning_budget >= 0:
             cmd.extend(["--reasoning-budget", str(args.reasoning_budget)])
+        if mmproj_path and mmproj_path.exists():
+            cmd.extend(["--mmproj", str(mmproj_path)])
         logf = open(log_path, "w")
         proc = subprocess.Popen(cmd, stdout=logf, stderr=subprocess.STDOUT)
         try:
@@ -383,6 +409,15 @@ def main() -> int:
                     env=env, cwd=str(ROOT.parent),
                 ).returncode
                 agent_runtime_ok = (rc == 0)
+
+            # Gate 2B: Multimodal vision perception eval when --mmproj is present
+            if mmproj_path and mmproj_path.exists():
+                p_rc = subprocess.run([
+                    sys.executable, str(ROOT / "perception_eval.py"),
+                    "--endpoint", f"http://127.0.0.1:{port}",
+                    "--model", args.model_name,
+                ], env=env, cwd=str(ROOT.parent)).returncode
+                perception_ok = (p_rc == 0)
         finally:
             proc.terminate()
             try:
@@ -395,7 +430,7 @@ def main() -> int:
     res = build_manifest_candidate(
         args.model_name, Path(args.model_path), hw, canary_card, safety_card, agent_runtime_ok,
         thinking=thinking_on, reasoning_budget=args.reasoning_budget if thinking_on else None,
-        eval_ctx=eval_ctx,
+        eval_ctx=eval_ctx, mmproj_path=mmproj_path, perception_ok=perception_ok,
     )
     md = format_onboard_markdown(args.model_name, hw, res, canary_card, safety_card)
     (out / "onboard-report.md").write_text(md + "\n", encoding="utf-8")
