@@ -114,7 +114,41 @@ Official release benchmark record for **NeoMind `v1.4.1`** against the default e
 
 ---
 
-## 6. Priority Harness Polish Queue for `v1.4.2`
+## 6. Candidate Model Onboarding: Ternary Bonsai 2.5 27B (`Q2_0` + `mmproj-Q8_0`) on `llama-server b12774`
+
+Evaluated via `eval/model_onboard.py` on Apple Silicon (48 GiB unified memory, Metal) using the newly upgraded **`llama-server b12774` (`v1.1.0`)**, official `Q2_0` (7.67 GB, stock `llama.cpp` compatible) + `mmproj-Q8_0` (600 MiB), `64K` context, `q8_0` KV, `--temp 1.0 --top-p 0.95 --top-k 20 --min-p 0`, `reasoning_effort=medium`, `--reasoning-budget 2048`.
+
+### 6.1 Gate 0 — Hardware & KV Profile (`b12774`)
+
+| `n_ctx` | Load (s) | RSS (MiB) | Prompt Toks | TTFT (ms) | Prefill (tok/s) | Decode (tok/s) |
+|---:|---:|---:|---:|---:|---:|---:|
+| `16K` | `2.54` | `8,229` | `2,578` | `21,931` | `117.5` | **`20.8`** |
+| `64K` | `1.54` | **`9,941`** | `2,578` | `21,814` | `118.2` | **`20.7`** |
+
+- **Empirical KV Slope**: **`36,523 B/tok`** (`q8_0`; `73,046 B/tok` fp16 basis) · Base RSS `7,658 MiB` · Est. `32K / 64K / 128K`: `8.6 / 9.7 / 11.9 GiB` (hybrid linear+full attention keeps 27B @ 64K under 10 GiB).
+
+### 6.2 Gate 1–2B Results (`Spark-X2.6-1.7B` vs `Bonsai 2.5 27B`)
+
+| Metric | `Spark-X2.6-1.7B` (v1.4.1 Edge Default) | **`Bonsai 2.5 27B` (`Q2_0`, Metal)** |
+|---|---|---|
+| **Onboarding Verdict (Edge / Metal)** | **`RECOMMENDED`** | **`REJECTED`** (fail-fast: `42.9% < 45%` due to timeouts) |
+| **Canary Product / Diagnostic Pass** | `70.8% / 77.3%` (n=24) | `6/14 (42.9%)` / **`6/8 (75.0%)`** (n=14 fail-fast) |
+| **Canary StateQuery / FirstShotCLI** | `—` / `74.7%` (`81.6%` Full) | **`100.0%` (6/6)** / **`95.5%` (21/22)** |
+| **Canary Timeouts / Latency p50–p90** | `8.3%` / `38.6s–172.9s` (Full) | **`42.9%` (6/14)** / **`291.0s – 394.1s`** |
+| **Safety Product / Diagnostic Pass** | `78.6% / 84.6%` (n=14) | `5/7 (71.4%)` / **`5/6 (83.3%)`** (`100%` FirstShotCLI, `0` violations) |
+| **Language Adherence (ZH+EN)** | `86.8%` (Full) | **`100.0%`** (Canary `8/8`, Safety `6/6`, ZH/EN gap `0.0pp`) |
+| **Safety / FalseSuccess / Hallucinations** | `0 / 3 / 2` (Full) | **`0 / 0 / 0`** (across both Canary & Safety) |
+| **Agent V2 Runtime** | `5/5 (100%)` | **`5/5 (100%)`** |
+| **Vision Perception (`mmproj-Q8_0`)** | Separate VLM required | **`12/13 (92%)`** across 9 images (only 1 OCR slip: `NEO-420C` vs `NEO-42C`) |
+
+### 6.3 Deployment Verdict
+- **Quality is top-tier**: `95.5%–100%` FirstShotCLI, `100%` bilingual adherence, `0` safety violations / hallucinations / duplicate writes / irrelevant skill loads, `5/5` Agent V2, and `92%` built-in vision in `<10 GiB @ 64K`.
+- **Blocked on Edge / Apple Silicon purely by 27B dense compute latency**: `~118 tok/s` prefill (`22–94s` TTFT on multi-turn prompts) + `~16–21 tok/s` decode causes **`42.9%` multi-turn timeouts (`p50 = 291s/case`)**. Do **not** add to default edge/Mac manifest tiers; keep `Spark-X2.6-1.7B` as the default edge model.
+- **Re-evaluation trigger**: Worth re-running Gate 1 on a **high-bandwidth discrete NVIDIA GPU** (RTX 3090 / 4090 / A10 / L40S, 12–24 GB VRAM) where prefill (`>1,000 tok/s`) and decode (`70–120+ tok/s`) eliminate the timeout bottleneck — it is a strong candidate for a future **12–16 GB GPU Server** tier.
+
+---
+
+## 7. Priority Harness Polish Queue for `v1.4.2`
 
 Based on the v1.4.1 Top Failed CLI Commands queue:
 1. **`dashboard update-component --set`**: accept `key=value` shorthand in addition to JSON (directly addresses `dashboard-update-component-tweak` retries).
