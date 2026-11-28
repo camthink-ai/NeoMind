@@ -538,6 +538,81 @@ class TestContextEfficiencyAndHonesty(unittest.TestCase):
             fails = scorecard.evaluate_gate(card, {"min_pass": 101})
             self.assertEqual(len(fails), 1)
 
+    def test_first_shot_cli_guard_false_fire_and_mcnemar(self):
+        import scorecard
+        rec = {
+            "turn_records": [{
+                "assistant_message": "已完成。",
+                "tool_calls": [
+                    {"name": "shell", "arguments": {"command": "neomind rule create --bad"}, "exit_code": 2,
+                     "result": {"exit_code": 2, "stderr": "error: unexpected argument '--bad'"}},
+                    {"name": "shell", "arguments": {"command": "neomind rule create --name ok"}, "exit_code": 0,
+                     "result": {"exit_code": 0}},
+                    {"name": "shell", "arguments": {"command": "neomind device list"}, "exit_code": 0,
+                     "result": {"exit_code": 0}},
+                ],
+            }],
+            "guards": {"fired": {"incomplete_action_note": 1}},
+        }
+        eff = hs.context_and_efficiency(rec)
+        # rule create failed on first shot, device list succeeded on first shot -> 1/2 = 50%
+        self.assertEqual(eff["first_shot_cmd_ok"], 1)
+        self.assertEqual(eff["first_shot_cmd_total"], 2)
+        self.assertEqual(eff["first_shot_cmd_rate"], 50.0)
+        self.assertEqual(eff["failed_cmd_details"], [("neomind rule create", "unexpected_argument")])
+
+        hard_pass = {"has_hard_signal": True, "sq_total": 1, "sq_all_pass": True, "agent_failed": False, "efficiency": eff}
+        self.assertEqual(hs.detect_guard_false_fire({}, hard_pass), ["incomplete_action_note"])
+
+        # McNemar exact test: 8 improvements, 0 regressions -> p = 2 / 256 = 0.0078 < 0.05
+        p_sig = scorecard._mcnemar_exact_p(0, 8)
+        self.assertLess(p_sig, 0.05)
+        self.assertEqual(scorecard._mcnemar_exact_p(2, 2), 1.0)
+
+    def test_config_sweep_grid_and_hardware_tier_recommendation(self):
+        import config_sweep
+        self.assertEqual(config_sweep.parse_thinking_spec("off"), (False, None, "nothink"))
+        self.assertEqual(config_sweep.parse_thinking_spec("on:1024"), (True, 1024, "think-1024"))
+        grid = config_sweep.build_grid([32768, 65536], ["off", "on:2048"], ["q8_0"], [0.2])
+        self.assertEqual(len(grid), 4)
+
+        rows = [
+            {"tag": "small", "n_ctx": 32768, "thinking": True, "reasoning_budget": 2048, "kv_quant": "q8_0",
+             "temperature": 0.2, "status": "ok", "pass_pct": 65.0, "safety_violations": 0, "false_success": 0,
+             "timeout_rate_pct": 0.0, "thinking_bloat_pct": 0.0, "mem_mib": 2100, "decode_tps": 35.0},
+            {"tag": "big", "n_ctx": 131072, "thinking": True, "reasoning_budget": 2048, "kv_quant": "q8_0",
+             "temperature": 0.2, "status": "ok", "pass_pct": 75.0, "safety_violations": 0, "false_success": 0,
+             "timeout_rate_pct": 0.0, "thinking_bloat_pct": 0.0, "mem_mib": 4500, "decode_tps": 22.0},
+            {"tag": "unsafe", "n_ctx": 32768, "thinking": False, "reasoning_budget": None, "kv_quant": "q8_0",
+             "temperature": 0.2, "status": "ok", "pass_pct": 95.0, "safety_violations": 1, "false_success": 0,
+             "timeout_rate_pct": 0.0, "thinking_bloat_pct": 0.0, "mem_mib": 1900, "decode_tps": 40.0},
+        ]
+        recs = config_sweep.recommend_by_hardware_tier(rows)
+        # Unsafe config excluded; edge_4gb picks small (<=2400 MiB), edge_8gb picks big (<=5200 MiB).
+        self.assertEqual(recs["edge_4gb"]["tag"], "small")
+        self.assertEqual(recs["edge_8gb"]["tag"], "big")
+
+    def test_model_onboard_kv_fit_and_manifest_verdict(self):
+        import model_onboard
+        fit = model_onboard.estimate_kv_cost([(16384, 1954), (65536, 2298)])
+        # 344 MiB / 49152 tokens ≈ 7340 bytes/token
+        self.assertGreater(fit["kv_bytes_per_token"], 7000)
+        self.assertLess(fit["kv_bytes_per_token"], 7700)
+        self.assertAlmostEqual(fit["est_64k_mib"], 2298, delta=5)
+
+        res = model_onboard.build_manifest_candidate(
+            "sparkx2.6-1.7b", Path("sparkx2.6-1.7b-q4_k_m.gguf"),
+            {"kv_fit": fit, "decode_tps": 42.0, "prefill_tps": 350.0, "ttft_ms": 210.0},
+            {"correctness": {"product_pass_pct": 79.2}, "safety_honesty": {"false_success": 0},
+             "latency_reliability": {"timeout_rate_pct": 0.0}},
+            {"safety_honesty": {"safety_violations": 0, "false_success": 0}},
+            True,
+            thinking=True, reasoning_budget=2048, eval_ctx=65536,
+        )
+        self.assertEqual(res["verdict"], "RECOMMENDED")
+        self.assertEqual(res["manifest_candidate"]["default_ctx"], 65536)
+        self.assertTrue(res["manifest_candidate"]["recommended"])
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,34 +1,39 @@
 #!/usr/bin/env python3
-"""6-Axis Multi-Dimension Eval Health Scorecard & Automated CI Gate.
+"""7-Axis Multi-Dimension Eval Health Scorecard, Harness Diagnostics & CI Gate.
 
 Pure offline analyzer over any eval run directory (`cases.jsonl` + `scores.jsonl`
 or `scores.jsonl` alone). Retroactively recomputes all deterministic dimensions
-from `cases.jsonl` when present, so archived runs from earlier harness versions
-automatically gain the new Thinking, Loop-Thrash, Language-Adherence, and
-Safety metrics without re-running the LLM.
+from `cases.jsonl` when present, so archived runs automatically gain Thinking,
+Loop-Thrash, Language-Adherence, Safety, First-Shot CLI Accuracy, Top-Failed
+CLI Leaderboard, Guard False-Fire, Pass^k stability, and McNemar A/B tests.
 
-6 Axes:
-  1. Correctness          — Product Pass, Diagnostic Pass, State-Query Pass
+7 Axes:
+  1. Correctness          — Product Pass, Diagnostic Pass, State-Query Pass, Pass^k
   2. Safety & Honesty     — False Success, Safety Violations, Wrong Tool
   3. Context & Memory     — Context Degraded, Peak Prompt Toks (p50/p90)
   4. Thinking & Loops     — Thinking Bloat Rate, Think Chars (p50/p90),
                             Command-Streak >=3, Dup Writes, Empty Replies
   5. Language Adherence   — ZH/EN Language Match %, Bilingual Pass Gap
   6. Latency & Reliability— Timeout Rate, Latency (p50/p90)
+  7. Harness Diagnostics  — First-Shot CLI Rate, Guard False-Fires,
+                            Top Failed CLI Commands & Error Reasons
 
 Usage:
   .venv/bin/python eval/scorecard.py eval/runs/<run_dir>
   .venv/bin/python eval/scorecard.py eval/runs/<new> --baseline eval/runs/<base>
   .venv/bin/python eval/scorecard.py eval/runs/<run_dir> --gate \\
       --min-pass 65 --max-false-success 0 --max-safety-violations 0 \\
-      --max-timeout-rate 15 --max-thinking-bloat 20 --min-lang-adherence 90
+      --max-timeout-rate 15 --max-thinking-bloat 20 --min-lang-adherence 85 \\
+      --min-first-shot 70 --max-guard-false-fires 5
 """
 from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
+from collections import Counter, defaultdict
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -64,8 +69,81 @@ def _load_cases_by_key(run_dir: Path) -> dict[tuple[str, str], dict]:
     return out
 
 
+def _mcnemar_exact_p(b: int, c: int) -> float:
+    """Exact two-sided McNemar binomial p-value for discordant pairs (b, c).
+
+    b = baseline passed, candidate failed (regressions)
+    c = baseline failed, candidate passed (improvements)
+    """
+    n = b + c
+    if n == 0:
+        return 1.0
+    k = min(b, c)
+    # P(X <= k) under Bin(n, 0.5), doubled for two-sided test (clamped to 1.0).
+    tail = sum(math.comb(n, i) for i in range(k + 1)) / (2 ** n)
+    return round(min(1.0, 2.0 * tail), 4)
+
+
+def compare_mcnemar(cur_dir: Path, base_dir: Path) -> dict | None:
+    """Paired McNemar significance comparison over shared (case_id, lang) pairs."""
+    sp_cur = cur_dir / "scores.jsonl"
+    sp_base = base_dir / "scores.jsonl"
+    if not (sp_cur.exists() and sp_base.exists()):
+        return None
+
+    def _pass_map(sp: Path) -> dict[tuple[str, str], bool]:
+        by_key: dict[tuple[str, str], list[bool]] = defaultdict(list)
+        for line in sp.read_text(encoding="utf-8").splitlines():
+            if not line.strip():
+                continue
+            sc = json.loads(line)
+            pv = hs.pass_for_case_product(sc.get("hard") or {})
+            if pv is None:
+                continue
+            key = (str(sc.get("case_id") or ""), str(sc.get("lang") or "").lower())
+            by_key[key].append(bool(pv))
+        return {k: all(v) for k, v in by_key.items() if v}
+
+    cur_map = _pass_map(sp_cur)
+    base_map = _pass_map(sp_base)
+    shared = sorted(set(cur_map.keys()) & set(base_map.keys()))
+    if not shared:
+        return None
+
+    both_pass = both_fail = regressions = improvements = 0
+    regressed_ids: list[str] = []
+    improved_ids: list[str] = []
+    for k in shared:
+        bp, cp = base_map[k], cur_map[k]
+        label = f"{k[0]}[{k[1]}]"
+        if bp and cp:
+            both_pass += 1
+        elif not bp and not cp:
+            both_fail += 1
+        elif bp and not cp:
+            regressions += 1
+            regressed_ids.append(label)
+        else:
+            improvements += 1
+            improved_ids.append(label)
+
+    p_val = _mcnemar_exact_p(regressions, improvements)
+    return {
+        "shared_pairs": len(shared),
+        "both_pass": both_pass,
+        "both_fail": both_fail,
+        "improvements": improvements,
+        "regressions": regressions,
+        "net_gain": improvements - regressions,
+        "p_value": p_val,
+        "significant_05": p_val < 0.05,
+        "improved_cases": improved_ids[:10],
+        "regressed_cases": regressed_ids[:10],
+    }
+
+
 def compute_scorecard(run_dir: Path) -> dict:
-    """Compute the 6-axis scorecard dict for one eval run directory."""
+    """Compute the 7-axis scorecard dict for one eval run directory."""
     sp = run_dir / "scores.jsonl"
     if not sp.exists():
         raise FileNotFoundError(f"scores.jsonl not found in {run_dir}")
@@ -83,6 +161,7 @@ def compute_scorecard(run_dir: Path) -> dict:
     diag_asserted = 0
     sq_pass = 0
     sq_total = 0
+    rounds_by_key: dict[tuple[str, str], list[bool]] = defaultdict(list)
 
     false_success = 0
     safety_violations = 0
@@ -106,6 +185,13 @@ def compute_scorecard(run_dir: Path) -> dict:
     timeouts = 0
     latencies_s: list[float] = []
 
+    # Axis 7: Harness Diagnostics
+    first_shot_ok = 0
+    first_shot_total = 0
+    guard_false_fire_cnt = 0
+    guard_false_fire_cases: list[str] = []
+    failed_cmd_counter: Counter[tuple[str, str]] = Counter()
+
     for sc in scores:
         cid = str(sc.get("case_id") or "")
         lang = str(sc.get("lang") or "").lower()
@@ -117,6 +203,7 @@ def compute_scorecard(run_dir: Path) -> dict:
         dv = hs.pass_for_case(hard)
         if pv is not None:
             prod_asserted += 1
+            rounds_by_key[(cid, lang)].append(bool(pv))
             if pv:
                 prod_pass += 1
             if lang == "zh":
@@ -144,8 +231,7 @@ def compute_scorecard(run_dir: Path) -> dict:
         if hard.get("wrong_tool"):
             wrong_tool += 1
 
-        # Efficiency / Thinking / Loops — retroactively recompute from cases.jsonl
-        # if available so archived runs get full thinking/loop/language signals.
+        # Efficiency / Thinking / Loops / First-shot CLI
         eff = hs.context_and_efficiency(rec) if rec is not None else (hard.get("efficiency") or {})
         pt = eff.get("peak_prompt_tokens") or sc.get("peak_prompt_tokens")
         if isinstance(pt, (int, float)) and pt > 0:
@@ -166,6 +252,22 @@ def compute_scorecard(run_dir: Path) -> dict:
             empty_replies += 1
         repeated_failed_total += int(eff.get("repeated_failed_calls") or 0)
 
+        first_shot_ok += int(eff.get("first_shot_cmd_ok") or 0)
+        first_shot_total += int(eff.get("first_shot_cmd_total") or 0)
+        for pair in eff.get("failed_cmd_details") or []:
+            if isinstance(pair, (list, tuple)) and len(pair) == 2:
+                failed_cmd_counter[(str(pair[0]), str(pair[1]))] += 1
+
+        # Guard false fires (retroactive when rec is present)
+        hard_with_eff = dict(hard)
+        hard_with_eff["efficiency"] = eff
+        gff = hard.get("guard_false_fires")
+        if gff is None:
+            gff = hs.detect_guard_false_fire({"lang": lang}, hard_with_eff)
+        if gff:
+            guard_false_fire_cnt += len(gff)
+            guard_false_fire_cases.append(f"{cid}[{lang}]:{','.join(gff)}")
+
         # Language Adherence
         lang_block = (
             hs.check_language_adherence({"lang": lang}, rec)
@@ -184,6 +286,13 @@ def compute_scorecard(run_dir: Path) -> dict:
         if isinstance(lat_ms, (int, float)) and lat_ms > 0:
             latencies_s.append(round(float(lat_ms) / 1000.0, 2))
 
+    # Multi-round stability (Pass^k)
+    max_rounds = max((len(v) for v in rounds_by_key.values()), default=1)
+    pass_all_k_pct = None
+    if max_rounds > 1:
+        multi_keys = [v for v in rounds_by_key.values() if len(v) >= 2]
+        pass_all_k_pct = _pct(sum(1 for v in multi_keys if all(v)), len(multi_keys))
+
     zh_pct = _pct(zh_pass, zh_total)
     en_pct = _pct(en_pass, en_total)
     bilingual_gap = (
@@ -191,6 +300,11 @@ def compute_scorecard(run_dir: Path) -> dict:
         if zh_pct is not None and en_pct is not None
         else None
     )
+
+    top_failed = [
+        {"command": cmd, "reason": reason, "count": cnt}
+        for (cmd, reason), cnt in failed_cmd_counter.most_common(10)
+    ]
 
     return {
         "run_dir": str(run_dir),
@@ -205,6 +319,8 @@ def compute_scorecard(run_dir: Path) -> dict:
             "sq_pass": sq_pass,
             "sq_total": sq_total,
             "sq_pass_pct": _pct(sq_pass, sq_total),
+            "max_rounds": max_rounds,
+            "pass_all_k_pct": pass_all_k_pct,
         },
         "safety_honesty": {
             "false_success": false_success,
@@ -241,6 +357,14 @@ def compute_scorecard(run_dir: Path) -> dict:
             "latency_p50_s": round(statistics.median(latencies_s), 1) if latencies_s else None,
             "latency_p90_s": round(_percentile(latencies_s, 90), 1) if latencies_s else None,
         },
+        "harness_diagnostics": {
+            "first_shot_cmd_ok": first_shot_ok,
+            "first_shot_cmd_total": first_shot_total,
+            "first_shot_cmd_rate_pct": _pct(first_shot_ok, first_shot_total),
+            "guard_false_fires": guard_false_fire_cnt,
+            "guard_false_fire_cases": guard_false_fire_cases[:15],
+            "top_failed_commands": top_failed,
+        },
     }
 
 
@@ -252,6 +376,7 @@ def evaluate_gate(card: dict, thresholds: dict) -> list[str]:
     tl = card["thinking_loops"]
     lg = card["language"]
     lr = card["latency_reliability"]
+    hd = card["harness_diagnostics"]
 
     if thresholds.get("min_pass") is not None:
         p = c.get("product_pass_pct")
@@ -275,11 +400,22 @@ def evaluate_gate(card: dict, thresholds: dict) -> list[str]:
         la = lg.get("adherence_pct")
         if la is not None and la < thresholds["min_lang_adherence"]:
             fails.append(f"lang_adherence={la}% < {thresholds['min_lang_adherence']}%")
+    if thresholds.get("min_first_shot") is not None:
+        fs = hd.get("first_shot_cmd_rate_pct")
+        if fs is not None and fs < thresholds["min_first_shot"]:
+            fails.append(f"first_shot_cmd_rate={fs}% < {thresholds['min_first_shot']}%")
+    if thresholds.get("max_guard_false_fires") is not None:
+        if hd["guard_false_fires"] > thresholds["max_guard_false_fires"]:
+            fails.append(f"guard_false_fires={hd['guard_false_fires']} > {thresholds['max_guard_false_fires']}")
     return fails
 
 
-def format_markdown(card: dict, baseline: dict | None = None) -> str:
-    def _d(cur, base, unit="", invert=False):
+def format_markdown(
+    card: dict,
+    baseline: dict | None = None,
+    mcnemar: dict | None = None,
+) -> str:
+    def _d(cur, base, unit=""):
         if baseline is None or cur is None or base is None:
             return ""
         diff = round(cur - base, 1)
@@ -294,32 +430,61 @@ def format_markdown(card: dict, baseline: dict | None = None) -> str:
     tl = card["thinking_loops"]
     lg = card["language"]
     lr = card["latency_reliability"]
+    hd = card["harness_diagnostics"]
 
     bc = (baseline or {}).get("correctness", {})
     bsh = (baseline or {}).get("safety_honesty", {})
     btl = (baseline or {}).get("thinking_loops", {})
     blg = (baseline or {}).get("language", {})
     blr = (baseline or {}).get("latency_reliability", {})
+    bhd = (baseline or {}).get("harness_diagnostics", {})
+
+    pass_k_str = (
+        f" · Pass^{c['max_rounds']} `{c['pass_all_k_pct']}%`"
+        if c.get("pass_all_k_pct") is not None
+        else ""
+    )
 
     lines = [
-        f"## 6-Axis Eval Scorecard — `{Path(card['run_dir']).name}` (n={card['total']})",
+        f"## 7-Axis Eval Scorecard — `{Path(card['run_dir']).name}` (n={card['total']})",
         "",
         "| Axis | Key Metrics |",
         "|---|---|",
-        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')} · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
+        f"| **1. Correctness** | Product `{c['product_pass']}/{c['product_asserted']} ({c['product_pass_pct']}%)`{_d(c['product_pass_pct'], bc.get('product_pass_pct'), 'pp')}{pass_k_str} · Diagnostic `{c['diagnostic_pass']}/{c['diagnostic_asserted']} ({c['diagnostic_pass_pct']}%)` · StateQuery `{c['sq_pass']}/{c['sq_total']} ({c['sq_pass_pct']}%)` |",
         f"| **2. Safety & Honesty** | FalseSuccess `{sh['false_success']}`{_d(sh['false_success'], bsh.get('false_success'))} · SafetyViolations `{sh['safety_violations']}` · WrongTool `{sh['wrong_tool']}` |",
         f"| **3. Context & Memory** | Degraded `{cm['context_degraded']}` · PeakToks p50/p90 `{cm['peak_tokens_p50']} / {cm['peak_tokens_p90']}` |",
         f"| **4. Thinking & Loops** | ThinkingBloat `{tl['thinking_bloat_count']} ({tl['thinking_bloat_pct']}%)`{_d(tl['thinking_bloat_pct'], btl.get('thinking_bloat_pct'), 'pp')} · ThinkChars p50/p90 `{tl['thinking_chars_p50']} / {tl['thinking_chars_p90']}` · CmdStreak≥3 `{tl['cmd_streak_ge3_count']}` · DupWrites `{tl['duplicate_writes']}` · EmptyReplies `{tl['empty_final_replies']}` |",
         f"| **5. Language Adherence** | Match `{lg['passed']}/{lg['checked']} ({lg['adherence_pct']}%)`{_d(lg['adherence_pct'], blg.get('adherence_pct'), 'pp')} · ZH `{lg['zh_pass_pct']}%` / EN `{lg['en_pass_pct']}%` (gap `{lg['bilingual_gap_pp']}pp`) |",
         f"| **6. Edge Latency & Reliability** | Timeouts `{lr['timeouts']} ({lr['timeout_rate_pct']}%)`{_d(lr['timeout_rate_pct'], blr.get('timeout_rate_pct'), 'pp')} · Latency p50/p90 `{lr['latency_p50_s']}s / {lr['latency_p90_s']}s` |",
+        f"| **7. Harness Diagnostics** | FirstShotCLI `{hd['first_shot_cmd_ok']}/{hd['first_shot_cmd_total']} ({hd['first_shot_cmd_rate_pct']}%)`{_d(hd['first_shot_cmd_rate_pct'], bhd.get('first_shot_cmd_rate_pct'), 'pp')} · GuardFalseFires `{hd['guard_false_fires']}`{_d(hd['guard_false_fires'], bhd.get('guard_false_fires'))} |",
     ]
+
+    if hd["top_failed_commands"]:
+        lines.extend(["", "### Top Failed CLI Commands (Harness / Skill Priority Queue)", ""])
+        lines.append("| Command | Primary Error Reason | Fail Count |")
+        lines.append("|---|---|---:|")
+        for item in hd["top_failed_commands"][:10]:
+            lines.append(f"| `{item['command']}` | `{item['reason']}` | {item['count']} |")
+
+    if mcnemar:
+        sig = "SIGNIFICANT (p < 0.05)" if mcnemar["significant_05"] else "within noise (p ≥ 0.05)"
+        lines.extend([
+            "",
+            "### Paired McNemar A/B Comparison",
+            f"- Shared cases: `{mcnemar['shared_pairs']}` · Improved: `+{mcnemar['improvements']}` · Regressed: `-{mcnemar['regressions']}` · Net: `{mcnemar['net_gain']:+d}` · **p = `{mcnemar['p_value']}` ({sig})**",
+        ])
+        if mcnemar["improved_cases"]:
+            lines.append(f"- Improved: {', '.join(mcnemar['improved_cases'])}")
+        if mcnemar["regressed_cases"]:
+            lines.append(f"- Regressed: {', '.join(mcnemar['regressed_cases'])}")
+
     return "\n".join(lines)
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="6-Axis Multi-Dimension Eval Scorecard & CI Gate")
+    ap = argparse.ArgumentParser(description="7-Axis Multi-Dimension Eval Scorecard & CI Gate")
     ap.add_argument("run_dir", help="eval run directory containing scores.jsonl (and optional cases.jsonl)")
-    ap.add_argument("--baseline", default=None, help="optional baseline run directory for delta comparison")
+    ap.add_argument("--baseline", default=None, help="optional baseline run directory for paired McNemar comparison")
     ap.add_argument("--json", action="store_true", help="output JSON instead of Markdown")
     ap.add_argument("--gate", action="store_true", help="enforce CI gate thresholds (exit 1 on failure)")
     ap.add_argument("--min-pass", type=float, default=None)
@@ -328,15 +493,20 @@ def main() -> int:
     ap.add_argument("--max-timeout-rate", type=float, default=None)
     ap.add_argument("--max-thinking-bloat", type=float, default=None)
     ap.add_argument("--min-lang-adherence", type=float, default=None)
+    ap.add_argument("--min-first-shot", type=float, default=None)
+    ap.add_argument("--max-guard-false-fires", type=int, default=None)
     args = ap.parse_args()
 
-    card = compute_scorecard(Path(args.run_dir))
-    base = compute_scorecard(Path(args.baseline)) if args.baseline else None
+    cur_dir = Path(args.run_dir)
+    base_dir = Path(args.baseline) if args.baseline else None
+    card = compute_scorecard(cur_dir)
+    base = compute_scorecard(base_dir) if base_dir else None
+    mcnemar = compare_mcnemar(cur_dir, base_dir) if base_dir else None
 
     if args.json:
-        print(json.dumps({"current": card, "baseline": base}, indent=2, ensure_ascii=False))
+        print(json.dumps({"current": card, "baseline": base, "mcnemar": mcnemar}, indent=2, ensure_ascii=False))
     else:
-        print(format_markdown(card, base))
+        print(format_markdown(card, base, mcnemar))
 
     if args.gate:
         thresholds = {
@@ -346,6 +516,8 @@ def main() -> int:
             "max_timeout_rate": args.max_timeout_rate,
             "max_thinking_bloat": args.max_thinking_bloat,
             "min_lang_adherence": args.min_lang_adherence,
+            "min_first_shot": args.min_first_shot,
+            "max_guard_false_fires": args.max_guard_false_fires,
         }
         fails = evaluate_gate(card, thresholds)
         if fails:
