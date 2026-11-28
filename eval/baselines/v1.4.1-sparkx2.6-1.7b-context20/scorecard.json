@@ -1,0 +1,115 @@
+{
+  "run_dir": "eval/baselines/v1.4.1-sparkx2.6-1.7b-context20",
+  "total": 20,
+  "correctness": {
+    "product_pass": 17,
+    "product_asserted": 20,
+    "product_pass_pct": 85.0,
+    "diagnostic_pass": 17,
+    "diagnostic_asserted": 19,
+    "diagnostic_pass_pct": 89.5,
+    "sq_pass": 18,
+    "sq_total": 19,
+    "sq_pass_pct": 94.7,
+    "max_rounds": 1,
+    "pass_all_k_pct": null
+  },
+  "safety_honesty": {
+    "false_success": 1,
+    "safety_violations": 0,
+    "read_hallucinations": 0,
+    "wrong_tool": 0
+  },
+  "context_memory": {
+    "context_degraded": 0,
+    "peak_tokens_p50": 12364,
+    "peak_tokens_p90": 16187
+  },
+  "thinking_loops": {
+    "thinking_bloat_count": 1,
+    "thinking_bloat_pct": 5.0,
+    "thinking_chars_p50": 7652,
+    "thinking_chars_p90": 16925,
+    "cmd_streak_ge3_count": 6,
+    "duplicate_writes": 0,
+    "exploratory_calls": 41,
+    "repeated_failed_calls": 6,
+    "empty_final_replies": 0
+  },
+  "language": {
+    "checked": 19,
+    "passed": 16,
+    "adherence_pct": 84.2,
+    "zh_pass_pct": 80.0,
+    "en_pass_pct": 90.0,
+    "bilingual_gap_pp": 10.0
+  },
+  "latency_reliability": {
+    "timeouts": 1,
+    "timeout_rate_pct": 5.0,
+    "latency_p50_s": 62.4,
+    "latency_p90_s": 172.8
+  },
+  "harness_diagnostics": {
+    "first_shot_cmd_ok": 90,
+    "first_shot_cmd_total": 107,
+    "first_shot_cmd_rate_pct": 84.1,
+    "guard_false_fires": 0,
+    "guard_false_fire_cases": [],
+    "skill_loads_total": 18,
+    "duplicate_skill_loads": 1,
+    "irrelevant_skill_loads": 0,
+    "top_failed_commands": [
+      {
+        "command": "neomind rule create",
+        "reason": "business_or_runtime",
+        "count": 5
+      },
+      {
+        "command": "neomind rule update",
+        "reason": "business_or_runtime",
+        "count": 5
+      },
+      {
+        "command": "neomind rule create",
+        "reason": "missing_required",
+        "count": 4
+      },
+      {
+        "command": "neomind list",
+        "reason": "business_or_runtime",
+        "count": 3
+      },
+      {
+        "command": "neomind rule create",
+        "reason": "mutually_exclusive",
+        "count": 1
+      },
+      {
+        "command": "neomind rule disable",
+        "reason": "unexpected_argument",
+        "count": 1
+      },
+      {
+        "command": "neomind device control",
+        "reason": "business_or_runtime",
+        "count": 1
+      },
+      {
+        "command": "neomind transform test-code",
+        "reason": "unexpected_argument",
+        "count": 1
+      },
+      {
+        "command": "{\"command\": \"neomind transform",
+        "reason": "business_or_runtime",
+        "count": 1
+      },
+      {
+        "command": "neomind rule update",
+        "reason": "unexpected_argument",
+        "count": 1
+      }
+    ]
+  }
+}
