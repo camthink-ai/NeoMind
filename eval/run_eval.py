@@ -642,6 +642,7 @@ def _select_cases(root: Path, lang: str, workflows: list[str] | None, case_id: s
 SUITE_FILES: dict[str, str] = {
     "canary": "regression_set_canary24.txt",
     "context": "regression_set_context.txt",
+    "safety": "regression_set_safety.txt",
     "v14": "regression_set_v14.txt",
     "core69": "regression_set.txt",
     "full": "regression_set.txt",

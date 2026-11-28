@@ -189,7 +189,7 @@ def main() -> int:
     ap.add_argument("--ctxs", default="16384,32768,65536,131072",
                     help="comma-separated n_ctx values to sweep (default 16K,32K,64K,128K)")
     ap.add_argument("--suite", default="context",
-                    choices=["canary", "context", "v14", "core69", "full"])
+                    choices=["canary", "context", "safety", "v14", "core69", "full"])
     ap.add_argument("--lang", default="mixed", choices=["zh", "en", "both", "mixed"])
     ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--thinking", default="true", help="AGENT_LLM_THINKING value")
