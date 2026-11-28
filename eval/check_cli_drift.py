@@ -35,12 +35,18 @@ def _bin() -> str | None:
     cand = os.environ.get("NEOMIND_TEST_BIN")
     if cand and Path(cand).exists():
         return cand
-    repo = HERE.parent / "target" / "release" / "neomind"
-    return str(repo) if repo.exists() else None
+    for rel in ("target/release/neomind", "target/debug/neomind"):
+        repo = HERE.parent / rel
+        if repo.exists():
+            return str(repo)
+    return None
 
 
 CORE_WIDGETS = HERE.parent / "crates" / "neomind-core" / "src" / "dashboard.rs"
 RENDERERS = HERE.parent / "web" / "src" / "pages" / "dashboard-components" / "Renderers.tsx"
+COMPONENT_RENDERER = (
+    HERE.parent / "web" / "src" / "components" / "dashboard" / "registry" / "ComponentRenderer.tsx"
+)
 
 
 def extract_core_widget_types() -> list[str]:
@@ -50,14 +56,32 @@ def extract_core_widget_types() -> list[str]:
 
 
 def extract_frontend_widget_types() -> list[str]:
-    """builtInTypes from Renderers.tsx — the frontend's copy of the same list."""
+    """All built-in frontend widget types across Renderers.tsx and ComponentRenderer.tsx.
+
+    Sync built-ins live in `builtInTypes` (Renderers.tsx); lazy built-in AI
+    widgets (`agent-monitor-widget`, `ai-analyst`) live in `businessComponentMap`
+    (ComponentRenderer.tsx). Their union must match core `BUILTIN_WIDGET_TYPES`.
+    """
     src = RENDERERS.read_text()
     start = src.find("builtInTypes")
     # exact array span: builtInTypes ... ] — a wide window once matched the
     # bare word 'undefined' and false-alarmed the gate
     end = src.find("]", start)
     seg = src[start:end if end > 0 else start + 2000]
-    return sorted(set(__import__("re").findall(r"['\"]([a-z][a-z-]+)['\"]", seg)))
+    found = set(__import__("re").findall(r"['\"]([a-z][a-z-]+)['\"]", seg))
+
+    if COMPONENT_RENDERER.exists():
+        csrc = COMPONENT_RENDERER.read_text()
+        bstart = csrc.find("businessComponentMap")
+        if bstart >= 0:
+            brace_start = csrc.find("{", bstart)
+            brace_end = csrc.find("}", brace_start)
+            if brace_start >= 0 and brace_end > brace_start:
+                bseg = csrc[brace_start:brace_end]
+                found.update(
+                    __import__("re").findall(r"['\"]([a-z][a-z-]+)['\"]\s*:", bseg)
+                )
+    return sorted(found)
 
 
 def check_widget_type_sources(manifest: dict) -> list[str]:

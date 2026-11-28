@@ -250,17 +250,29 @@ def main() -> int:
             )
 
         def seed_device():
-            ok_post(
-                "/devices",
-                {
-                    "device_id": DEVICE_ID,
-                    "name": "E2E Smoke Sensor",
-                    "device_type": DEVICE_TYPE,
-                    "adapter_type": "mqtt",
-                    "connection_config": {"telemetry_topic": TELEMETRY_TOPIC},
-                },
-                "create device",
-            )
+            # Wait through the 15-17s internal-mqtt adapter startup window
+            # (same bounded startup-race retry used in eval/lib/seed.py).
+            body = {
+                "device_id": DEVICE_ID,
+                "name": "E2E Smoke Sensor",
+                "device_type": DEVICE_TYPE,
+                "adapter_type": "mqtt",
+                "connection_config": {"telemetry_topic": TELEMETRY_TOPIC},
+            }
+            deadline = time.time() + 35.0
+            while True:
+                r = api_post("/devices", body)
+                if r.ok:
+                    return
+                tlow = (r.text or "").lower()
+                is_race = (
+                    ("no mqtt adapter found" in tlow and "config_applied" in tlow)
+                    or ("session not ready" in tlow and "retry after connack" in tlow)
+                )
+                if is_race and time.time() < deadline:
+                    time.sleep(1.0)
+                    continue
+                expect(False, f"create device -> {r.status_code}: {r.text[:300]}")
 
         # 2. notification channel -> our receiver
         def seed_channel():

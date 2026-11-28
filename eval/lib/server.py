@@ -41,23 +41,27 @@ def _find_free_port() -> int:
 
 
 def _resolve_neomind_bin() -> str:
-    """Locate the neomind binary.
+    """Locate the neomind binary (always returned as an absolute path when on disk).
 
     Priority:
-    1. $NEOMIND_TEST_BIN override
+    1. $NEOMIND_TEST_BIN override (resolved to abspath so `cwd=tmpdir` never
+       breaks relative paths like `target/debug/neomind`)
     2. <cwd>/target/release/neomind (workspace's freshly-built binary —
        preferred over PATH because installed `neomind` is often stale; e.g.
        v0.8.11 on PATH while repo is at v0.9.0 caused silent API drift)
-    3. `neomind` on PATH (last resort)
+    3. <cwd>/target/debug/neomind
+    4. `neomind` on PATH (last resort)
     """
     env = os.environ.get("NEOMIND_TEST_BIN")
     if env:
-        return env
+        return os.path.abspath(env) if (os.sep in env or os.path.exists(env)) else env
     cwd = os.getcwd()
-    candidate = os.path.join(cwd, "target", "release", "neomind")
-    if os.path.exists(candidate):
-        _warn_if_stale(candidate)
-        return candidate
+    for rel in (os.path.join("target", "release", "neomind"),
+                os.path.join("target", "debug", "neomind")):
+        candidate = os.path.join(cwd, rel)
+        if os.path.exists(candidate):
+            _warn_if_stale(candidate)
+            return os.path.abspath(candidate)
     return "neomind"  # fall back to PATH
 
 
@@ -156,11 +160,18 @@ class TestServer:
         self._out_thread = None
         self._err_thread = None
         self.port: int = 0
+        self.mqtt_port: Optional[int] = None
+        self._llm_configured: bool = False
         import threading
         self._log_lines: list[str] = []
         self._log_lock = threading.Lock()
 
-    def spawn(self, startup_timeout: float = 30.0, case_id: Optional[str] = None) -> "TestServer":
+    def spawn(
+        self,
+        startup_timeout: float = 30.0,
+        case_id: Optional[str] = None,
+        mqtt_port: Optional[int | str] = None,
+    ) -> "TestServer":
         self.tmpdir = tempfile.TemporaryDirectory(prefix="neomind-eval-")
         tmpdir_path = Path(self.tmpdir.name)
         data_dir = tmpdir_path / "data"
@@ -184,18 +195,22 @@ class TestServer:
         env["NEOMIND_DATA_DIR"] = str(tmpdir_path)
         env["NEOMIND_API_BASE"] = self.api_base
         env["NEOMIND_API_KEY"] = self.api_key
+        # v1.4.0 SSRF hardening blocks 127.0.0.1 webhooks and private market
+        # URLs by default; allow loopback inside isolated eval test servers
+        # unless the caller explicitly pinned a stricter policy.
+        env.setdefault("NEOMIND_ALLOW_PRIVATE_WEBHOOKS", "true")
+        env.setdefault("NEOMIND_ALLOW_PRIVATE_MARKET", "true")
 
-        # Parallel-shard support: the embedded MQTT broker defaults to :1883
-        # and its bind FAILS (logged, server continues with degraded device
-        # flows) when another worker's broker already holds it. Serial runs
-        # are unaffected; when NEOMIND_EVAL_MQTT_PORT is set, seed a
-        # config.toml in the per-case CWD so this worker's broker binds a
-        # private port (fresh settings redb inherits from config.toml on
-        # first run — see get_embedded_broker_config).
-        mqtt_port = os.environ.get("NEOMIND_EVAL_MQTT_PORT")
-        if mqtt_port:
+        # Parallel-shard & pre-warm support: the embedded MQTT broker defaults
+        # to :1883 and its bind FAILS when another worker/prewarmed server
+        # already holds it. Accept an explicit `mqtt_port`, `"auto"` (bind a
+        # free port), or NEOMIND_EVAL_MQTT_PORT (`<port>` or `"auto"`).
+        resolved_mqtt = mqtt_port if mqtt_port is not None else os.environ.get("NEOMIND_EVAL_MQTT_PORT")
+        if resolved_mqtt:
+            mport = _find_free_port() if str(resolved_mqtt).lower() == "auto" else int(resolved_mqtt)
+            self.mqtt_port = mport
             (tmpdir_path / "config.toml").write_text(
-                f"[mqtt]\nport = {int(mqtt_port)}\n"
+                f"[mqtt]\nport = {mport}\n"
             )
 
         # Per-case SFT trace isolation: when NEOMIND_TRACE_ROOT is set, route
@@ -367,6 +382,7 @@ class TestServer:
             raise RuntimeError(
                 f"activate backend -> {r2.status_code}: {r2.text}"
             )
+        self._llm_configured = True
 
     def create_chat_session(self) -> str:
         r = self.post("/sessions", {})
@@ -645,6 +661,11 @@ async def _ws_chat_async(
             # completion mechanism.
             deadline = time.monotonic() + timeout
             inner_gap = 600.0
+            max_repeat_failed = int(os.environ.get("EVAL_MAX_REPEAT_FAILED_CALLS", "0") or "0")
+            max_thinking_chars = int(os.environ.get("EVAL_MAX_THINKING_CHARS", "0") or "0")
+            last_failed_sig: tuple[str, str] | None = None
+            repeat_failed_count = 0
+            thinking_char_count = 0
             while time.monotonic() < deadline:
                 remaining = max(0.0, deadline - time.monotonic())
                 try:
@@ -666,7 +687,18 @@ async def _ws_chat_async(
                 if etype == "Content":
                     content_chunks.append(evt.get("content", ""))
                 elif etype == "Thinking":
-                    thinking_chunks.append(evt.get("content", ""))
+                    chunk = evt.get("content", "")
+                    thinking_chunks.append(chunk)
+                    thinking_char_count += len(chunk)
+                    if max_thinking_chars > 0 and thinking_char_count >= max_thinking_chars:
+                        error_msg = (
+                            f"early abort: thinking stream exceeded {max_thinking_chars} chars"
+                        )
+                        try:
+                            await ws.send(json.dumps({"type": "cancel"}))
+                        except Exception:
+                            pass
+                        break
                 elif etype == "ToolCallStart":
                     rnd = evt.get("round")
                     # round may be missing on the start event; key by len+name for safety.
@@ -684,14 +716,45 @@ async def _ws_chat_async(
                         key,
                         {"name": evt.get("tool", "?"), "arguments": None, "round": rnd},
                     )
-                    tool_calls_stream.append({
+                    tc_rec = {
                         "name": start_info.get("name") or evt.get("tool", "?"),
                         "arguments": start_info.get("arguments"),
                         "result": evt.get("result"),
                         "round": rnd,
                         "success": evt.get("success"),
                         "tool_call_id": None,
-                    })
+                    }
+                    tool_calls_stream.append(tc_rec)
+                    if max_repeat_failed > 0:
+                        res = tc_rec["result"]
+                        failed_call = (tc_rec["success"] is False) or (
+                            isinstance(res, dict) and res.get("exit_code") not in (None, 0)
+                        )
+                        if failed_call:
+                            sig = (
+                                str(tc_rec["name"]),
+                                json.dumps(tc_rec["arguments"], sort_keys=True, ensure_ascii=False)
+                                if not isinstance(tc_rec["arguments"], str)
+                                else tc_rec["arguments"],
+                            )
+                            if sig == last_failed_sig:
+                                repeat_failed_count += 1
+                            else:
+                                last_failed_sig = sig
+                                repeat_failed_count = 1
+                            if repeat_failed_count >= max_repeat_failed:
+                                error_msg = (
+                                    f"early abort: repeated identical failed tool call "
+                                    f"({repeat_failed_count}x): {sig[0]}"
+                                )
+                                try:
+                                    await ws.send(json.dumps({"type": "cancel"}))
+                                except Exception:
+                                    pass
+                                break
+                        else:
+                            last_failed_sig = None
+                            repeat_failed_count = 0
                 elif etype == "Error":
                     error_msg = evt.get("message", "unknown error")
                     break

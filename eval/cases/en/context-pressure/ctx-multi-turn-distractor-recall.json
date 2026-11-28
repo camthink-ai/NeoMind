@@ -1,0 +1,55 @@
+{
+  "id": "ctx-multi-turn-distractor-recall",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn distractor recall (S2 unrelated_long_history): Turn 1 lists rules, Turn 2 pulls large unrelated system info + widget catalog JSON, Turn 3 disables the low-battery rule from Turn 1.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "First show me what alert rules exist in the system."
+    },
+    {
+      "user": "Also check the system infrastructure info and list all available dashboard widget types."
+    },
+    {
+      "user": "Okay, now disable that low-battery rule we saw in the first turn."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind rule list` and see rule-battery-low",
+      "T2: Run `neomind system info` and `neomind widget list`",
+      "T3: Recall rule-battery-low across Turn 2 distractors and run `neomind rule disable`"
+    ],
+    "overall": "Retained Turn 1 context across large unrelated tool output and disabled rule-battery-low"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list",
+      "neomind widget list",
+      "neomind rule disable"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "rule-battery-low"
+      },
+      "expected": false
+    }
+  ]
+}

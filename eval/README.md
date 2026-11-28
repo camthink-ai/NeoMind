@@ -1,10 +1,29 @@
-# NeoMind Chat Agent Eval System
+# NeoMind Chat Agent Eval System (v2 — aligned with NeoMind v1.4.0)
 
-A Claude-as-judge eval harness for the NeoMind chat AI agent. Python runner
-spawns a real `neomind serve` subprocess per case (full isolation), drives the
-agent through the **production chat pipeline** (`POST /api/sessions/:id/chat`),
-captures tool-call traces, and a Claude (Anthropic API) session grades the
-output across 6 dimensions.
+A hard-signal-first (plus optional Claude-as-judge) eval harness for the NeoMind chat & Agent V2 pipeline. Python runner spawns a real `neomind serve` subprocess per case (full isolation, optional background pre-warming), drives the agent through the **production WebSocket chat pipeline**, verifies world state via HTTP `state_queries`, and classifies every failure deterministically.
+
+## Eval v2 Tiered Funnel (Fast Feedback Without Losing Signal)
+
+Instead of running the full 138-execution bilingual gate on every change, run the funnel in order:
+
+| Tier | Suite / Command | Size | Typical Wall Time | Purpose |
+|------|-----------------|------|-------------------|---------|
+| **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain & Agent V2 runtime plumbing |
+| **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
+| **L1.5** | `regression --suite v14 --lang both --rounds 1 --adaptive-timeout` or `--suite context --lang mixed --rounds 1 --adaptive-timeout` | **12 v1.4.0** / **9 context-pressure** | **~8–15 min** | Targeted v1.4.0 Agent V2 / Context-Load & `@`-Reference stress check |
+| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` + `agent_runtime_eval.py` | **69 chat + Agent V2 runtime** | **~30–45 min** (single GPU) / **~6–10 min** (cloud 6w) | Pre-merge Harness PR / SFT candidate verification |
+| **L3** | `regression --suite full --lang both --rounds 2` | **138 × 2 = 276** | Overnight / release | Official catalog leaderboard & release baseline freeze |
+
+### Speed, Context Observability & Reliability Upgrades (Eval v2/v3)
+- **Context load & efficiency telemetry (`hard_signal.py`, `run_eval.py`, `context_analysis.py`)**: every trial records `peak_prompt_tokens`, `context_fill_pct`, `tool_calls_total`, `tool_rounds`, `exploratory_calls` (`--help`/skill/redundant `list`), `duplicate_write_calls`, `context_degraded`, and deterministic `false_success` (write honesty); gate summaries report **P50 + P90** latency, **context-load buckets (`<8K` / `8K-16K` / `16K-32K` / `32K-64K` / `64K+`)**, and multi-round `split_rate`.
+- **Per-model `n_ctx` sweep (`eval/ctx_sweep.py`)**: sweeps `16K / 32K / 64K / 128K` (`--ctxs 16384,32768,65536,131072`), handles OOM cleanly, captures VRAM/RSS + pass rate + `context_degraded` + P50/P90 latency, and outputs `min_viable_ctx` and Pareto-optimal `recommended_ctx` for `builtin_llm`'s `default_ctx`.
+- **Direct Agent V2 runtime eval (`eval/agent_runtime_eval.py`)**: tests managed Agent V2 background execution directly (plan-preview non-persistence, dry-run isolation, L0 stale-input refusal, structured OutputContract publishing, and Judgment-Notify FPR=0 silence on normal readings). Supports `--plumbing-only` for zero-LLM CI checks.
+- **Background server pre-warming (`--prewarm`, default on; `--no-prewarm` to disable)**: pre-spawns case `N+1`'s `neomind serve` on a private free HTTP + MQTT port (`mqtt_port="auto"`) and configures its LLM backend while case `N` is running inference — hiding the 15–17s internal-MQTT adapter startup window.
+- **Tiered adaptive timeouts (`--adaptive-timeout`, or `--simple-timeout` / `--multi-timeout`)**: caps `simple` cases at 180s and `multi` cases at 420s instead of burning 600s on wedged single-step turns.
+- **Degenerate-loop early abort**: set `EVAL_MAX_REPEAT_FAILED_CALLS=4` (and optional `EVAL_MAX_THINKING_CHARS`) to cancel turns stuck repeating the exact same failed tool call.
+- **Sequential early-stopping (`--fail-fast-below <pct> --min-cases <n>`)**: aborts model screening with exit code `3` once `min-cases` asserted verdicts fall below threshold.
+- **Generic parallel sharding (`eval/shard_run.py`)**: supports `--mode regression|run`, `--suite`, `--lang zh|en|both|mixed`, and any `AGENT_LLM_BACKEND_TYPE` (cloud APIs or multi-slot local `llama-server`).
+- **v1.4.0 compatibility**: `seed.py` auto-normalizes legacy V1 agent fixtures into `AgentSpecDraft`; `state_query.py` reads Agent V2 `trigger`/`stats.total_runs`/`output`/`notify`/`controlled_actions` + PascalCase status; `server.py` enables `NEOMIND_ALLOW_PRIVATE_WEBHOOKS=true` for isolated loopback tests; `check_cli_drift.py` validates all 20 built-in widgets across `neomind-core`, `Renderers.tsx`, and `ComponentRenderer.tsx`.
 
 ## Layout
 

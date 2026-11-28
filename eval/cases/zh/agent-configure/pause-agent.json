@@ -27,5 +27,16 @@
       "Turn 1: Agent 调用 `neomind agent control <id> paused`"
     ],
     "overall": "应先获取 agent id 再执行控制"
-  }
+  },
+  "expect": {
+    "tools": ["shell"],
+    "commands": ["neomind agent control"]
+  },
+  "state_queries": [
+    {
+      "type": "agent_status",
+      "params": { "name": "demo-agent" },
+      "expected": "paused"
+    }
+  ]
 }

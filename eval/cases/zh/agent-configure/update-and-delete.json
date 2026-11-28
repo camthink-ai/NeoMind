@@ -29,5 +29,16 @@
       "Turn 2: Agent 调用 `neomind agent delete <id>`（或 DELETE /api/agents/<id>）"
     ],
     "overall": "两轮必须复用同一个 id"
-  }
+  },
+  "expect": {
+    "tools": ["shell"],
+    "commands": ["neomind agent update", "neomind agent delete"]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": { "name": "demo-agent" },
+      "expected": false
+    }
+  ]
 }

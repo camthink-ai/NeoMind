@@ -103,11 +103,12 @@ jobs:
           for f in glob.glob("eval/cases/**/*.json", recursive=True):
               ids.add(json.load(open(f))["id"])
           bad = []
-          for setfile in ("eval/regression_set.txt", "eval/regression_set_core40.txt",
-                          "eval/regression_set_vision.txt"):
+          for setfile in ("eval/regression_set.txt", "eval/regression_set_canary24.txt",
+                          "eval/regression_set_context.txt", "eval/regression_set_v14.txt",
+                          "eval/regression_set_core40.txt", "eval/regression_set_vision.txt"):
               for line in open(setfile):
                   cid = line.strip()
-                  if cid and cid not in ids:
+                  if cid and not cid.startswith("#") and cid not in ids:
                       bad.append(f"{setfile}: {cid}")
           if bad:
               print("set entries with no matching case:")
@@ -177,6 +178,9 @@ jobs:
 
       - name: MQTT → metric → rule → notify → data-push
         run: python eval/e2e_business.py
+
+      - name: Agent V2 runtime plumbing contracts (plan-preview, dry-run, stale refusal)
+        run: python eval/agent_runtime_eval.py --plumbing-only
 
   model-eval:
     name: Model capability eval (manual — not a release gate)

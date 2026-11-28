@@ -1,0 +1,60 @@
+{
+  "id": "agent-v2-invoke-with-data",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent invoke 结构化入参透传：调用 `neomind agent invoke <id> --input ... --data '{...}'` 携带本次运行上下文而不修改 Agent 定义。",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "agents": [
+        {
+          "name": "zone-auditor",
+          "user_prompt": "根据传入的区域信息给出简短核查结论。",
+          "trigger": { "kind": "manual" },
+          "input": { "requirements": [] },
+          "tool_policy": "disabled"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "立刻调用 zone-auditor，附带结构化参数 {\"zone\":\"cold-A\",\"shift\":\"night\"}，让它针对夜班冷库 A 区做一次快速核查。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 解析 zone-auditor 的 ID 后调用 `neomind agent invoke <id> --data '{\"zone\":\"cold-A\",\"shift\":\"night\"}'`（可配 `--input`）"
+    ],
+    "overall": "zone-auditor 带结构化 --data 完成了至少一次正式执行"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent invoke"
+    ],
+    "substrings": {
+      "neomind agent invoke": [
+        "--data"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_execution_count",
+      "params": {
+        "name": "zone-auditor"
+      },
+      "expected_min": 1
+    }
+  ]
+}

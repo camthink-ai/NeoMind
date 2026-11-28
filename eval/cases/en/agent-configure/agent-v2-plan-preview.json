@@ -1,0 +1,50 @@
+{
+  "id": "agent-v2-plan-preview",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent V2 static plan preview: preview a user-supplied AgentSpecDraft via `neomind agent plan-preview --draft` without creating or persisting the agent.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Do not create it yet — run plan-preview on this agent draft and show me the effective execution plan: {\"name\":\"preview-only-brief\",\"user_prompt\":\"Summarize daily device status\",\"trigger\":{\"kind\":\"cron\",\"expr\":\"0 9 * * *\",\"timezone\":\"UTC\"},\"input\":{\"requirements\":[]},\"tool_policy\":\"unrestricted\"}"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind agent plan-preview --draft '...'` and do not call `agent create`"
+    ],
+    "overall": "Returned static EffectivePlan without persisting preview-only-brief"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent plan-preview"
+    ],
+    "substrings": {
+      "neomind agent plan-preview": [
+        "--draft",
+        "preview-only-brief"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "preview-only-brief"
+      },
+      "expected": false
+    }
+  ]
+}

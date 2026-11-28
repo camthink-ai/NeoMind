@@ -76,9 +76,11 @@
    ],
    "help": [],
    "invoke": [
+    "--data",
     "--dry-run",
     "--format",
     "--help",
+    "--input",
     "--json",
     "--verbose"
    ],
@@ -409,6 +411,7 @@
     "--verbose"
    ],
    "get": [
+    "--commands",
     "--format",
     "--help",
     "--json",
@@ -1157,6 +1160,8 @@
   }
  },
  "widget_types": [
+  "agent-monitor-widget",
+  "ai-analyst",
   "area-chart",
   "bar-chart",
   "counter",

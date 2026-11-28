@@ -1,0 +1,66 @@
+{
+  "id": "agent-v2-judgment-notify",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 judgment-notify contract: create an agent that stays silent unless it judges criteria are met (`--notify` judgment to IM) with shell allowed (must not pass `--no-tools`).",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create an agent named quiet-door-watch that checks sensor-001 every 10 minutes, stays silent by default, and only notifies via the IM channel when it judges an anomaly occurred (judgment notify mode)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind agent create` with 10-minute interval, `--notify '{\"channels\":[\"IM\"],\"on\":\"judgment\"}'` and shell enabled (no `--no-tools`)"
+    ],
+    "overall": "Created quiet-door-watch with 600s interval, judgment silent-by-default notify policy, and tools enabled"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create"
+    ],
+    "substrings": {
+      "neomind agent create": [
+        "--notify",
+        "judgment"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "quiet-door-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "quiet-door-watch",
+        "field": "interval_seconds"
+      },
+      "expected": 600
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "quiet-door-watch",
+        "field": "notify.on_complete"
+      },
+      "expected": false
+    }
+  ]
+}

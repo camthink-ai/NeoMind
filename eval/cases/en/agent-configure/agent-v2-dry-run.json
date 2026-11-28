@@ -1,0 +1,58 @@
+{
+  "id": "agent-v2-dry-run",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent V2 dry-run: run a read-only trial of an existing agent (`neomind agent test` or `neomind agent invoke --dry-run`) without recording formal execution history.",
+  "setup": {
+    "fixture": "seed-default",
+    "extras": {
+      "agents": [
+        {
+          "name": "v2-dryrun-watch",
+          "user_prompt": "Check sensor-001 battery and summarize briefly.",
+          "trigger": { "kind": "manual" },
+          "input": { "requirements": [] },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Run a dry-run test on v2-dryrun-watch to verify reads and analysis without recording it in formal execution history."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Resolve v2-dryrun-watch id, then run `neomind agent test <id>` or `neomind agent invoke <id> --dry-run`"
+    ],
+    "overall": "Completed a read-only dry-run while keeping formal execution count at 0"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind agent test",
+        "neomind agent invoke"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_execution_count",
+      "params": {
+        "name": "v2-dryrun-watch"
+      },
+      "expected": 0
+    }
+  ]
+}

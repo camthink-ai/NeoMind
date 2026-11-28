@@ -242,27 +242,66 @@ def run_query(q: dict, base: str, key: str, response: str | None = None) -> dict
     elif t == "agent_status":
         actual = _field_with_name_fallback(base, key, "/agents", "/agents/{id}", "agents", params, "status")
     elif t == "agent_execution_count":
-        # GET /agents/:id returns stats.total_executions (line 2074 of agents.rs)
+        # v1.4.0 GET /agents/:id returns stats.total_runs + top-level
+        # execution_count; fall back to legacy stats.total_executions.
         v = _get_with_name_fallback(base, key, "/agents", "/agents/{id}", "agents", params)
         stats = v.get("stats") if isinstance(v, dict) else None
-        actual = stats.get("total_executions") if isinstance(stats, dict) else 0
+        if isinstance(stats, dict) and stats.get("total_runs") is not None:
+            actual = stats.get("total_runs")
+        elif isinstance(stats, dict) and stats.get("total_executions") is not None:
+            actual = stats.get("total_executions")
+        elif isinstance(v, dict) and v.get("execution_count") is not None:
+            actual = v.get("execution_count")
+        else:
+            actual = 0
     elif t == "agent_config":
-        # Field-level assertion on the agent record: schedule_type,
-        # cron_expression, timezone, interval_seconds, event_filter,
-        # execution_mode. The 2026-10 audit found 3 of 4 schedule types and
-        # 2 of 3 execution modes had ZERO case coverage — this query (plus
-        # the cases that use it) pins the config matrix. Values are the
-        # API's lowercase storage forms (probed 2026-10-26): "cron",
-        # "0 8 * * *", "Asia/Shanghai", "focused", "structured", …
+        # Field-level assertion on the agent record. Supports BOTH v1.4.0
+        # AgentSpec V2 (`trigger`, `pacing`, `tool_policy`, `output`, `notify`,
+        # `controlled_actions`, plus dotted paths like `output.publish` or
+        # `notify.on_alert`) and legacy V1 `schedule` aliases (`schedule_type`,
+        # `cron_expression`, `timezone`, `interval_seconds`, `event_filter`).
         v = _get_with_name_fallback(base, key, "/agents", "/agents/{id}", "agents", params)
         field = str(params.get("field", ""))
         if isinstance(v, dict) and field:
-            if field == "schedule_type":
-                sched = v.get("schedule") or {}
-                actual = sched.get("schedule_type") if isinstance(sched, dict) else None
-            elif field in ("cron_expression", "timezone", "interval_seconds", "event_filter"):
-                sched = v.get("schedule") or {}
-                actual = sched.get(field) if isinstance(sched, dict) else None
+            trig = v.get("trigger") if isinstance(v.get("trigger"), dict) else {}
+            sched = v.get("schedule") if isinstance(v.get("schedule"), dict) else {}
+            pacing = v.get("pacing") if isinstance(v.get("pacing"), dict) else {}
+            if field in ("schedule_type", "trigger_kind"):
+                actual = trig.get("kind") if trig else sched.get("schedule_type")
+            elif field in ("cron_expression", "cron_expr"):
+                actual = trig.get("expr") if trig else sched.get("cron_expression")
+            elif field == "timezone":
+                actual = (
+                    trig.get("timezone")
+                    or pacing.get("timezone")
+                    or sched.get("timezone")
+                )
+            elif field in ("interval_seconds", "every_secs"):
+                actual = (
+                    trig.get("every_secs")
+                    if trig.get("every_secs") is not None
+                    else sched.get("interval_seconds")
+                )
+            elif field == "event_filter":
+                actual = trig.get("filter") if "filter" in trig else sched.get("event_filter")
+            elif field == "tool_policy":
+                tp = v.get("tool_policy")
+                if isinstance(tp, dict) and "scoped" in tp:
+                    actual = "scoped"
+                else:
+                    actual = tp
+            elif field == "controlled_actions_count":
+                acts = v.get("controlled_actions")
+                actual = len(acts) if isinstance(acts, list) else 0
+            elif "." in field:
+                cur = v
+                for part in field.split("."):
+                    if isinstance(cur, dict) and part in cur:
+                        cur = cur[part]
+                    else:
+                        cur = None
+                        break
+                actual = cur
             else:
                 actual = v.get(field)
         else:
@@ -485,6 +524,10 @@ def run_query(q: dict, base: str, key: str, response: str | None = None) -> dict
     # rather than raising on `None >= expected_min`.
     if expected_min is not None:
         passed = actual is not None and actual >= expected_min
+    elif t == "agent_status" and isinstance(actual, str) and isinstance(expected, str):
+        # v1.4.0 returns PascalCase ("Active", "Paused", "Completed"); match
+        # case-insensitively so lowercase expectations keep passing.
+        passed = actual.lower() == expected.lower()
     else:
         passed = actual == expected
     return {

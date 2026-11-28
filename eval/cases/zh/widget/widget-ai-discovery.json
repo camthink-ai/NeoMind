@@ -1,0 +1,64 @@
+{
+  "id": "widget-ai-discovery",
+  "lang": "zh",
+  "category": "widget",
+  "workflow": "widget-management",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 统一 AI 仪表板组件发现：通过 `neomind widget get agent-monitor-widget` 获取 schema 与用法示例，并向已有仪表板添加 agent-monitor-widget 卡片。",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "dashboards": [
+        { "name": "ops-ai-board", "components": [] }
+      ],
+      "agents": [
+        {
+          "name": "ops-monitor",
+          "user_prompt": "汇总设备状态。",
+          "trigger": { "kind": "interval", "every_secs": 300 },
+          "input": { "requirements": [] },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "先查询内置 AI 组件 agent-monitor-widget 的配置规范和用法示例，然后把一个绑定 ops-monitor 的 agent-monitor-widget 组件添加到仪表板 ops-ai-board 中。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind widget get agent-monitor-widget` 查看 schema/usage_example，再调用 `neomind dashboard add-components` 添加到 ops-ai-board"
+    ],
+    "overall": "查询了 agent-monitor-widget 规范并成功向 ops-ai-board 添加至少 1 个组件"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget get",
+      "neomind dashboard add-components"
+    ],
+    "substrings": {
+      "neomind widget get": [
+        "agent-monitor-widget"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "ops-ai-board"
+      },
+      "expected_min": 1
+    }
+  ]
+}

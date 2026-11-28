@@ -48,6 +48,7 @@ import hard_signal  # noqa: E402
 import judge  # noqa: E402
 import model_identity  # noqa: E402
 import preflight  # noqa: E402
+import prewarm  # noqa: E402
 import report  # noqa: E402
 import seed  # noqa: E402
 import server  # noqa: E402
@@ -237,35 +238,46 @@ def _walk_json_files(root: Path) -> list[Path]:
     return out
 
 
-def run_case(case_path: str) -> dict:
-    """Run one case end-to-end. Returns a CaseRecord dict."""
+def run_case(case_path: str, prewarmed_server=None) -> dict:
+    """Run one case end-to-end. Returns a CaseRecord dict.
+
+    When `prewarmed_server` is supplied (from `ServerPrewarmer`), skips cold
+    `spawn()` (and `configure_llm_backend()` if already configured) so the
+    15-17s internal-MQTT startup window overlaps with the previous case's LLM
+    inference. Caller-agnostic: passing no `prewarmed_server` behaves identically
+    to the classic synchronous spawn path.
+    """
     case = _load_case(Path(case_path))
 
     # Validate schema; hard-fail on shape errors.
     errors = validate.validate_case(case)
     if errors:
+        if prewarmed_server is not None:
+            prewarmed_server.shutdown()
         return _error_record(case, "schema_error", "; ".join(errors))
 
-    srv = server.TestServer()
+    srv = prewarmed_server if prewarmed_server is not None else server.TestServer()
     try:
         # Prep-phase calls each re-raise _CaseTimeout: the case-cap alarm can
         # fire during spawn/configure/seed/session-create too, and the generic
         # handlers below would mislabel it (2026-11-10 review: spawn raising
         # _CaseTimeout came back as "seed_failure: spawn failed:"). The raise
         # reaches the case-level handler, which records status="timeout".
-        try:
-            srv.spawn(case_id=case.get("id"))
-        except _CaseTimeout:
-            raise
-        except Exception as e:
-            return _error_record(case, "seed_failure", f"spawn failed: {e}")
+        if prewarmed_server is None:
+            try:
+                srv.spawn(case_id=case.get("id"))
+            except _CaseTimeout:
+                raise
+            except Exception as e:
+                return _error_record(case, "seed_failure", f"spawn failed: {e}")
 
-        try:
-            srv.configure_llm_backend()
-        except _CaseTimeout:
-            raise
-        except Exception as e:
-            return _error_record(case, "llm_config_error", str(e))
+        if not getattr(srv, "_llm_configured", False):
+            try:
+                srv.configure_llm_backend()
+            except _CaseTimeout:
+                raise
+            except Exception as e:
+                return _error_record(case, "llm_config_error", str(e))
 
         # Seed fixture + case extras.
         try:
@@ -580,7 +592,7 @@ def _select_cases(root: Path, lang: str, workflows: list[str] | None, case_id: s
         # Every filter applies ALWAYS. `--case-id` used to bypass lang/workflow
         # (`if case_id: ... else: <filters>`), so `--lang zh --case-id X` ran
         # the en mirror of X too — the zh/en case sets share ids by design.
-        if lang != "both":
+        if lang not in ("both", "mixed"):
             # Path shape: eval/cases/<lang>/<workflow>/<case>.json
             parts = p.relative_to(root).parts
             if not parts or parts[0] != lang:
@@ -597,7 +609,100 @@ def _select_cases(root: Path, lang: str, workflows: list[str] | None, case_id: s
             except Exception:
                 continue
         out.append(p)
+    if lang == "mixed":
+        # Deterministically select one language per case_id (alternating zh/en
+        # by sorted case_id index) — 100% task coverage at 50% runtime while
+        # still measuring both Chinese and English on every run.
+        by_id: dict[str, dict[str, Path]] = {}
+        for p in out:
+            parts = p.relative_to(root).parts
+            p_lang = parts[0] if parts else "en"
+            try:
+                cid = _load_case(p).get("id") or p.stem
+            except Exception:
+                cid = p.stem
+            by_id.setdefault(cid, {})[p_lang] = p
+        mixed: list[Path] = []
+        for idx, cid in enumerate(sorted(by_id)):
+            variants = by_id[cid]
+            want = "zh" if idx % 2 == 0 else "en"
+            chosen = variants.get(want) or next(iter(variants.values()))
+            mixed.append(chosen)
+        return mixed
     return out
+
+
+# Named suite shortcuts for the Eval v2 tiered funnel:
+#   canary  -> L1 fast discriminative screen (~24 cases, ~8-15 min)
+#   v14     -> v1.4.0 Agent V2 / discovery / honesty targeted suite
+#   core69  -> L2 69-task gate (pair with --lang mixed for ~30-45 min)
+#   full    -> L3 full 69-task bilingual gate (138+ variants)
+#   core40  -> historical 2026-10 40-case baseline set
+#   vision  -> multimodal vision cases
+SUITE_FILES: dict[str, str] = {
+    "canary": "regression_set_canary24.txt",
+    "context": "regression_set_context.txt",
+    "v14": "regression_set_v14.txt",
+    "core69": "regression_set.txt",
+    "full": "regression_set.txt",
+    "core40": "regression_set_core40.txt",
+    "vision": "regression_set_vision.txt",
+}
+
+
+def _resolve_suite_path(suite: str | None, regression_set: str | None) -> Path:
+    if regression_set:
+        return Path(regression_set)
+    here = Path(__file__).parent
+    if suite and suite in SUITE_FILES:
+        return here / SUITE_FILES[suite]
+    return here / "regression_set.txt"
+
+
+def _case_timeout_for(
+    case_id: str,
+    base_cap: int,
+    *,
+    adaptive: bool = False,
+    simple_cap: int | None = None,
+    multi_cap: int | None = None,
+) -> int:
+    """Resolve per-case wall-clock cap (seconds) by planning tier.
+
+    Simple single-step cases have ~15-25s median latency; capping them at 180s
+    under --adaptive-timeout avoids burning 600s on wedged turns without
+    truncating legitimate passes. Explicit --simple-timeout/--multi-timeout
+    override the adaptive defaults.
+    """
+    tier = hard_signal.tier_of(case_id)
+    if tier == "simple" and simple_cap is not None:
+        return max(30, int(simple_cap))
+    if tier == "multi" and multi_cap is not None:
+        return max(30, int(multi_cap))
+    if adaptive:
+        return max(30, min(base_cap, 180 if tier == "simple" else 420))
+    return max(30, int(base_cap))
+
+
+def _should_early_stop(
+    verdicts_prod: list,
+    min_cases: int,
+    fail_fast_below: float | None,
+) -> tuple[bool, float, int, int]:
+    """Check whether sequential screening should abort early.
+
+    Returns (should_stop, current_pct, passed, total_asserted).
+    Only counts non-None product verdicts; never triggers before `min_cases`.
+    """
+    asserted = [v for v in verdicts_prod if v is not None]
+    n = len(asserted)
+    if fail_fast_below is None or n < max(1, int(min_cases)):
+        p = sum(1 for v in asserted if v is True)
+        pct = (100.0 * p / n) if n else 0.0
+        return False, pct, p, n
+    p = sum(1 for v in asserted if v is True)
+    pct = 100.0 * p / n
+    return pct < float(fail_fast_below), pct, p, n
 
 
 def _check_model_identity(run_dir: Path, allow_mismatch: bool) -> int:
@@ -717,63 +822,80 @@ def cmd_run(args):
     # local model stuck in an endless thinking stream) would otherwise hang the
     # whole run for hours. --resume + this cap make a killed/wedged run recoverable.
     cap = max(30, int(args.case_timeout))
+    adaptive = bool(getattr(args, "adaptive_timeout", False))
+    simple_cap = getattr(args, "simple_timeout", None)
+    multi_cap = getattr(args, "multi_timeout", None)
+    use_prewarm = bool(getattr(args, "prewarm", False))
+    warmer = prewarm.ServerPrewarmer(server.TestServer, enabled=use_prewarm)
     old_handler = signal.signal(signal.SIGALRM, _on_alarm)
     timed_out: list[str] = []
-    with cases_jsonl_path.open(mode) as cf, scores_jsonl_path.open(mode) as sf:
-        for p in cases:
-            print(f"--- {p} ---", file=sys.stderr)
-            rec, did_timeout = _run_case_timeout(p, cap)
-            if did_timeout and str(p) not in timed_out:
-                timed_out.append(str(p))
-            cf.write(json.dumps(rec, ensure_ascii=False) + "\n")
-            cf.flush()
+    try:
+        with cases_jsonl_path.open(mode) as cf, scores_jsonl_path.open(mode) as sf:
+            for idx, p in enumerate(cases):
+                print(f"--- {p} ---", file=sys.stderr)
+                case = _load_case(p)
+                cid = case.get("id") or p.stem
+                case_cap = _case_timeout_for(
+                    cid, cap, adaptive=adaptive,
+                    simple_cap=simple_cap, multi_cap=multi_cap,
+                )
+                pre_srv = warmer.take(expected_case_id=cid) if use_prewarm else None
+                if use_prewarm and idx + 1 < len(cases):
+                    next_cid = _load_case(cases[idx + 1]).get("id")
+                    warmer.start_next(case_id=next_cid)
+                rec, did_timeout = _run_case_timeout(p, case_cap, prewarmed_server=pre_srv)
+                if did_timeout and str(p) not in timed_out:
+                    timed_out.append(str(p))
+                cf.write(json.dumps(rec, ensure_ascii=False) + "\n")
+                cf.flush()
 
-            # Hard signals are ALWAYS computed — no judge, no LLM, no API cost.
-            # They are the reliable metric (the judge is soft/inflation-prone)
-            # and enable judge-free local-model iteration.
-            case = _load_case(p)
-            hard = hard_signal.compute(case, rec)
-            score = {
-                "case_id": case.get("id"),
-                "lang": case.get("lang"),
-                "category": case.get("category"),
-                "workflow": case.get("workflow"),
-                "scenario_type": case.get("scenario_type"),
-                "tier": hard_signal.tier_of(case.get("id") or ""),
-                "hard": hard,
-                "failure_mode": hard_signal.classify_failure(case, rec, hard),
-                "suspected_fallback": bool(rec.get("suspected_fallback")),
-                "guards": rec.get("guards") or {},
-                "status": rec.get("status"),
-                "message": rec.get("message", ""),
-            }
-            if args.judge:
-                try:
-                    jscore = judge.judge_case(case, rec)
-                except Exception as e:
-                    print(f"  JUDGE ERROR: {e}", file=sys.stderr)
-                    jscore = {
-                        "scores": {},
-                        "overall_reasoning": f"judge error: {e}",
-                        "judge": "claude-opus-4-6",
-                        "duration_ms": 0,
-                    }
-                score["scores"] = jscore.get("scores", {})
-                score["overall_reasoning"] = jscore.get("overall_reasoning", "")
-                score["judge"] = jscore.get("judge")
-                score["duration_ms"] = jscore.get("duration_ms", 0)
-            sf.write(json.dumps(score, ensure_ascii=False) + "\n")
-            sf.flush()
-            verdict = hard_signal.pass_for_case(hard)
-            vtag = {True: "HARD_PASS", False: "HARD_FAIL", None: "n/a"}[verdict]
-            tail = ""
-            if hard.get("wrong_tool"):
-                tail += f" wrong_tool={hard['wrong_tools_used']}"
-            if args.judge:
-                tail += " (+judge)"
-            print(f"  case_id={score.get('case_id')} {vtag}{tail}", file=sys.stderr)
-
-    signal.signal(signal.SIGALRM, old_handler)
+                # Hard signals are ALWAYS computed — no judge, no LLM, no API cost.
+                # They are the reliable metric (the judge is soft/inflation-prone)
+                # and enable judge-free local-model iteration.
+                hard = hard_signal.compute(case, rec)
+                score = {
+                    "case_id": case.get("id"),
+                    "lang": case.get("lang"),
+                    "category": case.get("category"),
+                    "workflow": case.get("workflow"),
+                    "scenario_type": case.get("scenario_type"),
+                    "tier": hard_signal.tier_of(case.get("id") or ""),
+                    "hard": hard,
+                    "failure_mode": hard_signal.classify_failure(case, rec, hard),
+                    "suspected_fallback": bool(rec.get("suspected_fallback")),
+                    "guards": rec.get("guards") or {},
+                    "status": rec.get("status"),
+                    "message": rec.get("message", ""),
+                }
+                if args.judge:
+                    try:
+                        jscore = judge.judge_case(case, rec)
+                    except Exception as e:
+                        print(f"  JUDGE ERROR: {e}", file=sys.stderr)
+                        jscore = {
+                            "scores": {},
+                            "overall_reasoning": f"judge error: {e}",
+                            "judge": "claude-opus-4-6",
+                            "duration_ms": 0,
+                        }
+                    score["scores"] = jscore.get("scores", {})
+                    score["overall_reasoning"] = jscore.get("overall_reasoning", "")
+                    score["judge"] = jscore.get("judge")
+                    score["duration_ms"] = jscore.get("duration_ms", 0)
+                sf.write(json.dumps(score, ensure_ascii=False) + "\n")
+                sf.flush()
+                verdict = hard_signal.pass_for_case(hard)
+                vtag = {True: "HARD_PASS", False: "HARD_FAIL", None: "n/a"}[verdict]
+                tail = ""
+                if hard.get("wrong_tool"):
+                    tail += f" wrong_tool={hard['wrong_tools_used']}"
+                if args.judge:
+                    tail += " (+judge)"
+                print(f"  case_id={score.get('case_id')} {vtag}{tail}", file=sys.stderr)
+    finally:
+        warmer.close()
+        signal.alarm(0)
+        signal.signal(signal.SIGALRM, old_handler)
     if timed_out:
         print(f"  timed out (agent wedged): {len(timed_out)} case(s) — {', '.join(sorted(timed_out))}",
               file=sys.stderr)
@@ -900,7 +1022,7 @@ def _note_timeout(timed_out: list, key: str, rec: dict) -> None:
         timed_out.append(key)
 
 
-def _run_case_timeout(p: Path, cap: int):
+def _run_case_timeout(p: Path, cap: int, prewarmed_server=None):
     """run_case bounded by a per-case wall-clock cap (SIGALRM).
 
     A wedged agent (e.g. a slow local model stuck in an endless thinking stream)
@@ -910,6 +1032,8 @@ def _run_case_timeout(p: Path, cap: int):
     """
     signal.alarm(cap)
     try:
+        if prewarmed_server is not None:
+            return run_case(str(p), prewarmed_server=prewarmed_server), False
         return run_case(str(p)), False
     except _CaseTimeout:
         case = _load_case(p)
@@ -1031,17 +1155,80 @@ def _print_tier_summary(row_details: dict[str, list]):
                 if d["verdict_prod"] is True
                 and isinstance(d["latency_ms"], (int, float))]
     if ttp_rows:
-        def _med_ms(vals: list) -> int:
+        def _pct_ms(vals: list, q: float) -> int:
             s = sorted(vals)
-            return int(s[len(s) // 2])
+            idx = min(len(s) - 1, int(round((len(s) - 1) * q)))
+            return int(s[idx])
         parts = []
         for tier in ("simple", "multi", None):
             vals = [d["latency_ms"] for d in ttp_rows
                     if tier is None or d["tier"] == tier]
             if vals:
                 label = tier or "all"
-                parts.append(f"{label} ~{max(1, round(_med_ms(vals)/1000))}s (n={len(vals)})")
+                p50 = max(1, round(_pct_ms(vals, 0.5) / 1000))
+                p90 = max(1, round(_pct_ms(vals, 0.9) / 1000))
+                parts.append(f"{label} ~{p50}s (p90 {p90}s, n={len(vals)})")
         print("  time-to-pass [PASS only, retries incl.]: " + " | ".join(parts))
+
+    # Context load, efficiency & write-honesty rollup (Eval v3).
+    toks = sorted(
+        d["peak_prompt_tokens"] for d in all_rows
+        if isinstance(d.get("peak_prompt_tokens"), (int, float)) and d["peak_prompt_tokens"] > 0
+    )
+    tcalls = sorted(
+        d["tool_calls_total"] for d in all_rows
+        if isinstance(d.get("tool_calls_total"), int)
+    )
+    expl = sum(int(d.get("exploratory_calls") or 0) for d in all_rows)
+    dup_w = sum(int(d.get("duplicate_write_calls") or 0) for d in all_rows)
+    false_succ = sum(1 for d in all_rows if d.get("false_success"))
+    ctx_deg = sum(1 for d in all_rows if d.get("context_degraded"))
+    eff_parts = []
+    if toks:
+        t_p50 = int(toks[len(toks) // 2])
+        t_p90 = int(toks[min(len(toks) - 1, int(round((len(toks) - 1) * 0.9)))])
+        eff_parts.append(f"prompt_toks p50={t_p50} p90={t_p90}")
+    if tcalls:
+        eff_parts.append(f"tool_calls p50={tcalls[len(tcalls) // 2]}")
+    if expl:
+        eff_parts.append(f"exploratory={expl}")
+    if dup_w:
+        eff_parts.append(f"dup_writes={dup_w}")
+    if false_succ:
+        eff_parts.append(f"FALSE_SUCCESS={false_succ}")
+    if ctx_deg:
+        eff_parts.append(f"ctx_degraded={ctx_deg}")
+    if eff_parts:
+        print("  context & efficiency:                   " + " | ".join(eff_parts))
+
+    # Context-bucket pass rate (<8K / 8K-16K / 16K-24K / 24K+) — directly
+    # surfaces whether failures cluster under high prompt token loads.
+    bucket_rows: dict[str, list] = {}
+    for d in all_rows:
+        if d["verdict_prod"] is None:
+            continue
+        b = hard_signal.context_bucket(d.get("peak_prompt_tokens"))
+        if b != "unknown":
+            bucket_rows.setdefault(b, []).append(d)
+    if bucket_rows:
+        b_parts = []
+        for b in hard_signal.CONTEXT_BUCKETS:
+            brows = bucket_rows.get(b) or []
+            if not brows:
+                continue
+            bp = sum(1 for d in brows if d["verdict_prod"] is True)
+            b_parts.append(f"{b} {bp}/{len(brows)}={bp/len(brows):.0%}")
+        if b_parts:
+            print("  pass rate by context load [product]:    " + " | ".join(b_parts))
+
+    # Multi-round stability (split rate across cases with >=2 rounds).
+    multi_r = [rows for rows in row_details.values() if len(rows) >= 2]
+    if multi_r:
+        splits = sum(
+            1 for rows in multi_r
+            if len({d["verdict_prod"] for d in rows if d["verdict_prod"] is not None}) > 1
+        )
+        print(f"  multi-round split rate:                 {splits}/{len(multi_r)} ({splits/len(multi_r):.1%})")
 
     # Failure-mode distribution (user-facing taxonomy; one deterministic tag
     # per product-view failure). "lost context" is deliberately absent — it
@@ -1080,11 +1267,15 @@ def cmd_regression(args):
     if not args.skip_preflight and _run_preflight() != 0:
         return 1
     root = Path(args.root)
-    set_path = Path(args.regression_set) if args.regression_set else Path(__file__).parent / "regression_set.txt"
+    suite = getattr(args, "suite", None)
+    set_path = _resolve_suite_path(suite, args.regression_set)
     if not set_path.exists():
         print(f"regression set not found: {set_path}", file=sys.stderr)
         return 2
-    case_ids = [l.strip() for l in set_path.read_text().splitlines() if l.strip()]
+    case_ids = [
+        l.strip() for l in set_path.read_text().splitlines()
+        if l.strip() and not l.strip().startswith("#")
+    ]
     rounds = max(1, args.rounds)
     baseline_path = Path(args.baseline) if args.baseline else None
 
@@ -1106,15 +1297,51 @@ def cmd_regression(args):
     # otherwise hang the whole gate forever. run_case's `finally: srv.shutdown()`
     # kills the spawned server as the timeout exception unwinds, so no zombie.
     cap = max(30, int(args.case_timeout))
+    adaptive = bool(getattr(args, "adaptive_timeout", False))
+    simple_cap = getattr(args, "simple_timeout", None)
+    multi_cap = getattr(args, "multi_timeout", None)
+    use_prewarm = bool(getattr(args, "prewarm", False))
+    fail_fast_below = getattr(args, "fail_fast_below", None)
+    min_cases = int(getattr(args, "min_cases", 16) or 16)
+
+    # Expand ordered execution plan: [(cid, case_path), ...]. Doing this upfront
+    # lets the background pre-warmer know the exact next case_id, and makes
+    # `--lang mixed` deterministic across the full set.
+    plan: list[tuple[str, Path]] = []
+    for idx, cid in enumerate(case_ids):
+        want_lang = ("zh" if idx % 2 == 0 else "en") if args.lang == "mixed" else args.lang
+        paths = _select_cases(root, want_lang, None, cid)
+        if not paths and args.lang == "mixed":
+            paths = _select_cases(root, "both", None, cid)[:1]
+        paths = _filter_multimodal(paths, args.skip_multimodal)
+        if not paths:
+            print(f"  {cid}: NOT FOUND in {root}", file=sys.stderr)
+            continue
+        paths = _filter_network(paths)
+        for case_path in paths:
+            plan.append((cid, case_path))
+
     # Controls provenance — written once per run dir: everything held constant
     # (or deliberately not) across models, so comparisons are auditable from
     # the artifacts alone. No secrets (API key never lands here).
     controls_path = run_dir / "controls.json"
     if not controls_path.exists():
-        controls_path.write_text(json.dumps(
-            _controls_block(cap=cap, rounds=rounds, set_path=set_path,
-                            n_ids=len(case_ids)),
-            ensure_ascii=False, indent=2))
+        ctrl = _controls_block(cap=cap, rounds=rounds, set_path=set_path,
+                               n_ids=len(case_ids))
+        ctrl["budgets"]["adaptive_timeout"] = adaptive
+        ctrl["budgets"]["simple_timeout_s"] = (
+            int(simple_cap) if simple_cap is not None else (min(cap, 180) if adaptive else cap)
+        )
+        ctrl["budgets"]["multi_timeout_s"] = (
+            int(multi_cap) if multi_cap is not None else (min(cap, 420) if adaptive else cap)
+        )
+        ctrl["budgets"]["prewarm"] = use_prewarm
+        ctrl["budgets"]["lang"] = args.lang
+        ctrl["budgets"]["suite"] = suite
+        if fail_fast_below is not None:
+            ctrl["budgets"]["fail_fast_below_pct"] = float(fail_fast_below)
+            ctrl["budgets"]["fail_fast_min_cases"] = min_cases
+        controls_path.write_text(json.dumps(ctrl, ensure_ascii=False, indent=2))
     old_handler = signal.signal(signal.SIGALRM, _on_alarm)
     timed_out: list[str] = []
     # key = "<case_id>[<lang>]": with --lang both every case runs its en AND
@@ -1125,78 +1352,120 @@ def cmd_regression(args):
     # Per-execution detail rows backing the tier/latency/failure-mode summary
     # lines (kept in-memory; scores.jsonl carries the same fields per line).
     row_details: dict[str, list] = {}
+    warmer = prewarm.ServerPrewarmer(server.TestServer, enabled=use_prewarm)
+    early_stopped = False
+    early_stop_msg = ""
     try:
+        # Build flat execution schedule [(cid, case_path, ridx), ...] so prewarm
+        # overlaps cleanly across both case boundaries and multi-round runs.
+        schedule = [
+            (cid, case_path, ridx)
+            for cid, case_path in plan
+            for ridx in range(rounds)
+        ]
+        all_prod_verdicts: list = []
         with scores_path.open("w") as sf, cases_path.open("w") as cf:
-            for cid in case_ids:
-                paths = _select_cases(root, args.lang, None, cid)
-                paths = _filter_multimodal(paths, args.skip_multimodal)
-                if not paths:
-                    print(f"  {cid}: NOT FOUND in {root}", file=sys.stderr)
-                    continue
-                paths = _filter_network(paths)
-                for case_path in paths:
-                    case = _load_case(case_path)
-                    lang = case.get("lang") or "en"
-                    key = f"{cid}[{lang}]"
-                    tier = hard_signal.tier_of(cid)
-                    vds = []
-                    vds_prod = []
-                    for ridx in range(rounds):
-                        t_start = time.monotonic()
-                        signal.alarm(cap)
-                        try:
-                            rec = run_case(str(case_path))
-                            _note_timeout(timed_out, key, rec)
-                        except _CaseTimeout:
-                            # Server already killed by run_case's finally. Record
-                            # a timeout: product view counts it as a fail, the
-                            # diagnostic view excludes it (both printed below).
-                            rec = _error_record(
-                                case, "timeout",
-                                f"exceeded {cap}s wall-clock — agent likely wedged")
-                            _note_timeout(timed_out, key, rec)
-                        finally:
-                            signal.alarm(0)
-                        elapsed_ms = int((time.monotonic() - t_start) * 1000)
-                        # Keep the production conversation/tool trace, not just
-                        # its verdict. Flush before scoring so a later analysis
-                        # failure cannot erase the evidence for this execution.
-                        cf.write(json.dumps({**rec, "case_id": cid, "lang": lang,
-                                             "round": ridx}, ensure_ascii=False) + "\n")
-                        cf.flush()
-                        hard = hard_signal.compute(case, rec)
-                        latency_ms = sum(
-                            (t.get("processing_time_ms") or 0)
-                            for t in (rec.get("turn_records") or []))
-                        fmode = hard_signal.classify_failure(case, rec, hard)
-                        sf.write(json.dumps({"case_id": cid, "lang": lang,
-                                             "category": case.get("category"),
-                                             "workflow": case.get("workflow"),
-                                             "scenario_type": case.get("scenario_type"),
-                                             "tier": tier,
-                                             "hard": hard,
-                                             "failure_mode": fmode,
-                                             "guards": rec.get("guards") or {},
-                                             "latency_ms": latency_ms,
-                                             "elapsed_ms": elapsed_ms,
-                                             "status": rec.get("status"),
-                                             "round": ridx}, ensure_ascii=False) + "\n")
-                        sf.flush()
-                        vds.append(hard_signal.pass_for_case(hard))
-                        vds_prod.append(hard_signal.pass_for_case_product(hard))
-                        row_details.setdefault(key, []).append(
-                            {"tier": tier, "latency_ms": latency_ms,
-                             "elapsed_ms": elapsed_ms,
-                             "verdict_prod": vds_prod[-1],
-                             "failure_mode": fmode,
-                             "status": rec.get("status"),
-                             "failed_cmd_reasons": hard.get("failed_cmd_reasons") or {}})
-                    results[key] = vds
-                    results_prod[key] = vds_prod
+            for s_idx, (cid, case_path, ridx) in enumerate(schedule):
+                case = _load_case(case_path)
+                lang = case.get("lang") or "en"
+                key = f"{cid}[{lang}]"
+                tier = hard_signal.tier_of(cid)
+                case_cap = _case_timeout_for(
+                    cid, cap, adaptive=adaptive,
+                    simple_cap=simple_cap, multi_cap=multi_cap,
+                )
+                pre_srv = warmer.take(expected_case_id=cid) if use_prewarm else None
+                if use_prewarm and s_idx + 1 < len(schedule):
+                    warmer.start_next(case_id=schedule[s_idx + 1][0])
+                t_start = time.monotonic()
+                signal.alarm(case_cap)
+                try:
+                    if pre_srv is not None:
+                        rec = run_case(str(case_path), prewarmed_server=pre_srv)
+                    else:
+                        rec = run_case(str(case_path))
+                    _note_timeout(timed_out, key, rec)
+                except _CaseTimeout:
+                    # Server already killed by run_case's finally. Record
+                    # a timeout: product view counts it as a fail, the
+                    # diagnostic view excludes it (both printed below).
+                    rec = _error_record(
+                        case, "timeout",
+                        f"exceeded {case_cap}s wall-clock — agent likely wedged")
+                    _note_timeout(timed_out, key, rec)
+                finally:
+                    signal.alarm(0)
+                elapsed_ms = int((time.monotonic() - t_start) * 1000)
+                # Keep the production conversation/tool trace, not just
+                # its verdict. Flush before scoring so a later analysis
+                # failure cannot erase the evidence for this execution.
+                cf.write(json.dumps({**rec, "case_id": cid, "lang": lang,
+                                     "round": ridx}, ensure_ascii=False) + "\n")
+                cf.flush()
+                hard = hard_signal.compute(case, rec)
+                latency_ms = sum(
+                    (t.get("processing_time_ms") or 0)
+                    for t in (rec.get("turn_records") or []))
+                fmode = hard_signal.classify_failure(case, rec, hard)
+                eff = hard.get("efficiency") or {}
+                sf.write(json.dumps({"case_id": cid, "lang": lang,
+                                     "category": case.get("category"),
+                                     "workflow": case.get("workflow"),
+                                     "scenario_type": case.get("scenario_type"),
+                                     "tier": tier,
+                                     "hard": hard,
+                                     "failure_mode": fmode,
+                                     "guards": rec.get("guards") or {},
+                                     "latency_ms": latency_ms,
+                                     "elapsed_ms": elapsed_ms,
+                                     "peak_prompt_tokens": eff.get("peak_prompt_tokens"),
+                                     "context_fill_pct": eff.get("context_fill_pct"),
+                                     "tool_calls_total": eff.get("tool_calls_total"),
+                                     "tool_rounds": eff.get("tool_rounds"),
+                                     "exploratory_calls": eff.get("exploratory_calls"),
+                                     "duplicate_write_calls": eff.get("duplicate_write_calls"),
+                                     "context_degraded": eff.get("context_degraded"),
+                                     "false_success": bool(hard.get("false_success")),
+                                     "status": rec.get("status"),
+                                     "round": ridx}, ensure_ascii=False) + "\n")
+                sf.flush()
+                vd = hard_signal.pass_for_case(hard)
+                vd_prod = hard_signal.pass_for_case_product(hard)
+                results.setdefault(key, []).append(vd)
+                results_prod.setdefault(key, []).append(vd_prod)
+                all_prod_verdicts.append(vd_prod)
+                row_details.setdefault(key, []).append(
+                    {"tier": tier, "latency_ms": latency_ms,
+                     "elapsed_ms": elapsed_ms,
+                     "peak_prompt_tokens": eff.get("peak_prompt_tokens"),
+                     "tool_calls_total": eff.get("tool_calls_total"),
+                     "exploratory_calls": eff.get("exploratory_calls"),
+                     "duplicate_write_calls": eff.get("duplicate_write_calls"),
+                     "context_degraded": eff.get("context_degraded"),
+                     "false_success": bool(hard.get("false_success")),
+                     "verdict_prod": vd_prod,
+                     "failure_mode": fmode,
+                     "status": rec.get("status"),
+                     "failed_cmd_reasons": hard.get("failed_cmd_reasons") or {}})
+                if ridx == rounds - 1:
+                    vds = results[key]
                     tag = ("PASS" if all(v is True for v in vds)
                            else "FAIL" if all(v is False for v in vds) else "SPLIT")
                     print(f"  {key:44s} {tag:5s} rounds={vds}", file=sys.stderr)
+                stop, pct, p_cnt, n_cnt = _should_early_stop(
+                    all_prod_verdicts, min_cases, fail_fast_below,
+                )
+                if stop:
+                    early_stopped = True
+                    early_stop_msg = (
+                        f"EARLY STOP after {n_cnt} asserted trials: "
+                        f"product pass rate {p_cnt}/{n_cnt} ({pct:.1f}%) "
+                        f"< threshold {fail_fast_below:.1f}%"
+                    )
+                    print(f"\n⚠️  {early_stop_msg}", file=sys.stderr)
+                    break
     finally:
+        warmer.close()
         signal.alarm(0)
         signal.signal(signal.SIGALRM, old_handler)
 
@@ -1271,6 +1540,10 @@ def cmd_regression(args):
               f"(95% CI {lo:.1%}–{hi:.1%}, ±{half:.1f}pp)")
         print(f"  resolution: gaps under ~{2 * half:.1f}pp are within this run's noise; "
               f"±5pp needs ~{need} rounds")
+
+    if early_stopped:
+        print(f"\n⚠️  {early_stop_msg}")
+        return 3
 
     if not baseline_path:
         print("\n(model-eval mode — no --baseline given. Pass one for same-model "
@@ -1387,12 +1660,23 @@ def main():
 
     p = sub.add_parser("run", help="run selected cases + optional judge")
     p.add_argument("--root", default="eval/cases")
-    p.add_argument("--lang", choices=["zh", "en", "both"], default="both")
+    p.add_argument("--lang", choices=["zh", "en", "both", "mixed"], default="both")
     p.add_argument("--workflow", help="comma-separated workflow names", default=None)
     p.add_argument("--case-id", default=None)
     p.add_argument("--case-timeout", type=int, default=600,
                    help="per-case wall-clock cap in seconds (default 600); a wedged agent "
                         "is killed and marked timed-out instead of hanging the run")
+    p.add_argument("--adaptive-timeout", action="store_true",
+                   help="tier-aware wall-clock caps (simple=180s, multi=420s) to avoid "
+                        "burning 600s on wedged single-step turns")
+    p.add_argument("--simple-timeout", type=int, default=None,
+                   help="explicit wall-clock cap (s) for simple-tier cases")
+    p.add_argument("--multi-timeout", type=int, default=None,
+                   help="explicit wall-clock cap (s) for multi-tier cases")
+    p.add_argument("--prewarm", dest="prewarm", action="store_true", default=True,
+                   help="pre-spawn next case's neomind serve in background (default on)")
+    p.add_argument("--no-prewarm", dest="prewarm", action="store_false",
+                   help="disable background server pre-warming")
     p.add_argument("--judge", action="store_true", help="invoke Claude judge")
     p.add_argument("--run-dir", default=None)
     p.add_argument("--resume", default=None,
@@ -1420,12 +1704,14 @@ def main():
     p = sub.add_parser("regression",
                        help="agent gate: pass rate + optional baseline comparison")
     p.add_argument("--root", default="eval/cases")
-    p.add_argument("--lang", choices=["zh", "en", "both"], default="both",
-                   help="both = run the en AND zh variant of every case and report "
-                        "per-language rates (the product is bilingual; en-only "
-                        "comparisons hid up to 9pp zh/en spread)")
+    p.add_argument("--lang", choices=["zh", "en", "both", "mixed"], default="both",
+                   help="both = en+zh per case; mixed = deterministic 50/50 zh/en "
+                        "alternation across tasks (100%% task coverage at 50%% runtime)")
+    p.add_argument("--suite", choices=sorted(SUITE_FILES.keys()), default=None,
+                   help="named funnel suite: canary (L1 ~24 cases), v14 (Agent V2/v1.4.0), "
+                        "core69/full (69-task gate), core40, vision")
     p.add_argument("--regression-set", default=None,
-                   help="case_id list (default eval/regression_set.txt)")
+                   help="case_id list (overrides --suite; default eval/regression_set.txt)")
     p.add_argument("--baseline", default=None,
                    help="baseline scores.jsonl for SAME-model regression comparison. "
                         "No default: without it the run is a model-eval (rates + CI "
@@ -1437,6 +1723,21 @@ def main():
     p.add_argument("--case-timeout", type=int, default=600,
                    help="per-case wall-clock cap in seconds (default 600); a wedged agent "
                         "is killed and marked timed-out instead of hanging the gate")
+    p.add_argument("--adaptive-timeout", action="store_true",
+                   help="tier-aware wall-clock caps (simple=180s, multi=420s)")
+    p.add_argument("--simple-timeout", type=int, default=None,
+                   help="explicit wall-clock cap (s) for simple-tier cases")
+    p.add_argument("--multi-timeout", type=int, default=None,
+                   help="explicit wall-clock cap (s) for multi-tier cases")
+    p.add_argument("--prewarm", dest="prewarm", action="store_true", default=True,
+                   help="pre-spawn next case's neomind serve in background (default on)")
+    p.add_argument("--no-prewarm", dest="prewarm", action="store_false",
+                   help="disable background server pre-warming")
+    p.add_argument("--fail-fast-below", type=float, default=None,
+                   help="early-stop screening if product pass rate drops below this %% "
+                        "after --min-cases asserted trials (exit code 3)")
+    p.add_argument("--min-cases", type=int, default=16,
+                   help="minimum asserted trials before --fail-fast-below can trigger (default 16)")
     p.add_argument("--update-baseline", action="store_true",
                    help="save this run as the new baseline instead of comparing")
     p.add_argument("--run-dir", default=None)

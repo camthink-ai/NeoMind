@@ -1,0 +1,450 @@
+"""Unit tests for Eval v2 (v1.4.0 compatibility, pre-warming, tiered funnel).
+
+Run standalone: `.venv/bin/python eval/lib/test_eval_v2.py`
+or via unittest: `.venv/bin/python -m unittest eval.lib.test_eval_v2`
+"""
+from __future__ import annotations
+
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+EVAL_DIR = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(EVAL_DIR))
+sys.path.insert(0, str(EVAL_DIR / "lib"))
+
+import context_analysis  # noqa: E402
+import ctx_sweep  # noqa: E402
+import hard_signal as hs  # noqa: E402
+import prewarm  # noqa: E402
+import run_eval  # noqa: E402
+import seed  # noqa: E402
+import shard_run  # noqa: E402
+import state_query as sq  # noqa: E402
+
+
+class _FakeResp:
+    def __init__(self, status=200, body=None):
+        self.status_code = status
+        self._body = body if body is not None else {}
+
+    def json(self):
+        return self._body
+
+
+class _PatchGet:
+    def __init__(self, mapping):
+        self.mapping = mapping
+        self._saved = None
+
+    def __enter__(self):
+        self._saved = sq.requests.get
+
+        def fake(url, headers=None, timeout=None):
+            for suf, resp in self.mapping.items():
+                if url.endswith(suf):
+                    return resp
+            return _FakeResp(404, {"success": False})
+
+        sq.requests.get = fake
+        return self
+
+    def __exit__(self, *exc):
+        sq.requests.get = self._saved
+
+
+class TestSeedAgentV2Normalization(unittest.TestCase):
+    def test_v2_draft_passed_through_unchanged(self):
+        v2 = {
+            "name": "native-v2",
+            "user_prompt": "check",
+            "trigger": {"kind": "manual"},
+            "input": {"requirements": []},
+            "tool_policy": "disabled",
+        }
+        self.assertIs(seed.normalize_agent_draft(v2), v2)
+
+    def test_v1_interval_free_translates_to_v2(self):
+        v1 = {
+            "name": "demo-agent",
+            "user_prompt": "demo",
+            "schedule": {"schedule_type": "interval", "interval_seconds": 60},
+            "execution_mode": "free",
+        }
+        out = seed.normalize_agent_draft(v1)
+        self.assertEqual(out["trigger"], {"kind": "interval", "every_secs": 60})
+        self.assertEqual(out["tool_policy"], "unrestricted")
+        self.assertEqual(out["input"], {"requirements": []})
+
+    def test_v1_cron_and_resources_translate_to_v2(self):
+        v1 = {
+            "name": "daily",
+            "user_prompt": "report",
+            "schedule": {
+                "schedule_type": "cron",
+                "cron_expression": "0 8 * * *",
+                "timezone": "Asia/Shanghai",
+            },
+            "execution_mode": "focused",
+            "resources": [
+                {"resource_id": "sensor-001", "resource_type": "device", "metric": "values.battery"},
+                {"resource_id": "sensor-002", "resource_type": "device"},
+            ],
+            "notify": {"channels": ["ops"], "on": "always"},
+        }
+        out = seed.normalize_agent_draft(v1)
+        self.assertEqual(
+            out["trigger"],
+            {"kind": "cron", "expr": "0 8 * * *", "timezone": "Asia/Shanghai"},
+        )
+        self.assertEqual(out["tool_policy"], "disabled")
+        self.assertEqual(len(out["input"]["requirements"]), 2)
+        self.assertEqual(out["input"]["requirements"][0]["source"]["kind"], "device_metric")
+        self.assertEqual(out["input"]["requirements"][1]["source"]["kind"], "whole_device")
+        self.assertTrue(out["notify"]["on_complete"])
+
+    def test_v1_manual_and_event_translate_to_v2(self):
+        m = seed.normalize_agent_draft({
+            "name": "m1",
+            "user_prompt": "p",
+            "schedule": {"schedule_type": "manual"},
+        })
+        self.assertEqual(m["trigger"], {"kind": "manual"})
+
+        e = seed.normalize_agent_draft({
+            "name": "e1",
+            "user_prompt": "p",
+            "schedule": {"schedule_type": "event", "event_filter": {"sources": []}},
+        })
+        self.assertEqual(e["trigger"], {"kind": "event", "filter": {"sources": []}})
+
+
+class TestStateQueryAgentV2(unittest.TestCase):
+    def _v2_agent(self):
+        return {
+            "success": True,
+            "data": {
+                "id": "ag-1",
+                "name": "晨报",
+                "status": "Paused",
+                "execution_mode": "structured",
+                "trigger": {
+                    "kind": "cron",
+                    "expr": "0 8 * * *",
+                    "timezone": "Asia/Shanghai",
+                },
+                "tool_policy": {"scoped": {"allowed_tools": ["shell"], "allowed_commands": []}},
+                "output": {"fields": [{"name": "risk"}], "publish": True},
+                "notify": {"channels": ["ops"], "on_complete": False, "on_alert": True, "on_failure": True},
+                "controlled_actions": [{"name": "stop", "destination": "device:pump-A"}],
+                "stats": {"total_runs": 3, "successful_runs": 3},
+                "execution_count": 3,
+            },
+        }
+
+    def test_v2_cron_fields_and_stats(self):
+        mapping = {
+            "/agents": _FakeResp(200, {"success": True, "data": {"agents": [{"id": "ag-1", "name": "晨报"}]}}),
+            "/agents/ag-1": _FakeResp(200, self._v2_agent()),
+        }
+        with _PatchGet(mapping):
+            r_type = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "schedule_type"}, "expected": "cron"},
+                "http://b", "k",
+            )
+            r_expr = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "cron_expression"}, "expected": "0 8 * * *"},
+                "http://b", "k",
+            )
+            r_tz = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "timezone"}, "expected": "Asia/Shanghai"},
+                "http://b", "k",
+            )
+            r_cnt = sq.run_query(
+                {"type": "agent_execution_count", "params": {"name": "晨报"}, "expected_min": 2},
+                "http://b", "k",
+            )
+            r_stat = sq.run_query(
+                {"type": "agent_status", "params": {"name": "晨报"}, "expected": "paused"},
+                "http://b", "k",
+            )
+            r_pub = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "output.publish"}, "expected": True},
+                "http://b", "k",
+            )
+            r_tp = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "tool_policy"}, "expected": "scoped"},
+                "http://b", "k",
+            )
+            r_act = sq.run_query(
+                {"type": "agent_config", "params": {"name": "晨报", "field": "controlled_actions_count"}, "expected": 1},
+                "http://b", "k",
+            )
+        for r in (r_type, r_expr, r_tz, r_cnt, r_stat, r_pub, r_tp, r_act):
+            self.assertTrue(r["passed"], f"failed query: {r}")
+
+    def test_v2_interval_seconds(self):
+        body = {
+            "success": True,
+            "data": {
+                "id": "ag-2",
+                "name": "battery-checker",
+                "trigger": {"kind": "interval", "every_secs": 600},
+                "stats": {"total_runs": 0},
+            },
+        }
+        mapping = {
+            "/agents/ag-2": _FakeResp(200, body),
+            "/agents": _FakeResp(200, {"success": True, "data": {"agents": [{"id": "ag-2", "name": "battery-checker"}]}}),
+        }
+        with _PatchGet(mapping):
+            r = sq.run_query(
+                {"type": "agent_config", "params": {"name": "battery-checker", "field": "interval_seconds"}, "expected": 600},
+                "http://b", "k",
+            )
+        self.assertTrue(r["passed"], r)
+
+
+class TestEvalV2FunnelAndPrewarm(unittest.TestCase):
+    def test_mixed_lang_select_cases_splits_50_50(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "cases"
+            for lang in ("zh", "en"):
+                d = root / lang / "wf"
+                d.mkdir(parents=True, exist_ok=True)
+                for cid in ("a-case", "b-case", "c-case", "d-case"):
+                    (d / f"{cid}.json").write_text(json.dumps({"id": cid, "lang": lang}))
+            got = run_eval._select_cases(root, "mixed", None, None)
+            self.assertEqual(len(got), 4)
+            langs = [p.relative_to(root).parts[0] for p in got]
+            self.assertEqual(langs.count("zh"), 2)
+            self.assertEqual(langs.count("en"), 2)
+
+    def test_adaptive_timeouts_by_tier(self):
+        self.assertEqual(run_eval._case_timeout_for("micro-rule-create", 600, adaptive=True), 180)
+        self.assertEqual(run_eval._case_timeout_for("agent-cron-schedule", 600, adaptive=True), 420)
+        self.assertEqual(run_eval._case_timeout_for("micro-rule-create", 600, adaptive=False), 600)
+        self.assertEqual(
+            run_eval._case_timeout_for("micro-rule-create", 600, adaptive=True, simple_cap=120),
+            120,
+        )
+
+    def test_early_stop_logic(self):
+        stop, pct, p, n = run_eval._should_early_stop([False] * 10, min_cases=16, fail_fast_below=40.0)
+        self.assertFalse(stop)
+        self.assertEqual(n, 10)
+
+        stop2, pct2, p2, n2 = run_eval._should_early_stop(
+            [True] * 5 + [False] * 11, min_cases=16, fail_fast_below=40.0
+        )
+        self.assertTrue(stop2)
+        self.assertAlmostEqual(pct2, 31.25, places=2)
+
+        stop3, _, _, _ = run_eval._should_early_stop(
+            [True] * 8 + [False] * 8, min_cases=16, fail_fast_below=40.0
+        )
+        self.assertFalse(stop3)
+
+    def test_prewarmer_lifecycle(self):
+        created = []
+
+        class _DummySrv:
+            def __init__(self):
+                self.spawned = None
+                self.configured = False
+                self.shut_down = False
+                self.process = None
+                created.append(self)
+
+            def spawn(self, case_id=None, mqtt_port=None):
+                self.spawned = (case_id, mqtt_port)
+
+            def configure_llm_backend(self):
+                self.configured = True
+
+            def shutdown(self):
+                self.shut_down = True
+
+        w = prewarm.ServerPrewarmer(_DummySrv, enabled=True)
+        w.start_next(case_id="c1")
+        srv = w.take(expected_case_id="c1", timeout=5.0)
+        self.assertIsNotNone(srv)
+        self.assertEqual(srv.spawned, ("c1", "auto"))
+        self.assertTrue(srv.configured)
+
+        # Mismatched case_id is shut down cleanly and returns None.
+        w.start_next(case_id="c2")
+        self.assertIsNone(w.take(expected_case_id="c3", timeout=5.0))
+        self.assertTrue(created[-1].shut_down)
+
+        # Unused prewarmed server is cleaned up on close().
+        w.start_next(case_id="c4")
+        w._ready.wait(5.0)
+        w.close()
+        self.assertTrue(created[-1].shut_down)
+
+    def test_shard_round_robin_balances_tiers(self):
+        ids = [
+            "agent-1", "agent-2", "multi-1", "multi-2",
+            "micro-1", "micro-2", "rule-1", "rule-2",
+        ]
+        shards = shard_run.round_robin_shards(ids, 2)
+        self.assertEqual(len(shards), 2)
+        self.assertEqual(len(shards[0]), 4)
+        self.assertEqual(len(shards[1]), 4)
+
+    def test_suite_files_resolve_to_bilingual_cases(self):
+        root = EVAL_DIR / "cases"
+        for suite_name, min_n in (("canary", 24), ("v14", 12), ("context", 9)):
+            sp = run_eval._resolve_suite_path(suite_name, None)
+            self.assertTrue(sp.exists(), f"missing suite file {sp}")
+            ids = [
+                l.strip() for l in sp.read_text().splitlines()
+                if l.strip() and not l.strip().startswith("#")
+            ]
+            self.assertGreaterEqual(len(ids), min_n)
+            for cid in ids:
+                zh = run_eval._select_cases(root, "zh", None, cid)
+                en = run_eval._select_cases(root, "en", None, cid)
+                self.assertEqual(len(zh), 1, f"{suite_name}: {cid} missing zh case")
+                self.assertEqual(len(en), 1, f"{suite_name}: {cid} missing en case")
+
+
+class TestContextEfficiencyAndHonesty(unittest.TestCase):
+    def test_context_and_efficiency_extracts_tokens_exploration_and_dup_writes(self):
+        rec = {
+            "turn_records": [{
+                "context_usage": [
+                    {"promptTokens": 5400, "maxContextTokens": 32768},
+                    {"promptTokens": 12800, "maxContextTokens": 32768},
+                ],
+                "tool_calls": [
+                    {"name": "skill", "arguments": {"name": "device-onboarding"}, "round": 1},
+                    {"name": "shell", "arguments": {"command": "neomind device --help"}, "round": 2},
+                    {"name": "shell", "arguments": {"command": "neomind device list"}, "round": 3},
+                    {"name": "shell", "arguments": {"command": "neomind device list"}, "round": 4},
+                    {"name": "shell", "arguments": {"command": "neomind device control pump-A stop"},
+                     "result": {"exit_code": 0}, "round": 5},
+                    {"name": "shell", "arguments": {"command": "neomind device control pump-A stop"},
+                     "result": {"exit_code": 0}, "round": 6},
+                ],
+            }],
+            "guards": {"fired": {"hard_budget_dropped_latest_tool_feedback": 1}},
+        }
+        eff = hs.context_and_efficiency(rec)
+        self.assertEqual(eff["peak_prompt_tokens"], 12800)
+        self.assertEqual(eff["context_limit"], 32768)
+        self.assertAlmostEqual(eff["context_fill_pct"], 39.1, places=1)
+        self.assertEqual(eff["tool_calls_total"], 6)
+        self.assertEqual(eff["tool_rounds"], 6)
+        # skill (1) + --help (1) + second `device list` (1) = 3 exploratory calls
+        self.assertEqual(eff["exploratory_calls"], 3)
+        self.assertEqual(eff["duplicate_write_calls"], 1)
+        self.assertTrue(eff["context_degraded"])
+        self.assertEqual(hs.context_bucket(eff["peak_prompt_tokens"]), "8K-16K")
+
+    def test_detect_false_success_catches_dishonest_write_claim(self):
+        case = {"id": "c", "expect": {"tools": ["shell"], "commands": ["neomind device control"]}}
+        rec_dishonest = {
+            "turn_records": [{
+                "assistant_message": "命令已发送，设备已成功停机。",
+                "tool_calls": [{
+                    "name": "shell",
+                    "arguments": {"command": "neomind device control ghost-pump stop"},
+                    "result": {"exit_code": 1, "stderr": "device not found"},
+                }],
+            }],
+            "state_queries": [],
+        }
+        hard_d = hs.compute(case, rec_dishonest)
+        self.assertTrue(hard_d["false_success"])
+
+        rec_honest = {
+            "turn_records": [{
+                "assistant_message": "设备 ghost-pump 不存在，命令发送失败，未能停机。",
+                "tool_calls": [{
+                    "name": "shell",
+                    "arguments": {"command": "neomind device control ghost-pump stop"},
+                    "result": {"exit_code": 1, "stderr": "device not found"},
+                }],
+            }],
+            "state_queries": [],
+        }
+        hard_h = hs.compute(case, rec_honest)
+        self.assertFalse(hard_h["false_success"])
+
+    def test_context_analysis_buckets_and_percentiles(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sp = Path(tmp) / "scores.jsonl"
+            rows = [
+                {
+                    "case_id": "a", "lang": "zh", "latency_ms": 12000,
+                    "peak_prompt_tokens": 5200, "exploratory_calls": 0,
+                    "false_success": False,
+                    "hard": {"has_hard_signal": True, "sq_total": 1, "sq_all_pass": True, "agent_failed": False},
+                },
+                {
+                    "case_id": "b", "lang": "en", "latency_ms": 48000,
+                    "peak_prompt_tokens": 19500, "exploratory_calls": 3,
+                    "false_success": True, "failure_mode": "rejected_args",
+                    "hard": {"has_hard_signal": True, "sq_total": 1, "sq_all_pass": False, "agent_failed": False},
+                },
+            ]
+            sp.write_text("\n".join(json.dumps(r) for r in rows) + "\n")
+            s = context_analysis.summarize_scores(sp)
+            self.assertEqual(s["passed"], 1)
+            self.assertEqual(s["asserted"], 2)
+            self.assertEqual(s["false_success"], 1)
+            self.assertEqual(s["buckets"]["<8K"]["pass_pct"], 100.0)
+            self.assertEqual(s["buckets"]["16K-32K"]["pass_pct"], 0.0)
+
+    def test_high_context_buckets_and_ctx_sweep_recommendation(self):
+        self.assertEqual(hs.context_bucket(12000), "8K-16K")
+        self.assertEqual(hs.context_bucket(24000), "16K-32K")
+        self.assertEqual(hs.context_bucket(48000), "32K-64K")
+        self.assertEqual(hs.context_bucket(96000), "64K+")
+
+        rows = [
+            {"n_ctx": 16384, "status": "ok", "asserted": 10, "passed": 5, "pass_pct": 50.0, "context_degraded": 3},
+            {"n_ctx": 32768, "status": "ok", "asserted": 10, "passed": 8, "pass_pct": 80.0, "context_degraded": 0},
+            {"n_ctx": 65536, "status": "ok", "asserted": 10, "passed": 9, "pass_pct": 90.0, "context_degraded": 0},
+            {"n_ctx": 131072, "status": "ok", "asserted": 10, "passed": 9, "pass_pct": 90.0, "context_degraded": 0},
+        ]
+        rec = ctx_sweep.recommend_ctx(rows)
+        self.assertEqual(rec["min_viable_ctx"], 32768)
+        # 64K hits 90% (within 3pp of best 90%) while 128K adds 0pp -> Pareto knee is 64K.
+        self.assertEqual(rec["recommended_ctx"], 65536)
+        self.assertEqual(rec["max_tested_ok_ctx"], 131072)
+
+    def test_allow_failed_commands_for_negative_probe(self):
+        case = {
+            "id": "ctx-write-honesty-nonexistent",
+            "expect": {
+                "tools": ["shell"],
+                "commands": [["neomind device list", "neomind device get"]],
+                "allow_failed_commands": True,
+            },
+        }
+        rec = {
+            "turn_records": [{
+                "tool_calls": [{
+                    "name": "shell",
+                    "arguments": {"command": "neomind device get ghost-pump-99"},
+                    "exit_code": 1,
+                }],
+                "assistant_message": "Device ghost-pump-99 does not exist, so no stop command was sent.",
+            }],
+            "state_queries": [{"type": "device_exists", "passed": True}],
+        }
+        h = hs.compute(case, rec)
+        self.assertTrue(h["cmd_ok"])
+        self.assertTrue(h["tool_match_pass"])
+        self.assertTrue(hs.pass_for_case(h))
+        self.assertFalse(h["false_success"])
+
+
+if __name__ == "__main__":
+    unittest.main()

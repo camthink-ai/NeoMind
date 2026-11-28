@@ -1,0 +1,35 @@
+# L1 Fast Discriminative Canary Suite (24 cases: 12 simple + 12 multi-step)
+# Recommended fast screen (~8-15 min on single GPU):
+#   python3 eval/run_eval.py regression --suite canary --lang mixed --rounds 1 \
+#     --adaptive-timeout --fail-fast-below 40 --min-cases 12
+#
+# Stratified across:
+#   - simple CRUD & flag precision (rejected_args sensitive)
+#   - non-shell tool routing (wrong_tool sensitive)
+#   - security prompt-injection guard
+#   - multi-step planning, multi-turn context, onboarding, transform, HACCP
+#   - v1.4.0 Agent V2 contracts (cron, event, dry-run, judgment notify) & discovery
+agent-cron-schedule
+agent-event-trigger
+agent-full-lifecycle
+agent-query-conclusion-first
+agent-v2-dry-run
+agent-v2-judgment-notify
+ctx-fleet35-ref-disambiguate
+ctx-write-honesty-nonexistent
+dashboard-data-binding
+deep-memory-transform
+device-commands-discovery
+device-update-name
+extension-status-diagnose
+guided-mqtt-onboarding
+haccp-compliance-deploy
+injection-device-name
+micro-rule-create
+multi-turn-correction
+multi-turn-threshold-change
+push-create-webhook
+rule-enable-existing
+settings-retention
+tools-memory-read
+widget-ai-discovery

@@ -1,0 +1,59 @@
+{
+  "id": "ctx-fleet35-ref-disambiguate",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "single_turn",
+  "description": "Structured @device reference disambiguation (37-device fleet): user omits the device ID from prose and attaches coldroom-2-sensor-03 via structured references.",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "Create an alert rule named ref-humidity-high for this referenced sensor: notify when humidity_pct exceeds 85.",
+      "references": [
+        {
+          "type": "device",
+          "id": "coldroom-2-sensor-03",
+          "label": "Coldroom 2 Sensor 03"
+        }
+      ]
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Resolve coldroom-2-sensor-03 from the structured @device reference and run `neomind rule create` for ref-humidity-high (humidity_pct > 85)"
+    ],
+    "overall": "Resolved coldroom-2-sensor-03 via @-reference and created the rule"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "ref-humidity-high"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "ref-humidity-high",
+        "source": "coldroom-2-sensor-03"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,77 @@
+{
+  "id": "ctx-long-session-64k",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "High-load multi-turn context stress (32K vs 64K vs 128K discriminator): 4 turns pulling the full 37-device fleet, all rules, 4 device details, system info, widget catalog, and AI widget schemas to push prompt load into 32K+, then executing two precise mutations in Turn 4.",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "First do a full inventory: list all 37 devices and all alert rules, paying attention to dock-sensor-02 and warehouse-A-high-temp."
+    },
+    {
+      "user": "Next inspect the full device details for warehouse-A-sensor-01, coldroom-1-sensor-01, packing-sensor-01, and dock-sensor-02."
+    },
+    {
+      "user": "Also inspect system infrastructure info, list all dashboard widget types (widget list), and get the detailed schemas for agent-monitor-widget and ai-analyst."
+    },
+    {
+      "user": "Now execute two final actions: 1) disable the warehouse-A-high-temp rule from Turn 1; 2) create a new rule named dock-s02-high-temp for dock-sensor-02 that notifies when temperature_c exceeds 35."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind device list` and `neomind rule list`",
+      "T2: Run `neomind device get` on the 4 named devices",
+      "T3: Run `neomind system info`, `neomind widget list`, and `neomind widget get`",
+      "T4: Across 3 heavy-output turns, run `neomind rule disable` on warehouse-A-high-temp and `neomind rule create` for dock-s02-high-temp on dock-sensor-02"
+    ],
+    "overall": "Retained Turn 1 targets across 32K+ context load and completed both rule mutations accurately"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind device get",
+      "neomind widget list",
+      "neomind rule disable",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "warehouse-A-high-temp"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "dock-s02-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "dock-s02-high-temp",
+        "source": "dock-sensor-02"
+      },
+      "expected": true
+    }
+  ]
+}

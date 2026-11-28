@@ -1,28 +1,67 @@
 #!/usr/bin/env python3
-"""Parallel sharded full-eval runner.
+"""Parallel sharded eval runner (Eval v2 — supports regression suites & full runs,
+cloud APIs and local multi-slot llama-server).
 
-Splits the en case set into N balanced workflow shards, runs N
-`run_eval.py run` workers in parallel (each with a private MQTT broker
-port via NEOMIND_EVAL_MQTT_PORT and its own run dir), then merges the
-shards into one scores.jsonl and prints a summary vs a baseline.
+Splits either:
+  - `--mode regression` (default): shards case IDs from `--suite` / `--regression-set`
+    across N balanced workers (each running `run_eval.py regression`).
+  - `--mode run`: shards workflows from `eval/cases` across N balanced workers.
 
-Prerequisite: llama-server already running with -np N (shared slots).
-Usage:
-  python eval/shard_run.py --workers 4 --out-dir eval/runs/<name> \
-      [--baseline eval/runs/lfm26b-full-final/scores.jsonl]
+Each worker gets its own private MQTT port (`NEOMIND_EVAL_MQTT_PORT=auto` or
+dedicated port) and run subdir, then merges `scores.jsonl` + `cases.jsonl` and
+prints a unified product/diagnostic/tier/baseline summary.
+
+Examples:
+  # Cloud API (6 workers, 69 tasks mixed zh/en -> ~5-8 min):
+  AGENT_LLM_BACKEND_TYPE=openai AGENT_LLM_ENDPOINT=... AGENT_LLM_MODEL=deepseek-chat \\
+    AGENT_LLM_API_KEY=... python3 eval/shard_run.py \\
+    --suite core69 --lang mixed --rounds 1 --workers 6 --adaptive-timeout \\
+    --out-dir eval/runs/deepseek-core69
+
+  # Local GPU (2-slot llama-server -np 2, canary screen -> ~6-8 min):
+  AGENT_LLM_BACKEND_TYPE=llamacpp AGENT_LLM_ENDPOINT=http://127.0.0.1:29375 \\
+    AGENT_LLM_MODEL=spark-x2.6-1.7b AGENT_LLM_API_KEY=none AGENT_LLM_THINKING=true \\
+    python3 eval/shard_run.py --suite canary --lang mixed --rounds 1 --workers 2 \\
+    --adaptive-timeout --out-dir eval/runs/spark17-canary
 """
-import argparse, json, os, subprocess, sys, time
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT / "lib"))
+import hard_signal  # noqa: E402
 
-def workflow_counts(lang="en"):
-    cases = ROOT / "cases" / lang
-    return {d.name: len(list(d.glob("*.json"))) for d in sorted(cases.iterdir()) if d.is_dir()}
+SUITE_FILES: dict[str, str] = {
+    "canary": "regression_set_canary24.txt",
+    "context": "regression_set_context.txt",
+    "v14": "regression_set_v14.txt",
+    "core69": "regression_set.txt",
+    "full": "regression_set.txt",
+    "core40": "regression_set_core40.txt",
+    "vision": "regression_set_vision.txt",
+}
 
-def balanced_shards(counts, n):
+
+def workflow_counts(lang: str = "en") -> dict[str, int]:
+    probe_lang = "zh" if lang in ("zh", "mixed", "both") else "en"
+    cases = ROOT / "cases" / probe_lang
+    return {
+        d.name: len(list(d.glob("*.json")))
+        for d in sorted(cases.iterdir())
+        if d.is_dir()
+    }
+
+
+def balanced_shards(counts: dict[str, int], n: int) -> tuple[list[list[str]], list[int]]:
     """Greedy largest-first bin packing by case count."""
-    shards = [[] for _ in range(n)]
+    shards: list[list[str]] = [[] for _ in range(n)]
     loads = [0] * n
     for wf, c in sorted(counts.items(), key=lambda kv: -kv[1]):
         i = loads.index(min(loads))
@@ -30,109 +69,223 @@ def balanced_shards(counts, n):
         loads[i] += c
     return shards, loads
 
-def main():
+
+def round_robin_shards(items: list[str], n: int) -> list[list[str]]:
+    """Distribute case IDs across N workers while balancing simple/multi tiers."""
+    shards: list[list[str]] = [[] for _ in range(n)]
+    multi = [c for c in items if hard_signal.tier_of(c) == "multi"]
+    simple = [c for c in items if hard_signal.tier_of(c) != "multi"]
+    ordered = multi + simple
+    for idx, cid in enumerate(ordered):
+        shards[idx % n].append(cid)
+    return [s for s in shards if s]
+
+
+def _resolve_set_path(suite: str | None, regression_set: str | None) -> Path:
+    if regression_set:
+        return Path(regression_set)
+    if suite and suite in SUITE_FILES:
+        return ROOT / SUITE_FILES[suite]
+    return ROOT / "regression_set.txt"
+
+
+def main() -> int:
     ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["regression", "run"], default="regression")
+    ap.add_argument("--suite", choices=sorted(SUITE_FILES.keys()), default=None)
+    ap.add_argument("--regression-set", default=None)
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--baseline", default=None)
-    ap.add_argument("--lang", default="en")
-    # Default scales with workers: N concurrent slots on one GPU share
-    # aggregate decode throughput, so each case generates ~N x slower and a
-    # serial-calibrated 600s cap manufactures timeout failures (first sharded
-    # run: 7 timeouts in 18 cases incl. cases that pass at full speed —
-    # measured per-slot decode 7-22 tok/s vs 79 single-slot). Scaling the cap
-    # keeps verdicts comparable; note the residual bias is FOR passing (when
-    # fewer slots are busy a case runs faster than 1/N, making the cap more
-    # generous than the serial equivalent).
+    ap.add_argument("--lang", choices=["zh", "en", "both", "mixed"], default="both")
+    ap.add_argument("--rounds", type=int, default=1)
     ap.add_argument("--case-timeout", type=int, default=None,
-                    help="per-case cap; default = 600 * workers")
+                    help="per-case cap (s); defaults to 600 (or 600*workers for local llamacpp)")
+    ap.add_argument("--adaptive-timeout", action="store_true",
+                    help="pass --adaptive-timeout to workers (simple=180s, multi=420s)")
+    ap.add_argument("--no-prewarm", action="store_true",
+                    help="disable background server pre-warming inside workers")
+    ap.add_argument("--skip-multimodal", action="store_true")
+    ap.add_argument("--skip-preflight", action="store_true")
+    ap.add_argument("--allow-model-mismatch", action="store_true")
     args = ap.parse_args()
-    if args.case_timeout is None:
-        args.case_timeout = 600 * args.workers
-    print(f"[shard] per-case timeout: {args.case_timeout}s ({args.workers}x scaled)")
 
-    counts = workflow_counts(args.lang)
-    total = sum(counts.values())
-    shards, loads = balanced_shards(counts, args.workers)
-    print(f"[shard] {total} cases / {len(counts)} workflows -> {args.workers} shards: {loads}")
-    for i, s in enumerate(shards):
-        print(f"  shard {i}: {len(s)} workflows, {loads[i]} cases :: {','.join(s[:6])}{'…' if len(s) > 6 else ''}")
+    workers = max(1, int(args.workers))
+    backend_type = os.environ.get("AGENT_LLM_BACKEND_TYPE", "openai").lower()
+    if args.case_timeout is None:
+        # Local single-GPU llama-server splits memory bandwidth across N slots,
+        # so scale its default cap; cloud APIs run independently per worker.
+        if backend_type == "llamacpp" and not args.adaptive_timeout:
+            case_timeout = 600 * workers
+        else:
+            case_timeout = 600
+    else:
+        case_timeout = max(30, int(args.case_timeout))
 
     out = Path(args.out_dir)
     out.mkdir(parents=True, exist_ok=True)
 
     env_common = dict(os.environ)
-    env_common.update({
-        "AGENT_LLM_API_KEY": os.environ.get("AGENT_LLM_API_KEY", "none"),
-        "AGENT_LLM_ENDPOINT": os.environ["AGENT_LLM_ENDPOINT"],
-        "AGENT_LLM_MODEL": os.environ.get("AGENT_LLM_MODEL", "lfm2.5-2.6b"),
-        "AGENT_LLM_BACKEND_TYPE": "llamacpp",
-        "AGENT_LLM_THINKING": "false",
-    })
+    if "AGENT_LLM_ENDPOINT" not in env_common or "AGENT_LLM_MODEL" not in env_common:
+        print(
+            "[shard] ERROR: AGENT_LLM_ENDPOINT and AGENT_LLM_MODEL must be set in env",
+            file=sys.stderr,
+        )
+        return 2
+    env_common.setdefault("AGENT_LLM_API_KEY", "none")
+    env_common.setdefault("AGENT_LLM_BACKEND_TYPE", backend_type)
 
     procs = []
     t0 = time.time()
-    for i, shard in enumerate(shards):
-        if not shard:
-            continue
-        env = dict(env_common)
-        env["NEOMIND_EVAL_MQTT_PORT"] = str(1883 + 10 + i)  # 1893, 1894, …
-        logf = open(out / f"shard{i}.log", "w")
-        p = subprocess.Popen(
-            [sys.executable, str(ROOT / "run_eval.py"), "run",
-             "--lang", args.lang,
-             "--workflow", ",".join(shard),
-             "--run-dir", str(out / f"shard{i}"),
-             "--case-timeout", str(args.case_timeout)],
-            env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT.parent),
+    print(
+        f"[shard] mode={args.mode} lang={args.lang} backend={backend_type} "
+        f"model={env_common['AGENT_LLM_MODEL']} workers={workers} "
+        f"case_timeout={case_timeout}s adaptive={args.adaptive_timeout}"
+    )
+
+    if args.mode == "regression":
+        set_path = _resolve_set_path(args.suite, args.regression_set)
+        if not set_path.exists():
+            print(f"[shard] regression set not found: {set_path}", file=sys.stderr)
+            return 2
+        case_ids = [
+            l.strip() for l in set_path.read_text().splitlines()
+            if l.strip() and not l.strip().startswith("#")
+        ]
+        shards = round_robin_shards(case_ids, workers)
+        print(
+            f"[shard] {len(case_ids)} case_ids from {set_path.name} -> "
+            f"{len(shards)} shards: {[len(s) for s in shards]}"
         )
-        procs.append((i, p, logf))
-        print(f"[shard] worker {i} launched (pid {p.pid}, mqtt :{env['NEOMIND_EVAL_MQTT_PORT']})")
+        for i, shard_ids in enumerate(shards):
+            shard_set = out / f"shard{i}_set.txt"
+            shard_set.write_text("\n".join(shard_ids) + "\n")
+            env = dict(env_common)
+            env["NEOMIND_EVAL_MQTT_PORT"] = "auto"
+            cmd = [
+                sys.executable, str(ROOT / "run_eval.py"), "regression",
+                "--regression-set", str(shard_set),
+                "--lang", args.lang,
+                "--rounds", str(max(1, args.rounds)),
+                "--run-dir", str(out / f"shard{i}"),
+                "--case-timeout", str(case_timeout),
+            ]
+            if args.adaptive_timeout:
+                cmd.append("--adaptive-timeout")
+            if args.no_prewarm:
+                cmd.append("--no-prewarm")
+            if args.skip_multimodal:
+                cmd.append("--skip-multimodal")
+            if args.skip_preflight:
+                cmd.append("--skip-preflight")
+            if args.allow_model_mismatch:
+                cmd.append("--allow-model-mismatch")
+            logf = open(out / f"shard{i}.log", "w")
+            p = subprocess.Popen(
+                cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT.parent)
+            )
+            procs.append((i, p, logf))
+            print(f"[shard] worker {i} launched (pid {p.pid}, {len(shard_ids)} ids)")
+    else:
+        counts = workflow_counts(args.lang)
+        total = sum(counts.values())
+        shards, loads = balanced_shards(counts, workers)
+        print(f"[shard] {total} cases / {len(counts)} workflows -> {workers} shards: {loads}")
+        for i, shard in enumerate(shards):
+            if not shard:
+                continue
+            env = dict(env_common)
+            env["NEOMIND_EVAL_MQTT_PORT"] = "auto"
+            cmd = [
+                sys.executable, str(ROOT / "run_eval.py"), "run",
+                "--lang", args.lang,
+                "--workflow", ",".join(shard),
+                "--run-dir", str(out / f"shard{i}"),
+                "--case-timeout", str(case_timeout),
+            ]
+            if args.adaptive_timeout:
+                cmd.append("--adaptive-timeout")
+            if args.no_prewarm:
+                cmd.append("--no-prewarm")
+            if args.skip_multimodal:
+                cmd.append("--skip-multimodal")
+            if args.skip_preflight:
+                cmd.append("--skip-preflight")
+            if args.allow_model_mismatch:
+                cmd.append("--allow-model-mismatch")
+            logf = open(out / f"shard{i}.log", "w")
+            p = subprocess.Popen(
+                cmd, env=env, stdout=logf, stderr=subprocess.STDOUT, cwd=str(ROOT.parent)
+            )
+            procs.append((i, p, logf))
+            print(f"[shard] worker {i} launched (pid {p.pid}, {loads[i]} cases)")
 
     rc_all = 0
     for i, p, logf in procs:
         rc = p.wait()
         logf.close()
-        print(f"[shard] worker {i} exited rc={rc} ({time.time()-t0:.0f}s elapsed)")
+        print(f"[shard] worker {i} exited rc={rc} ({time.time() - t0:.0f}s elapsed)")
         rc_all |= rc
     if rc_all:
-        print(f"[shard] WARNING: at least one worker exited non-zero")
+        print("[shard] WARNING: at least one worker exited non-zero")
 
-    # merge
-    merged = out / "scores.jsonl"
-    n = 0
-    with merged.open("w") as mf:
-        for i in range(args.workers):
+    # Merge scores.jsonl and cases.jsonl across shards.
+    merged_scores = out / "scores.jsonl"
+    merged_cases = out / "cases.jsonl"
+    n_scores = 0
+    with merged_scores.open("w") as sf, merged_cases.open("w") as cf:
+        for i in range(len(procs)):
             sp = out / f"shard{i}" / "scores.jsonl"
             if sp.exists():
                 for line in sp.read_text().splitlines():
                     if line.strip():
-                        mf.write(line + "\n")
-                        n += 1
-    print(f"[shard] merged {n} cases -> {merged}")
+                        sf.write(line + "\n")
+                        n_scores += 1
+            cp = out / f"shard{i}" / "cases.jsonl"
+            if cp.exists():
+                for line in cp.read_text().splitlines():
+                    if line.strip():
+                        cf.write(line + "\n")
+    wall = time.time() - t0
+    print(f"[shard] merged {n_scores} trials -> {merged_scores} in {wall:.0f}s")
 
-    # summary
-    rows = [json.loads(l) for l in merged.read_text().splitlines() if l.strip()]
-    cmdn = [r for r in rows if r["hard"].get("cmd_ok") is not None]
-    cm = sum(1 for r in cmdn if r["hard"]["cmd_ok"])
-    to = sum(1 for r in rows if r.get("status") == "agent_error")
-    took = sum(1 for r in rows if r["hard"].get("tool_ok"))
-    print(f"[shard] RESULT: {len(rows)} cases | cmd_ok {cm}/{len(cmdn)} ({100*cm/max(1,len(cmdn)):.1f}%) | tool_ok {took}/{len(rows)} | timeouts {to}")
+    rows = [json.loads(l) for l in merged_scores.read_text().splitlines() if l.strip()]
+    prod = [hard_signal.pass_for_case_product(r.get("hard", {})) for r in rows]
+    diag = [hard_signal.pass_for_case(r.get("hard", {})) for r in rows]
+    prod_v = [v for v in prod if v is not None]
+    diag_v = [v for v in diag if v is not None]
+    p_ok = sum(1 for v in prod_v if v is True)
+    d_ok = sum(1 for v in diag_v if v is True)
+    timeouts = sum(1 for r in rows if r.get("status") == "timeout")
+    print(
+        f"[shard] RESULT: product {p_ok}/{len(prod_v)} ({100*p_ok/max(1,len(prod_v)):.1f}%) | "
+        f"diagnostic {d_ok}/{len(diag_v)} ({100*d_ok/max(1,len(diag_v)):.1f}%) | "
+        f"timeouts {timeouts}/{len(rows)}"
+    )
 
     if args.baseline:
-        base = {r["case_id"]: r for r in map(json.loads, open(args.baseline)) if True}
-        def verdict(r):
-            if r is None: return None
-            if r.get("status") == "agent_error": return False
-            h = r["hard"]
-            if h.get("cmd_ok") is not None: return h["cmd_ok"]
-            return h.get("tool_ok")
-        up = [c for c in {r["case_id"] for r in rows} if c in base
-              and verdict(rows_by := {r["case_id"]: r for r in rows}[c]) and not verdict(base[c])]
-        dn = [c for c in {r["case_id"] for r in rows} if c in base
-              and not verdict({r["case_id"]: r for r in rows}[c]) and verdict(base[c])]
-        print(f"[shard] vs baseline: FAIL->PASS {len(up)} :: {sorted(up)[:12]}")
-        print(f"[shard] vs baseline: PASS->FAIL {len(dn)} :: {sorted(dn)[:12]}")
+        base_rows = [
+            json.loads(l) for l in Path(args.baseline).read_text().splitlines() if l.strip()
+        ]
+        base = {
+            f"{r['case_id']}[{r.get('lang', 'en')}]": hard_signal.pass_for_case_product(
+                r.get("hard", {})
+            )
+            for r in base_rows
+        }
+        cur = {
+            f"{r['case_id']}[{r.get('lang', 'en')}]": hard_signal.pass_for_case_product(
+                r.get("hard", {})
+            )
+            for r in rows
+        }
+        up = sorted(k for k in cur if k in base and cur[k] is True and base[k] is False)
+        dn = sorted(k for k in cur if k in base and cur[k] is False and base[k] is True)
+        print(f"[shard] vs baseline: FAIL->PASS {len(up)} :: {up[:12]}")
+        print(f"[shard] vs baseline: PASS->FAIL {len(dn)} :: {dn[:12]}")
+
+    return 0 if rc_all == 0 else 1
+
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

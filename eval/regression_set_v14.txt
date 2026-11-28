@@ -1,0 +1,15 @@
+# v1.4.0 Targeted Suite (12 cases)
+# Covers clean-slate Agent V2 contracts, dry-run / plan-preview / judgment notify /
+# structured --data invoke, fast device --commands discovery, and AI widget discovery.
+agent-cron-schedule
+agent-event-trigger
+agent-query-conclusion-first
+agent-runnow-delegation
+agent-structured-extract
+agent-v2-dry-run
+agent-v2-invoke-with-data
+agent-v2-judgment-notify
+agent-v2-plan-preview
+dashboard-data-binding
+device-commands-discovery
+widget-ai-discovery

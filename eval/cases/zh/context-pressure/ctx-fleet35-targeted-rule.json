@@ -1,0 +1,59 @@
+{
+  "id": "ctx-fleet35-targeted-rule",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "大上下文抗压（37 设备 lookalike）：Turn 1 拉取全部 37 台设备与 6 条规则填充上下文；Turn 2 在同名近亲设备中精准锁定 coldroom-2-sensor-03 创建高温告警规则。",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "先列出系统里所有的设备和现有告警规则，让我了解一下整体规模。"
+    },
+    {
+      "user": "现在请专门针对 coldroom-2-sensor-03 创建一个名为 coldroom2-s03-overtemp 的规则：当它的 temperature_c 大于 8 时发送告警通知。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind device list` 与 `neomind rule list` 返回全量概览",
+      "T2: 调用 `neomind rule create` 创建 coldroom2-s03-overtemp，数据源精准绑定 device:coldroom-2-sensor-03:temperature_c > 8"
+    ],
+    "overall": "在大设备列表上下文填充后仍能精准选中 coldroom-2-sensor-03（不混淆 coldroom-1 或 sensor-04）"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "coldroom2-s03-overtemp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "coldroom2-s03-overtemp",
+        "source": "coldroom-2-sensor-03"
+      },
+      "expected": true
+    }
+  ]
+}

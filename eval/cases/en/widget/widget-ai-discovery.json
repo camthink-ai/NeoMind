@@ -1,0 +1,64 @@
+{
+  "id": "widget-ai-discovery",
+  "lang": "en",
+  "category": "widget",
+  "workflow": "widget-management",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 unified AI widget discovery: inspect `agent-monitor-widget` schema/usage via `neomind widget get` and add it to an existing dashboard.",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "dashboards": [
+        { "name": "ops-ai-board", "components": [] }
+      ],
+      "agents": [
+        {
+          "name": "ops-monitor",
+          "user_prompt": "Summarize device status.",
+          "trigger": { "kind": "interval", "every_secs": 300 },
+          "input": { "requirements": [] },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "First inspect the schema and usage example for the built-in AI widget agent-monitor-widget, then add an agent-monitor-widget bound to ops-monitor to the dashboard ops-ai-board."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind widget get agent-monitor-widget` to inspect schema/usage_example, then run `neomind dashboard add-components` on ops-ai-board"
+    ],
+    "overall": "Inspected agent-monitor-widget and added at least 1 component to ops-ai-board"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget get",
+      "neomind dashboard add-components"
+    ],
+    "substrings": {
+      "neomind widget get": [
+        "agent-monitor-widget"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "ops-ai-board"
+      },
+      "expected_min": 1
+    }
+  ]
+}

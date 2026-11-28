@@ -1,0 +1,51 @@
+{
+  "id": "device-commands-discovery",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "command-discovery",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 快速命令发现：控制设备前优先用 `neomind device get <id> --commands` 只查支持命令（避免拉取海量遥测/图片），再下发 calibrate 命令。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "请用轻量模式只查一下 pump-A 支持哪些控制命令（不要拉它的全部指标），然后执行它的校准命令。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind device get pump-A --commands` 发现 calibrate 命令，再执行 `neomind device control pump-A calibrate`"
+    ],
+    "overall": "通过 --commands 发现命令并向 pump-A 发送 calibrate"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device get",
+      "neomind device control"
+    ],
+    "substrings": {
+      "neomind device get": [
+        "--commands"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "pump-A",
+        "command": "calibrate"
+      },
+      "expected": true
+    }
+  ]
+}

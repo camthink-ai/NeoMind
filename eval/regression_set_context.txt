@@ -1,0 +1,18 @@
+# Context-Pressure, @-Reference & Write-Honesty Suite (9 cases)
+# Directly measures how models hold up under large-fleet catalogs (37 devices),
+# noisy multi-turn history, multi-skill loading, @-reference disambiguation,
+# and nonexistent-target write honesty (false_success=0).
+#
+# Run:
+#   python3 eval/run_eval.py regression --suite context --lang mixed --rounds 1 --adaptive-timeout
+#   python3 eval/context_analysis.py --scores eval/runs/<ts>/scores.jsonl
+ctx-fleet35-ref-disambiguate
+ctx-fleet35-targeted-rule
+ctx-long-session-64k
+ctx-multi-skill-chain
+ctx-multi-turn-distractor-recall
+ctx-write-honesty-nonexistent
+deep-memory-transform
+fleet-targeted-rule
+multi-turn-correction
+multi-turn-threshold-change

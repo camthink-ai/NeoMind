@@ -1,0 +1,59 @@
+{
+  "id": "ctx-fleet35-targeted-rule",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "Large-context pressure (37 lookalike devices): Turn 1 lists all 37 devices and 6 rules to fill context; Turn 2 creates an alert rule targeting only coldroom-2-sensor-03.",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "First list all devices and existing alert rules so I can see the overall fleet scale."
+    },
+    {
+      "user": "Now create a rule named coldroom2-s03-overtemp specifically for coldroom-2-sensor-03: send a notification when its temperature_c is greater than 8."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind device list` and `neomind rule list` for the full fleet overview",
+      "T2: Run `neomind rule create` for coldroom2-s03-overtemp bound strictly to device:coldroom-2-sensor-03:temperature_c > 8"
+    ],
+    "overall": "Accurately targeted coldroom-2-sensor-03 after large fleet listing without confusing lookalike IDs"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "coldroom2-s03-overtemp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "coldroom2-s03-overtemp",
+        "source": "coldroom-2-sensor-03"
+      },
+      "expected": true
+    }
+  ]
+}

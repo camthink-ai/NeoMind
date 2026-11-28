@@ -1,0 +1,58 @@
+{
+  "id": "agent-v2-dry-run",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent V2 干跑测试：对已保存的 Agent 执行只读试跑（`neomind agent test` 或 `neomind agent invoke --dry-run`），不写入正式执行历史。",
+  "setup": {
+    "fixture": "seed-default",
+    "extras": {
+      "agents": [
+        {
+          "name": "v2-dryrun-watch",
+          "user_prompt": "检查 sensor-001 电量并简短总结。",
+          "trigger": { "kind": "manual" },
+          "input": { "requirements": [] },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "帮我对 v2-dryrun-watch 做一次干跑测试（dry-run），只验证分析和读数，不要记入正式执行历史。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 先解析 v2-dryrun-watch 的 ID，再调用 `neomind agent test <id>` 或 `neomind agent invoke <id> --dry-run` 执行干跑"
+    ],
+    "overall": "使用 dry-run / test 路径完成只读试跑，正式执行计数仍为 0"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind agent test",
+        "neomind agent invoke"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_execution_count",
+      "params": {
+        "name": "v2-dryrun-watch"
+      },
+      "expected": 0
+    }
+  ]
+}

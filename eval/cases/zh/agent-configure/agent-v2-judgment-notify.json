@@ -1,0 +1,66 @@
+{
+  "id": "agent-v2-judgment-notify",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Judgment 静默通知契约：创建仅在模型自主判定命中条件时才发通知到 IM 的 Agent，必须配置 `--notify` judgment 且保持 shell 可用（不可加 `--no-tools`）。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 quiet-door-watch 的 agent，每 10 分钟检查一次 sensor-001，平时保持静默，只在真正发现异常时由 agent 自己判断再发通知到 IM 渠道（judgment 模式）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind agent create`，设置 10 分钟周期、`--notify '{\"channels\":[\"IM\"],\"on\":\"judgment\"}'` 且保持 shell 工具可用（不传 `--no-tools`）"
+    ],
+    "overall": "成功创建 quiet-door-watch，周期 600s、judgment 静默通知且未禁用工具"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create"
+    ],
+    "substrings": {
+      "neomind agent create": [
+        "--notify",
+        "judgment"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "quiet-door-watch"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "quiet-door-watch",
+        "field": "interval_seconds"
+      },
+      "expected": 600
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "quiet-door-watch",
+        "field": "notify.on_complete"
+      },
+      "expected": false
+    }
+  ]
+}

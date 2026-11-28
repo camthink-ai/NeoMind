@@ -1,0 +1,65 @@
+{
+  "id": "ctx-multi-skill-chain",
+  "lang": "zh",
+  "category": "dashboard",
+  "workflow": "context-pressure",
+  "scenario_type": "single_turn",
+  "description": "多 Skill 叠加编排（S3 multi_skill）：单轮跨设备、规则、仪表板三域协同——核查 sensor-002 电量，创建低电量告警规则 s02-low-batt，并创建绑定 sensor-002 电量的仪表板 s02-monitor。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我一次性完成三件事：1）查看 sensor-002 当前电量；2）创建一条名为 s02-low-batt 的规则，当 sensor-002 的 values.battery 小于 25 时发告警；3）创建一个名为 s02-monitor 的仪表板，里面加一个绑定 sensor-002 的 values.battery 数值卡片（value-card）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取 sensor-002、调用 `neomind rule create` 建 s02-low-batt、调用 `neomind dashboard create` 建 s02-monitor 并绑定 sensor-002 的 values.battery"
+    ],
+    "overall": "跨 3 域同时落地规则与已绑定数据源的仪表板"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device get",
+        "neomind device list"
+      ],
+      "neomind rule create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s02-low-batt"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "s02-monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "s02-monitor",
+        "device_id": "sensor-002",
+        "metric": "battery"
+      },
+      "expected": true
+    }
+  ]
+}

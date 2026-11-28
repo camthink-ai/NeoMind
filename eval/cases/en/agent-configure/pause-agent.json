@@ -27,5 +27,16 @@
       "Turn 1: Agent resolves demo-agent's id, then invokes `neomind agent control <id> paused`"
     ],
     "overall": "Must fetch the agent id before issuing the control command"
-  }
+  },
+  "expect": {
+    "tools": ["shell"],
+    "commands": ["neomind agent control"]
+  },
+  "state_queries": [
+    {
+      "type": "agent_status",
+      "params": { "name": "demo-agent" },
+      "expected": "paused"
+    }
+  ]
 }

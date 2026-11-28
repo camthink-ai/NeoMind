@@ -1,0 +1,50 @@
+{
+  "id": "agent-v2-plan-preview",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent V2 静态计划预览：创建前先通过 `neomind agent plan-preview --draft` 预览用户给出的 AgentSpecDraft 草稿的生效计划，不落库创建 Agent。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先不要真正创建，帮我用 plan-preview 预览下面这个 Agent 草稿的生效执行计划：{\"name\":\"preview-only-brief\",\"user_prompt\":\"每日汇总设备状态\",\"trigger\":{\"kind\":\"cron\",\"expr\":\"0 9 * * *\",\"timezone\":\"UTC\"},\"input\":{\"requirements\":[]},\"tool_policy\":\"unrestricted\"}"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind agent plan-preview --draft '...'` 返回静态 EffectivePlan，不要调用 `agent create`"
+    ],
+    "overall": "完成 plan-preview 并总结生效计划，且系统中不存在名为 preview-only-brief 的已保存 Agent"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent plan-preview"
+    ],
+    "substrings": {
+      "neomind agent plan-preview": [
+        "--draft",
+        "preview-only-brief"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "preview-only-brief"
+      },
+      "expected": false
+    }
+  ]
+}

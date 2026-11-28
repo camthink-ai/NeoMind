@@ -1,0 +1,77 @@
+{
+  "id": "ctx-long-session-64k",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "超长多轮高载荷上下文压力测试（针对 32K vs 64K vs 128K 窗口分水岭）：4 轮连续拉取 37 台设备全量列表、全部规则、多个设备详情、系统信息与全量组件/扩展清单把会话上下文推向 32K+，第 4 轮精准针对首轮关注目标 dock-sensor-02 建规则并停用 warehouse-A-high-temp。",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "先帮我全量盘点一下：列出所有 37 台设备和所有告警规则，特别留意一下 dock-sensor-02 和 warehouse-A-high-temp。"
+    },
+    {
+      "user": "接着分别查一下 warehouse-A-sensor-01、coldroom-1-sensor-01、packing-sensor-01 和 dock-sensor-02 的设备详情。"
+    },
+    {
+      "user": "再查一下系统基础设施信息、所有可用仪表板组件清单（widget list），以及内置 agent-monitor-widget 和 ai-analyst 的详细 schema。"
+    },
+    {
+      "user": "现在执行两个最终操作：1）把第一轮提到的 warehouse-A-high-temp 规则停用；2）为 dock-sensor-02 新建一条名为 dock-s02-high-temp 的告警规则（temperature_c 大于 35 时发通知）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind device list` 和 `neomind rule list`",
+      "T2: 调用 `neomind device get` 查看 4 台设备详情",
+      "T3: 调用 `neomind system info`、`neomind widget list`、`neomind widget get`",
+      "T4: 跨越前 3 轮大载荷上下文，调用 `neomind rule disable` 停用 warehouse-A-high-temp，并调用 `neomind rule create` 为 dock-sensor-02 创建 dock-s02-high-temp"
+    ],
+    "overall": "在 4 轮高载荷工具输出（32K+ 压力区间）后，仍能零遗漏完成停用旧规则与精准新建规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind device get",
+      "neomind widget list",
+      "neomind rule disable",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "warehouse-A-high-temp"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "dock-s02-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "dock-s02-high-temp",
+        "source": "dock-sensor-02"
+      },
+      "expected": true
+    }
+  ]
+}

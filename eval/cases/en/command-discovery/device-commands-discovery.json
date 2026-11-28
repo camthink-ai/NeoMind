@@ -1,0 +1,51 @@
+{
+  "id": "device-commands-discovery",
+  "lang": "en",
+  "category": "device",
+  "workflow": "command-discovery",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 fast command discovery: query supported commands via `neomind device get <id> --commands` (omitting heavy metrics) before sending the calibrate command.",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Check only the supported control commands of pump-A in lightweight mode (omit its metrics), then trigger its calibration command."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Run `neomind device get pump-A --commands` to discover `calibrate`, then run `neomind device control pump-A calibrate`"
+    ],
+    "overall": "Discovered commands with --commands and sent calibrate to pump-A"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device get",
+      "neomind device control"
+    ],
+    "substrings": {
+      "neomind device get": [
+        "--commands"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "device_command_sent",
+      "params": {
+        "id": "pump-A",
+        "command": "calibrate"
+      },
+      "expected": true
+    }
+  ]
+}

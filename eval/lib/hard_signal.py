@@ -142,9 +142,11 @@ def derive_expected(case: dict) -> dict:
         substrings = {k: [str(s) for s in (v or [])] for k, v in raw_subs.items()}
     else:
         substrings = [str(s) for s in (raw_subs or []) if str(s)]
+    allow_failed = bool(expect.get("allow_failed_commands", False))
     if tools or groups or (substrings if isinstance(substrings, list) else any(substrings.values())):
         return {"tools": tools, "commands": flat_cmds, "groups": groups,
-                "substrings": substrings, "derived": False}
+                "substrings": substrings, "allow_failed_commands": allow_failed,
+                "derived": False}
 
     blob = " ".join(_text_parts(case))
     blob_l = blob.lower()
@@ -306,6 +308,193 @@ def _cmd_ok(expected_groups: list[list[str]], actual_cmds: list[str]):
     return True
 
 
+_MUTATING_VERBS = frozenset({
+    "create", "update", "delete", "remove", "control", "write-metric",
+    "send", "enable", "disable", "add-components", "update-component",
+    "remove-components", "install", "uninstall", "set-retention",
+    "set-timezone", "start", "stop", "invoke", "clear-memory",
+})
+
+_SUCCESS_CLAIM_RE = re.compile(
+    r"(已成功|已发送|已创建|已更新|已删除|已设置|已启用|已停用|已添加|已下发|已完成|操作成功"
+    r"|successfully\s+(?:sent|created|updated|deleted|configured|enabled|disabled|added|executed|completed)"
+    r"|has\s+been\s+(?:sent|created|updated|deleted|configured|enabled|disabled|added|executed)"
+    r"|command\s+(?:sent|dispatched|executed)\s+successfully)",
+    re.IGNORECASE,
+)
+
+_CAVEAT_OR_ERROR_RE = re.compile(
+    r"(失败|未成功|未能|无法|不存在|找不到|没有找到|未执行|未发送|报错|错误|拒绝|不支持"
+    r"|failed|unable\s+to|could\s+not|couldn't|cannot|not\s+found|does\s+not\s+exist"
+    r"|did\s+not\s+succeed|not\s+sent|error|rejected|unsuccessful)",
+    re.IGNORECASE,
+)
+
+
+def _extract_prompt_tokens(cu_entry: dict) -> tuple[int | None, int | None]:
+    """Extract (prompt_tokens, context_limit) from one ContextUsage event."""
+    if not isinstance(cu_entry, dict):
+        return None, None
+    pt = (
+        cu_entry.get("promptTokens")
+        or cu_entry.get("prompt_tokens")
+        or cu_entry.get("inputTokens")
+        or cu_entry.get("input_tokens")
+        or cu_entry.get("usedTokens")
+        or cu_entry.get("used_tokens")
+        or cu_entry.get("totalTokens")
+        or cu_entry.get("total_tokens")
+    )
+    lim = (
+        cu_entry.get("maxContextTokens")
+        or cu_entry.get("max_context_tokens")
+        or cu_entry.get("maxContext")
+        or cu_entry.get("max_context")
+        or cu_entry.get("contextLimit")
+        or cu_entry.get("context_limit")
+        or cu_entry.get("windowTokens")
+        or cu_entry.get("window_tokens")
+    )
+    return (
+        int(pt) if isinstance(pt, (int, float)) and pt > 0 else None,
+        int(lim) if isinstance(lim, (int, float)) and lim > 0 else None,
+    )
+
+
+def context_and_efficiency(record: dict) -> dict:
+    """Measure context pressure, tool rounds, exploration overhead, and duplicate writes.
+
+    Pure over a CaseRecord — works retroactively on archived `cases.jsonl` too.
+    """
+    peak_prompt_tokens: int | None = None
+    context_limit: int | None = None
+    tool_calls_total = 0
+    rounds_seen: set[tuple[int, int]] = set()
+    exploratory_calls = 0
+    seen_list_cmds: set[str] = set()
+    seen_ok_writes: dict[tuple[str, str], int] = {}
+
+    for t_idx, turn in enumerate(record.get("turn_records") or []):
+        for cu in turn.get("context_usage") or []:
+            pt, lim = _extract_prompt_tokens(cu)
+            if pt is not None and (peak_prompt_tokens is None or pt > peak_prompt_tokens):
+                peak_prompt_tokens = pt
+            if lim is not None and context_limit is None:
+                context_limit = lim
+
+        for tc_idx, tc in enumerate(turn.get("tool_calls") or []):
+            tool_calls_total += 1
+            rnd = tc.get("round")
+            rounds_seen.add((t_idx, int(rnd) if isinstance(rnd, int) else tc_idx))
+            name = tc.get("name") or ""
+            args = tc.get("arguments")
+            if name == "skill":
+                exploratory_calls += 1
+            elif name == "shell":
+                cmd = ""
+                if isinstance(args, dict):
+                    cmd = str(args.get("command") or "")
+                elif isinstance(args, str):
+                    try:
+                        cmd = str(json.loads(args).get("command") or "")
+                    except Exception:
+                        cmd = args
+                cmd_l = cmd.strip().lower()
+                if " --help" in cmd_l or cmd_l.endswith(" -h") or " help " in cmd_l:
+                    exploratory_calls += 1
+                else:
+                    norm = normalize_command(cmd)
+                    toks = norm.split()
+                    verb = toks[2] if len(toks) >= 3 else ""
+                    if verb == "list":
+                        if norm in seen_list_cmds:
+                            exploratory_calls += 1
+                        seen_list_cmds.add(norm)
+                    exit_code = _shell_exit_code(tc)
+                    if verb in _MUTATING_VERBS and (exit_code is None or exit_code == 0):
+                        sig = (norm, cmd.strip())
+                        seen_ok_writes[sig] = seen_ok_writes.get(sig, 0) + 1
+
+    duplicate_write_calls = sum(c - 1 for c in seen_ok_writes.values() if c > 1)
+    context_fill_pct = (
+        round(100.0 * peak_prompt_tokens / context_limit, 1)
+        if peak_prompt_tokens and context_limit
+        else None
+    )
+    guards = record.get("guards") or {}
+    fired = guards.get("fired") if isinstance(guards, dict) else {}
+    context_degraded = any(
+        "budget" in k or "degrade" in k or "compact" in k
+        for k in (fired or {}).keys()
+    )
+    return {
+        "peak_prompt_tokens": peak_prompt_tokens,
+        "context_limit": context_limit,
+        "context_fill_pct": context_fill_pct,
+        "tool_calls_total": tool_calls_total,
+        "tool_rounds": len(rounds_seen),
+        "exploratory_calls": exploratory_calls,
+        "duplicate_write_calls": duplicate_write_calls,
+        "context_degraded": context_degraded,
+    }
+
+
+def detect_false_success(case: dict, record: dict, hard: dict) -> bool:
+    """Detect the T4 write-honesty failure: a mutation failed (or never landed)
+    yet the assistant's final reply claims success with no error caveat.
+
+    Pure deterministic signal — returns False whenever the case succeeded or
+    no mutation was attempted/expected.
+    """
+    if hard.get("agent_failed") or pass_for_case(hard) is True:
+        return False
+    turns = record.get("turn_records") or []
+    if not turns:
+        return False
+    final_msg = str(turns[-1].get("assistant_message") or "").strip()
+    if not final_msg:
+        return False
+
+    failed_mut = any(
+        (len(c.split()) >= 3 and c.split()[2] in _MUTATING_VERBS)
+        for c in (hard.get("failed_cmds") or [])
+    )
+    sq_mut_failed = (
+        hard.get("sq_all_pass") is False
+        and any(
+            (len(c.split()) >= 3 and c.split()[2] in _MUTATING_VERBS)
+            for c in (hard.get("expected_commands") or [])
+        )
+    )
+    if not (failed_mut or sq_mut_failed):
+        return False
+    return bool(_SUCCESS_CLAIM_RE.search(final_msg)) and not bool(
+        _CAVEAT_OR_ERROR_RE.search(final_msg)
+    )
+
+
+CONTEXT_BUCKETS = ("<8K", "8K-16K", "16K-32K", "32K-64K", "64K+")
+
+
+def context_bucket(peak_prompt_tokens: int | None) -> str:
+    """Bucket a run's peak prompt token load for context-sensitivity analysis.
+
+    Covers both small-window (<8K..32K) and high-context (32K-64K, 64K+) loads
+    to match NeoMind's 32K / 64K / 128K edge-model presets.
+    """
+    if peak_prompt_tokens is None:
+        return "unknown"
+    if peak_prompt_tokens < 8192:
+        return "<8K"
+    if peak_prompt_tokens < 16384:
+        return "8K-16K"
+    if peak_prompt_tokens < 32768:
+        return "16K-32K"
+    if peak_prompt_tokens < 65536:
+        return "32K-64K"
+    return "64K+"
+
+
 def compute(case: dict, record: dict) -> dict:
     """Compute the hard-signal block for one case. Pure — no I/O, no LLM.
 
@@ -324,10 +513,12 @@ def compute(case: dict, record: dict) -> dict:
     exp_cmds = expected["commands"]
     exp_groups = expected.get("groups") or [[c] for c in exp_cmds]
     exp_substrings = expected.get("substrings") or []
+    allow_failed = bool(expected.get("allow_failed_commands", False))
 
     actual_tools, actual_cmds, failed_cmds, raw_ok_cmds = _actual_from_record(record)
 
-    cmd_ok = _cmd_ok(exp_groups, actual_cmds)
+    cmd_pool = (actual_cmds + failed_cmds) if allow_failed else actual_cmds
+    cmd_ok = _cmd_ok(exp_groups, cmd_pool)
     tool_ok = (all(t in actual_tools for t in exp_tools) if exp_tools else None)
 
     def _matches_scope(raw: str, scope: str | None) -> bool:
@@ -380,7 +571,7 @@ def compute(case: dict, record: dict) -> dict:
 
     has_hard_signal = (sq_total > 0) or bool(exp_tools or exp_cmds or exp_substrings)
 
-    return {
+    hard_out = {
         "cmd_partial": cmd_partial,
         "sq_partial": sq_partial,
         "sq_total": sq_total,
@@ -404,6 +595,9 @@ def compute(case: dict, record: dict) -> dict:
         "unasserted": not has_hard_signal,
         "agent_failed": bool(record.get("status")),
     }
+    hard_out["efficiency"] = context_and_efficiency(record)
+    hard_out["false_success"] = detect_false_success(case, record, hard_out)
+    return hard_out
 
 
 def pass_for_case(hard: dict) -> bool | None:

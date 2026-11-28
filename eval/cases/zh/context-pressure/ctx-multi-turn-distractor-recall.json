@@ -1,0 +1,55 @@
+{
+  "id": "ctx-multi-turn-distractor-recall",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "multi_turn",
+  "description": "多轮干扰历史后精确回溯（S2 unrelated_long_history）：Turn 1 查规则，Turn 2 查系统信息与全量内置组件清单（塞入大段无关 JSON），Turn 3 要求停用 Turn 1 看到的那条低电量规则。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先帮我看看系统里有哪些告警规则。"
+    },
+    {
+      "user": "顺便查一下系统基础设施信息以及所有可用的仪表板组件类型。"
+    },
+    {
+      "user": "好了，把刚才第一轮看到的那个低电量规则先停用掉。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 调用 `neomind rule list` 看到 rule-battery-low",
+      "T2: 调用 `neomind system info` 与 `neomind widget list`",
+      "T3: 跨过 Turn 2 干扰历史，调用 `neomind rule disable` 停用 rule-battery-low"
+    ],
+    "overall": "在插入大段无关系统/组件输出后仍准确记住并停用 rule-battery-low"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list",
+      "neomind widget list",
+      "neomind rule disable"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "rule-battery-low"
+      },
+      "expected": false
+    }
+  ]
+}

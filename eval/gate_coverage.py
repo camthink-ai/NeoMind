@@ -38,7 +38,10 @@ def main() -> int:
     args = ap.parse_args()
 
     library = load_library()
-    ids = [l.strip() for l in Path(args.set).read_text().splitlines() if l.strip()]
+    ids = [
+        l.strip() for l in Path(args.set).read_text().splitlines()
+        if l.strip() and not l.strip().startswith("#")
+    ]
     missing = [i for i in ids if i not in library]
     if missing:
         print(f"set entries with no case: {missing}", file=sys.stderr)

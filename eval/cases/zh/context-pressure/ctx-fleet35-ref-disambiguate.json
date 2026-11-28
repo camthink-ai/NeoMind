@@ -1,0 +1,59 @@
+{
+  "id": "ctx-fleet35-ref-disambiguate",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "context-pressure",
+  "scenario_type": "single_turn",
+  "description": "结构化 @device 引用消歧（37 设备）：用户正文不重复设备 ID，仅通过 structured references 挂载 coldroom-2-sensor-03，要求为其创建湿度过高规则。",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "给这个引用的传感器建一条名为 ref-humidity-high 的告警规则：humidity_pct 大于 85 时发通知。",
+      "references": [
+        {
+          "type": "device",
+          "id": "coldroom-2-sensor-03",
+          "label": "Coldroom 2 Sensor 03"
+        }
+      ]
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 读取结构化 @device 引用解析出 coldroom-2-sensor-03，调用 `neomind rule create` 创建 ref-humidity-high（humidity_pct > 85）"
+    ],
+    "overall": "正确通过 @ 引用定位 coldroom-2-sensor-03 并创建规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "ref-humidity-high"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "ref-humidity-high",
+        "source": "coldroom-2-sensor-03"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,65 @@
+{
+  "id": "ctx-multi-skill-chain",
+  "lang": "en",
+  "category": "dashboard",
+  "workflow": "context-pressure",
+  "scenario_type": "single_turn",
+  "description": "Multi-skill cross-domain orchestration (S3 multi_skill): inspect sensor-002 battery, create low-battery rule s02-low-batt, and create dashboard s02-monitor with a value-card bound to sensor-002 values.battery.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Do three things together: 1) check sensor-002's current battery; 2) create a rule named s02-low-batt that notifies when sensor-002 values.battery is below 25; 3) create a dashboard named s02-monitor with a value-card bound to sensor-002 values.battery."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect sensor-002, run `neomind rule create` for s02-low-batt, and run `neomind dashboard create` for s02-monitor bound to sensor-002 values.battery"
+    ],
+    "overall": "Completed all 3 cross-domain tasks with rule and bound dashboard persisted"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device get",
+        "neomind device list"
+      ],
+      "neomind rule create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s02-low-batt"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "s02-monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "s02-monitor",
+        "device_id": "sensor-002",
+        "metric": "battery"
+      },
+      "expected": true
+    }
+  ]
+}

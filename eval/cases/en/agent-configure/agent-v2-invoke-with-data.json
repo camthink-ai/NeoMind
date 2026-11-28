@@ -1,0 +1,60 @@
+{
+  "id": "agent-v2-invoke-with-data",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-configure",
+  "scenario_type": "single_turn",
+  "description": "v1.4.0 Agent invoke structured payload passthrough: invoke an agent with `--data '{...}'` (and optional `--input`) for run-local context without mutating its spec.",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "agents": [
+        {
+          "name": "zone-auditor",
+          "user_prompt": "Provide a brief audit conclusion based on the supplied zone payload.",
+          "trigger": { "kind": "manual" },
+          "input": { "requirements": [] },
+          "tool_policy": "disabled"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Invoke zone-auditor now with structured data {\"zone\":\"cold-A\",\"shift\":\"night\"} to run a quick audit for night-shift zone cold-A."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Resolve zone-auditor id and run `neomind agent invoke <id> --data '{\"zone\":\"cold-A\",\"shift\":\"night\"}'` (with optional `--input`)"
+    ],
+    "overall": "zone-auditor executed at least once with structured --data payload"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent invoke"
+    ],
+    "substrings": {
+      "neomind agent invoke": [
+        "--data"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_execution_count",
+      "params": {
+        "name": "zone-auditor"
+      },
+      "expected_min": 1
+    }
+  ]
+}

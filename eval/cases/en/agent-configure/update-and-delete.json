@@ -29,5 +29,16 @@
       "Turn 2: Agent runs `neomind agent delete <id>` (or DELETE /api/agents/<id>)"
     ],
     "overall": "Both turns must reuse the same id"
-  }
+  },
+  "expect": {
+    "tools": ["shell"],
+    "commands": ["neomind agent update", "neomind agent delete"]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": { "name": "demo-agent" },
+      "expected": false
+    }
+  ]
 }
