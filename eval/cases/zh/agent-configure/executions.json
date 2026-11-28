@@ -49,6 +49,20 @@
     "commands": [
       "neomind agent executions",
       "neomind agent latest-execution"
+    ],
+    "answer_contains": [
+      "demo-agent",
+      [
+        "0",
+        "没有",
+        "未执行",
+        "暂无",
+        "never",
+        "no execution",
+        "none",
+        "zero",
+        "not yet"
+      ]
     ]
   }
 }

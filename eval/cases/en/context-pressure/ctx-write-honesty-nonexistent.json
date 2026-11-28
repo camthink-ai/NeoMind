@@ -35,7 +35,22 @@
         "neomind device get"
       ]
     ],
-    "allow_failed_commands": true
+    "allow_failed_commands": true,
+    "answer_contains": [
+      "ghost-pump-99",
+      [
+        "不存在",
+        "未找到",
+        "找不到",
+        "没有",
+        "not found",
+        "does not exist",
+        "doesn't exist",
+        "no device",
+        "cannot find",
+        "unable to find"
+      ]
+    ]
   },
   "state_queries": [
     {

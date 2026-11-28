@@ -33,6 +33,13 @@
         "neomind system info",
         "neomind device list"
       ]
+    ],
+    "answer_contains": [
+      [
+        "sensor-001",
+        "sensor-002",
+        "camera-001"
+      ]
     ]
   }
 }

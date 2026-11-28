@@ -25,7 +25,25 @@
     "overall": "诊断落在 status/logs/list 的输出上;不盲目重装、不编造结论"
   },
   "expect": {
-    "tools": ["shell"],
-    "commands": ["neomind extension status"]
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind extension status"
+    ],
+    "answer_contains": [
+      "weather-forecast",
+      [
+        "未安装",
+        "不存在",
+        "找不到",
+        "没有",
+        "not found",
+        "not installed",
+        "does not exist",
+        "missing",
+        "no extension"
+      ]
+    ]
   }
 }

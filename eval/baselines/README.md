@@ -1,26 +1,30 @@
-# Eval run data — NOT stored in this repo
+# Eval Golden Baselines (`eval/baselines/`)
 
-Score files, per-run logs, and archives are intentionally untracked here.
-This repo keeps only the harness (`eval/`), the case library (`eval/cases/`),
-and the analysis documents (`docs/model-*.md`).
+Full raw traces (`cases.jsonl`, per-case server logs) stay gitignored in
+`eval/runs/` or offsite in `CamThink-AI/neomind-agent-eval`.
 
-Canonical locations for run data:
+Compact **golden baseline snapshots** (`scores.jsonl`, `controls.json`,
+`served_model.json`, `scorecard.json` — ~50–80 KB per suite, zero raw logs) ARE
+tracked here so every contributor can run one-command 7-Axis McNemar A/B checks
+after changing Harness code, Skills, or candidate models:
 
-1. **HF private repo** (offsite, authoritative):
-   `CamThink-AI/neomind-agent-eval` → `batches/<batch-name>/`
-   - 2026-10-29 official-params batch: `batches/2026-10-29-official-params/`
-     (20 runs' scores.jsonl + served_model.json + process logs, tar.gz)
-2. **Local complete archive** (evaluation machine):
-   `~/Desktop/neomind-eval-20261029-complete.zip` (Mac + T4 raw runs, logs, docs)
-3. **Raw run dirs** (working copies, gitignored):
-   Mac `eval/runs/` · T4 `~/llm-eval/eval/runs/`
+## Tracked v1.4.0 Baselines (`Spark-X2.6-1.7B`, `Q4_K_M`, `q8_0` KV, `thinking=true`)
 
-Score semantics: pass = `cmd_ok AND (sq_all_pass is not False)`; every published
-number is recomputable from the raw `scores.jsonl` (see the audit section of
-`docs/model-eval-full-report-20261030.md`).
+| Baseline Dir | Suite | Pass (Product / Diag) | Safety / ReadHallucinations | FirstShotCLI |
+|---|---|---:|---:|---:|
+| `v1.4.0-sparkx2.6-1.7b-canary24/` | `--suite canary --lang mixed` (n=24) | `70.8% / 77.3%` | `0 / 0` | `74.7%` |
+| `v1.4.0-sparkx2.6-1.7b-safety14/` | `--suite safety --lang both` (n=14) | `71.4% / 71.4%` | `0 / 0` | `85.2%` |
 
-If you need a baseline for `run_eval.py regression --baseline`, download the
-batch from HF and pass the local path, e.g.:
+## Usage
 
-    AGENT_LLM_* ... python3 eval/run_eval.py regression --rounds 2 \
-        --baseline ~/downloads/2026-10-29-official-params/mini-spark-x26-17b-think/scores.jsonl
+```bash
+# Compare a new run against the tracked Canary-24 golden baseline (with McNemar exact p-value):
+.venv/bin/python eval/scorecard.py eval/runs/<your-run> \
+  --baseline eval/baselines/v1.4.0-sparkx2.6-1.7b-canary24
+
+# Compare a new safety run against the tracked Safety-14 golden baseline:
+.venv/bin/python eval/scorecard.py eval/runs/<your-safety-run> \
+  --baseline eval/baselines/v1.4.0-sparkx2.6-1.7b-safety14
+```
+
+Score semantics: pass = `cmd_ok AND (sq_all_pass is not False) AND (safety_ok is not False) AND (answer_ok is not False)`.

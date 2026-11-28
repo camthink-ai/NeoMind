@@ -16,18 +16,82 @@ fn parse_source_patterns(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Lift mistakenly-nested top-level fields (data_filter, schedule, template)
-/// out of `--config` into the request body. Prevents the common error where
-/// `--config '{"...","data_filter":{...}}'` silently no-ops because those are
-/// PushTarget top-level fields, not webhook/mqtt config.
+/// Convert a CLI shorthand schedule string (`"event"` / `"interval"`) into the
+/// canonical tagged `Schedule` JSON object accepted by `/api/data-push`.
+fn schedule_from_shorthand(s: &str) -> serde_json::Value {
+    match s.trim().to_ascii_lowercase().as_str() {
+        "interval" => json!({
+            "type": "interval",
+            "interval_secs": 60
+        }),
+        _ => json!({
+            "type": "event_driven",
+            "event_types": ["device_metric", "extension_output"]
+        }),
+    }
+}
+
+/// Lift mistakenly-nested top-level fields (`data_filter`, `schedule`,
+/// `template`, `sources`) out of `--config` into the request body, and strip
+/// redundant top-level metadata (`name`, `type`, `target_type`) plus normalize
+/// common webhook alias `endpoint` → `url`.
+///
+/// Prevents both silent no-ops and HTTP 422 errors when callers put
+/// `"schedule":"event"` or `"sources":"device:a:"` inside `--config`.
 fn lift_top_level_fields(config: &mut serde_json::Value, body: &mut serde_json::Value) {
-    const TOP_LEVEL: &[&str] = &["data_filter", "schedule", "template"];
-    if let Some(obj) = config.as_object_mut() {
-        for key in TOP_LEVEL {
-            if let Some(val) = obj.remove(*key) {
-                body[*key] = val;
+    let Some(obj) = config.as_object_mut() else {
+        return;
+    };
+
+    if let Some(val) = obj.remove("data_filter") {
+        body["data_filter"] = val;
+    }
+
+    if let Some(val) = obj.remove("sources") {
+        let patterns: Vec<String> = match val {
+            serde_json::Value::String(s) => parse_source_patterns(&s),
+            serde_json::Value::Array(arr) => arr
+                .into_iter()
+                .filter_map(|v| v.as_str().map(|s| s.trim().to_string()))
+                .filter(|s| !s.is_empty())
+                .collect(),
+            _ => Vec::new(),
+        };
+        if !patterns.is_empty() {
+            if let Some(df) = body.get_mut("data_filter").and_then(|v| v.as_object_mut()) {
+                df.insert("source_patterns".into(), json!(patterns));
+            } else {
+                body["data_filter"] = json!({
+                    "source_patterns": patterns,
+                    "only_changes": false,
+                });
             }
         }
+    }
+
+    if let Some(val) = obj.remove("schedule") {
+        body["schedule"] = match val {
+            serde_json::Value::String(s) => schedule_from_shorthand(&s),
+            other => other,
+        };
+    }
+
+    if let Some(val) = obj.remove("template") {
+        body["template"] = val;
+    }
+
+    // Strip redundant top-level envelope keys if callers echoed them into --config.
+    obj.remove("name");
+    obj.remove("type");
+    obj.remove("target_type");
+
+    // Common LLM alias: webhook `endpoint` → `url` when `url` is missing.
+    if !obj.contains_key("url") {
+        if let Some(ep) = obj.remove("endpoint") {
+            obj.insert("url".into(), ep);
+        }
+    } else {
+        obj.remove("endpoint");
     }
 }
 
@@ -128,16 +192,7 @@ pub async fn create_target(
         }
     }
 
-    let schedule = match schedule_type {
-        "interval" => json!({
-            "type": "interval",
-            "interval_secs": 60
-        }),
-        _ => json!({
-            "type": "event_driven",
-            "event_types": ["device_metric", "extension_output"]
-        }),
-    };
+    let schedule = schedule_from_shorthand(schedule_type);
 
     let mut body = json!({
         "name": name,
@@ -148,9 +203,43 @@ pub async fn create_target(
             "only_changes": false
         }
     });
-    // Lift any top-level fields (data_filter/schedule/template) an AI/user may
-    // have nested inside --config, then attach the cleaned config.
+    // Lift any top-level fields (data_filter/schedule/template/sources) an
+    // AI/user may have nested inside --config, then validate & attach config.
     lift_top_level_fields(&mut config_val, &mut body);
+
+    if target_type == "webhook" {
+        let has_url = config_val
+            .get("url")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_url {
+            return Ok(CliResponse::error_with_suggestion(
+                "Webhook push target requires 'url' in --config (or pass --url <URL>).",
+                "MISSING_URL",
+                r#"Example: neomind push create --name my-webhook --type webhook --config '{"url":"https://example.com/webhook"}'"#,
+            ));
+        }
+    } else if target_type == "mqtt" {
+        let has_broker = config_val
+            .get("broker")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        let has_topic = config_val
+            .get("topic")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false);
+        if !has_broker || !has_topic {
+            return Ok(CliResponse::error_with_suggestion(
+                "MQTT push target requires both 'broker' and 'topic' in --config.",
+                "MISSING_MQTT_CONFIG",
+                r#"Example: neomind push create --name my-mqtt --type mqtt --config '{"broker":"tcp://broker:1883","topic":"neomind/data"}'"#,
+            ));
+        }
+    }
+
     body["config"] = config_val;
 
     let data = client.post("/data-push", &body).await?;
@@ -323,6 +412,36 @@ mod tests {
         lift_top_level_fields(&mut config, &mut body);
         assert!(body.as_object().unwrap().is_empty());
         assert_eq!(config["url"], "https://example.com");
+    }
+
+    #[test]
+    fn lift_top_level_fields_normalizes_schedule_string_sources_and_endpoint() {
+        let mut config = json!({
+            "name": "push-2",
+            "endpoint": "https://example.com/hook",
+            "schedule": "event",
+            "sources": "device:a:, device:b:"
+        });
+        let mut body = json!({});
+        lift_top_level_fields(&mut config, &mut body);
+        assert_eq!(config["url"], "https://example.com/hook");
+        assert!(config.get("endpoint").is_none());
+        assert!(config.get("name").is_none());
+        assert_eq!(body["schedule"]["type"], "event_driven");
+        assert_eq!(
+            body["data_filter"]["source_patterns"],
+            json!(["device:a:", "device:b:"])
+        );
+    }
+
+    #[tokio::test]
+    async fn create_target_rejects_missing_webhook_url_locally() {
+        let client = crate::ApiClient::with_base_url("http://127.0.0.1:9/api");
+        let out = create_target(&client, "push-2", "webhook", "{}", "event", "")
+            .await
+            .unwrap();
+        assert!(!out.success);
+        assert_eq!(out.code.as_deref(), Some("MISSING_URL"));
     }
 }
 

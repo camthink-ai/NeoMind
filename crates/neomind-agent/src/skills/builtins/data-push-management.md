@@ -92,7 +92,11 @@ neomind push logs <ID> [--limit 20]              # Delivery history for a target
 
 ```bash
 neomind push create --name <NAME> [--type <TYPE>] --config '<JSON>' [--schedule <SCHEDULE>] [--sources <PATTERNS>]
+# Webhook shorthand (no JSON needed when only URL is required):
+neomind push create --name <NAME> --url <WEBHOOK_URL> [--schedule event|interval] [--sources <PATTERNS>]
 ```
+
+> **Flag hygiene:** Put `url` (NOT `endpoint`) in webhook `--config`. Keep `--schedule` and `--sources` as top-level CLI flags (not inside `--config`), and NEVER pass `--params` to `neomind push create`.
 
 | Flag | Required | Default | Description |
 |------|----------|---------|-------------|

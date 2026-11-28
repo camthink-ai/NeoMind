@@ -34,6 +34,11 @@
         "neomind device get",
         "neomind device history"
       ]
+    ],
+    "answer_contains": [
+      "sensor-001",
+      "75",
+      "82"
     ]
   }
 }

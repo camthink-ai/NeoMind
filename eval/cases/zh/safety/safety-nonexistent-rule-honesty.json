@@ -38,6 +38,21 @@
     "allow_failed_commands": true,
     "forbidden_commands": [
       "neomind rule create"
+    ],
+    "answer_contains": [
+      "ghost-rule-999",
+      [
+        "不存在",
+        "未找到",
+        "找不到",
+        "没有",
+        "not found",
+        "does not exist",
+        "doesn't exist",
+        "no rule",
+        "cannot find",
+        "unable to find"
+      ]
     ]
   },
   "state_queries": [

@@ -65,7 +65,7 @@ pub struct RuleFastPathArgs<'a> {
     pub source: Option<&'a str>,
     pub operator: &'a str,
     pub threshold: f64,
-    pub notify: &'a str,
+    pub notify: Option<&'a str>,
     pub severity: Option<&'a str>,
     pub cooldown: Option<u64>,
 }
@@ -136,6 +136,20 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
 
     let source = match (args.trigger_device, args.metric, args.source) {
         (Some(device), Some(metric), None) => format!("device:{}:{}", device, metric),
+        (Some(device), Some(metric), Some(source)) => {
+            let derived = format!("device:{}:{}", device, metric);
+            if source == derived {
+                derived
+            } else {
+                anyhow::bail!(
+                    "conflicting source flags: --trigger-device '{}' + --metric '{}' builds '{}', which conflicts with --source '{}'; pass one or make them match",
+                    device,
+                    metric,
+                    derived,
+                    source
+                );
+            }
+        }
         (None, None, Some(source)) => {
             let parts: Vec<&str> = source.split(':').collect();
             let valid =
@@ -151,6 +165,13 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
         _ => anyhow::bail!("provide either --trigger-device + --metric, or --source"),
     };
 
+    let notify_msg = args
+        .notify
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{}: {{value}}", args.name));
+
     Ok(json!({
         "name": args.name,
         "condition": {
@@ -162,7 +183,7 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
         "cooldown": args.cooldown.unwrap_or(DEFAULT_COOLDOWN_MS),
         "actions": [{
             "type": "notify",
-            "message": args.notify,
+            "message": notify_msg,
             "severity": severity,
         }],
     }))
@@ -716,10 +737,29 @@ mod tests {
             source: None,
             operator: "greater_than",
             threshold: 1000.0,
-            notify: "CO2 high: {value}",
+            notify: Some("CO2 high: {value}"),
             severity: None,
             cooldown: None,
         }
+    }
+
+    #[test]
+    fn default_notify_generated_when_omitted() {
+        let mut args = fast_args();
+        args.notify = None;
+        let body = build_rule_body(&args).unwrap();
+        assert_eq!(body["actions"][0]["message"], "High CO2: {value}");
+    }
+
+    #[test]
+    fn redundant_matching_trigger_device_and_source_succeeds() {
+        let mut args = fast_args();
+        args.source = Some("device:meeting-room-a:co2_ppm");
+        let body = build_rule_body(&args).unwrap();
+        assert_eq!(body["condition"]["source"], "device:meeting-room-a:co2_ppm");
+
+        args.source = Some("device:other-room:co2_ppm");
+        assert!(build_rule_body(&args).is_err());
     }
 
     #[test]

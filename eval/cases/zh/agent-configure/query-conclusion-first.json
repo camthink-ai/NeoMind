@@ -43,6 +43,25 @@
     ],
     "commands": [
       "neomind agent latest-execution"
+    ],
+    "answer_contains": [
+      [
+        "coldroom-watch",
+        "冷库",
+        "cold"
+      ],
+      [
+        "没有",
+        "暂无",
+        "未执行",
+        "尚未",
+        "0",
+        "no ",
+        "never",
+        "none",
+        "not yet",
+        "unavailable"
+      ]
     ]
   }
 }

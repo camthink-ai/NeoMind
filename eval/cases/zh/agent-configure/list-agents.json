@@ -46,6 +46,9 @@
         "neomind agent list",
         "neomind agent get"
       ]
+    ],
+    "answer_contains": [
+      "demo-agent"
     ]
   }
 }

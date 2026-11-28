@@ -30,6 +30,14 @@
     ],
     "commands": [
       "neomind device list"
+    ],
+    "answer_contains": [
+      "north-field-probe-01",
+      "north-field-probe-02",
+      "greenhouse-probe-01",
+      "12",
+      "14",
+      "22"
     ]
   },
   "state_queries": [

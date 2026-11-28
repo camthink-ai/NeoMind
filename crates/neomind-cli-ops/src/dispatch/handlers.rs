@@ -596,9 +596,6 @@ pub async fn run_rule_cmd_with_context(
                             "--threshold is required on the flag fast path (or use --body)"
                         );
                     };
-                    let Some(notify) = notify else {
-                        anyhow::bail!("--notify is required on the flag fast path (or use --body)");
-                    };
                     let fast = crate::rule::RuleFastPathArgs {
                         name: &name,
                         trigger_device: trigger_device.as_deref(),
@@ -606,7 +603,7 @@ pub async fn run_rule_cmd_with_context(
                         source: source.as_deref(),
                         operator: &operator,
                         threshold,
-                        notify: &notify,
+                        notify: notify.as_deref(),
                         severity: severity.as_deref(),
                         cooldown,
                     };
@@ -1019,15 +1016,27 @@ pub async fn run_push_cmd_with_context(
         PushCommand::Create {
             name,
             target_type,
+            url,
             config,
             schedule,
             sources,
         } => {
             let t_type = target_type.as_deref().unwrap_or("webhook");
-            let cfg = config.as_deref().unwrap_or("{}");
+            let merged_cfg: String = if let Some(u) = url {
+                let base = config.as_deref().unwrap_or("{}");
+                let mut val = crate::json_arg::parse_json_arg(base)
+                    .unwrap_or_else(|_| serde_json::json!({}));
+                if let Some(obj) = val.as_object_mut() {
+                    obj.entry("url".to_string())
+                        .or_insert_with(|| serde_json::json!(u));
+                }
+                val.to_string()
+            } else {
+                config.unwrap_or_else(|| "{}".to_string())
+            };
             let sched = schedule.as_deref().unwrap_or("event");
             let src = sources.as_deref().unwrap_or("");
-            create_target(&client, &name, t_type, cfg, sched, src).await?
+            create_target(&client, &name, t_type, &merged_cfg, sched, src).await?
         }
         PushCommand::Update {
             id,

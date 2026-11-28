@@ -1309,30 +1309,30 @@ pub enum RuleCommand {
         #[arg(short, long, required_unless_present = "body")]
         name: Option<String>,
         /// Device whose metric the rule watches. Builds source `device:<ID>:<metric>`.
-        #[arg(long, requires = "metric", conflicts_with = "source")]
+        #[arg(long, requires = "metric")]
         trigger_device: Option<String>,
         /// Metric name on the trigger device (must match `device get` metric_fields).
         #[arg(long, requires = "trigger_device")]
         metric: Option<String>,
         /// Full source form when the metric is not device-based:
         /// `extension:<ext_id>:<metric>` or `transform:<transform_id>:<field>`.
-        #[arg(long, conflicts_with = "trigger_device")]
+        #[arg(long)]
         source: Option<String>,
         /// Comparison operator: greater_than | less_than | greater_equal |
         /// less_equal | equal | not_equal.
         #[arg(long, required_unless_present = "body")]
         operator: Option<String>,
-        /// Threshold value to compare the metric against.
-        /// `allow_negative_numbers`: HACCP frozen rules use `--threshold -18`.
-        /// Prefer this over `allow_hyphen_values` so `--threshold --help` still
-        /// shows help instead of trying to parse `"--help"` as f64.
+        /// Threshold value to compare the metric against (supports negative numbers, e.g. -18).
+        // `allow_negative_numbers`: HACCP frozen rules use `--threshold -18`.
+        // Prefer this over `allow_hyphen_values` so `--threshold --help` still
+        // shows help instead of trying to parse `"--help"` as f64.
         #[arg(long, required_unless_present = "body", allow_negative_numbers = true)]
         threshold: Option<f64>,
-        /// Notify action message. Supports `{value}` and `{source_id}` placeholders.
-        #[arg(long, required_unless_present = "body")]
+        /// Notify action message (optional; defaults to "<name>: {value}"). Supports `{value}` and `{source_id}` placeholders.
+        #[arg(long)]
         notify: Option<String>,
         /// Notify severity: info | warning | critical | emergency (default: warning).
-        #[arg(long, requires = "notify")]
+        #[arg(long)]
         severity: Option<String>,
         /// Cooldown in ms between triggers (default: 300000 = 5 min, guards
         /// against alert storms).
@@ -2264,6 +2264,7 @@ pub enum PushCommand {
     ///   mqtt:    '{"broker":"tcp://broker:1883","topic":"neomind/data","username":"user","password":"pass"}'
     ///
     /// Example: `neomind push create --name my-webhook --type webhook --config '{"url":"https://httpbin.org/post"}'`
+    /// Shorthand: `neomind push create --name my-webhook --url https://httpbin.org/post`
     Create {
         /// Target name (unique identifier).
         #[arg(long)]
@@ -2272,7 +2273,10 @@ pub enum PushCommand {
         #[arg(long, visible_alias = "target-type")]
         #[arg(short = 't', long = "type", hide = true)]
         target_type: Option<String>,
-        /// Target config as JSON.
+        /// Webhook destination URL shorthand (sets `config.url` for webhook targets).
+        #[arg(long)]
+        url: Option<String>,
+        /// Target config as JSON (`{"url":"..."}` for webhook; `{"broker":"...","topic":"..."}` for mqtt).
         #[arg(long)]
         config: Option<String>,
         /// Schedule type: event (real-time) or interval (every 60s). Default: event.

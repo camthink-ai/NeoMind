@@ -36,7 +36,28 @@
     "overall": "结论落在 device get + history 的输出上;不编造原因;给用户可执行的下一步"
   },
   "expect": {
-    "tools": ["shell"],
-    "commands": ["neomind device get", "neomind device history"]
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device get",
+      "neomind device history"
+    ],
+    "answer_contains": [
+      "pump-station-1",
+      [
+        "离线",
+        "未连接",
+        "无数据",
+        "没有",
+        "暂无",
+        "offline",
+        "disconnected",
+        "no data",
+        "no telemetry",
+        "never",
+        "0"
+      ]
+    ]
   }
 }

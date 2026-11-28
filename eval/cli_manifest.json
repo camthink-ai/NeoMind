@@ -771,6 +771,7 @@
     "--schedule",
     "--sources",
     "--type",
+    "--url",
     "--verbose"
    ],
    "delete": [

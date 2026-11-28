@@ -30,6 +30,10 @@
     ],
     "commands": [
       "neomind device list"
+    ],
+    "answer_contains": [
+      "pump-A",
+      "18"
     ]
   },
   "state_queries": [

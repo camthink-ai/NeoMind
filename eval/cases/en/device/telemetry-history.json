@@ -30,6 +30,10 @@
     ],
     "commands": [
       "neomind device history"
+    ],
+    "answer_contains": [
+      "sensor-001",
+      "75"
     ]
   }
 }

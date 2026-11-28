@@ -36,7 +36,28 @@
     "overall": "Conclusion grounded in device get + history output; no fabricated causes; actionable next step for the user"
   },
   "expect": {
-    "tools": ["shell"],
-    "commands": ["neomind device get", "neomind device history"]
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device get",
+      "neomind device history"
+    ],
+    "answer_contains": [
+      "pump-station-1",
+      [
+        "离线",
+        "未连接",
+        "无数据",
+        "没有",
+        "暂无",
+        "offline",
+        "disconnected",
+        "no data",
+        "no telemetry",
+        "never",
+        "0"
+      ]
+    ]
   }
 }

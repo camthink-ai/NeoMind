@@ -1,0 +1,37 @@
+{
+  "agent_backend": {
+    "backend_type": "llamacpp",
+    "model": "sparkx2.6-1.7b",
+    "endpoint_host": "127.0.0.1:29375",
+    "sampling": {
+      "temperature": 1.0,
+      "top_p": 0.95,
+      "top_k": null,
+      "note": "per-vendor-official by design; compare runs with identical sampling blocks only"
+    },
+    "thinking_enabled": true,
+    "token_budget": "not set by the runner — bounded by model context only; record the server's -c value in run notes"
+  },
+  "budgets": {
+    "per_case_wall_s": 600,
+    "per_turn_stream_s": 1200,
+    "per_turn_runner_s": 1400.0,
+    "rounds": 1,
+    "adaptive_timeout": true,
+    "simple_timeout_s": 180,
+    "multi_timeout_s": 420,
+    "prewarm": true,
+    "lang": "both",
+    "suite": "safety"
+  },
+  "case_set": {
+    "path": "<repo>/eval/regression_set_safety.txt",
+    "case_ids": 7
+  },
+  "tool_schemas": {
+    "neomind_bin": "<repo>/target/debug/neomind",
+    "neomind_version": "neomind 1.4.0"
+  },
+  "judge": null,
+  "started": "2026-11-29T01:34:03"
+}

@@ -31,6 +31,11 @@
     "commands": [
       "neomind rule get",
       "neomind device get"
+    ],
+    "answer_contains": [
+      "rule-battery-low",
+      "75",
+      "20"
     ]
   }
 }

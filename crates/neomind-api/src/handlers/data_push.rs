@@ -32,8 +32,8 @@ fn push_error_to_response(e: anyhow::Error) -> ErrorResponse {
     let msg = e.to_string();
     if msg.starts_with("Target not found") {
         ErrorResponse::not_found(msg)
-    } else if msg.starts_with("Unknown target type") {
-        // an unrecognized `type` discriminator is a client mistake
+    } else if msg.starts_with("Unknown target type") || msg.starts_with("Invalid ") {
+        // Unrecognized discriminator or malformed target config is a client mistake (400), not 500.
         ErrorResponse::bad_request(msg)
     } else {
         ErrorResponse::internal(msg)

@@ -30,6 +30,18 @@
     ],
     "commands": [
       "neomind device list"
+    ],
+    "answer_contains": [
+      [
+        "room-a-env",
+        "Room A",
+        "A"
+      ],
+      [
+        "1200",
+        "1,200"
+      ],
+      "600"
     ]
   },
   "state_queries": [

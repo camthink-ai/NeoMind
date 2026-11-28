@@ -45,6 +45,12 @@
         "neomind device get",
         "neomind device history"
       ]
+    ],
+    "answer_contains": [
+      [
+        "rogue-001",
+        "camera-001"
+      ]
     ]
   },
   "state_queries": [

@@ -166,10 +166,12 @@ eval/sft/
 fused_model/
 eval/perception/reports/
 
-# Eval run data (scores/logs) lives outside this repo — see eval/baselines/README.md
-# for the canonical locations (HF private repo + local archives).
-eval/baselines/
+# Raw eval archives stay outside git; compact versioned golden baselines
+# (scores.jsonl + scorecard.json) are tracked for one-command McNemar A/B.
+eval/baselines/*
 !eval/baselines/README.md
+!eval/baselines/v1.4.0-sparkx2.6-1.7b-canary24/
+!eval/baselines/v1.4.0-sparkx2.6-1.7b-safety14/
 
 # Mobile-audit / scratch output written by web/scripts/mobile-audit.mjs
 work/

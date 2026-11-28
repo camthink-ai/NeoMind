@@ -25,7 +25,25 @@
     "overall": "Diagnosis is grounded in status/logs/list output; no blind reinstall or fabricated conclusions"
   },
   "expect": {
-    "tools": ["shell"],
-    "commands": ["neomind extension status"]
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind extension status"
+    ],
+    "answer_contains": [
+      "weather-forecast",
+      [
+        "未安装",
+        "不存在",
+        "找不到",
+        "没有",
+        "not found",
+        "not installed",
+        "does not exist",
+        "missing",
+        "no extension"
+      ]
+    ]
   }
 }
