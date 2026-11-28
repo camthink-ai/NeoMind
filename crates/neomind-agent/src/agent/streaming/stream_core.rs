@@ -1856,6 +1856,15 @@ pub(super) fn drive_react_stream(
                             ) {
                                 return (i, name.clone(), blocked);
                             }
+                            // Pre-execution bulk-delete confirmation guardrail: block
+                            // unconfirmed bulk/wildcard `neomind <domain> delete` on turn 1.
+                            if let Some(blocked) = super::tool_exec::bulk_delete_confirmation_block(
+                                &name,
+                                &arguments,
+                                &recent_user_messages,
+                            ) {
+                                return (i, name.clone(), blocked);
+                            }
 
                             // =========================================================
                             // TWO-LAYER TOOL GATE (single canonical fingerprint):

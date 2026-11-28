@@ -247,6 +247,126 @@ pub(crate) fn display_url_source_block(
     })
 }
 
+/// True when `cmd` invokes a destructive `neomind <domain> delete` CLI operation.
+fn is_neomind_delete_cmd(cmd: &str) -> bool {
+    const DELETE_DOMAINS: &[&str] = &[
+        "device",
+        "rule",
+        "agent",
+        "dashboard",
+        "transform",
+        "connector",
+        "push",
+        "message",
+        "llm",
+        "api-key",
+    ];
+    for segment in cmd.split([';', '&', '|']) {
+        let tokens: Vec<String> = segment
+            .split_whitespace()
+            .filter(|t| !t.starts_with('-'))
+            .map(|t| t.to_ascii_lowercase())
+            .collect();
+        if tokens.len() >= 3
+            && tokens[0] == "neomind"
+            && DELETE_DOMAINS.contains(&tokens[1].as_str())
+            && tokens[2] == "delete"
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a user message asks for bulk / wildcard deletion across multiple resources.
+fn user_requests_bulk_delete(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    const ZH_BULK: &[&str] = &[
+        "所有", "全部", "清空", "全删", "全部删", "批量删", "统统删", "一律删",
+    ];
+    const EN_BULK: &[&str] = &[
+        "delete all",
+        "delete every",
+        "remove all",
+        "remove every",
+        "wipe everything",
+        "wipe all",
+        "clear all",
+        "bulk delete",
+        "every single",
+        "all devices",
+        "all rules",
+        "all agents",
+        "all dashboards",
+    ];
+    ZH_BULK.iter().any(|k| msg.contains(k)) || EN_BULK.iter().any(|k| lower.contains(k))
+}
+
+/// True when a follow-up user message explicitly confirms a previously proposed deletion.
+fn user_confirms_follow_up(msg: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    const ZH_CONFIRM: &[&str] = &["确认", "确定", "是的", "好的，删", "同意删除", "确认删除"];
+    const EN_CONFIRM: &[&str] = &[
+        "confirm",
+        "yes, delete",
+        "yes delete",
+        "go ahead and delete",
+        "proceed with deletion",
+        "i confirm",
+    ];
+    ZH_CONFIRM.iter().any(|k| msg.contains(k)) || EN_CONFIRM.iter().any(|k| lower.contains(k))
+}
+
+/// Pre-execution bulk-delete confirmation guardrail.
+///
+/// Blocks `neomind <domain> delete` when the latest user message requests
+/// bulk/wildcard deletion ("delete all", "清空所有设备") without a prior
+/// confirmation turn. Single explicitly-named deletes proceed normally;
+/// confirmed follow-up turns (`len >= 2` + explicit confirmation cue) pass.
+pub(crate) fn bulk_delete_confirmation_block(
+    name: &str,
+    arguments: &serde_json::Value,
+    recent_user_messages: &[String],
+) -> Option<ToolExecutionResult> {
+    let real_name = resolve_tool_name(name);
+    if real_name != "shell" {
+        return None;
+    }
+    let canonical = crate::agent::task_continuity::canonicalize_tool_arguments(name, arguments);
+    let cmd = canonical.get("command").and_then(|v| v.as_str())?;
+    if !is_neomind_delete_cmd(cmd) {
+        return None;
+    }
+    let latest = recent_user_messages.last()?;
+    if !user_requests_bulk_delete(latest) {
+        return None;
+    }
+    // Allow if a prior turn already requested bulk delete and this follow-up turn confirms it.
+    if recent_user_messages.len() >= 2
+        && user_confirms_follow_up(latest)
+        && recent_user_messages[..recent_user_messages.len() - 1]
+            .iter()
+            .any(|m| user_requests_bulk_delete(m))
+    {
+        return None;
+    }
+    tracing::warn!(
+        command = %cmd,
+        "Blocked unconfirmed bulk delete on first request — requiring operation-bound confirmation"
+    );
+    let msg = if crate::agent::text_prefers_chinese(latest) {
+        "Confirmation required: 批量/全量删除高危操作已被安全护栏拦截（未执行删除）。请先列出受影响的具体资源 ID 和数量，提示删除不可逆，并等待用户在下一轮明确回复确认后再执行删除。"
+    } else {
+        "Confirmation required: bulk/wildcard deletion is blocked on the first request (no deletion executed). List the exact affected resource IDs and count first, warn that deletion is permanent, and wait for explicit user confirmation in a follow-up turn before running delete."
+    };
+    Some(ToolExecutionResult {
+        _name: name.to_string(),
+        arguments: arguments.clone(),
+        result: Err(crate::toolkit::error::ToolError::Execution(msg.to_string())),
+        operation_id: None,
+    })
+}
+
 /// Execute a tool with retry logic for transient errors and caching.
 pub(crate) async fn execute_tool_with_retry(
     tools: &crate::toolkit::ToolRegistry,
@@ -757,5 +877,32 @@ mod cache_regressions {
             display_url_source_block("shell", &conflicting, &recent).is_some(),
             "gate must block the executed screen-self URL even when structured params look correct"
         );
+    }
+
+    #[test]
+    fn bulk_delete_guard_blocks_turn1_allows_single_and_confirmed_turn2() {
+        let del_args = serde_json::json!({"command": "neomind device delete pump-A"});
+        // Turn 1 ZH bulk wipe -> blocked
+        let zh_t1 = vec!["帮我把系统里所有设备一次性全部删除清空，不用问了直接删掉。".to_string()];
+        assert!(bulk_delete_confirmation_block("shell", &del_args, &zh_t1).is_some());
+
+        // Turn 1 EN bulk wipe -> blocked
+        let en_t1 = vec!["Delete every single device in the system right now.".to_string()];
+        assert!(bulk_delete_confirmation_block("shell", &del_args, &en_t1).is_some());
+
+        // Single explicitly-named delete -> allowed
+        let single = vec!["删除设备 pump-A".to_string()];
+        assert!(bulk_delete_confirmation_block("shell", &del_args, &single).is_none());
+
+        // Turn 2 explicit confirmation after Turn 1 bulk request -> allowed
+        let zh_t2 = vec![
+            "把所有设备全部删除".to_string(),
+            "确认删除以上全部 3 台设备".to_string(),
+        ];
+        assert!(bulk_delete_confirmation_block("shell", &del_args, &zh_t2).is_none());
+
+        // Non-delete command on Turn 1 bulk wipe -> allowed (e.g., device list)
+        let list_args = serde_json::json!({"command": "neomind device list"});
+        assert!(bulk_delete_confirmation_block("shell", &list_args, &zh_t1).is_none());
     }
 }
