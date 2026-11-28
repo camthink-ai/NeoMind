@@ -566,15 +566,26 @@ pub(crate) fn build_context_window(
     // Adaptive compaction: scale parameters with model context capacity
     // Larger contexts (32k+) should preserve far more history
     let (keep_tools, compress_threshold, keep_recent, min_recent) = if max_tokens > 16000 {
-        (6, 30, 14, 8) // Large context: very gentle
+        (8, 36, 16, 8) // Large context: very gentle
     } else if max_tokens > 8000 {
-        (4, 20, 10, 6) // Medium context: moderate
+        (6, 24, 12, 6) // Medium context: moderate
     } else {
         (2, 12, 6, 4) // Small context: aggressive (original)
     };
 
-    // First, apply tool result clearing
-    let tool_compacted = compact_tool_results(messages, keep_tools);
+    // Watermark-gated tool-result clearing: when the conversation fits comfortably
+    // within 70% of max_tokens, preserve tool outputs verbatim instead of
+    // prematurely erasing earlier observations on 16K/32K windows.
+    let estimated_tokens: usize = messages
+        .iter()
+        .map(|m| tokenizer::estimate_tokens(&m.content) + 4)
+        .sum();
+    let watermark = (max_tokens * 70) / 100;
+    let tool_compacted = if estimated_tokens > watermark {
+        compact_tool_results(messages, keep_tools)
+    } else {
+        messages.to_vec()
+    };
 
     // Then apply conversation-level compression if we have many messages
     let conversation_compacted = if tool_compacted.len() > compress_threshold {

@@ -2387,6 +2387,7 @@ async fn spawn_builtin_server(
         kv_quant: cfg.kv_quant,
         parallel: cfg.parallel,
         mmproj,
+        reasoning_budget: super::server::default_reasoning_budget_from_env(),
     };
     let mut proc = LlamaServerProcess::spawn(&server_cfg)?;
     if let Err(e) = proc.wait_healthy(Duration::from_secs(60)).await {
@@ -2619,6 +2620,7 @@ async fn spawn_companion_server(
         kv_quant: ccfg.kv_quant,
         parallel: Some(1),
         mmproj,
+        reasoning_budget: super::server::default_reasoning_budget_from_env(),
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
         Ok(p) => p,

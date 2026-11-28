@@ -10,7 +10,7 @@ origin: builtin
 priority: 90
 token_budget: 12000
 triggers:
-  keywords: [设备接入, 接入, onboarding, 连接设备, connect device, MQTT, mqtt, webhook, 传感器, sensor, 设备配置, device setup, device connect, provision, 配置设备, device provisioning, 网关, gateway, 接入方式, 订阅, subscribe, auto-discovery, 自动发现, 控制, 命令, 停机, 停止, control, command, stop, shutdown, reboot, set speed, device control, 虚拟设备, virtual device, 模拟设备, simulated device, 模拟数据, simulated data, mock device, 测试设备, test device, simulate]
+  keywords: [设备接入, 接入, onboarding, 连接设备, connect device, MQTT, mqtt, webhook, http, HTTP, HTTP 推送, HTTP POST, push data over HTTP, 传感器, sensor, 设备配置, device setup, device connect, provision, 配置设备, device provisioning, 网关, gateway, 接入方式, 订阅, subscribe, auto-discovery, 自动发现, 控制, 命令, 停机, 停止, control, command, stop, shutdown, reboot, set speed, device control, 虚拟设备, virtual device, 模拟设备, simulated device, 模拟数据, simulated data, mock device, 测试设备, test device, simulate]
   tool_target:
     - tool: system
       actions: [info]
@@ -25,7 +25,7 @@ anti_triggers:
 **Guided sensor setup**: `neomind device types list` → `neomind device create --name … --device-type … --adapter-type mqtt` → report endpoint/topic from `neomind system info`.
 Determine the requested protocol and target; ask only for missing connection information. Inspect existing devices/types before creating anything.
 MQTT: discovery creates a candidate, not an approved device. Shared topics may carry multiple JSON identities. Preserve explicit bindings and configured identity fields; do not reject topics based on guessed uplink/downlink words. Approval and association use the real device identity.
-Webhook: create with the webhook adapter, then obtain its ingest URL. A saved configuration does not prove data is arriving.
+Webhook (inbound device → NeoMind over HTTP POST): `neomind device create --name … --device-type … --adapter-type webhook` → `neomind device webhook-url <id>` to obtain its ingest URL (do NOT use `neomind push`, which is outbound NeoMind → external server). A saved configuration does not prove data is arriving.
 For control, inspect supported commands and parameters. Chat/shell preferred: `{ "command": "neomind device control <ID> <CMD>", "params": {…} }`. Human CLI: `--param key=value` (repeat) or quoted `--params JSON`. Read delivery evidence: accepted is not physical completion. Validation errors contain command/schema hints.
 Verify incoming telemetry after connection. If offline, report configuration and missing telemetry separately. Do not invent metrics or credentials.
 

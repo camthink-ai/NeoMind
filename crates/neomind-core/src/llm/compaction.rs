@@ -147,7 +147,7 @@ impl CompactionConfig {
                 min_recent_messages: 8,
                 max_message_length: 32768,
                 compact_tool_results: true,
-                keep_recent_tool_results: 6,
+                keep_recent_tool_results: 8,
             }
         } else if context_window > 8000 {
             Self {
@@ -156,7 +156,7 @@ impl CompactionConfig {
                 min_recent_messages: 6,
                 max_message_length: 16384,
                 compact_tool_results: true,
-                keep_recent_tool_results: 4,
+                keep_recent_tool_results: 6,
             }
         } else {
             Self::default()

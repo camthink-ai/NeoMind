@@ -41,6 +41,37 @@ pub struct LlamaServerConfig {
     /// caller resolves presence from the on-disk manifest and degrades to
     /// text-only (never a failed spawn) when the file is missing.
     pub mmproj: Option<PathBuf>,
+    /// Per-call thinking token cap (`--reasoning-budget N`). Prevents
+    /// thinking-first models (e.g. LFM3-1.7B) from burning 30K+ thinking
+    /// tokens across a multi-round tool loop and timing out. `None` omits the
+    /// flag (server default / unrestricted).
+    pub reasoning_budget: Option<i32>,
+}
+
+/// Default `--reasoning-budget` for builtin llama-server spawns.
+///
+/// Honors `NEOMIND_BUILTIN_LLM_REASONING_BUDGET`:
+/// - `"unlimited"` / `"-1"` / `"off"` → `None` (omit flag)
+/// - non-negative integer `N` → `Some(N)`
+/// - unset / invalid → `Some(2048)` (ample reasoning per tool round while
+///   eliminating runaway thinking-loop timeouts).
+pub fn default_reasoning_budget_from_env() -> Option<i32> {
+    const DEFAULT_REASONING_BUDGET: i32 = 2048;
+    match std::env::var("NEOMIND_BUILTIN_LLM_REASONING_BUDGET") {
+        Ok(raw) => {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed.is_empty() || trimmed == "unlimited" || trimmed == "off" || trimmed == "-1" {
+                None
+            } else {
+                trimmed
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|&v| v >= 0)
+                    .or(Some(DEFAULT_REASONING_BUDGET))
+            }
+        }
+        Err(_) => Some(DEFAULT_REASONING_BUDGET),
+    }
 }
 
 /// Largest context window the device RAM can fund for a given model.
@@ -411,6 +442,10 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
         args.push("--repeat-penalty".into());
         args.push(format!("{r:.2}"));
     }
+    if let Some(b) = cfg.reasoning_budget {
+        args.push("--reasoning-budget".into());
+        args.push(b.to_string());
+    }
     args
 }
 
@@ -556,7 +591,18 @@ mod tests {
             kv_quant: true,
             parallel: Some(1),
             mmproj,
+            reasoning_budget: Some(2048),
         }
+    }
+
+    #[test]
+    fn build_args_emits_reasoning_budget_when_set() {
+        let mut cfg = test_server_config(None);
+        let joined = build_llama_args(&cfg).join(" ");
+        assert!(joined.contains("--reasoning-budget 2048"));
+        cfg.reasoning_budget = None;
+        let joined_none = build_llama_args(&cfg).join(" ");
+        assert!(!joined_none.contains("--reasoning-budget"));
     }
 
     /// The argv surface a spawn actually produces — locked so a refactor

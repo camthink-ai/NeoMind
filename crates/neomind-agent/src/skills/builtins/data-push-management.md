@@ -1,7 +1,7 @@
 ---
 id: data-push-management
-summary: Push platform data out to external systems (webhook/mqtt).
-not_for: [in-platform notifications (message-management)]
+summary: Push platform data OUT to external systems (outbound webhook/mqtt; NOT inbound device onboarding).
+not_for: [in-platform notifications (message-management), inbound device HTTP/webhook onboarding into NeoMind (device-onboarding)]
 name: Data Push Management & Target Configuration
 aliases: [push, data-push]
 description: Use when the user wants to forward or export data to external systems — webhook/MQTT push targets, push schedules, delivery history, test pushes. Covers push create/update/test/logs even without saying 'push' (e.g. '把数据转发到我的服务器', '数据导出'). Includes 数据推送/转发/导出/webhook 推送.
@@ -15,10 +15,12 @@ triggers:
     - tool: push
       actions: [list, get, create, update, delete, start, stop, test, logs, stats]
 anti_triggers:
-  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, rule, 规则, message send, 发消息, channel, 通道, notification, 通知]
+  keywords: [dashboard, 仪表盘, agent, 代理, extension develop, 扩展开发, rule, 规则, message send, 发消息, channel, 通道, notification, 通知, onboarding, 接入, 设备接入, 接入 neomind, connect to neomind, connect device, 连接设备]
 ---
 
 # data-push-management
+
+**Direction: OUTBOUND only (NeoMind → external server).** If a user's IoT device sends/pushes HTTP data *into* NeoMind, that is inbound device onboarding — use `device-onboarding` (`neomind device create --adapter-type webhook` + `neomind device webhook-url <id>`), NOT `neomind push`.
 
 Inspect existing push targets and available data sources. Configure the requested destination, payload mapping, authentication and cadence.
 Preserve source identity and distinguish device fields from transform/AI output fields. Use discovered schema and exact fields.
