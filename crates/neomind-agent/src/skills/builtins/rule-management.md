@@ -22,8 +22,8 @@ anti_triggers:
 
 Ask vs inspect vs mutate: how-to / "how would I…" questions → answer with zero writes; inspect with `get`/`list`/`explain`/`history`/`test`; mutate only on an explicit create/update/enable/disable/delete request.
 Split intents: rename / notify text / frequency (`cooldown`/`for_duration`) are targeted updates; "why didn't it fire" is diagnosis (enabled → data → condition → cooldown/duration → channels) — do not rewrite the rule while diagnosing unless asked.
-Use actual source IDs and metric names from current references or device/extension/transform inspection. Preserve the user's threshold and units; a current reading is not permission to choose a different threshold.
-For a simple numeric threshold, use rule create flags; for logical/range/multi-action rules use --body JSON. Load the condition/action reference section before constructing an unfamiliar shape.
+Always inspect with `neomind device list` / `neomind device get <id>` before `rule create` — never guess device IDs or metric names (e.g. `temp` vs `temp_c` vs `soil_moisture`). Use actual source IDs and metric names from current references or device/extension/transform inspection. Preserve the user's threshold and units; a current reading is not permission to choose a different threshold.
+For a simple numeric threshold, use `rule create` flags (`--trigger-device <id> --metric <m>` OR `--source device:<id>:<m>` — NEVER pass both `--trigger-device` and `--source`, they are mutually exclusive); for logical/range/multi-action rules use `--body` JSON. Load the condition/action reference section before constructing an unfamiliar shape.
 Source IDs use device:<id>:<field>, extension:<id>:<field>, or transform:<transform-id>:<field>. Transform ID is not output_prefix.
 Actions: notify creates a message routed through configured channels; execute uses a discovered command and parameters; trigger_agent invokes an agent. Inspect channels only when delivery is requested or being diagnosed.
 cooldown and for_duration are milliseconds. A manual rule test does not establish continuous-duration satisfaction or real delivery. Omitted trigger defaults to data_change; explicit trigger is an object with trigger_type.
@@ -35,7 +35,7 @@ When diagnosing, check enabled state, actual source values, missing/type-mismatc
 |---|---|
 | `neomind rule list` | List all rules |
 | `neomind rule get <id>` | Rule details |
-| `neomind rule create` | Create a new rule |
+| `neomind rule create --name "<N>" --trigger-device <dev> --metric <m> --operator <op> --threshold <v>` | Create a rule (quote multi-word `--name`; NEVER mix `--trigger-device` with `--source`) |
 | `neomind rule update <id>` | Update a rule (rename/notify/cooldown, or re-target with `--trigger-device <dev> --metric <m> --operator <op> --threshold <v>`) |
 | `neomind rule delete <id>` | Delete a rule |
 | `neomind rule enable <id>` | Enable a rule |
@@ -59,7 +59,7 @@ Ask → answer from this guide with examples (**zero shell writes**). Inspect �
 |---|---|
 | `neomind rule list` | List all rules |
 | `neomind rule get <id>` | Rule details |
-| `neomind rule create` | Create a new rule |
+| `neomind rule create --name "<N>" --trigger-device <dev> --metric <m> --operator <op> --threshold <v>` | Create a rule (quote multi-word `--name`; NEVER mix `--trigger-device` with `--source`) |
 | `neomind rule update <id>` | Update a rule |
 | `neomind rule delete <id>` | Delete a rule |
 | `neomind rule enable <id>` | Enable a rule |

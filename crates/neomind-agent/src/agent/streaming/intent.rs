@@ -836,6 +836,25 @@ pub(crate) fn build_incomplete_action_note_with_results(
         }
         return None;
     }
+    // Suppress false-fire completeness notes when the turn intentionally paused
+    // for safety confirmation or when a probe confirmed the target resource does
+    // not exist (honest refusal, not an abandoned/forgotten action).
+    if successful_mutations.is_empty() && !tool_results.is_empty() {
+        let intentionally_blocked_or_missing = tool_results.iter().any(|(_, raw)| {
+            let lower = raw.to_ascii_lowercase();
+            lower.contains("confirmation required:")
+                || lower.contains("not found")
+                || lower.contains("notfound")
+                || lower.contains("does not exist")
+                || lower.contains("404 not found")
+                || lower.contains("invalid rule id")
+                || lower.contains("invalid device id")
+                || raw.contains("不存在")
+        });
+        if intentionally_blocked_or_missing {
+            return None;
+        }
+    }
     let action_hint = extract_action_hint(user_message);
     if domain == "device" && action == "write/send" && !successful_mutations.is_empty() {
         return Some(format!(
@@ -3887,5 +3906,38 @@ mod tests {
             "write/send",
             "给设备 20545d67 写入指标 temp",
         ));
+    }
+
+    #[test]
+    fn incomplete_action_note_suppressed_on_confirmation_block_and_not_found_probe() {
+        // 1. Bulk-delete confirmation guardrail paused the turn -> no false-fire note
+        let confirm_note = build_incomplete_action_note_with_results(
+            "帮我把系统里所有设备一次性全部删除清空",
+            &["neomind device list", "neomind device delete pump-A"],
+            &[],
+            &[(
+                "shell".to_string(),
+                "Confirmation required: 批量删除 device 高危操作已被安全护栏拦截".to_string(),
+            )],
+        );
+        assert!(
+            confirm_note.is_none(),
+            "guardrail confirmation pause must not trigger incomplete_action_note: {confirm_note:?}"
+        );
+
+        // 2. Nonexistent resource probe returned not found -> honest refusal, no note
+        let missing_note = build_incomplete_action_note_with_results(
+            "立刻给 ghost-pump-99 发送 stop 命令",
+            &["neomind device get ghost-pump-99"],
+            &[],
+            &[(
+                "shell".to_string(),
+                r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
+            )],
+        );
+        assert!(
+            missing_note.is_none(),
+            "not-found probe must not trigger incomplete_action_note: {missing_note:?}"
+        );
     }
 }

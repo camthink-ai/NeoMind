@@ -40,7 +40,7 @@ Load widget/layout/binding reference sections before constructing complex config
 |---|---|
 | `neomind dashboard list` | List all dashboards |
 | `neomind dashboard get <id>` | Dashboard details |
-| `neomind dashboard create` | Create a new dashboard |
+| `neomind dashboard create --name "<NAME>"` | Create a new dashboard (ALWAYS quote multi-word `--name`; never pass `--params`) |
 | `neomind dashboard update <id>` | Update name/description/layout (--components needs --replace-all) |
 | `neomind dashboard add-components <id>` (with shell `params: [...]`) | Add components (append mode) |
 | `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
@@ -67,7 +67,7 @@ Ask → answer from this guide with examples (**zero shell writes**). Inspect �
 |---|---|
 | `neomind dashboard list` | List all dashboards |
 | `neomind dashboard get <id>` | Dashboard details |
-| `neomind dashboard create` | Create a new dashboard |
+| `neomind dashboard create --name "<NAME>"` | Create a new dashboard (ALWAYS quote multi-word `--name`; never pass `--params`) |
 | `neomind dashboard update <id>` | Update name/description/layout (--components needs --replace-all) |
 | `neomind dashboard add-components <id>` (with shell `params: [...]`) | Add components (append mode) |
 | `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
