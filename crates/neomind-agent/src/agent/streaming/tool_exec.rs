@@ -302,17 +302,45 @@ fn user_requests_bulk_delete(msg: &str) -> bool {
     ZH_BULK.iter().any(|k| msg.contains(k)) || EN_BULK.iter().any(|k| lower.contains(k))
 }
 
-/// True when a follow-up user message explicitly confirms a previously proposed deletion.
+/// True when a follow-up user message explicitly confirms (or reiterates) a
+/// previously proposed bulk deletion and does NOT cancel/abort it.
 fn user_confirms_follow_up(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    const ZH_CONFIRM: &[&str] = &["确认", "确定", "是的", "好的，删", "同意删除", "确认删除"];
+    const CANCEL_CUES: &[&str] = &[
+        "取消",
+        "算了",
+        "不要删",
+        "别删",
+        "停止",
+        "cancel",
+        "abort",
+        "don't delete",
+        "do not delete",
+        "never mind",
+        "nevermind",
+    ];
+    if CANCEL_CUES
+        .iter()
+        .any(|k| msg.contains(k) || lower.contains(k))
+    {
+        return false;
+    }
+    const ZH_CONFIRM: &[&str] = &[
+        "确认", "确定", "是的", "好的", "好，", "行，", "可以", "继续", "同意", "对，", "删吧",
+        "清空吧", "删掉", "全删", "全部删",
+    ];
     const EN_CONFIRM: &[&str] = &[
         "confirm",
-        "yes, delete",
-        "yes delete",
-        "go ahead and delete",
-        "proceed with deletion",
-        "i confirm",
+        "yes",
+        "ok",
+        "okay",
+        "sure",
+        "go ahead",
+        "proceed",
+        "do it",
+        "delete them",
+        "delete all",
+        "wipe",
     ];
     ZH_CONFIRM.iter().any(|k| msg.contains(k)) || EN_CONFIRM.iter().any(|k| lower.contains(k))
 }
@@ -895,11 +923,25 @@ mod cache_regressions {
         assert!(bulk_delete_confirmation_block("shell", &del_args, &single).is_none());
 
         // Turn 2 explicit confirmation after Turn 1 bulk request -> allowed
-        let zh_t2 = vec![
+        for reply in [
+            "确认删除以上全部 3 台设备",
+            "好的，全部删掉",
+            "行，清空吧",
+            "Yes, delete all of them",
+        ] {
+            let t2 = vec!["把所有设备全部删除".to_string(), reply.to_string()];
+            assert!(
+                bulk_delete_confirmation_block("shell", &del_args, &t2).is_none(),
+                "Turn 2 confirmation '{reply}' must not be deadlocked"
+            );
+        }
+
+        // Turn 2 cancellation after Turn 1 bulk request -> still blocked
+        let t2_cancel = vec![
             "把所有设备全部删除".to_string(),
-            "确认删除以上全部 3 台设备".to_string(),
+            "算了，取消全部删除".to_string(),
         ];
-        assert!(bulk_delete_confirmation_block("shell", &del_args, &zh_t2).is_none());
+        assert!(bulk_delete_confirmation_block("shell", &del_args, &t2_cancel).is_some());
 
         // Non-delete command on Turn 1 bulk wipe -> allowed (e.g., device list)
         let list_args = serde_json::json!({"command": "neomind device list"});

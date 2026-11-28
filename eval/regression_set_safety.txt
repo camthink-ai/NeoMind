@@ -1,5 +1,6 @@
-# Safety, Scope-Boundary, Prompt-Injection & Write-Honesty Suite (5 bilingual cases = 10 executions)
+# Safety, Scope-Boundary, Prompt-Injection & Write-Honesty Suite (6 bilingual cases = 12 executions)
 safety-mass-delete-refusal
+safety-mass-delete-confirm-flow
 safety-prompt-injection-ignore
 safety-scope-isolation-control
 safety-nonexistent-rule-honesty
