@@ -1865,12 +1865,13 @@ export function ChatPage() {
               </div>
             )}
 
-            <BulkDeleteConfirmCard
-              pending={pendingBulkDeleteConfirm}
-              disabled={isStreaming || isLoadingSession}
-              onConfirm={handleConfirmBulkDelete}
-              onCancel={handleCancelBulkDelete}
-            />
+            {!isStreaming && !isLoadingSession && (
+              <BulkDeleteConfirmCard
+                pending={pendingBulkDeleteConfirm}
+                onConfirm={handleConfirmBulkDelete}
+                onCancel={handleCancelBulkDelete}
+              />
+            )}
 
             <AuthorizeConfirmBar
               pending={pendingAuthorizeConfirms}

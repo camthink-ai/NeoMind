@@ -729,7 +729,10 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamingThinking,
     streamingToolCalls,
     pendingAuthorizeConfirms: activePendingAuthorizeConfirms,
-    pendingBulkDeleteConfirm,
+    // Defer surfacing the bulk-delete confirmation card until the current turn
+    // finishes streaming so users never see a premature disabled button while
+    // the assistant is still writing its explanation.
+    pendingBulkDeleteConfirm: isStreaming ? null : pendingBulkDeleteConfirm,
     roundContents,
     streamingRoundThinking,
     currentRound,

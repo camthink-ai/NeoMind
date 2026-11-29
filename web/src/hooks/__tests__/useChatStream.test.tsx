@@ -569,4 +569,39 @@ describe('useChatStream', () => {
       ),
     ).toBeUndefined()
   })
+
+  it('defers pendingBulkDeleteConfirm while streaming and surfaces it on end', async () => {
+    const onEnd = vi.fn()
+    render(<Harness sessionId="s1" onEnd={onEnd} />)
+    act(() => latest.beginTurn())
+    await act(async () => {
+      emit({
+        type: 'BulkDeleteConfirmRequest',
+        actionId: 'act-1',
+        domain: 'device',
+        targets: ['d1', 'd2'],
+        message: 'Confirm deleting 2 devices',
+        sessionId: 's1',
+      })
+    })
+    // Hidden while the assistant is still streaming Turn 1 (no disabled button shown).
+    expect(latest.isStreaming).toBe(true)
+    expect(latest.pendingBulkDeleteConfirm).toBeNull()
+
+    await act(async () => {
+      emit({ type: 'Content', content: 'Please confirm deleting d1, d2.', sessionId: 's1' })
+      emit({ type: 'end', sessionId: 's1' })
+    })
+    expect(latest.isStreaming).toBe(false)
+    expect(latest.pendingBulkDeleteConfirm).toEqual({
+      actionId: 'act-1',
+      domain: 'device',
+      targets: ['d1', 'd2'],
+      message: 'Confirm deleting 2 devices',
+    })
+
+    // Dismissing clears it immediately.
+    act(() => latest.dismissBulkDeleteConfirm())
+    expect(latest.pendingBulkDeleteConfirm).toBeNull()
+  })
 })

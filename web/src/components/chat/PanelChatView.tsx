@@ -53,7 +53,10 @@ import {
   type AuthorizeNewOperationConfirm,
 } from "@/lib/chat/authorizeNewOperation"
 import { AuthorizeConfirmBar } from "./AuthorizeConfirmBar"
-import { BulkDeleteConfirmCard } from "./BulkDeleteConfirmCard"
+import {
+  BulkDeleteConfirmCard,
+  type PendingBulkDeleteConfirm,
+} from "./BulkDeleteConfirmCard"
 import { ChatScrollPill } from "./ChatScrollPill"
 import { X, Minimize2, Bot, Plus, Settings, Cpu, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -862,8 +865,15 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     })
   }, [handleSend, i18n.language, dismissAuthorizeConfirm])
 
-  const handleConfirmBulkDelete = useCallback(() => {
-    const phrase = i18n.language?.startsWith('zh') ? '确认删除' : 'confirm delete'
+  const handleConfirmBulkDelete = useCallback((pending: PendingBulkDeleteConfirm) => {
+    const ids = pending.targets.join(', ')
+    const phrase = i18n.language?.startsWith('zh')
+      ? ids
+        ? `确认删除以下 ${pending.targets.length} 个 ${pending.domain}：${ids}`
+        : `确认删除以上 ${pending.domain}`
+      : ids
+        ? `Confirm delete ${pending.targets.length} ${pending.domain}: ${ids}`
+        : `Confirm delete ${pending.domain}`
     dismissBulkDeleteConfirm()
     void handleSend({ message: phrase })
   }, [handleSend, i18n.language, dismissBulkDeleteConfirm])
@@ -1200,10 +1210,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
           onConfirm={handleConfirmAuthorize}
         />
-        {pendingBulkDeleteConfirm && (
+        {pendingBulkDeleteConfirm && !isStreaming && !isHistoryLoading && sendPhase === "idle" && (
           <BulkDeleteConfirmCard
             pending={pendingBulkDeleteConfirm}
-            disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
             onConfirm={handleConfirmBulkDelete}
             onCancel={handleCancelBulkDelete}
           />

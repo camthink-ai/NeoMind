@@ -63,7 +63,7 @@ export function BulkDeleteConfirmCard({
             {pending.message || t("chat:bulkDeleteConfirm.warning")}
           </p>
           {count > 0 && (
-            <div className="mt-2 flex flex-wrap gap-1.5">
+            <div className="mt-2 flex max-h-28 flex-wrap gap-1.5 overflow-y-auto pr-0.5">
               {pending.targets.map((id) => (
                 <code
                   key={id}
