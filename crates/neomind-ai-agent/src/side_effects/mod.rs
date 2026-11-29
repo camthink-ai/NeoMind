@@ -143,7 +143,7 @@ impl SideEffectBoundary {
         }
 
         // controlled actions — frozen depends_on from spec
-        for action in &spec.controlled_actions {
+        for (idx, action) in spec.controlled_actions.iter().enumerate() {
             if !deps_fresh(&exec.evidence, &action.depends_on) {
                 exec.deliveries.push(ActionDeliveryRecord {
                     execution_id: exec.id.clone(),
@@ -160,7 +160,11 @@ impl SideEffectBoundary {
             if cancel.is_cancelled() || self.store.get_spec(&spec.id).is_err() {
                 return Ok(exec);
             }
-            let fp = format!("{}:{}", action.name, action.destination);
+            let fp = if idx == 0 {
+                format!("{}:{}", action.name, action.destination)
+            } else {
+                format!("{}:{}:{}", action.name, action.destination, idx)
+            };
             let claimed = self.store.try_claim_delivery(ActionDeliveryRecord {
                 execution_id: exec.id.clone(),
                 destination: action.destination.clone(),

@@ -577,6 +577,7 @@ fn same_report_image_item(
             } => {
                 let vision_path = url
                     .clone()
+                    .or_else(|| extract_vision_path(&r.value))
                     .unwrap_or_else(|| format!("inline_base64:len={}", base64_len.unwrap_or(0)));
                 (
                     EvidenceItem {
@@ -720,12 +721,27 @@ fn extract_vision_path(value: &serde_json::Value) -> Option<String> {
                 || t.starts_with("data:image/")
             {
                 Some(t.to_string())
+            } else if t.len() >= 64
+                && t.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'+' || b == b'/' || b == b'=')
+            {
+                Some(format!("data:image/jpeg;base64,{t}"))
             } else {
                 None
             }
         }
         serde_json::Value::Object(obj) => {
-            for key in ["image_url", "url", "path", "value", "image_data", "image"] {
+            for key in [
+                "image_url",
+                "url",
+                "path",
+                "value",
+                "String",
+                "image_data",
+                "image_base64",
+                "base64",
+                "image",
+            ] {
                 if let Some(v) = obj.get(key) {
                     if let Some(found) = extract_vision_path(v) {
                         return Some(found);

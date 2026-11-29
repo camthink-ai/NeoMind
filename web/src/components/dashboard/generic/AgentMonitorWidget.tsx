@@ -310,6 +310,8 @@ const FlowNode = memo(function FlowNode({ execution, isLatest, isRunning, onClic
             <CheckCircle2 className="h-3.5 w-3.5 text-success shrink-0" />
           ) : execution.status === 'Partial' ? (
             <AlertCircle className="h-3.5 w-3.5 text-warning shrink-0" />
+          ) : execution.status === 'Skipped' ? (
+            <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
           ) : (
             <XCircle className="h-3.5 w-3.5 text-error shrink-0" />
           )}
@@ -640,7 +642,10 @@ export function AgentMonitorWidget({
   // Calculate stats
   const executionCount = agent?.execution_count || executions.length || 0
   const successCount = agent?.success_count || executions.filter(e => e.status === 'Completed').length || 0
-  const avgDurationMs = agent?.avg_duration_ms || 0
+  const avgDurationMs =
+    (agent as { stats?: { avg_duration_ms?: number } } | null)?.stats?.avg_duration_ms ??
+    agent?.avg_duration_ms ??
+    0
   const successRate = executionCount > 0 ? Math.round((successCount / executionCount) * 100) : 0
   const currentlyExecuting = isExecuting || agent?.status === 'Executing'
 

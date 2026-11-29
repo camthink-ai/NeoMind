@@ -202,7 +202,8 @@ function buildInputContract(dataSources: DataSource[]): InputContract {
         ...base,
         key: ds.extensionDisplayName || field || `ext_${i}`,
         source: { kind: 'extension_instance', id: ds.extensionId },
-        params: { metric_name: field },
+        ...(field ? { operation: field } : {}),
+        params: {},
       })
       continue
     }
@@ -213,7 +214,8 @@ function buildInputContract(dataSources: DataSource[]): InputContract {
           ...base,
           key: field || `ext_metric_${i}`,
           source: { kind: 'extension_instance', id: sourceId },
-          params: { metric_name: field },
+          ...(field ? { operation: field } : {}),
+          params: {},
         })
       } else {
         requirements.push({
@@ -847,8 +849,8 @@ export function useAnalystSession({
     if (!agentId || !isConnected) return
 
     const updates: AgentSpecPatch = {}
-    if (config.modelId && config.modelId !== prevModelIdRef.current) {
-      updates.llm_backend_id = config.modelId
+    if (config.modelId !== prevModelIdRef.current) {
+      updates.llm_backend_id = config.modelId ?? null
       prevModelIdRef.current = config.modelId
     }
     if (config.systemPrompt && config.systemPrompt !== prevPromptRef.current) {

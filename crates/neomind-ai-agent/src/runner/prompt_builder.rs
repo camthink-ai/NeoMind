@@ -247,11 +247,13 @@ fn format_item(
             image_source_field,
             vision_path,
         }) => {
-            let raw_path = vision_path
-                .split(';')
-                .next()
-                .map(str::trim)
-                .unwrap_or(vision_path.as_str());
+            // Strip only the `;report_id=...` suffix — do NOT split on `;` globally,
+            // because `data:image/jpeg;base64,...` contains `;base64,`.
+            let raw_path = if let Some(idx) = vision_path.find(";report_id=") {
+                vision_path[..idx].trim()
+            } else {
+                vision_path.trim()
+            };
             let display_path = if let Some((mime, b64)) = parse_data_image_url(raw_path) {
                 let attached = push_image(
                     images,

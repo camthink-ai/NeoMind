@@ -203,7 +203,23 @@ impl HostLlmPort {
         request: &LlmRequest,
         cancel: CancellationToken,
     ) -> AgentResult<LlmResponse> {
-        let sem_key = request.backend_id.as_deref().unwrap_or("default");
+        let manager =
+            neomind_agent::get_instance_manager().map_err(|e| AgentError::Llm(e.to_string()))?;
+        let instance_opt = match request.backend_id.as_deref() {
+            Some(id) if id != "default" => {
+                let inst = manager
+                    .get_instance(id)
+                    .ok_or_else(|| AgentError::Llm(format!("backend '{id}' not found")))?;
+                Some(inst)
+            }
+            _ => manager.get_active_instance(),
+        };
+        // Key semaphore by canonical resolved backend ID so `None`/`"default"` and
+        // `Some("<active_id>")` share concurrency slots and unknown IDs never leak entries.
+        let sem_key = instance_opt
+            .as_ref()
+            .map(|i| i.id.as_str())
+            .unwrap_or("default");
         let sem = self.backend_semaphore(sem_key);
         const PERMIT_WAIT_TIMEOUT: Duration = Duration::from_secs(120);
         const PER_ROUND_LLM_TIMEOUT: Duration = Duration::from_secs(120);
@@ -223,8 +239,6 @@ impl HostLlmPort {
                 }
             }
         };
-        let manager =
-            neomind_agent::get_instance_manager().map_err(|e| AgentError::Llm(e.to_string()))?;
         let runtime = match request.backend_id.as_deref() {
             Some(id) if id != "default" => manager
                 .get_runtime(id)
@@ -234,11 +248,6 @@ impl HostLlmPort {
                 .get_active_runtime()
                 .await
                 .map_err(|e| AgentError::Llm(e.to_string()))?,
-        };
-
-        let instance_opt = match request.backend_id.as_deref() {
-            Some(id) if id != "default" => manager.get_instance(id),
-            _ => manager.get_active_instance(),
         };
         let thinking_is_integral = instance_opt
             .as_ref()
@@ -299,6 +308,11 @@ impl HostLlmPort {
             };
 
         let mut system_text = request.system.clone();
+        if request.tools_enabled && !backend_supports_tools {
+            system_text.push_str(
+                "\n\nImportant: Tool calling is unavailable on this model. Do NOT emit JSON tool calls or `<tool_call>` syntax; answer directly from the provided inputs.",
+            );
+        }
         if !request.history_turns.is_empty() {
             system_text.push_str(
                 "\n\nPrior user/assistant turns show recent executions of this agent for trend and task continuity. Always ground your current conclusions in the latest `[Current Run]` message and live tool outputs.",
@@ -2085,30 +2099,42 @@ impl NotifyPort for HostNotifyPort {
         body: &str,
         execution_id: &str,
     ) -> AgentResult<()> {
-        self.deliver_count.fetch_add(1, Ordering::SeqCst);
+        let severity = if subject.ends_with(" alert") {
+            MessageSeverity::Warning
+        } else if subject.ends_with(" failed") {
+            MessageSeverity::Critical
+        } else {
+            MessageSeverity::Info
+        };
         let mut msg = NotifyMessage::new(
             "agent",
-            MessageSeverity::Info,
+            severity,
             subject.to_string(),
             body.to_string(),
-            format!("agent-exec:{execution_id}"),
+            // Include channel in source so multi-channel fan-out on the same execution
+            // never collides in MessageManager's dedup cache.
+            format!("agent-exec:{execution_id}:{channel}"),
         );
         msg.source_type = "agent".into();
         msg.target_channels = Some(vec![channel.to_string()]);
-        msg.metadata = Some(serde_json::json!({ "execution_id": execution_id }));
-        self.message_manager
-            .create_message(msg)
+        msg.metadata = Some(serde_json::json!({
+            "execution_id": execution_id,
+            "channel": channel,
+        }));
+        let (_stored, report) = self
+            .message_manager
+            .try_create_message(msg)
             .await
             .map_err(|e| AgentError::Delivery(e.to_string()))?;
 
-        // Verify the targeted channel actually exists and is enabled when channels
-        // are registered on this host. Persisting the in-app message above still
-        // succeeds so history is preserved, but reporting Rejected prevents silent
-        // black-holing when an agent specifies a non-existent channel (e.g. "feishu:main"
-        // instead of the configured "feishu-alerts").
+        // Verify the targeted channel actually exists, is enabled, and delivered cleanly
+        // when channels are registered on this host. Persisting the in-app message above
+        // still succeeds so history is preserved, while returning Delivery error records
+        // DeliveryState::Rejected instead of silently claiming Accepted.
         let registry = self.message_manager.channels().await;
         let guard = registry.read().await;
         let infos = guard.list_info().await;
+        drop(guard);
         if !infos.is_empty() {
             match infos.iter().find(|c| c.name == channel) {
                 None => {
@@ -2127,9 +2153,18 @@ impl NotifyPort for HostNotifyPort {
                     tracing::warn!(channel, execution_id, "{reason}");
                     return Err(AgentError::Delivery(reason));
                 }
-                Some(_) => {}
+                Some(_) => {
+                    if let Some(err) = report.failures.first() {
+                        let reason = format!(
+                            "Notification channel '{channel}' delivery failed: {err}. Message saved in-app only."
+                        );
+                        tracing::warn!(channel, execution_id, "{reason}");
+                        return Err(AgentError::Delivery(reason));
+                    }
+                }
             }
         }
+        self.deliver_count.fetch_add(1, Ordering::SeqCst);
         Ok(())
     }
 }
@@ -2623,5 +2658,87 @@ mod tests {
         // In-app messages were still persisted for auditability.
         let stored = manager.list_messages().await;
         assert_eq!(stored.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn host_notify_port_multi_channel_does_not_dedup_and_surfaces_send_failure() {
+        use neomind_messages::{Message as MsgRecord, MessageChannel, MessageManager};
+        use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
+
+        struct CountingChannel {
+            name: String,
+            hits: Arc<AtomicUsize>,
+            fail: bool,
+        }
+
+        #[async_trait]
+        impl MessageChannel for CountingChannel {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn channel_type(&self) -> &str {
+                "webhook"
+            }
+            fn is_enabled(&self) -> bool {
+                true
+            }
+            async fn send(&self, _message: &MsgRecord) -> neomind_messages::Result<()> {
+                self.hits.fetch_add(1, AtomicOrdering::SeqCst);
+                if self.fail {
+                    Err(neomind_messages::Error::SendFailed("http 503".into()))
+                } else {
+                    Ok(())
+                }
+            }
+        }
+
+        let hits_a = Arc::new(AtomicUsize::new(0));
+        let hits_b = Arc::new(AtomicUsize::new(0));
+        let hits_bad = Arc::new(AtomicUsize::new(0));
+        let manager = Arc::new(MessageManager::new());
+        {
+            let channels = manager.channels().await;
+            let guard = channels.write().await;
+            guard
+                .register(Arc::new(CountingChannel {
+                    name: "ch-a".into(),
+                    hits: hits_a.clone(),
+                    fail: false,
+                }))
+                .await;
+            guard
+                .register(Arc::new(CountingChannel {
+                    name: "ch-b".into(),
+                    hits: hits_b.clone(),
+                    fail: false,
+                }))
+                .await;
+            guard
+                .register(Arc::new(CountingChannel {
+                    name: "ch-bad".into(),
+                    hits: hits_bad.clone(),
+                    fail: true,
+                }))
+                .await;
+        }
+        let port = HostNotifyPort::new(manager);
+
+        // Two channels for the exact same execution & subject must BOTH fire (no dedup drop).
+        port.deliver("ch-a", "Agent Patrol completed", "All OK", "exec_multi")
+            .await
+            .expect("ch-a ok");
+        port.deliver("ch-b", "Agent Patrol completed", "All OK", "exec_multi")
+            .await
+            .expect("ch-b ok");
+        assert_eq!(hits_a.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(hits_b.load(AtomicOrdering::SeqCst), 1);
+
+        // Failing external send must return Delivery error instead of silently claiming Accepted.
+        let err = port
+            .deliver("ch-bad", "Agent Patrol alert", "Overheat", "exec_multi")
+            .await
+            .expect_err("failing webhook must surface Delivery error");
+        assert!(err.to_string().contains("delivery failed"), "err={err}");
+        assert!(hits_bad.load(AtomicOrdering::SeqCst) >= 1);
     }
 }

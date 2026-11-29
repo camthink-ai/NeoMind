@@ -30,7 +30,7 @@ export interface AgentEditSession {
   openEdit: (id: string) => Promise<void>
   close: () => void
   onOpenChange: (open: boolean) => void
-  save: (draft: AgentSpecDraft) => Promise<void>
+  save: (draft: AgentSpecDraft) => Promise<{ warnings?: string[] }>
 }
 
 export function useAgentEditSession(
@@ -104,17 +104,18 @@ export function useAgentEditSession(
     [close],
   )
 
-  const save = useCallback(async (draft: AgentSpecDraft) => {
+  const save = useCallback(async (draft: AgentSpecDraft): Promise<{ warnings?: string[] }> => {
     if (loading) {
       throw new Error('Agent edit still loading')
     }
     const { updateAgent, createAgent, onSaved } = optionsRef.current
+    let rawResp: unknown
     if (editingAgent) {
       if (pendingIdRef.current !== editingAgent.id) {
         throw new Error('Stale agent edit target')
       }
       const previous = specToDraft(editingAgent)
-      await updateAgent(
+      rawResp = await updateAgent(
         editingAgent.id,
         draftToUpdatePatch(draft, previous),
       )
@@ -122,14 +123,19 @@ export function useAgentEditSession(
       if (pendingIdRef.current) {
         throw new Error('Agent edit still pending')
       }
-      await createAgent(draft)
+      rawResp = await createAgent(draft)
     }
+    const warnings =
+      rawResp && typeof rawResp === 'object' && Array.isArray((rawResp as { warnings?: unknown }).warnings)
+        ? ((rawResp as { warnings: unknown[] }).warnings.filter((w): w is string => typeof w === 'string'))
+        : undefined
     invalidateInFlight()
     pendingIdRef.current = null
     setEditingAgent(undefined)
     setOpen(false)
     setLoading(false)
     await onSaved?.()
+    return { warnings }
   }, [editingAgent, loading, invalidateInFlight])
 
   return {

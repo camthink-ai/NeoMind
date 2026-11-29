@@ -167,7 +167,7 @@ export function AgentExecutionTimeline({
   executions,
   loading,
   agentId,
-  onViewExecutionDetail: _onViewExecutionDetail,
+  onViewExecutionDetail,
 }: AgentExecutionTimelineProps) {
   const { t } = useTranslation(['common', 'agents'])
   const { handleError } = useErrorHandler()
@@ -275,32 +275,45 @@ export function AgentExecutionTimeline({
                         {/* Header - Always Visible. Status only — a failure
                             reason runs long and already fills the Situation
                             Analysis and Conclusion sections below. */}
-                        <button
-                          type="button"
-                          onClick={() => void toggleExecution(execution.id)}
-                          className="flex w-full items-center gap-2.5 p-3 text-left"
-                        >
-                          <StatusIcon className={cn("h-4 w-4 shrink-0", statusConfig.color, execution.status === 'Running' && "animate-spin")} />
-                          <span className="shrink-0 text-sm font-medium tabular-nums">
-                            #{executions.length - index}
-                          </span>
-                          <span className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
-                            {formatTimestamp(execution.timestamp, false)}
-                          </span>
-                          {execution.duration_ms > 0 && (
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {formatDuration(execution.duration_ms)}
+                        <div className="flex w-full items-center gap-1 pr-2">
+                          <button
+                            type="button"
+                            onClick={() => void toggleExecution(execution.id)}
+                            className="flex min-w-0 flex-1 items-center gap-2.5 p-3 text-left"
+                          >
+                            <StatusIcon className={cn("h-4 w-4 shrink-0", statusConfig.color, execution.status === 'Running' && "animate-spin")} />
+                            <span className="shrink-0 text-sm font-medium tabular-nums">
+                              #{executions.length - index}
                             </span>
+                            <span className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
+                              {formatTimestamp(execution.timestamp, false)}
+                            </span>
+                            {execution.duration_ms > 0 && (
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {formatDuration(execution.duration_ms)}
+                              </span>
+                            )}
+                            <span className={cn("ml-auto shrink-0 text-xs", statusConfig.color)}>
+                              {statusConfig.label}
+                            </span>
+                            {isExpanded ? (
+                              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                            ) : (
+                              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                            )}
+                          </button>
+                          {onViewExecutionDetail && (
+                            <button
+                              type="button"
+                              onClick={() => onViewExecutionDetail(agentId, execution.id)}
+                              title={t('common:details', 'Details')}
+                              aria-label={t('common:details', 'Details')}
+                              className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted-50 hover:text-foreground"
+                            >
+                              <Maximize2 className="h-3.5 w-3.5" />
+                            </button>
                           )}
-                          <span className={cn("ml-auto shrink-0 text-xs", statusConfig.color)}>
-                            {statusConfig.label}
-                          </span>
-                          {isExpanded ? (
-                            <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          ) : (
-                            <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
-                          )}
-                        </button>
+                        </div>
 
                         {/* Expanded Details */}
                         {isExpanded && (
@@ -562,6 +575,11 @@ export function AgentExecutionTimeline({
                                               <div className="text-xs text-muted-foreground mb-2" title={notification.message}>
                                                 {notification.message}
                                               </div>
+                                              {notification.error && (
+                                                <div className="text-xs text-destructive mb-2">
+                                                  {notification.error}
+                                                </div>
+                                              )}
                                               {notification.sent_at && (
                                                 <div className="text-xs text-muted-foreground flex items-center gap-1">
                                                   <Clock className="h-4 w-4" />

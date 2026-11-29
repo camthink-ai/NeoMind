@@ -383,7 +383,10 @@ export function AgentsPage() {
 
   const handleToggleStatus = async (agent: AiAgent) => {
     try {
-      const isRunningOrActive = agent.status === 'Active' || agent.status === 'Executing'
+      const isRunningOrActive =
+        agent.status === 'Active' ||
+        agent.status === 'Executing' ||
+        agent.status === 'Completed'
       const newStatus = isRunningOrActive ? 'paused' : 'active'
       await api.setAgentStatus(agent.id, newStatus)
       await loadItems()

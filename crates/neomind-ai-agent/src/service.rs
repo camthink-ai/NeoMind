@@ -112,6 +112,11 @@ impl AgentApplicationService {
         if matches!(status, AgentStatus::Paused | AgentStatus::Stopped) {
             self.store.runtime_state().cancel(id);
         }
+        if matches!(status, AgentStatus::Active) {
+            rt.stats.consecutive_failures = 0;
+            rt.error_message = None;
+            rt.next_probe_at = None;
+        }
         rt.status = status;
         rt.updated_at = self.clock.now_ms();
         self.store.set_runtime(rt.clone())?;
@@ -199,6 +204,9 @@ impl AgentApplicationService {
                 let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
                 for req in &mut requirements {
                     if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
+                        if !req.params.is_object() {
+                            req.params = serde_json::json!({});
+                        }
                         if let Some(obj) = req.params.as_object_mut() {
                             if !obj.contains_key("report_id") {
                                 if let Some(rid) = ev_report_id {
@@ -423,6 +431,9 @@ impl AgentApplicationService {
                 let ev_ts = data.get("report_timestamp").and_then(|v| v.as_i64());
                 for req in &mut requirements {
                     if matches!(req.freshness, crate::model::FreshnessPolicy::SameReport) {
+                        if !req.params.is_object() {
+                            req.params = serde_json::json!({});
+                        }
                         if let Some(obj) = req.params.as_object_mut() {
                             if !obj.contains_key("report_id") {
                                 if let Some(rid) = ev_report_id {
@@ -641,13 +652,20 @@ impl AgentApplicationService {
                 let threshold = spec.pacing.failure_threshold.max(1);
                 if rt.stats.consecutive_failures >= threshold && !keep_operator_halt {
                     rt.status = AgentStatus::Error;
-                    let over = rt
-                        .stats
-                        .consecutive_failures
-                        .saturating_sub(threshold)
-                        .min(4);
-                    let backoff_ms = (300_000i64 << over).min(3_600_000);
-                    rt.next_probe_at = Some(self.clock.now_ms().saturating_add(backoff_ms));
+                    if matches!(
+                        spec.trigger,
+                        TriggerSpec::Interval { .. } | TriggerSpec::Cron { .. }
+                    ) {
+                        let over = rt
+                            .stats
+                            .consecutive_failures
+                            .saturating_sub(threshold)
+                            .min(4);
+                        let backoff_ms = (300_000i64 << over).min(3_600_000);
+                        rt.next_probe_at = Some(self.clock.now_ms().saturating_add(backoff_ms));
+                    } else {
+                        rt.next_probe_at = None;
+                    }
                 }
             } else if keep_operator_halt {
                 rt.error_message = None;
@@ -889,6 +907,14 @@ fn validate_common_fields(
             return Err(AgentError::InvalidConfig(
                 "interval every_secs must be >= 1".into(),
             ));
+        }
+    }
+    if let TriggerSpec::Cron { expr, .. } = trigger {
+        let normalized = neomind_core::cron::normalize(expr);
+        if <cron::Schedule as std::str::FromStr>::from_str(&normalized).is_err() {
+            return Err(AgentError::InvalidConfig(format!(
+                "invalid cron expression: '{expr}'"
+            )));
         }
     }
     Ok(())

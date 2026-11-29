@@ -1,6 +1,7 @@
 /**
  * Notify policy section — on_complete / on_alert / on_failure + channels.
  */
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { FormField } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
@@ -77,6 +78,15 @@ export function NotifyPolicySection({ value, onChange, className }: NotifyPolicy
     onChange({ ...policy, ...partial })
   }
 
+  const channelsJoined = policy.channels.join(', ')
+  const [channelsText, setChannelsText] = useState(channelsJoined)
+  useEffect(() => {
+    setChannelsText((prev) => {
+      const prevNorm = prev.split(',').map((s) => s.trim()).filter(Boolean).join(', ')
+      return prevNorm === channelsJoined ? prev : channelsJoined
+    })
+  }, [channelsJoined])
+
   return (
     <EditorSection
       title={t('editorV2.notify.title')}
@@ -85,16 +95,19 @@ export function NotifyPolicySection({ value, onChange, className }: NotifyPolicy
     >
       <FormField label={t('editorV2.notify.channels')}>
         <Input
-          value={policy.channels.join(', ')}
-          onChange={(e) =>
+          value={channelsText}
+          onChange={(e) => {
+            const raw = e.target.value
+            setChannelsText(raw)
             patch({
-              channels: e.target.value
+              channels: raw
                 .split(',')
                 .map((s) => s.trim())
                 .filter(Boolean),
             })
-          }
-          placeholder="test-channel"
+          }}
+          onBlur={() => setChannelsText(policy.channels.join(', '))}
+          placeholder="IM"
           data-testid="notify-channels"
         />
       </FormField>

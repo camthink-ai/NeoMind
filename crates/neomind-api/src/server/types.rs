@@ -3549,12 +3549,23 @@ impl ServerState {
         }
 
         let bridge = Arc::new(crate::agent_events::AgentEventBridge::new(runtime));
+        let shutdown = self.shutdown_token.clone();
 
         tokio::spawn(async move {
             let mut rx = event_bus.subscribe();
             tracing::info!("Agent event listener started - monitoring for event-triggered agents");
 
-            while let Some((event, _metadata)) = rx.recv().await {
+            loop {
+                let maybe_ev = tokio::select! {
+                    _ = shutdown.cancelled() => {
+                        tracing::info!("Agent event listener stopping on server shutdown");
+                        break;
+                    }
+                    ev = rx.recv() => ev,
+                };
+                let Some((event, _metadata)) = maybe_ev else {
+                    break;
+                };
                 match event {
                     neomind_core::NeoMindEvent::DeviceMetric {
                         device_id,

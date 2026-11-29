@@ -4,11 +4,10 @@
  * Replaces BOTH the duplicated SimpleWhenSection + TriggerSection AND
  * SimpleNotifySection + NotifyPolicySection with one progressive-disclosure section.
  */
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link, useInRouterContext } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
-import { Bell, Calendar, Check, ChevronDown, ChevronRight, Clock, MessageSquare, MousePointerClick, Zap } from 'lucide-react'
-import { Button } from '@/components/ui/button'
+import { AlertTriangle, Bell, Calendar, Check, ChevronDown, ChevronRight, Clock, MessageSquare, MousePointerClick, X, Zap } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Switch } from '@/components/ui/switch'
@@ -128,6 +127,33 @@ export function ScheduleNotifySection({
   const safeNotify = normalizeNotify(notify)
   const safePacing: PacingPolicy = { failure_threshold: 3, ...pacing }
   const [showRawFilter, setShowRawFilter] = useState(false)
+  const [rawFilterText, setRawFilterText] = useState(() =>
+    safeTrigger.kind === 'event'
+      ? typeof safeTrigger.filter === 'string'
+        ? safeTrigger.filter
+        : JSON.stringify(safeTrigger.filter ?? {})
+      : '{}',
+  )
+  const [rawFilterError, setRawFilterError] = useState<string | null>(null)
+  const serializedEventFilter =
+    safeTrigger.kind === 'event'
+      ? typeof safeTrigger.filter === 'string'
+        ? safeTrigger.filter
+        : JSON.stringify(safeTrigger.filter ?? {})
+      : ''
+  useEffect(() => {
+    if (safeTrigger.kind !== 'event') return
+    setRawFilterText((prev) => {
+      try {
+        if (JSON.stringify(JSON.parse(prev)) === serializedEventFilter) return prev
+      } catch {
+        // keep user's invalid draft while typing unless external filter changed
+      }
+      setRawFilterError(null)
+      return serializedEventFilter
+    })
+  }, [safeTrigger.kind, serializedEventFilter])
+
   const [showAlertDeps, setShowAlertDeps] = useState(
     () => (safeNotify.alert_depends_on ?? []).length > 0,
   )
@@ -136,6 +162,16 @@ export function ScheduleNotifySection({
     safeTrigger.kind === 'cron'
       ? parseCronParts(safeTrigger.expr)
       : { mode: 'daily' as CronUiMode, minute: 0, hour: 9, weekdays: [1] }
+
+  const minuteOptions = Array.from(
+    new Set([0, 5, 10, 15, 20, 30, 45, cronParsed.minute]),
+  ).sort((a, b) => a - b)
+
+  const activeTimezone =
+    safeTrigger.kind === 'cron' ? safeTrigger.timezone || 'Asia/Shanghai' : 'Asia/Shanghai'
+  const timezoneOptions: string[] = (TIMEZONE_IDS as readonly string[]).includes(activeTimezone)
+    ? [...TIMEZONE_IDS]
+    : [activeTimezone, ...TIMEZONE_IDS]
 
   const [cronModeOverride, setCronModeOverride] = useState<CronUiMode | null>(null)
   const effectiveCronMode: CronUiMode = cronModeOverride ?? cronParsed.mode
@@ -381,7 +417,7 @@ export function ScheduleNotifySection({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {[0, 5, 10, 15, 20, 30, 45].map((m) => (
+                        {minuteOptions.map((m) => (
                           <SelectItem key={m} value={String(m)}>
                             {String(m).padStart(2, '0')}
                           </SelectItem>
@@ -392,7 +428,7 @@ export function ScheduleNotifySection({
                   <div className="space-y-1">
                     <Label className="text-xs text-muted-foreground">{t('editorV2.trigger.timezone')}</Label>
                     <Select
-                      value={safeTrigger.timezone || 'Asia/Shanghai'}
+                      value={activeTimezone}
                       onValueChange={(timezone) =>
                         onTriggerChange({ ...safeTrigger, timezone })
                       }
@@ -401,9 +437,11 @@ export function ScheduleNotifySection({
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
-                        {TIMEZONE_IDS.map((tz) => (
+                        {timezoneOptions.map((tz) => (
                           <SelectItem key={tz} value={tz}>
-                            {t(`agents:creator.timezones.${tz}`)}
+                            {(TIMEZONE_IDS as readonly string[]).includes(tz)
+                              ? t(`agents:creator.timezones.${tz}`)
+                              : tz}
                           </SelectItem>
                         ))}
                       </SelectContent>
@@ -428,7 +466,7 @@ export function ScheduleNotifySection({
                 <div className="space-y-1">
                   <Label className="text-xs text-muted-foreground">{t('editorV2.trigger.timezone')}</Label>
                   <Select
-                    value={safeTrigger.timezone || 'Asia/Shanghai'}
+                    value={activeTimezone}
                     onValueChange={(timezone) =>
                       onTriggerChange({ ...safeTrigger, timezone })
                     }
@@ -437,9 +475,11 @@ export function ScheduleNotifySection({
                       <SelectValue />
                     </SelectTrigger>
                     <SelectContent>
-                      {TIMEZONE_IDS.map((tz) => (
+                      {timezoneOptions.map((tz) => (
                         <SelectItem key={tz} value={tz}>
-                          {t(`agents:creator.timezones.${tz}`)}
+                          {(TIMEZONE_IDS as readonly string[]).includes(tz)
+                            ? t(`agents:creator.timezones.${tz}`)
+                            : tz}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -501,24 +541,38 @@ export function ScheduleNotifySection({
               })}
             </div>
             {showRawFilter && (
-              <Textarea
-                rows={2}
-                value={
-                  typeof safeTrigger.filter === 'string'
-                    ? safeTrigger.filter
-                    : JSON.stringify(safeTrigger.filter ?? {})
-                }
-                onChange={(e) => {
-                  const raw = e.target.value
-                  try {
-                    onTriggerChange({ kind: 'event', filter: JSON.parse(raw) })
-                  } catch {
-                    onTriggerChange({ kind: 'event', filter: raw })
-                  }
-                }}
-                placeholder={t('editorV2.schedule.eventFilterPlaceholder')}
-                className="font-mono text-xs"
-              />
+              <div className="space-y-1">
+                <Textarea
+                  rows={2}
+                  value={rawFilterText}
+                  onChange={(e) => {
+                    const raw = e.target.value
+                    setRawFilterText(raw)
+                    const trimmed = raw.trim()
+                    if (!trimmed) {
+                      setRawFilterError(null)
+                      onTriggerChange({ kind: 'event', filter: {} })
+                      return
+                    }
+                    try {
+                      const parsed = JSON.parse(trimmed)
+                      if (typeof parsed !== 'object' || parsed === null) {
+                        setRawFilterError('Event filter must be a JSON object')
+                        return
+                      }
+                      setRawFilterError(null)
+                      onTriggerChange({ kind: 'event', filter: parsed })
+                    } catch {
+                      setRawFilterError('Invalid JSON — fix syntax to apply')
+                    }
+                  }}
+                  placeholder={t('editorV2.schedule.eventFilterPlaceholder')}
+                  className={cn('font-mono text-xs', rawFilterError && 'border-destructive')}
+                />
+                {rawFilterError && (
+                  <p className="text-xs text-destructive">{rawFilterError}</p>
+                )}
+              </div>
             )}
           </div>
         )}
@@ -778,6 +832,30 @@ export function ScheduleNotifySection({
                   </button>
                 )
               })}
+            {safeNotify.channels
+              .filter(
+                (name) =>
+                  name !== 'IM' && !channels.some((c) => c.name === name),
+              )
+              .map((unknownName) => (
+                <button
+                  key={`unknown-${unknownName}`}
+                  type="button"
+                  onClick={() => toggleChannel(unknownName)}
+                  className="flex flex-col gap-1.5 rounded-lg border border-destructive/60 bg-destructive/5 p-3 text-left text-destructive transition-colors hover:bg-destructive/10"
+                >
+                  <div className="flex w-full items-center justify-between gap-2">
+                    <span className="flex min-w-0 items-center gap-2 text-xs font-medium">
+                      <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
+                      <span className="truncate">{unknownName}</span>
+                    </span>
+                    <X className="h-3.5 w-3.5 shrink-0" />
+                  </div>
+                  <div className="text-nano opacity-80">
+                    Not configured · click to remove
+                  </div>
+                </button>
+              ))}
           </div>
         </div>
       </div>

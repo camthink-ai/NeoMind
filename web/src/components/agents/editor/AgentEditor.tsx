@@ -67,8 +67,8 @@ export interface AgentEditorProps {
   loading?: boolean
   /** Optional evidence for the preserved evidence panel. */
   evidenceDetail?: AgentExecutionDetail | null
-  /** Save the draft directly (POST/PUT `/agents`). */
-  onSave: (draft: AgentSpecDraft) => Promise<void>
+  /** Save the draft directly (POST/PUT `/agents`). Optionally returns backend config warnings. */
+  onSave: (draft: AgentSpecDraft) => Promise<void | { warnings?: string[] }>
 }
 
 interface DryRunPreviewState {
@@ -196,6 +196,11 @@ export function AgentEditor({
     }
   }, [open, agent, loading])
 
+  // Track live edit/loading state via ref so async catalog fetch never overwrites
+  // an existing agent's System-Default (undefined) llm_backend_id during edit open.
+  const isEditOrLoadingRef = useRef(Boolean(agent) || Boolean(loading))
+  isEditOrLoadingRef.current = Boolean(agent) || Boolean(loading)
+
   // Load reference catalogs when editor opens
   useEffect(() => {
     if (!open) return
@@ -234,7 +239,7 @@ export function AgentEditor({
       ])
       if (cancelled) return
       setBackends(backendsResp.backends ?? [])
-      if (!agent) {
+      if (!isEditOrLoadingRef.current) {
         const list = backendsResp.backends ?? []
         const defaultBackend = list.find((b) => b.is_active)?.id ?? list[0]?.id
         if (defaultBackend) {
@@ -370,11 +375,19 @@ export function AgentEditor({
     }
     setSaving(true)
     try {
-      await onSave(draft)
+      const res = await onSave(draft)
+      const warnings = res && typeof res === 'object' && Array.isArray(res.warnings) ? res.warnings : []
       toast({
         title: t('common:success'),
         description: agent ? t('agents:agentUpdated') : t('agents:agentCreated'),
       })
+      if (warnings.length > 0) {
+        toast({
+          title: t('common:warning', 'Warning'),
+          description: warnings.join(' · '),
+          variant: 'destructive',
+        })
+      }
       onOpenChange(false)
     } catch (error) {
       showErrorToast(toast, error, t('common:failed'))

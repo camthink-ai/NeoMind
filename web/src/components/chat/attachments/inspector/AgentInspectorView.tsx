@@ -75,11 +75,23 @@ export function AgentInspectorView({
   const latestExecObj = latestExec as unknown as {
     status?: string
     timestamp?: string | number
+    started_at?: number
+    finished_at?: number
     duration_ms?: number
     conclusion?: string | null
     brief_text?: string | null
     result?: { conclusion?: string; summary?: string } | null
   } | null
+
+  const latestTimestamp =
+    latestExecObj?.timestamp ??
+    (typeof latestExecObj?.finished_at === "number" ? latestExecObj.finished_at : undefined)
+  const latestDurationMs =
+    latestExecObj?.duration_ms ??
+    (typeof latestExecObj?.started_at === "number" &&
+    typeof latestExecObj?.finished_at === "number"
+      ? Math.max(0, latestExecObj.finished_at - latestExecObj.started_at)
+      : undefined)
 
   const conclusionText =
     latestExecObj?.conclusion ||
@@ -101,7 +113,18 @@ export function AgentInspectorView({
         : `${agent.execution_count} runs${successRate ? ` (${successRate})` : ""}`
       : "—"
 
-  const resources = agent.resources ?? []
+  const v2Requirements = (
+    agent as unknown as {
+      input?: { requirements?: Array<{ key?: string; source?: { device_id?: string; id?: string; field?: string } }> }
+    }
+  ).input?.requirements
+  const resources =
+    agent.resources && agent.resources.length > 0
+      ? agent.resources
+      : (v2Requirements ?? []).map((req, i) => ({
+          resource_id: req.source?.device_id || req.source?.id || req.key || `input_${i}`,
+          name: req.key || req.source?.device_id || req.source?.id || `input_${i}`,
+        }))
 
   return (
     <div className="space-y-4">
@@ -159,11 +182,11 @@ export function AgentInspectorView({
                 )}
               </div>
               <div className="flex shrink-0 items-center gap-1.5 tabular-nums text-muted-foreground">
-                {latestExecObj?.timestamp && (
-                  <span>{formatLastSeen(latestExecObj.timestamp) || ""}</span>
+                {latestTimestamp != null && (
+                  <span>{formatLastSeen(latestTimestamp) || ""}</span>
                 )}
-                {latestExecObj?.duration_ms != null && (
-                  <span>· {formatDurationMs(latestExecObj.duration_ms)}</span>
+                {latestDurationMs != null && (
+                  <span>· {formatDurationMs(latestDurationMs)}</span>
                 )}
               </div>
             </div>

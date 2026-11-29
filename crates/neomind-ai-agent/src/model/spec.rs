@@ -222,18 +222,42 @@ pub struct AgentSpecDraft {
     pub controlled_actions: Vec<ControlledAction>,
 }
 
+/// Deserialize a JSON field into `Option<Option<T>>` so that:
+/// - omitted field (via `#[serde(default)]`) => `None` (no change)
+/// - explicit `null` => `Some(None)` (clear the field)
+/// - explicit value `v` => `Some(Some(v))` (set the field)
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Option::<T>::deserialize(deserializer).map(Some)
+}
+
 /// Partial update: omitted fields keep previous values; explicit empty channels = mute.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct AgentSpecPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub description: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub user_prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub llm_backend_id: Option<Option<String>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
     pub preset: Option<Option<PresetId>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger: Option<TriggerSpec>,
@@ -288,4 +312,31 @@ pub struct PlanRead {
     pub operation: Option<String>,
     pub auth_scope: Option<String>,
     pub capability_class: String,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_spec_patch_double_option_distinguishes_omitted_vs_null_vs_some() {
+        let omitted: AgentSpecPatch = serde_json::from_str("{}").expect("empty patch");
+        assert_eq!(omitted.llm_backend_id, None);
+        assert_eq!(omitted.description, None);
+        assert_eq!(omitted.preset, None);
+
+        let cleared: AgentSpecPatch =
+            serde_json::from_str(r#"{"llm_backend_id":null,"description":null,"preset":null}"#)
+                .expect("null patch");
+        assert_eq!(cleared.llm_backend_id, Some(None));
+        assert_eq!(cleared.description, Some(None));
+        assert_eq!(cleared.preset, Some(None));
+
+        let pinned: AgentSpecPatch =
+            serde_json::from_str(r#"{"llm_backend_id":"deepseek_1","description":"hi"}"#)
+                .expect("set patch");
+        assert_eq!(pinned.llm_backend_id, Some(Some("deepseek_1".to_string())));
+        assert_eq!(pinned.description, Some(Some("hi".to_string())));
+        assert_eq!(pinned.preset, None);
+    }
 }

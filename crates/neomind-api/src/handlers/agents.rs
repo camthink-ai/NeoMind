@@ -2,7 +2,6 @@
 
 use axum::{
     extract::{Path, Query, State},
-    http::StatusCode,
     Json,
 };
 use serde_json::{json, Value};
@@ -259,6 +258,8 @@ struct NotificationSentDto {
     message: String,
     sent_at: i64,
     success: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
 }
 
 /// Detailed agent execution record with full decision process.
@@ -698,6 +699,7 @@ fn detail_dto_from_execution_row(
                 message: conclusion.clone(),
                 sent_at: record.finished_at / 1000,
                 success,
+                error: if success { None } else { Some(state_desc) },
             });
         }
     }
@@ -831,6 +833,7 @@ impl From<AgentExecutionRecord> for AgentExecutionDetailDto {
                         message: n.message,
                         sent_at: n.sent_at,
                         success: n.success,
+                        error: None,
                     })
                     .collect(),
                 summary: r.summary,
@@ -960,6 +963,13 @@ pub async fn list_agents(
                         .unwrap_or(json!(null)),
                 );
                 obj.insert(
+                    "avg_duration_ms".into(),
+                    obj.get("stats")
+                        .and_then(|s| s.get("avg_duration_ms"))
+                        .cloned()
+                        .unwrap_or(json!(0)),
+                );
+                obj.insert(
                     "error".into(),
                     obj.get("stats")
                         .and_then(|s| s.get("error_message"))
@@ -1050,6 +1060,10 @@ pub async fn get_agent(
                 .get("last_execution_at")
                 .cloned()
                 .unwrap_or(json!(null)),
+        );
+        obj.insert(
+            "avg_duration_ms".into(),
+            stats.get("avg_duration_ms").cloned().unwrap_or(json!(0)),
         );
         obj.insert(
             "error".into(),
@@ -1435,11 +1449,30 @@ pub async fn execute_agent(
     Path(id): Path<String>,
     Json(request): Json<ExecuteAgentRequest>,
 ) -> HandlerResult<Value> {
+    const MAX_INPUT_SIZE: usize = 100_000; // 100KB
+    if let Some(ref input) = request.input {
+        if input.len() > MAX_INPUT_SIZE {
+            return Err(ErrorResponse::bad_request(format!(
+                "Input too large: {} bytes (max {})",
+                input.len(),
+                MAX_INPUT_SIZE
+            )));
+        }
+    }
+    if let Some(ref data) = request.data {
+        let serialized_len = serde_json::to_vec(data).map(|v| v.len()).unwrap_or(0);
+        if serialized_len > MAX_INPUT_SIZE {
+            return Err(ErrorResponse::bad_request(format!(
+                "Data payload too large: {} bytes (max {})",
+                serialized_len, MAX_INPUT_SIZE
+            )));
+        }
+    }
+
     let rt = require_agent(&state, &id).await?;
-    let agent_name = rt
-        .get(&id)
-        .map(|(s, _)| s.name)
-        .unwrap_or_else(|_| id.clone());
+    let (spec, _plan) = rt.get(&id).map_err(map_agent_error)?;
+    let runtime_rec = rt.durable.mem.get_runtime(&id).map_err(map_agent_error)?;
+    let agent_name = spec.name;
 
     let caller = if request.input.is_some() || request.data.is_some() {
         Some(neomind_ai_agent::CallerInput {
@@ -1450,6 +1483,35 @@ pub async fn execute_agent(
     } else {
         None
     };
+
+    // Honor `dry_run: true` synchronously with zero side effects rather than spawning a formal run.
+    if request.dry_run {
+        let resp = rt
+            .dry_run_with_caller(&id, caller)
+            .await
+            .map_err(map_agent_error)?;
+        return ok(serde_json::to_value(resp).unwrap_or_else(|_| {
+            json!({
+                "agent_id": id,
+                "agent_name": agent_name,
+                "dry_run": true,
+            })
+        }));
+    }
+
+    // Pre-flight admission checks so Paused/Stopped/Busy agents fail immediately instead
+    // of returning a false 200 Executing that leaves the UI stuck waiting for WS events.
+    if matches!(
+        runtime_rec.status,
+        neomind_ai_agent::AgentStatus::Paused | neomind_ai_agent::AgentStatus::Stopped
+    ) {
+        return Err(map_agent_error(neomind_ai_agent::AgentError::NotRunnable(
+            format!("{:?}", runtime_rec.status),
+        )));
+    }
+    if rt.coordinator.state.is_in_flight(&id) {
+        return Err(map_agent_error(neomind_ai_agent::AgentError::Busy));
+    }
 
     let execution_id = format!("exec_{}", &uuid::Uuid::new_v4().to_string()[..8]);
     let eid_clone = execution_id.clone();
@@ -1517,10 +1579,7 @@ pub async fn test_agent(
 ) -> HandlerResult<serde_json::Value> {
     let rt = require_agent(&state, &id).await?;
 
-    let resp = rt
-        .dry_run(&id)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Dry-run failed: {e}")))?;
+    let resp = rt.dry_run(&id).await.map_err(map_agent_error)?;
 
     ok(serde_json::to_value(resp).unwrap_or_else(|_| {
         json!({
@@ -1820,24 +1879,33 @@ pub async fn invoke_agent(
                 "dry_run": dry_run,
             })
         })),
-        Ok(Ok(Err(e))) => Err(ErrorResponse::new(
-            "AGENT_EXECUTION_FAILED",
-            format!("Agent '{}' execution failed: {}", agent_name, e),
-            StatusCode::INTERNAL_SERVER_ERROR,
-        )),
+        Ok(Ok(Err(e))) => Err(map_agent_error(e)),
         Ok(Err(join_err)) => Err(ErrorResponse::internal(format!(
             "Agent '{}' execution task panicked: {}",
             agent_name, join_err
         ))),
-        Err(_elapsed) => ok(json!({
-            "agent_id": id,
-            "agent_name": agent_name,
-            "status": "Executing",
-            "still_executing": true,
-            "message": "Execution is still running in the background and will complete with a full record.",
-            "poll_execution": format!("/api/agents/{}/executions?limit=1", id),
-            "poll_command": format!("neomind agent executions {} --limit 1", id),
-        })),
+        Err(_elapsed) => {
+            if dry_run {
+                ok(json!({
+                    "agent_id": id,
+                    "agent_name": agent_name,
+                    "dry_run": true,
+                    "status": "Executing",
+                    "still_executing": true,
+                    "message": "Dry-run exceeded 60s and is finishing in the background (dry-runs are not persisted to execution history).",
+                }))
+            } else {
+                ok(json!({
+                    "agent_id": id,
+                    "agent_name": agent_name,
+                    "status": "Executing",
+                    "still_executing": true,
+                    "message": "Execution is still running in the background and will complete with a full record.",
+                    "poll_execution": format!("/api/agents/{}/executions?limit=1", id),
+                    "poll_command": format!("neomind agent executions {} --limit 1", id),
+                }))
+            }
+        }
     }
 }
 
@@ -2164,13 +2232,7 @@ pub async fn set_agent_status(
     let rt = require_agent(&state, &id).await?;
     let cs_status = neomind_ai_agent::storage_bridge::status_from_storage(new_status);
     rt.set_agent_status(&id, cs_status)
-        .map_err(|e| ErrorResponse::internal(format!("Failed to update status: {e}")))?;
-    // Best-effort mirror into AgentStoreV2 runtime row (no AiAgent map).
-    let _ = state
-        .agents
-        .agent_store
-        .update_agent_status(&id, new_status, None)
-        .await;
+        .map_err(map_agent_error)?;
 
     tracing::debug!("Updated AI Agent {} status to: {}", id, status_str);
 

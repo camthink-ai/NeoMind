@@ -63,7 +63,10 @@ export function AgentCard({
   const isMobile = useIsMobile()
 
   const handleToggleStatus = async () => {
-    const isCurrentlyActive = agent.status === 'Active' || agent.status === 'Executing'
+    const isCurrentlyActive =
+      agent.status === 'Active' ||
+      agent.status === 'Executing' ||
+      agent.status === 'Completed'
 
     const confirmed = await confirm({
       title: isCurrentlyActive ? t('agents:confirm.pauseTitle') : t('agents:confirm.resumeTitle'),
@@ -128,7 +131,11 @@ export function AgentCard({
           </p>
         </div>
         <Switch
-          checked={agent.status === 'Active' || agent.status === 'Executing'}
+          checked={
+            agent.status === 'Active' ||
+            agent.status === 'Executing' ||
+            agent.status === 'Completed'
+          }
           onCheckedChange={handleToggleStatus}
           onClick={(e) => e.stopPropagation()}
           aria-label={t('agents:card.toggleStatus', { name: agent.name })}
@@ -251,7 +258,11 @@ export function AgentCard({
         </div>
 
         <Switch
-          checked={agent.status === 'Active' || agent.status === 'Executing'}
+          checked={
+            agent.status === 'Active' ||
+            agent.status === 'Executing' ||
+            agent.status === 'Completed'
+          }
           onCheckedChange={handleToggleStatus}
           onClick={(e) => e.stopPropagation()}
           aria-label={t('agents:card.toggleStatus', { name: agent.name })}

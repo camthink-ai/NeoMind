@@ -168,7 +168,14 @@ pub fn extract_image_refs(value: &Value) -> (Option<String>, Option<String>, Opt
                 .or_else(|| obj.get("content_type"))
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            (url, b64, mime)
+            if url.is_some() || b64.is_some() {
+                return (url, b64, mime);
+            }
+            // Unwrap DataPoint {"value": ...} and externally-tagged MetricValue {"String": "..."}.
+            if let Some(inner) = obj.get("value").or_else(|| obj.get("String")) {
+                return extract_image_refs(inner);
+            }
+            (None, None, mime)
         }
         _ => (None, None, None),
     }

@@ -6,7 +6,7 @@
  *   - ControlledActions (name, destination picker from device commands, idempotent, depends_on)
  *   - OutputContract (enabled toggle, publish switch, fields with name + description + depends_on)
  */
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Check, ChevronDown, Link2, Plus, Trash2, Zap } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/button'
@@ -145,6 +145,16 @@ export function ActionsOutputSection({
     typeof safePolicy === 'object' && 'scoped' in safePolicy
       ? safePolicy.scoped.allowed_commands ?? []
       : []
+
+  // Keep raw comma-separated draft text so typing a trailing comma isn't stripped mid-keystroke.
+  const scopedToolsJoined = scopedTools.join(', ')
+  const [scopedToolsText, setScopedToolsText] = useState(scopedToolsJoined)
+  useEffect(() => {
+    setScopedToolsText((prev) => {
+      const prevNorm = prev.split(',').map((s) => s.trim()).filter(Boolean).join(', ')
+      return prevNorm === scopedToolsJoined ? prev : scopedToolsJoined
+    })
+  }, [scopedToolsJoined])
 
   // Flattened device commands for controlled actions + scoped command allowlist
   const deviceCommandOptions = useMemo(() => {
@@ -332,9 +342,11 @@ export function ActionsOutputSection({
               </div>
             )}
             <Input
-              value={scopedTools.join(', ')}
+              value={scopedToolsText}
               onChange={(e) => {
-                const allowed_tools = e.target.value
+                const raw = e.target.value
+                setScopedToolsText(raw)
+                const allowed_tools = raw
                   .split(',')
                   .map((s) => s.trim())
                   .filter(Boolean)
@@ -342,6 +354,7 @@ export function ActionsOutputSection({
                   scoped: { allowed_tools, allowed_commands: scopedCommands },
                 })
               }}
+              onBlur={() => setScopedToolsText(scopedTools.join(', '))}
               placeholder={t('editorV2.toolPolicy.allowedToolsHint')}
               className="h-8 font-mono text-xs"
             />

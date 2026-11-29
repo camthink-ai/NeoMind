@@ -85,6 +85,13 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
                 .get("last_error")
                 .cloned()
                 .or_else(|| a.get("error_message").cloned())
+                .or_else(|| a.get("error").cloned())
+                .or_else(|| a.pointer("/stats/error_message").cloned())
+                .unwrap_or(serde_json::Value::Null);
+            let avg_duration_ms = a
+                .get("avg_duration_ms")
+                .cloned()
+                .or_else(|| a.pointer("/stats/avg_duration_ms").cloned())
                 .unwrap_or(serde_json::Value::Null);
             json!({
                 "id": a.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
@@ -99,7 +106,7 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
                 "execution_count": a.get("execution_count").cloned().unwrap_or(serde_json::Value::Null),
                 "success_count": a.get("success_count").cloned().unwrap_or(serde_json::Value::Null),
                 "error_count": a.get("error_count").cloned().unwrap_or(serde_json::Value::Null),
-                "avg_duration_ms": a.get("avg_duration_ms").cloned().unwrap_or(serde_json::Value::Null),
+                "avg_duration_ms": avg_duration_ms,
             })
         })
         .collect();
@@ -1382,26 +1389,66 @@ pub async fn update_agent(
         body["resources"] = parsed;
     }
     if let Some(metrics_str) = metrics {
-        // Malformed JSON must FAIL, not silently drop the binding — the agent
-        // would be created without its resources while the caller believes it
-        // succeeded (focused-validation bypass / free-mode degradation).
-        let parsed: serde_json::Value = match crate::json_arg::parse_json_arg(metrics_str) {
-            Ok(v) => v,
-            Err(e) => {
+        let trimmed = metrics_str.trim();
+        let parsed: serde_json::Value = if trimmed.starts_with('[') || trimmed.starts_with('{') {
+            match crate::json_arg::parse_json_arg(trimmed) {
+                Ok(serde_json::Value::Array(arr)) => serde_json::Value::Array(arr),
+                Ok(obj @ serde_json::Value::Object(_)) => serde_json::Value::Array(vec![obj]),
+                Ok(_) => {
+                    return Ok(CliResponse::error_with_suggestion(
+                        "Invalid --metrics value: expected a JSON array, JSON object, or `device_id:metric` shorthand.",
+                        "INVALID_JSON",
+                        "Pass e.g. --metrics '[{\"device_id\":\"sensor-01\",\"metric_name\":\"temperature\"}]' or --metrics 'sensor-01:temperature'",
+                    ));
+                }
+                Err(e) => {
+                    return Ok(CliResponse::error_with_suggestion(
+                        format!("Invalid JSON in --metrics: {e}"),
+                        "INVALID_JSON",
+                        "Pass a JSON array, e.g. --metrics '[{\"device_id\":\"sensor-01\",\"metric_name\":\"temperature\"}]' or shorthand --metrics 'sensor-01:temperature'",
+                    ));
+                }
+            }
+        } else {
+            // Bare shorthand: "device_id:metric_name,device2:field2" (matches create_agent).
+            let items: Vec<serde_json::Value> = trimmed
+                .split(',')
+                .filter_map(|part| {
+                    let p = part.trim();
+                    if p.is_empty() {
+                        return None;
+                    }
+                    let clean = p.strip_prefix("device:").unwrap_or(p);
+                    let (dev, field) = clean.split_once(':')?;
+                    Some(json!({
+                        "device_id": dev.trim(),
+                        "metric_name": field.trim(),
+                    }))
+                })
+                .collect();
+            if items.is_empty() {
                 return Ok(CliResponse::error_with_suggestion(
-                    format!("Invalid JSON in --metrics: {e}"),
+                    format!("Invalid --metrics shorthand '{trimmed}': expected `device_id:metric_name`"),
                     "INVALID_JSON",
-                    "Pass a JSON array, e.g. --metrics '[{\"type\":\"device\",\"id\":\"device-001\"}]'",
+                    "Pass e.g. --metrics 'sensor-01:temperature' or JSON array '[{\"device_id\":\"sensor-01\",\"metric_name\":\"temperature\"}]'",
                 ));
             }
+            serde_json::Value::Array(items)
         };
         body["metrics"] = parsed;
     }
 
     // Fetch existing agent when partial updates need to preserve existing fields
-    // (e.g. --system-prompt without --user-prompt, or --output-schema / --execution-mode).
+    // (e.g. --system-prompt without --user-prompt, cron without --timezone, or --output-schema / --execution-mode).
+    let cron_missing_tz = body
+        .get("schedule")
+        .is_some_and(|s| {
+            s.get("schedule_type").and_then(|v| v.as_str()) == Some("cron")
+                && s.get("timezone").is_none()
+        });
     let needs_existing_for_merge = (body.get("system_prompt").is_some()
         && body.get("user_prompt").is_none())
+        || cron_missing_tz
         || (body.get("output").is_some() && body.get("execution_mode").is_none())
         || (body.get("execution_mode").is_some() && body.get("output").is_none());
     let existing_agent_snapshot = if needs_existing_for_merge {
@@ -1592,11 +1639,22 @@ pub async fn update_agent(
                 "kind": "interval",
                 "every_secs": sched.get("interval_seconds").and_then(|v| v.as_u64()).unwrap_or(300)
             }),
-            "cron" => json!({
-                "kind": "cron",
-                "expr": sched.get("cron_expression").and_then(|v| v.as_str()).unwrap_or("0 * * * *"),
-                "timezone": sched.get("timezone").and_then(|v| v.as_str()).unwrap_or("UTC"),
-            }),
+            "cron" => {
+                let preserved_tz = existing_agent_snapshot
+                    .as_ref()
+                    .and_then(|a| a.get("trigger"))
+                    .and_then(|t| t.get("timezone"))
+                    .and_then(|v| v.as_str());
+                json!({
+                    "kind": "cron",
+                    "expr": sched.get("cron_expression").and_then(|v| v.as_str()).unwrap_or("0 * * * *"),
+                    "timezone": sched
+                        .get("timezone")
+                        .and_then(|v| v.as_str())
+                        .or(preserved_tz)
+                        .unwrap_or("UTC"),
+                })
+            }
             "manual" => json!({ "kind": "manual" }),
             _ => json!({
                 "kind": "event",

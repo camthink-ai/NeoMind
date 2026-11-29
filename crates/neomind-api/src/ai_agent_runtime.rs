@@ -334,7 +334,8 @@ impl HostedAiAgentRuntime {
                     .mem
                     .get_runtime(id)
                     .map(|rt| !matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped))
-                    .unwrap_or(false);
+                    .unwrap_or(false)
+                    && !self.coordinator.state.is_in_flight(id);
                 if runnable {
                     let _ = bus
                         .publish(NeoMindEvent::AgentExecutionStarted {

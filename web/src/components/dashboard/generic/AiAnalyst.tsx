@@ -123,11 +123,11 @@ export function AiAnalyst({
       if (onConfigChange) {
         const newConfig: Record<string, any> = {}
         const pairs: [string, unknown][] = [
-          ['agentId', updates.agentId ?? agentId],
-          ['modelId', updates.modelId ?? modelIdProp],
-          ['modelName', updates.modelName ?? modelNameProp],
-          ['systemPrompt', updates.systemPrompt ?? systemPromptProp],
-          ['contextWindowSize', updates.contextWindowSize ?? contextWindowSizeProp],
+          ['agentId', 'agentId' in updates ? updates.agentId : agentId],
+          ['modelId', 'modelId' in updates ? updates.modelId : modelIdProp],
+          ['modelName', 'modelName' in updates ? updates.modelName : modelNameProp],
+          ['systemPrompt', 'systemPrompt' in updates ? updates.systemPrompt : systemPromptProp],
+          ['contextWindowSize', 'contextWindowSize' in updates ? updates.contextWindowSize : contextWindowSizeProp],
         ]
         for (const [key, val] of pairs) {
           if (val !== undefined && val !== null) newConfig[key] = val

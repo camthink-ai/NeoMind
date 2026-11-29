@@ -99,14 +99,27 @@ impl AgentScheduler {
             let Ok(runtime) = self.store.get_runtime(&spec.id) else {
                 continue;
             };
-            let is_recovery_probe = matches!(runtime.status, AgentStatus::Error)
+            let is_periodic = matches!(
+                spec.trigger,
+                TriggerSpec::Interval { .. } | TriggerSpec::Cron { .. }
+            );
+            let is_recovery_probe = is_periodic
+                && matches!(runtime.status, AgentStatus::Error)
                 && runtime.next_probe_at.is_some_and(|t| now >= t);
             if !matches!(runtime.status, AgentStatus::Active) && !is_recovery_probe {
                 continue;
             }
             let fire_key = format!("{}:{}", spec.id, spec.config_version);
             let due = if is_recovery_probe {
-                true
+                // Guard against 1/sec spin if the agent is daily-limit-throttled while in Error.
+                let last_probe = self
+                    .last_fired
+                    .lock()
+                    .expect("last_fired")
+                    .get(&fire_key)
+                    .copied()
+                    .unwrap_or(0);
+                now.saturating_sub(last_probe) >= 60_000
             } else {
                 match &spec.trigger {
                     TriggerSpec::Interval { every_secs } => {

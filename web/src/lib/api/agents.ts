@@ -41,7 +41,7 @@ export const agentsApi = {
    * POST /api/agents
    */
   createAgent: (draft: AgentSpecDraft) =>
-    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan }>(
+    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan; warnings?: string[] }>(
       '/agents',
       {
         method: 'POST',
@@ -54,7 +54,7 @@ export const agentsApi = {
    * PUT /api/agents/:id
    */
   updateAgent: (id: string, patch: AgentSpecPatch) =>
-    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan }>(
+    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan; warnings?: string[] }>(
       `/agents/${id}`,
       {
         method: 'PUT',

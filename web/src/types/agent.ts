@@ -711,6 +711,7 @@ export interface NotificationSent {
   message: string
   sent_at: number
   success: boolean
+  error?: string
 }
 
 /**
