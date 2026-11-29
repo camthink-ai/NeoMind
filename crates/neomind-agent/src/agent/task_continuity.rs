@@ -4926,7 +4926,48 @@ fn strip_prepared_id_from_shell_command(cmd: &str) -> Option<String> {
     if stripped.len() == argv.len() && stripped == argv {
         return None;
     }
-    Some(stripped.join(" "))
+    Some(
+        stripped
+            .iter()
+            .map(|t| posix_quote_token_if_needed(t))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+fn posix_quote_token_if_needed(tok: &str) -> String {
+    if tok.is_empty() {
+        return "''".to_string();
+    }
+    let needs_quote = tok.chars().any(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '\'' | '"'
+                    | '\\'
+                    | '|'
+                    | '<'
+                    | '>'
+                    | '$'
+                    | '`'
+                    | ';'
+                    | '&'
+                    | '('
+                    | ')'
+                    | '*'
+                    | '?'
+                    | '['
+                    | ']'
+                    | '{'
+                    | '}'
+                    | '#'
+                    | '~'
+            )
+    });
+    if !needs_quote {
+        return tok.to_string();
+    }
+    format!("'{}'", tok.replace('\'', "'\\''"))
 }
 
 /// Classify capability from a **resolved** tool name + already-canonical args.

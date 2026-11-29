@@ -796,7 +796,7 @@ impl ShellTool {
 
         // Host lifecycle tokens must never reach clap (`_new_operation=true`
         // appended inside `command` was a live clap "unexpected argument").
-        let argv = strip_host_meta_from_argv(argv);
+        let argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
 
         // Structured shell `params` → primary JSON flag as a clean argv token
         // (no model-facing quote wrapping). Host context wins when present.
@@ -1604,9 +1604,9 @@ pub(crate) fn classify_shell_capability_with_args(
         Err(_) => return ToolCapability::mutating_unknown_sensitive(),
     };
     // Strip leaked host-meta tokens (`_new_operation=true`, `--_new_operation`,
-    // `--prepared-operation-id`) before clap classification so a read-only
-    // query is never downgraded to `mutating_unknown_sensitive`.
-    let mut argv = strip_host_meta_from_argv(argv);
+    // `--prepared-operation-id`) and leaked edge-LLM `--params` flags before clap
+    // classification so a read-only query is never downgraded to `mutating_unknown_sensitive`.
+    let mut argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
 
     // Reflect structured shell `params` onto the command's primary JSON flag
     // for classification (e.g. `extension config <id>` with `params` is a write,
@@ -1833,7 +1833,7 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
         return Ok(());
     }
     let argv = tokenize_neomind_command(cmd).map_err(|e| e.to_string())?;
-    let argv = strip_host_meta_from_argv(argv);
+    let argv = normalize_leaked_shell_params_flags(strip_host_meta_from_argv(argv));
     if let Some(contract) = neomind_cli_ops::json_arg::find_domain_command_contract_for_argv(&argv)
     {
         contract.validate_primary_json(params_val)?;
@@ -1948,6 +1948,110 @@ pub(crate) fn strip_host_meta_from_argv(argv: Vec<String>) -> Vec<String> {
         i += 1;
     }
     out
+}
+
+/// Edge 1.7B–4B models occasionally leak the `shell` tool schema's `params`
+/// key onto the CLI string (e.g. `neomind device delete pump-A --params `,
+/// `neomind rule disable <id> --param name=<id>`, or `neomind rule create --params '{...}'`).
+/// Normalize only on tokenized `Vec<String>` execution/classify paths for commands
+/// that do NOT natively accept `--params` / `--param`.
+pub(crate) fn normalize_leaked_shell_params_flags(argv: Vec<String>) -> Vec<String> {
+    let Some((domain, action)) = neomind_core::command_contract::domain_action_from_argv(&argv)
+    else {
+        return argv;
+    };
+    // Commands with native `--params` or `--param` flags must never be touched.
+    if (domain == "device" && action == "control")
+        || (domain == "extension" && action == "invoke")
+        || (domain == "message" && matches!(action, "channel-create" | "channel-update"))
+    {
+        return argv;
+    }
+
+    let is_unary_id_action = matches!(
+        action,
+        "delete"
+            | "remove"
+            | "enable"
+            | "disable"
+            | "start"
+            | "stop"
+            | "pause"
+            | "resume"
+            | "activate"
+            | "get"
+            | "show"
+            | "channel-delete"
+            | "channel-test"
+    );
+    // Inspect stripped-global argv starting at `idx = 3` (`neomind <domain> <action> ...`)
+    // so global flags like `--json` / `--format json` never shift indices, and `--id <val>`
+    // flag values are not mistaken for a positional `<ID>`.
+    let core_argv = neomind_cli_ops::json_arg::strip_global_cli_flags(&argv);
+    let has_positional_target = {
+        let mut idx = 3;
+        let mut found = false;
+        while idx < core_argv.len() {
+            let t = core_argv[idx].as_str();
+            if t == "--param" || t == "--params" || t == "--id" {
+                idx += if idx + 1 < core_argv.len() && !core_argv[idx + 1].starts_with('-') {
+                    2
+                } else {
+                    1
+                };
+                continue;
+            }
+            if !t.starts_with('-') {
+                found = true;
+                break;
+            }
+            idx += 1;
+        }
+        found
+    };
+
+    if is_unary_id_action && has_positional_target {
+        let mut cleaned = Vec::with_capacity(argv.len());
+        let mut idx = 0;
+        while idx < argv.len() {
+            let t = argv[idx].as_str();
+            if t == "--param" || t == "--params" {
+                idx += if idx + 1 < argv.len() && !argv[idx + 1].starts_with('-') {
+                    2
+                } else {
+                    1
+                };
+                continue;
+            }
+            if t.starts_with("--param=") || t.starts_with("--params=") {
+                idx += 1;
+                continue;
+            }
+            cleaned.push(argv[idx].clone());
+            idx += 1;
+        }
+        return cleaned;
+    }
+
+    let mut cleaned = Vec::with_capacity(argv.len());
+    let mut idx = 0;
+    while idx < argv.len() {
+        let t = argv[idx].as_str();
+        // Drop trailing empty `--params` / `--param` or `--params=` with empty value.
+        if (t == "--params" || t == "--param")
+            && (idx + 1 == argv.len() || argv[idx + 1].trim().is_empty())
+        {
+            idx += if idx + 1 < argv.len() { 2 } else { 1 };
+            continue;
+        }
+        if t == "--params=" || t == "--param=" {
+            idx += 1;
+            continue;
+        }
+        cleaned.push(argv[idx].clone());
+        idx += 1;
+    }
+    cleaned
 }
 
 fn is_host_meta_token(tok: &str) -> bool {
@@ -2168,6 +2272,7 @@ fn is_primary_json_cli_flag(tok: &str) -> bool {
             | "--ids"
             | "--config"
             | "--input"
+            | "--draft"
             | "--data"
             | "--metrics"
             | "--commands"
@@ -5670,6 +5775,96 @@ mod p0_2_envelope_help_session_tests {
                 "--schedule-type",
                 "event",
                 "--no-tools",
+            ]
+        );
+    }
+
+    #[test]
+    fn strip_host_meta_normalizes_leaked_edge_llm_params_flags_safely() {
+        use super::normalize_leaked_shell_params_flags;
+        let norm = |s: &str| {
+            normalize_leaked_shell_params_flags(strip_host_meta_from_argv(
+                tokenize_neomind_command(s).unwrap(),
+            ))
+        };
+        // 1) Unary positional-ID verbs strip redundant `--param` / `--params`, preserving `-v`.
+        assert_eq!(
+            norm("neomind device delete compressor-1 --params"),
+            vec!["neomind", "device", "delete", "compressor-1"]
+        );
+        assert_eq!(
+            norm("neomind device get pump-1 --params -v"),
+            vec!["neomind", "device", "get", "pump-1", "-v"]
+        );
+        assert_eq!(
+            norm("neomind rule disable r-123 --param name=r-123"),
+            vec!["neomind", "rule", "disable", "r-123"]
+        );
+        assert_eq!(
+            norm("neomind transform disable t-1 --param enabled=false"),
+            vec!["neomind", "transform", "disable", "t-1"]
+        );
+        // Without a positional ID (including `--json` or `--id`), do NOT strip.
+        assert_eq!(
+            norm("neomind rule disable --param id=r-123"),
+            vec!["neomind", "rule", "disable", "--param", "id=r-123"]
+        );
+        assert_eq!(
+            norm("neomind --json rule disable --param id=r-123"),
+            vec!["neomind", "--json", "rule", "disable", "--param", "id=r-123"]
+        );
+        assert_eq!(
+            norm("neomind rule disable --id r-123 --param enabled=false"),
+            vec![
+                "neomind",
+                "rule",
+                "disable",
+                "--id",
+                "r-123",
+                "--param",
+                "enabled=false"
+            ]
+        );
+        // 2) Native `--params` / `--param` commands remain untouched.
+        assert_eq!(
+            norm("neomind device control pump-1 set_speed --params '{\"rpm\":1200}'"),
+            vec![
+                "neomind",
+                "device",
+                "control",
+                "pump-1",
+                "set_speed",
+                "--params",
+                "{\"rpm\":1200}"
+            ]
+        );
+        assert_eq!(
+            norm(
+                "neomind message channel-create --name alerts --type webhook --param url=http://127.0.0.1:9999"
+            ),
+            vec![
+                "neomind",
+                "message",
+                "channel-create",
+                "--name",
+                "alerts",
+                "--type",
+                "webhook",
+                "--param",
+                "url=http://127.0.0.1:9999"
+            ]
+        );
+        // 3) JSON-payload commands keep `--params <JSON>` untouched so clap emits
+        //    the structured `misplaced_primary_json_flag_tip` guidance.
+        assert_eq!(
+            norm("neomind dashboard add-components dash-1 --params '[{\"type\":\"text\"}]'"),
+            vec![
+                "neomind",
+                "dashboard",
+                "add-components",
+                "dash-1",
+                "--params",
+                "[{\"type\":\"text\"}]"
             ]
         );
     }
