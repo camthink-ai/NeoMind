@@ -935,11 +935,11 @@ pub fn apply_web_dir(sudo: Option<&str>, web_tarball: &Path) -> Result<bool> {
     let stage = format!("{}.new.{}", web_str, std::process::id());
     let old = format!("{}.old.{}", web_str, std::process::id());
 
-    let extract_dir = web_tarball
-        .parent()
-        .unwrap_or_else(|| Path::new("/tmp"))
-        .join(format!("neomind-web-extract-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&extract_dir);
+    // Extract into a fresh private 0700 tempdir (never inside the untrusted staging dir
+    // with a predictable PID name) before moving into place.
+    let extract_tmp = create_upgrade_tempdir()?;
+    let extract_dir = extract_tmp.path().join("web");
+    std::fs::create_dir_all(&extract_dir)?;
     extract_tar_gz(web_tarball, &extract_dir)?;
 
     run_shell(sudo, &["rm", "-rf", &stage])?;

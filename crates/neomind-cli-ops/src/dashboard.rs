@@ -296,6 +296,7 @@ pub fn parse_component_set_patch(raw: &str) -> Result<serde_json::Value> {
 /// lets the agent place new widgets without a follow-up get or blind guessing.
 /// Returns (occupied_rows_desc, next_free_y). Grid is 12 columns.
 fn grid_summary(components: &[serde_json::Value]) -> (String, u64) {
+    const MAX_GRID_ROWS: usize = 10_000;
     let mut occupied: Vec<bool> = Vec::new();
     for c in components {
         let pos = c.get("position");
@@ -308,11 +309,12 @@ fn grid_summary(components: &[serde_json::Value]) -> (String, u64) {
             .and_then(|v| v.as_u64())
             .unwrap_or(1)
             .max(1);
-        let bottom = y + h;
-        if occupied.len() < bottom as usize {
-            occupied.resize(bottom as usize, false);
+        let y_start = (y as usize).min(MAX_GRID_ROWS);
+        let bottom = (y.saturating_add(h) as usize).min(MAX_GRID_ROWS);
+        if occupied.len() < bottom {
+            occupied.resize(bottom, false);
         }
-        for row in occupied.iter_mut().take(bottom as usize).skip(y as usize) {
+        for row in occupied.iter_mut().take(bottom).skip(y_start) {
             *row = true;
         }
     }

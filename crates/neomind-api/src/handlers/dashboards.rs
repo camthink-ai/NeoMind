@@ -749,8 +749,11 @@ impl GridPacker {
     }
 
     fn ensure_rows(&mut self, rows: usize) {
-        if self.cells.len() < rows {
-            self.cells.resize(rows, [false; 12]);
+        // Hard cap prevents authenticated OOM DoS from absurd `position.y` values.
+        const MAX_GRID_ROWS: usize = 10_000;
+        let clamped = rows.min(MAX_GRID_ROWS);
+        if self.cells.len() < clamped {
+            self.cells.resize(clamped, [false; 12]);
         }
     }
 
@@ -771,14 +774,17 @@ impl GridPacker {
     }
 
     fn mark(&mut self, x: u32, y: u32, w: u32, h: u32) {
+        const MAX_GRID_ROWS: usize = 10_000;
         if w == 0 || h == 0 {
             return;
         }
-        let y_end = y.saturating_add(h) as usize;
+        let y_start = (y as usize).min(MAX_GRID_ROWS);
+        let y_end = (y.saturating_add(h) as usize).min(MAX_GRID_ROWS);
         self.ensure_rows(y_end);
-        let x_end = x.saturating_add(w).min(self.cols) as usize;
-        for row in (y as usize)..y_end {
-            for col in (x as usize)..x_end {
+        let x_start = (x as usize).min(self.cols as usize);
+        let x_end = (x.saturating_add(w).min(self.cols)) as usize;
+        for row in y_start..y_end {
+            for col in x_start..x_end {
                 self.cells[row][col] = true;
             }
         }
@@ -2440,11 +2446,18 @@ fn is_share_proxy_path_allowed(path: &str) -> bool {
         return false;
     }
 
-    // Explicitly deny sensitive extension subpaths (secrets in config, internal logs).
+    // Explicitly deny sensitive extension subpaths (secrets in config, internal logs)
+    // and outbound LLM endpoint discovery probes (SSRF surface).
     let segs: Vec<&str> = path.split('/').collect();
     if segs.first() == Some(&"extensions")
         && segs.len() >= 3
         && matches!(segs[2], "config" | "logs")
+    {
+        return false;
+    }
+    if segs.first() == Some(&"llm-backends")
+        && segs.len() >= 2
+        && matches!(segs[1], "ollama" | "llamacpp")
     {
         return false;
     }

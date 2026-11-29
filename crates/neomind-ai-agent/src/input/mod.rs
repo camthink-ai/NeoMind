@@ -59,6 +59,16 @@ impl InputPipeline {
                                 missing.push(req.key.clone());
                             }
                             items.push(item);
+                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
+                                return Ok((
+                                    EvidenceReport {
+                                        items,
+                                        missing_keys: missing,
+                                        skip_reason: Some(format!("missing {}", req.key)),
+                                    },
+                                    counts,
+                                ));
+                            }
                         }
                         Err(e) => {
                             missing.push(req.key.clone());
@@ -180,6 +190,16 @@ impl InputPipeline {
                                 missing.push(req.key.clone());
                             }
                             items.push(item);
+                            if is_missing && matches!(req.on_missing, MissingPolicy::Skip) {
+                                return Ok((
+                                    EvidenceReport {
+                                        items,
+                                        missing_keys: missing,
+                                        skip_reason: Some(format!("missing {}", req.key)),
+                                    },
+                                    counts,
+                                ));
+                            }
                         }
                         Err(e) => {
                             missing.push(req.key.clone());

@@ -1641,7 +1641,7 @@ pub async fn update_device_type(
         commands.push(item);
     }
 
-    let body = json!({
+    let mut body = json!({
         "device_type": id,
         "name": final_name,
         "description": cur.get("description").and_then(|v| v.as_str()).unwrap_or(""),
@@ -1652,6 +1652,20 @@ pub async fn update_device_type(
         "parameters": cur.get("parameters").cloned().unwrap_or_else(|| json!([])),
         "commands": commands,
     });
+    if let Some(obj) = body.as_object_mut() {
+        for key in [
+            "default_offline_timeout_secs",
+            "store_raw",
+            "builtin_version",
+            "ct_prov",
+        ] {
+            if let Some(v) = cur.get(key) {
+                if !v.is_null() {
+                    obj.insert(key.to_string(), v.clone());
+                }
+            }
+        }
+    }
 
     let data = client.post("/device-types", &body).await?;
     Ok(CliResponse::success(
@@ -1739,10 +1753,10 @@ pub async fn approve_draft(
 ) -> Result<CliResponse> {
     let mut body = json!({});
     if let Some(n) = name {
-        body["name"] = json!(n);
+        body["device_name"] = json!(n);
     }
     if let Some(t) = device_type {
-        body["device_type"] = json!(t);
+        body["existing_type"] = json!(t);
     }
     let enc_id = encode_path_segment(device_id);
     let data = client

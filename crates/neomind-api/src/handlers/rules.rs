@@ -434,7 +434,7 @@ pub async fn get_rule_handler(
 pub async fn update_rule_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
-    Json(req): Json<serde_json::Value>,
+    Json(mut req): Json<serde_json::Value>,
 ) -> HandlerResult<serde_json::Value> {
     use crate::validator::{validate_required_string, validate_string_length};
 
@@ -583,6 +583,18 @@ pub async fn update_rule_handler(
         || req.get("actions").is_some();
 
     if has_full_definition {
+        // Normalize `RuleDetailDto`'s `{"condition_type": "none"}` placeholder back to null
+        // so round-tripping a Schedule/Manual rule through PUT /api/rules/:id succeeds.
+        if let Some(obj) = req.as_object_mut() {
+            if obj
+                .get("condition")
+                .and_then(|c| c.get("condition_type"))
+                .and_then(|v| v.as_str())
+                == Some("none")
+            {
+                obj.insert("condition".to_string(), serde_json::Value::Null);
+            }
+        }
         // Full update: deserialize the entire JSON body as a CompiledRule
         let mut rule: CompiledRule = serde_json::from_value(req)
             .map_err(|e| ErrorResponse::bad_request(format!("Invalid rule data: {}", e)))?;
@@ -604,13 +616,16 @@ pub async fn update_rule_handler(
         rule.source = source;
 
         // Preserve runtime state, created_at, and enabled from existing rule
-        let existing = state.automation.rule_engine.get_rule(&rule_id).await;
-        if let Some(ref old) = existing {
-            rule.state = old.state.clone();
-            rule.created_at = old.created_at;
-        }
-        rule.enabled =
-            enabled.unwrap_or_else(|| existing.as_ref().map(|r| r.enabled).unwrap_or(true));
+        let existing = state
+            .automation
+            .rule_engine
+            .get_rule(&rule_id)
+            .await
+            .ok_or_else(|| ErrorResponse::not_found("Rule"))?;
+        rule.state = existing.state.clone();
+        rule.created_at = existing.created_at;
+        rule.enabled = enabled.unwrap_or(existing.enabled);
+        let existing = Some(existing);
         rule.updated_at = chrono::Utc::now();
 
         // Finalize: auto-generate dsl_preview, extract trigger sources

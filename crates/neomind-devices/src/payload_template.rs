@@ -157,10 +157,11 @@ fn preprocess_template(template: &str) -> String {
         let c = bytes[i];
 
         if escaped {
-            // Previous char was `\`; this char is taken literally.
-            out.push(c as char);
+            // Previous char was `\`; copy the full UTF-8 character literally.
+            let ch = template[i..].chars().next().unwrap();
+            out.push(ch);
             escaped = false;
-            i += 1;
+            i += ch.len_utf8();
             continue;
         }
 
@@ -177,18 +178,21 @@ fn preprocess_template(template: &str) -> String {
                 i += 1;
                 continue;
             }
-            // Look for `${name}` inside the string.
-            if let Some(end) = match_placeholder_at(&template[i..]) {
-                let name = &template[i + 2..i + end];
-                // Inside a string: emit bare sentinel (no added quotes).
-                out.push_str(SENTINEL_PREFIX);
-                out.push_str(name);
-                out.push_str(SENTINEL_SUFFIX);
-                i += end + 1;
-                continue;
+            // Look for `${name}` inside the string (`$` is ASCII, always a UTF-8 boundary).
+            if c == b'$' {
+                if let Some(end) = match_placeholder_at(&template[i..]) {
+                    let name = &template[i + 2..i + end];
+                    // Inside a string: emit bare sentinel (no added quotes).
+                    out.push_str(SENTINEL_PREFIX);
+                    out.push_str(name);
+                    out.push_str(SENTINEL_SUFFIX);
+                    i += end + 1;
+                    continue;
+                }
             }
-            out.push(c as char);
-            i += 1;
+            let ch = template[i..].chars().next().unwrap();
+            out.push(ch);
+            i += ch.len_utf8();
             continue;
         }
 
@@ -199,20 +203,23 @@ fn preprocess_template(template: &str) -> String {
             i += 1;
             continue;
         }
-        if let Some(end) = match_placeholder_at(&template[i..]) {
-            let name = &template[i + 2..i + end];
-            // Outside a string: wrap the sentinel as a JSON string so
-            // the surrounding JSON remains parseable.
-            out.push('"');
-            out.push_str(SENTINEL_PREFIX);
-            out.push_str(name);
-            out.push_str(SENTINEL_SUFFIX);
-            out.push('"');
-            i += end + 1;
-            continue;
+        if c == b'$' {
+            if let Some(end) = match_placeholder_at(&template[i..]) {
+                let name = &template[i + 2..i + end];
+                // Outside a string: wrap the sentinel as a JSON string so
+                // the surrounding JSON remains parseable.
+                out.push('"');
+                out.push_str(SENTINEL_PREFIX);
+                out.push_str(name);
+                out.push_str(SENTINEL_SUFFIX);
+                out.push('"');
+                i += end + 1;
+                continue;
+            }
         }
-        out.push(c as char);
-        i += 1;
+        let ch = template[i..].chars().next().unwrap();
+        out.push(ch);
+        i += ch.len_utf8();
     }
 
     out
@@ -610,5 +617,20 @@ mod tests {
         let parsed: Value = serde_json::from_slice(&bytes).expect("valid JSON");
         assert!(parsed.is_object());
         assert_eq!(parsed.as_object().unwrap().len(), 0);
+    }
+
+    #[test]
+    fn utf8_non_ascii_template_does_not_panic_or_corrupt() {
+        let template = r#"{"text":"当前温度: ${temp}°C 🌡️","mode":${mode}}"#;
+        let params: HashMap<String, MetricValue> = [
+            param("temp", MetricValue::Float(24.5)),
+            param("mode", MetricValue::String("制冷".into())),
+        ]
+        .into_iter()
+        .collect();
+        let bytes = render(template, &params).expect("render utf8 template");
+        let parsed: Value = serde_json::from_slice(&bytes).expect("valid UTF-8 JSON");
+        assert_eq!(parsed["text"], "当前温度: 24.5°C 🌡️");
+        assert_eq!(parsed["mode"], "制冷");
     }
 }

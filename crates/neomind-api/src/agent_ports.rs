@@ -449,6 +449,7 @@ impl HostLlmPort {
                 }
             };
 
+            let mut tools_active_this_round = round_tools.is_some();
             let output = match first_result {
                 Ok(out) => out,
                 Err(LlmError::Network(err)) => {
@@ -500,8 +501,31 @@ impl HostLlmPort {
                     } else {
                         image_parts.iter().take(1).cloned().collect()
                     };
+                    // Preserve the latest tool results (if any) when recovering from
+                    // ContextOverflow in tool round >= 1, and disable tool extraction
+                    // for this fallback synthesis pass so we don't loop back into overflow.
+                    tools_active_this_round = false;
+                    let latest_tool_results = if round > 0 {
+                        messages
+                            .iter()
+                            .rev()
+                            .find(|m| {
+                                m.role == MessageRole::User
+                                    && m.text().contains("## Tool Results")
+                            })
+                            .map(|m| m.text())
+                    } else {
+                        None
+                    };
+                    let combined_user = match latest_tool_results {
+                        Some(tr) => format!(
+                            "{}\n\n{}\n\nSynthesize your final answer now from the tool results above without calling more tools.",
+                            request.user, tr
+                        ),
+                        None => request.user.clone(),
+                    };
                     let compact_text = fit_user_prompt_to_context(
-                        &request.user,
+                        &combined_user,
                         system_text.len(),
                         retry_imgs.len(),
                         max_context,
@@ -515,9 +539,13 @@ impl HostLlmPort {
                         parts.extend(retry_imgs);
                         Message::new(MessageRole::User, Content::Parts(parts))
                     };
+                    let mut retry_params = params.clone();
+                    if request.expect_json {
+                        retry_params.json_mode = Some(true);
+                    }
                     let retry_input = LlmInput {
                         messages: vec![Message::system(system_text.clone()), compact_user],
-                        params: params.clone(),
+                        params: retry_params,
                         model: None,
                         stream: false,
                         tools: None,
@@ -543,7 +571,7 @@ impl HostLlmPort {
                 Err(e) => return Err(AgentError::Llm(e.to_string())),
             };
 
-            let calls = if round_tools.is_some() {
+            let calls = if tools_active_this_round {
                 extract_authorized_tool_calls(&output, &tool_name_map)
             } else {
                 Vec::new()

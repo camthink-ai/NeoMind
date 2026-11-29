@@ -347,14 +347,18 @@ async fn run_staged_upgrade(
     }
     tokio::fs::create_dir_all(&staging).await?;
 
-    // Fetch release checksums when published (HTTP 200 → strictly enforced;
-    // HTTP 404 → warn during stage, while the root apply step always requires
-    // checksums.txt unless NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1).
+    // Fetch release checksums — fail closed on missing checksums.txt before downloading
+    // or executing any binary unless NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1 is explicitly set.
     let release_checksums = common::fetch_release_checksums_optional(&client, &target).await?;
     if release_checksums.is_none() {
+        if !common::allow_unverified_upgrade() {
+            return Err(anyhow!(
+                "release checksums.txt not found for v{target} — refusing unverified upgrade (set NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1 for local unsigned testing)"
+            ));
+        }
         tracing::warn!(
             version = %target,
-            "web upgrade: release checksums.txt not found (HTTP 404)"
+            "web upgrade: release checksums.txt not found (NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1)"
         );
     }
 
@@ -495,18 +499,29 @@ async fn run_staged_upgrade(
         };
         match common::download_to_file(&client, &web_url, &dest, Some(&mut on_progress)).await {
             Ok(_) => {
-                if let Some(expected_sha) = release_checksums
-                    .as_ref()
-                    .and_then(|c| c.get("neomind-web.tar.gz"))
-                    .cloned()
-                {
-                    let web_check = dest.clone();
-                    tokio::task::spawn_blocking(move || {
-                        common::verify_file_sha256(&web_check, &expected_sha)
-                    })
-                    .await
-                    .context("web checksum verify task panicked")??;
-                    tracing::info!("web upgrade: frontend tarball SHA-256 verified");
+                if let Some(checksums) = release_checksums.as_ref() {
+                    match checksums.get("neomind-web.tar.gz").cloned() {
+                        Some(expected_sha) => {
+                            let web_check = dest.clone();
+                            tokio::task::spawn_blocking(move || {
+                                common::verify_file_sha256(&web_check, &expected_sha)
+                            })
+                            .await
+                            .context("web checksum verify task panicked")??;
+                            tracing::info!("web upgrade: frontend tarball SHA-256 verified");
+                        }
+                        None if !common::allow_unverified_upgrade() => {
+                            let _ = tokio::fs::remove_file(&dest).await;
+                            return Err(anyhow!(
+                                "release checksums.txt for v{target} is missing an entry for neomind-web.tar.gz"
+                            ));
+                        }
+                        None => {
+                            tracing::warn!(
+                                "web upgrade: neomind-web.tar.gz missing from checksums.txt (NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1)"
+                            );
+                        }
+                    }
                 }
                 Some(dest)
             }

@@ -191,19 +191,16 @@ pub async fn create_channel(
         }
     };
 
-    let mut body = json!({
-        "name": name,
-        "channel_type": channel_type,
-    });
-    // Merge config into body (flattened)
+    let mut body = json!({});
+    // Merge config into body (flattened), then enforce explicit --name, --type, --enabled
+    // so --config cannot hijack them.
     if let serde_json::Value::Object(mut map) = config_value {
         body.as_object_mut().unwrap().append(&mut map);
     }
-    // Explicit --enabled flag wins over any config.enabled (flattens into the
-    // request, which the factory reads via config.enabled).
-    body.as_object_mut()
-        .unwrap()
-        .insert("enabled".to_string(), json!(enabled));
+    let obj = body.as_object_mut().unwrap();
+    obj.insert("name".to_string(), json!(name));
+    obj.insert("channel_type".to_string(), json!(channel_type));
+    obj.insert("enabled".to_string(), json!(enabled));
     let data = client.post("/messages/channels", &body).await?;
     Ok(CliResponse::success(data, "Channel created"))
 }

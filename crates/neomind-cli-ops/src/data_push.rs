@@ -279,7 +279,9 @@ pub async fn update_target(
             }
         };
         lift_top_level_fields(&mut cfg_val, &mut body);
-        body["config"] = cfg_val;
+        if !cfg_val.as_object().is_some_and(|m| m.is_empty()) {
+            body["config"] = cfg_val;
+        }
     }
     if let Some(e) = enabled {
         body["enabled"] = json!(e);

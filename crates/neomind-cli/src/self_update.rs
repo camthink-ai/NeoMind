@@ -304,19 +304,20 @@ pub fn run_apply_staged() -> Result<()> {
 
         let server_asset = up::server_tarball_filename(arch)?;
         if let Some(expected_tarball_sha) = checksums.get(&server_asset) {
-            // Verify the staged tarball against GitHub's checksums.txt and extract
-            // into a root-owned 0700 directory so an unprivileged `neomind` user
-            // cannot tamper with extracted binaries (TOCTOU protection).
+            // Copy staged tarball into a root-owned 0700 directory BEFORE verifying SHA-256
+            // and extracting, eliminating any TOCTOU swap by the unprivileged `neomind` user.
             let tarball_name = manifest
                 .server_tarball
                 .as_deref()
                 .unwrap_or("neomind.tar.gz");
             let staged_tarball = up::resolve_staged_file(&staging, tarball_name)?;
-            up::verify_file_sha256(&staged_tarball, expected_tarball_sha)?;
+            let root_tmp = up::create_upgrade_tempdir()?;
+            let root_tarball = root_tmp.path().join("neomind.tar.gz");
+            std::fs::copy(&staged_tarball, &root_tarball)?;
+            up::verify_file_sha256(&root_tarball, expected_tarball_sha)?;
             println!("Verified SHA-256 checksum for {server_asset}");
 
-            let root_tmp = up::create_upgrade_tempdir()?;
-            up::extract_tar_gz(&staged_tarball, root_tmp.path())?;
+            up::extract_tar_gz(&root_tarball, root_tmp.path())?;
             let extracted_bin = up::resolve_staged_file(root_tmp.path(), "neomind")?;
             #[cfg(unix)]
             {
@@ -353,14 +354,26 @@ pub fn run_apply_staged() -> Result<()> {
         }
     };
 
-    // If a web tarball is staged and we are enforcing checksums, verify it too.
-    if let (Some(web_tgz), Some(checksums)) = (web_tarball.as_ref(), release_checksums.as_ref()) {
-        let expected_web_sha = checksums.get("neomind-web.tar.gz").ok_or_else(|| {
-            anyhow!("release checksums.txt for v{version} has no entry for neomind-web.tar.gz")
-        })?;
-        up::verify_file_sha256(web_tgz, expected_web_sha)?;
-        println!("Verified SHA-256 checksum for neomind-web.tar.gz");
-    }
+    // Copy staged web tarball into a root-owned 0700 dir before verifying SHA-256 and swapping
+    // so an unprivileged `neomind` user cannot swap the archive between verify and apply_web_dir.
+    let _verified_web_tmp;
+    let verified_web_tarball = if let Some(web_tgz) = web_tarball.as_ref() {
+        let web_tmp = up::create_upgrade_tempdir()?;
+        let root_web_tgz = web_tmp.path().join("neomind-web.tar.gz");
+        std::fs::copy(web_tgz, &root_web_tgz)?;
+        if let Some(checksums) = release_checksums.as_ref() {
+            let expected_web_sha = checksums.get("neomind-web.tar.gz").ok_or_else(|| {
+                anyhow!("release checksums.txt for v{version} has no entry for neomind-web.tar.gz")
+            })?;
+            up::verify_file_sha256(&root_web_tgz, expected_web_sha)?;
+            println!("Verified SHA-256 checksum for neomind-web.tar.gz");
+        }
+        _verified_web_tmp = Some(web_tmp);
+        Some(root_web_tgz)
+    } else {
+        _verified_web_tmp = None;
+        None
+    };
 
     let vstr = up::verify_binary_version(&new_bin, &version)?;
     println!("Verified staged binary: {vstr}");
@@ -377,7 +390,7 @@ pub fn run_apply_staged() -> Result<()> {
     )?;
     println!("Installed → {}", install_dir.join("neomind").display());
 
-    if let Some(web_tgz) = web_tarball.as_ref() {
+    if let Some(web_tgz) = verified_web_tarball.as_ref() {
         match up::apply_web_dir(sudo.as_deref(), web_tgz) {
             Ok(_) => println!("Frontend updated → {}", up::web_dir().display()),
             Err(e) => eprintln!("⚠️ frontend swap failed (binary upgrade still applied): {e}"),

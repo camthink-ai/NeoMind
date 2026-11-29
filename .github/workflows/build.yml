@@ -657,11 +657,20 @@ jobs:
 
           echo "release_notes_file=release_notes.md" >> $GITHUB_OUTPUT
 
+      - name: Generate checksums.txt
+        run: |
+          rm -f checksums.txt
+          while IFS= read -r -d '' f; do
+            (cd "$(dirname "$f")" && sha256sum "$(basename "$f")") >> checksums.txt
+          done < <(find artifacts -type f \( -name '*.tar.gz' -o -name '*.dmg' -o -name '*.msi' -o -name '*.exe' -o -name '*.AppImage' -o -name '*.deb' -o -name '*.rpm' \) ! -name '*.sig' -print0 | sort -z)
+          cat checksums.txt
+
       - name: Create Release
         uses: softprops/action-gh-release@v1
         with:
           body_path: release_notes.md
           files: |
+            checksums.txt
             latest-update.json
             artifacts/**/*.dmg
             artifacts/**/*.msi

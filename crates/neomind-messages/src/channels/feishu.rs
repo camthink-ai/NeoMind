@@ -189,6 +189,8 @@ impl super::ChannelFactory for FeishuChannelFactory {
         let secret = config
             .get("secret")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
 
         let mut channel = FeishuChannel::new(name, hook_id, secret);

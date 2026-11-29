@@ -37,6 +37,7 @@ NC='\033[0m'
 REPO="camthink-ai/NeoMind"
 VERSION="${VERSION:-}"
 INSTALL_DIR="${INSTALL_DIR:-/usr/local/bin}"
+DATA_DIR_EXPLICIT="${DATA_DIR:-}"
 DATA_DIR="${DATA_DIR:-/var/lib/neomind}"
 WEB_DIR="${WEB_DIR:-/var/www/neomind}"
 NO_WEB="${NO_WEB:-false}"
@@ -234,7 +235,7 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=${DATA_DIR} ${WEB_DIR}
+ReadWritePaths=${DATA_DIR} -${WEB_DIR}
 
 [Install]
 WantedBy=multi-user.target
@@ -442,6 +443,11 @@ EOF
 install_darwin() {
     status "Installing NeoMind on macOS..."
 
+    # Default DATA_DIR to user-writable Application Support on macOS unless explicitly overridden.
+    if [ -z "$DATA_DIR_EXPLICIT" ]; then
+        DATA_DIR="${HOME}/Library/Application Support/NeoMind"
+    fi
+
     # Create directories
     $SUDO mkdir -p "$INSTALL_DIR"
     mkdir -p "$DATA_DIR"
@@ -508,7 +514,11 @@ install_darwin() {
     <array>
         <string>${INSTALL_DIR}/neomind</string>
         <string>serve</string>
+        <string>--port</string>
+        <string>${PORT}</string>
     </array>
+    <key>WorkingDirectory</key>
+    <string>${DATA_DIR}</string>
     <key>RunAtLoad</key>
     <true/>
     <key>KeepAlive</key>

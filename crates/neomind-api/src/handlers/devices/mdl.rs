@@ -378,9 +378,6 @@ fn commands_from_json_value(value: serde_json::Value) -> Vec<CommandDefinition> 
                     // Flatten params object into individual parameters
                     if let serde_json::Value::Object(params_obj) = val {
                         for (param_key, param_val) in params_obj {
-                            template_fields
-                                .push(format!(r#""{}": ${{{{{}}}}}"#, param_key, param_key));
-
                             let data_type = infer_data_type(param_val);
                             parameters.push(ParameterDefinition {
                                 name: param_key.clone(),
@@ -398,17 +395,17 @@ fn commands_from_json_value(value: serde_json::Value) -> Vec<CommandDefinition> 
                                 validation: vec![],
                             });
                         }
-                        // Keep params in template as nested object
+                        // Keep params in template as nested object with single-brace `${name}` placeholders.
                         let param_templates: Vec<String> = params_obj
                             .keys()
-                            .map(|k| format!(r#""{}": ${{{{{}}}}}"#, k, k))
+                            .map(|k| format!(r#""{}": ${{{}}}"#, k, k))
                             .collect();
                         template_fields
                             .push(format!(r#""params": {{{}}}"#, param_templates.join(", ")));
                     }
                 } else {
                     // Regular field
-                    template_fields.push(format!(r#""{}": ${{{{{}}}}}"#, key, key));
+                    template_fields.push(format!(r#""{}": ${{{}}}"#, key, key));
 
                     let data_type = infer_data_type(val);
                     parameters.push(ParameterDefinition {
@@ -881,9 +878,9 @@ mod tests {
         // Command name is now the value of "action" key
         assert_eq!(commands[0].name, "turn_on");
         assert_eq!(commands[0].display_name, "Turn On");
-        // Template uses double braces: ${{action}}
-        assert!(commands[0].payload_template.contains("${{action}}"));
-        assert!(commands[0].payload_template.contains("${{brightness}}"));
+        // Template uses single-brace `${name}` syntax expected by `payload_template::render`.
+        assert!(commands[0].payload_template.contains("${action}"));
+        assert!(commands[0].payload_template.contains("${brightness}"));
         assert_eq!(commands[0].parameters.len(), 2);
         assert_eq!(commands[0].parameters[0].name, "action");
         assert_eq!(commands[0].parameters[1].name, "brightness");
@@ -974,13 +971,13 @@ mod tests {
         assert_eq!(commands[0].name, "capture");
         assert_eq!(commands[0].display_name, "Capture");
 
-        // Payload template should have all fields
-        assert!(commands[0].payload_template.contains("${{cmd}}"));
+        // Payload template should have all fields using single-brace `${name}` syntax.
+        assert!(commands[0].payload_template.contains("${cmd}"));
         assert!(commands[0].payload_template.contains(r#""params": {"#));
-        assert!(commands[0].payload_template.contains("${{enable_ai}}"));
-        assert!(commands[0].payload_template.contains("${{chunk_size}}"));
-        assert!(commands[0].payload_template.contains("${{store_to_sd}}"));
-        assert!(commands[0].payload_template.contains("${{request_id}}"));
+        assert!(commands[0].payload_template.contains("${enable_ai}"));
+        assert!(commands[0].payload_template.contains("${chunk_size}"));
+        assert!(commands[0].payload_template.contains("${store_to_sd}"));
+        assert!(commands[0].payload_template.contains("${request_id}"));
 
         // Parameters should include cmd, flattened params fields, request_id (order may vary)
         assert_eq!(commands[0].parameters.len(), 5);
@@ -1104,10 +1101,10 @@ mod tests {
         assert!(param_names.contains(&"brightness"));
         assert!(param_names.contains(&"color"));
 
-        // Payload template should have nested params object
+        // Payload template should have nested params object with single-brace `${name}` syntax.
         assert!(commands[0].payload_template.contains(r#""params": {"#));
-        assert!(commands[0].payload_template.contains("${{brightness}}"));
-        assert!(commands[0].payload_template.contains("${{color}}"));
+        assert!(commands[0].payload_template.contains("${brightness}"));
+        assert!(commands[0].payload_template.contains("${color}"));
     }
 
     #[test]

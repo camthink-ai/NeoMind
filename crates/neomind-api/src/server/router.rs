@@ -407,14 +407,6 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/llm-backends/stats",
             get(llm_backends::get_backend_stats_handler),
         )
-        .route(
-            "/api/llm-backends/ollama/models",
-            get(llm_backends::list_ollama_models_handler),
-        )
-        .route(
-            "/api/llm-backends/llamacpp/server-info",
-            get(llm_backends::list_llamacpp_server_info_handler),
-        )
         // === Messages Channels (moved from public - expose config) ===
         .route(
             "/api/messages/channels",
@@ -1054,19 +1046,9 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/builtin-llm/runtime",
             get(crate::builtin_llm::handlers::runtime_status_handler),
         )
-        // Instances API (remote backend management)
+        // Instances API (read-only list/get here; mutations and connectivity probes require Admin below)
         .route("/api/instances", get(instances::list_instances_handler))
-        .route("/api/instances", post(instances::create_instance_handler))
-        .route(
-            "/api/instances/:id",
-            get(instances::get_instance_handler)
-                .put(instances::update_instance_handler)
-                .delete(instances::delete_instance_handler),
-        )
-        .route(
-            "/api/instances/:id/test",
-            post(instances::test_instance_handler),
-        )
+        .route("/api/instances/:id", get(instances::get_instance_handler))
         // Frontend Component read-only endpoints (install/uninstall require Admin below)
         .route(
             "/api/frontend-components/updates",
@@ -1162,6 +1144,26 @@ pub fn create_router_with_state(state: ServerState) -> Router {
                 .route(
                     "/api/frontend-components/:id",
                     delete(frontend_components::uninstall_component_handler),
+                )
+                // Remote instances mutations & outbound connectivity probes (admin-only)
+                .route("/api/instances", post(instances::create_instance_handler))
+                .route(
+                    "/api/instances/:id",
+                    put(instances::update_instance_handler)
+                        .delete(instances::delete_instance_handler),
+                )
+                .route(
+                    "/api/instances/:id/test",
+                    post(instances::test_instance_handler),
+                )
+                // Outbound LLM endpoint discovery probes (admin-only; SSRF-sensitive)
+                .route(
+                    "/api/llm-backends/ollama/models",
+                    get(llm_backends::list_ollama_models_handler),
+                )
+                .route(
+                    "/api/llm-backends/llamacpp/server-info",
+                    get(llm_backends::list_llamacpp_server_info_handler),
                 )
                 // IM Bridges API (all routes admin-only)
                 .route("/api/im-bridges", get(im_bridges::list_bridges_handler))

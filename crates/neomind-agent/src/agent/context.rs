@@ -516,7 +516,7 @@ fn extract_first_phrase(text: &str, max_len: usize) -> String {
     // Try to break at sentence boundary
     if let Some(pos) = trimmed.find('。') {
         if pos <= max_len {
-            return trimmed[..pos + 1].to_string();
+            return trimmed[..pos + '。'.len_utf8()].to_string();
         }
     }
 

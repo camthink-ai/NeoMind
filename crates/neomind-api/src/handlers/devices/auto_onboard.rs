@@ -1272,6 +1272,17 @@ pub async fn get_onboard_config(
     ok(config)
 }
 
+/// Partial update payload for auto-onboarding configuration.
+#[derive(utoipa::ToSchema, Debug, Deserialize, Default)]
+pub struct UpdateAutoOnboardConfigRequest {
+    #[serde(default)]
+    pub enabled: Option<bool>,
+    #[serde(default)]
+    pub max_samples: Option<usize>,
+    #[serde(default)]
+    pub draft_retention_secs: Option<u64>,
+}
+
 /// Update auto-onboarding configuration
 #[utoipa::path(
     put,
@@ -1284,9 +1295,19 @@ pub async fn get_onboard_config(
 )]
 pub async fn update_onboard_config(
     State(state): State<ServerState>,
-    Json(config): Json<AutoOnboardConfig>,
+    Json(patch): Json<UpdateAutoOnboardConfigRequest>,
 ) -> HandlerResult<SuccessResponse> {
     let manager = get_auto_onboard_manager(&state).await?;
+    let mut config = manager.get_config().await;
+    if let Some(enabled) = patch.enabled {
+        config.enabled = enabled;
+    }
+    if let Some(max_samples) = patch.max_samples {
+        config.max_samples = max_samples;
+    }
+    if let Some(retention) = patch.draft_retention_secs {
+        config.draft_retention_secs = retention;
+    }
     manager.update_config(config).await;
     ok(SuccessResponse {
         message: "Configuration updated".to_string(),
@@ -1538,11 +1559,13 @@ pub struct ApproveDraftResponse {
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct ApproveDraftDeviceRequest {
     /// Optional existing device type to reuse instead of creating a new one
+    #[serde(default, alias = "device_type")]
     pub existing_type: Option<String>,
     /// Optional new type details (when creating a custom new type)
+    #[serde(default)]
     pub new_type: Option<NewTypeDetails>,
     /// Device instance name (user-friendly name for this specific device)
-    #[serde(default)]
+    #[serde(default, alias = "name")]
     pub device_name: Option<String>,
 }
 
@@ -1635,6 +1658,7 @@ pub struct UpdateDraftDeviceRequest {
 /// Request to reject a draft device
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct RejectDraftDeviceRequest {
+    #[serde(default)]
     pub reason: String,
 }
 

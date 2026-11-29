@@ -498,6 +498,12 @@ impl AgentApplicationService {
             };
             if !dry_run && !is_probe {
                 self.store.save_execution(exec.clone())?;
+                if let Ok(mut rt) = self.store.get_runtime(id) {
+                    rt.stats.last_execution_id = Some(exec.id.clone());
+                    rt.stats.last_execution_at = Some(exec.finished_at);
+                    rt.updated_at = exec.finished_at;
+                    let _ = self.store.set_runtime(rt);
+                }
             }
             return Ok(RunResponse {
                 dry_run,

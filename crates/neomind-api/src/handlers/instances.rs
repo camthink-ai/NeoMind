@@ -143,15 +143,23 @@ pub async fn update_instance_handler(
     if let Some(name) = req.name {
         instance.name = name;
     }
-    if let Some(url) = req.url {
+    let url_changed = if let Some(url) = req.url {
+        let changed = url != instance.url;
         instance.url = url;
-    }
+        changed
+    } else {
+        false
+    };
     if let Some(api_key) = req.api_key {
         if api_key.is_empty() {
             instance.api_key = None;
         } else {
             instance.api_key = Some(api_key);
         }
+    } else if url_changed {
+        // Never retain a previously stored remote API key when the target URL changes
+        // (prevents redirecting stored credentials to an attacker-controlled host).
+        instance.api_key = None;
     }
 
     instance.validate().map_err(ErrorResponse::bad_request)?;
@@ -213,22 +221,53 @@ pub async fn test_instance_handler(
 
     let health_url = format!("{}/api/health", instance.url.trim_end_matches('/'));
 
-    // SSRF protection: reject loopback / link-local / cloud-metadata targets.
-    // Without this, an authenticated user can probe internal services.
-    let url_lower = instance.url.to_lowercase();
-    const SSRF_TARGETS: &[&str] = &[
-        "//localhost",
-        "//127.0.0.1",
-        "//[::1]",
-        "//0.0.0.0",
-        "169.254.169.254", // AWS/GCP/Azure cloud metadata
-    ];
-    for target in SSRF_TARGETS {
-        if url_lower.contains(target) {
+    // SSRF protection: parse URL, enforce http(s) scheme, resolve host IPs, and reject
+    // loopback / link-local / cloud-metadata / unspecified / multicast destinations
+    // (cannot be bypassed by 127.0.0.2, [::ffff:127.0.0.1], DNS rebinding, or 302 redirects).
+    let parsed_url = reqwest::Url::parse(&health_url)
+        .map_err(|e| ErrorResponse::bad_request(format!("Invalid instance URL: {e}")))?;
+    if !matches!(parsed_url.scheme(), "http" | "https") {
+        return Err(ErrorResponse::bad_request(
+            "Instance URL must use http:// or https://",
+        ));
+    }
+    let host = parsed_url
+        .host_str()
+        .ok_or_else(|| ErrorResponse::bad_request("Instance URL missing host"))?;
+    let port = parsed_url.port_or_known_default().unwrap_or(80);
+    let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
+        ErrorResponse::bad_request(format!("Failed to resolve instance host '{host}': {e}"))
+    })?;
+    let is_blocked_ip = |ip: std::net::IpAddr| -> bool {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_loopback()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    v4.is_loopback()
+                        || v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_multicast()
+                        || v4.is_broadcast()
+                } else {
+                    v6.is_loopback()
+                        || v6.is_unspecified()
+                        || v6.is_multicast()
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            }
+        }
+    };
+    for addr in addrs {
+        if is_blocked_ip(addr.ip()) {
             return Err(ErrorResponse::bad_request(format!(
-                "Instance URL targets a blocked address ({}). \
-                 Use the local API for localhost instances.",
-                target
+                "Instance URL resolves to a blocked address ({}). Use the local API for localhost instances.",
+                addr.ip()
             )));
         }
     }
@@ -236,6 +275,7 @@ pub async fn test_instance_handler(
     let start = std::time::Instant::now();
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| ErrorResponse::internal(format!("HTTP client error: {}", e)))?;
 

@@ -530,25 +530,34 @@ impl HostedAiAgentRuntime {
     ) -> Vec<neomind_ai_agent::ports::ConversationTurn> {
         let mut raw_turns: Vec<neomind_ai_agent::ports::ConversationTurn> = Vec::new();
 
-        // Prefer in-memory formal history (populated during this process lifetime),
-        // falling back to durable redb rows after a server restart.
+        // Combine in-memory formal history with durable redb rows when mem_hist has fewer
+        // than `max_turns` entries (e.g. run #2 after a server restart) so pre-restart turns
+        // are not abruptly dropped once 1 new run enters memory.
         let mem_hist = self.durable.mem.formal_history(id);
-        if !mem_hist.is_empty() {
-            let start = mem_hist.len().saturating_sub(max_turns);
-            for exec in &mem_hist[start..] {
-                if let Some(turn) = turn_from_exec_record(exec) {
-                    raw_turns.push(turn);
-                }
-            }
-        } else if let Some(store) = &self.durable.store {
-            if let Ok(mut rows) = store.list_formal_executions(id) {
-                rows.sort_by_key(|r| r.finished_at);
-                let start = rows.len().saturating_sub(max_turns);
-                for row in &rows[start..] {
-                    if let Some(turn) = turn_from_storage_row(row) {
-                        raw_turns.push(turn);
+        let mem_ids: std::collections::HashSet<&str> =
+            mem_hist.iter().map(|e| e.id.as_str()).collect();
+        if mem_hist.len() < max_turns {
+            if let Some(store) = &self.durable.store {
+                if let Ok(mut rows) = store.list_formal_executions(id) {
+                    rows.sort_by_key(|r| r.finished_at);
+                    let needed = max_turns.saturating_sub(mem_hist.len());
+                    let prior: Vec<_> = rows
+                        .into_iter()
+                        .filter(|r| !mem_ids.contains(r.id.as_str()))
+                        .collect();
+                    let start = prior.len().saturating_sub(needed);
+                    for row in &prior[start..] {
+                        if let Some(turn) = turn_from_storage_row(row) {
+                            raw_turns.push(turn);
+                        }
                     }
                 }
+            }
+        }
+        let mem_start = mem_hist.len().saturating_sub(max_turns);
+        for exec in &mem_hist[mem_start..] {
+            if let Some(turn) = turn_from_exec_record(exec) {
+                raw_turns.push(turn);
             }
         }
 

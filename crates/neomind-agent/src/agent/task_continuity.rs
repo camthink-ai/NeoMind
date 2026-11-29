@@ -852,25 +852,104 @@ pub struct PendingBulkDelete {
     pub turn: u64,
 }
 
+fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
+    let bytes = haystack_lower.as_bytes();
+    let wbytes = word.as_bytes();
+    if wbytes.is_empty() || bytes.len() < wbytes.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i + wbytes.len() <= bytes.len() {
+        if &bytes[i..i + wbytes.len()] == wbytes {
+            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let after_ok =
+                i + wbytes.len() == bytes.len() || !bytes[i + wbytes.len()].is_ascii_alphanumeric();
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
 impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
         let lower = msg.to_ascii_lowercase();
-        const CANCEL_CUES: &[&str] = &[
+        const ZH_CANCEL: &[&str] = &[
             "取消",
             "算了",
             "不要删",
             "别删",
             "停止",
-            "cancel",
-            "abort",
+            "不要",
+            "不行",
+            "不用",
+            "不删",
+            "别动",
+            "暂停",
+        ];
+        const EN_CANCEL_PHRASES: &[&str] = &[
             "don't delete",
             "do not delete",
             "never mind",
             "nevermind",
+            "hold on",
         ];
-        CANCEL_CUES
-            .iter()
-            .any(|k| msg.contains(k) || lower.contains(k))
+        const EN_CANCEL_WORDS: &[&str] = &[
+            "cancel", "abort", "no", "nope", "stop", "wait", "don't", "dont", "nah",
+        ];
+        ZH_CANCEL.iter().any(|k| msg.contains(k))
+            || msg.trim() == "不"
+            || msg.trim() == "别"
+            || EN_CANCEL_PHRASES.iter().any(|k| lower.contains(k))
+            || EN_CANCEL_WORDS
+                .iter()
+                .any(|w| contains_ascii_word(&lower, w))
+    }
+
+    pub fn is_confirm_message(msg: &str) -> bool {
+        if Self::is_cancel_message(msg) {
+            return false;
+        }
+        let trimmed = msg.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        const ZH_CONFIRM: &[&str] = &[
+            "确认",
+            "确定",
+            "是的",
+            "好的",
+            "好，",
+            "行，",
+            "可以",
+            "继续",
+            "同意",
+            "对，",
+            "删吧",
+            "清空吧",
+            "删掉",
+            "全删",
+            "全部删",
+        ];
+        const ZH_EXACT: &[&str] = &["嗯", "好", "行", "对", "是", "删"];
+        const EN_CONFIRM_PHRASES: &[&str] = &[
+            "go ahead",
+            "do it",
+            "delete them",
+            "delete all",
+            "yes please",
+            "confirm delete",
+        ];
+        const EN_CONFIRM_WORDS: &[&str] = &[
+            "confirm", "confirmed", "yes", "yeah", "yep", "ok", "okay", "sure", "proceed",
+            "continue", "wipe",
+        ];
+        ZH_EXACT.contains(&trimmed)
+            || ZH_CONFIRM.iter().any(|k| trimmed.contains(k))
+            || EN_CONFIRM_PHRASES.iter().any(|k| lower.contains(k))
+            || EN_CONFIRM_WORDS
+                .iter()
+                .any(|w| contains_ascii_word(&lower, w))
     }
 }
 
@@ -977,8 +1056,8 @@ impl TaskState {
 
     /// True when a previous turn recorded a bulk-delete confirmation for `domain`,
     /// `current_turn` is the immediately following turn (`pending.turn + 1`), and
-    /// `latest_user_msg` is NOT a cancellation. No brittle Turn-2 keyword list
-    /// required — even "嗯" / "ok" / clicking the UI confirm card unlocks it.
+    /// `latest_user_msg` is an explicit affirmative confirmation (not a refusal or
+    /// unrelated topic switch).
     pub fn is_bulk_delete_confirmed(
         &self,
         domain: &str,
@@ -991,7 +1070,7 @@ impl TaskState {
         if p.domain != domain || current_turn != p.turn.saturating_add(1) {
             return false;
         }
-        !PendingBulkDelete::is_cancel_message(latest_user_msg)
+        PendingBulkDelete::is_confirm_message(latest_user_msg)
     }
 
     /// Auto-expire stale or cancelled pending bulk-delete state so unrelated

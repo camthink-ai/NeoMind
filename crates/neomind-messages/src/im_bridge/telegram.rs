@@ -241,6 +241,10 @@ impl ImBridge for TelegramBridge {
                                     if let Some(uid) = uid {
                                         offset = uid + 1;
                                     }
+                                } else {
+                                    // Stop advancing offset for later non-text updates in this batch
+                                    // so Telegram redelivers the un-published text update.
+                                    break;
                                 }
                             } else if let Some(uid) = uid {
                                 // 非 message update（edited/inline/图片…）直接推进。

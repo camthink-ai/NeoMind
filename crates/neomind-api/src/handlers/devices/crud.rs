@@ -1013,7 +1013,23 @@ pub async fn update_device_handler(
                 }
             }
         }
-        serde_json::from_value(config_json).map_err(|e| {
+        // Merge incoming keys onto existing connection_config so partial updates
+        // (e.g. `device update <ID> --topic new/up`) never wipe command_topic,
+        // webhook_token, json_path, or other existing fields.
+        let merged_json = match (serde_json::to_value(&existing.connection_config), config_json) {
+            (Ok(serde_json::Value::Object(mut base)), serde_json::Value::Object(patch)) => {
+                for (k, v) in patch {
+                    if v.is_null() {
+                        base.remove(&k);
+                    } else {
+                        base.insert(k, v);
+                    }
+                }
+                serde_json::Value::Object(base)
+            }
+            (_, patch) => patch,
+        };
+        serde_json::from_value(merged_json).map_err(|e| {
             ErrorResponse::bad_request(format!("Invalid connection_config: {}", e)).with_hint(
                 "Optional adapter fields: MQTT — telemetry_topic, command_topic, json_path; \
                  Home Assistant — entity_id.",

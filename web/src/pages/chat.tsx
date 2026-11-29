@@ -1092,29 +1092,33 @@ export function ChatPage() {
       // Keep draft by request id until server MessageReceived — local
       // ws.send / queue success is NOT a receive-ack.
       stashPendingDraft(requestId, draftSession, draftStash)
-      if (!wireOk) {
+    }
+    if (!wireOk) {
+      // beginTurn already armed the stream machine — reach a terminal
+      // state even when no Error+end will arrive (queue/wire fail),
+      // including override sends from BulkDeleteConfirmCard / AuthorizeConfirmBar.
+      hardReset()
+      if (!isOverrideSend && draftStash) {
         settlePendingDraft(requestId, "failed")
-        // beginTurn already armed the stream machine — reach a terminal
-        // state even when no Error+end will arrive (queue/wire fail).
-        hardReset()
         setInput(draftStash.message)
         setAttachedImages(draftStash.images)
         setChatReferences(draftStash.references)
         setChatContentNodes(draftStash.contentNodes ?? [])
-        toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
-      } else {
-        void ws.waitForReceiveAck(requestId).then((ack) => {
-          if (ack.status === "accepted") {
+      }
+      toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
+    } else {
+      void ws.waitForReceiveAck(requestId).then((ack) => {
+        if (ack.status === "accepted") {
+          if (!isOverrideSend && draftStash) {
             settlePendingDraft(requestId, "accepted")
-            return
           }
-          // rejected / timeout / queue_drop: always terminal-reset the stream
-          // machine (server may omit Error+end on some reject paths).
-          hardReset()
-          // Persist under the original session always; hydrate the editor
-          // only if we are still on that session and it is unmodified.
-          // Drop any still-queued copy — no server clientRequestId dedupe yet.
-          ws.dropPendingByRequestId(requestId)
+          return
+        }
+        // rejected / timeout / queue_drop: always terminal-reset the stream
+        // machine (server may omit Error+end on some reject paths).
+        hardReset()
+        ws.dropPendingByRequestId(requestId)
+        if (!isOverrideSend && draftStash) {
           const restored = settlePendingDraft(requestId, "failed")
           if (restored) {
             const live = composerDraftRef.current
@@ -1135,9 +1139,9 @@ export function ChatPage() {
               setChatContentNodes(restored.contentNodes ?? [])
             }
           }
-          toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
-        })
-      }
+        }
+        toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
+      })
     }
 
     requestAnimationFrame(() => {

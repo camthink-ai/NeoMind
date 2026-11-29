@@ -1100,13 +1100,23 @@ fn extract_widget_from_targz(path: &Path) -> Result<(String, Vec<u8>)> {
         let mut depth = 0usize;
         let mut ignored = false;
         for comp in entry_path.components() {
-            if let std::path::Component::Normal(os) = comp {
-                let s = os.to_string_lossy();
-                if s == "node_modules" || s == "__MACOSX" || (s.starts_with('.') && s != ".") {
+            match comp {
+                std::path::Component::Normal(os) => {
+                    let s = os.to_string_lossy();
+                    if s == "node_modules" || s == "__MACOSX" || (s.starts_with('.') && s != ".") {
+                        ignored = true;
+                        break;
+                    }
+                    depth += 1;
+                }
+                std::path::Component::CurDir => {}
+                std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_) => {
+                    // Reject path traversal / absolute paths inside archives.
                     ignored = true;
                     break;
                 }
-                depth += 1;
             }
         }
         if ignored {

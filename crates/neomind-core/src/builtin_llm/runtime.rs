@@ -184,9 +184,14 @@ impl RuntimeVariant {
     /// Linux x64 with a qualifying NVIDIA GPU (see `nvidia_probe_prefers_cuda`)
     /// gets our self-hosted CUDA build. Everything else keeps the CPU build.
     pub fn detect() -> Self {
-        let env = Self::from_env();
-        if env != RuntimeVariant::Cpu {
-            return env;
+        if let Ok(raw) = std::env::var("NEOMIND_BUILTIN_RUNTIME_VARIANT") {
+            let trimmed = raw.trim();
+            if trimmed.eq_ignore_ascii_case("cpu") {
+                return RuntimeVariant::Cpu;
+            }
+            if !trimmed.is_empty() {
+                return Self::from_env();
+            }
         }
         if cfg!(target_os = "linux")
             && matches!(std::env::consts::ARCH, "aarch64" | "arm64")

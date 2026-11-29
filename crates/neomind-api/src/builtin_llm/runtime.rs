@@ -733,9 +733,15 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
         Ok(())
     } else {
         use flate2::read::GzDecoder;
+        const MAX_ARCHIVE_ENTRIES: usize = 10_000;
         let gz = GzDecoder::new(reader);
         let mut ar = tar::Archive::new(gz);
+        let mut entry_count = 0usize;
         for entry_res in ar.entries()? {
+            entry_count += 1;
+            if entry_count > MAX_ARCHIVE_ENTRIES {
+                anyhow::bail!("tar archive exceeds max entry count ({MAX_ARCHIVE_ENTRIES})");
+            }
             let mut entry = entry_res?;
             let raw_path = entry.path()?.into_owned();
             let clean = clean_relative_archive_path(&raw_path)?;
@@ -761,6 +767,14 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
                     if !parent.canonicalize()?.starts_with(&canonical_out) {
                         anyhow::bail!(
                             "tar parent directory escapes output directory: {}",
+                            clean.display()
+                        );
+                    }
+                }
+                if let Ok(meta) = std::fs::symlink_metadata(&dest) {
+                    if meta.file_type().is_symlink() {
+                        anyhow::bail!(
+                            "refusing to overwrite pre-existing symlink in tar archive: {}",
                             clean.display()
                         );
                     }

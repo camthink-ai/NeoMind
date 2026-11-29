@@ -364,6 +364,15 @@ impl ImRouter {
             .clone()
     }
 
+    /// Check whether `chat_id` is currently permitted by the runtime allowlist
+    /// (`None` = allow all; `Some(set)` = must be present in `set`).
+    pub async fn is_chat_allowed(&self, chat_id: &str) -> bool {
+        match self.allowlist.lock().await.as_ref() {
+            None => true,
+            Some(set) => set.contains(chat_id),
+        }
+    }
+
     /// 替换整个运行时 allowlist（`None` = 允许所有）。供 API（DELETE allowlist）
     /// 从持久化存储重建内存集合使用。
     pub async fn set_allowlist(&self, list: Option<HashSet<String>>) {

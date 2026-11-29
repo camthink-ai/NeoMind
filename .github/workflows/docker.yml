@@ -147,14 +147,18 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
-      # Combine the per-arch images into a single multi-arch manifest, tagged
-      # both :<version> and :latest. `docker pull` then auto-selects the arch.
+      # Combine the per-arch images into a single multi-arch manifest.
+      # Only update :latest on stable semver release tags (vX.Y.Z), never on
+      # workflow_dispatch (dev) or prerelease tags (vX.Y.Z-rc.N).
       - name: Merge per-arch images into multi-arch manifest
         run: |
           V="${{ steps.ver.outputs.version }}"
+          TAGS=(-t "${{ env.IMAGE }}:${V}")
+          if [ "${{ github.event_name }}" = "push" ] && [[ "${GITHUB_REF_NAME}" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            TAGS+=(-t "${{ env.IMAGE }}:latest")
+          fi
           docker buildx imagetools create \
-            -t ${{ env.IMAGE }}:${V} \
-            -t ${{ env.IMAGE }}:latest \
+            "${TAGS[@]}" \
             ${{ env.IMAGE }}:${V}-amd64 \
             ${{ env.IMAGE }}:${V}-arm64
 

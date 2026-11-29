@@ -2744,12 +2744,13 @@ async fn handle_ws_socket(
                                                 // never fall into non-stream (that path used raw
                                                 // chat_req.message and bypassed refs/authorize).
                                                 debug_assert!(ws_rejected_blocks_nonstream_fallback());
+                                                let reject_reason = receive_ack_reject_reason(&e);
                                                 if let Some(ref rid) = client_request_id {
                                                     let ack = message_received_frame(
                                                         rid,
                                                         "rejected",
                                                         Some(&task_session_id),
-                                                        Some(receive_ack_reject_reason(&e)),
+                                                        Some(reject_reason),
                                                     );
                                                     if socket.send(AxumMessage::Text(ack)).await.is_err() {
                                                         break;
@@ -2762,18 +2763,22 @@ async fn handle_ws_socket(
                                                     backend_id = ?backend_id_str,
                                                     "Streaming multimodal failed — rejecting without non-stream fallback"
                                                 );
-                                                let _ = task_state
-                                                    .agents
-                                                    .session_manager
-                                                    .session_store()
-                                                    .delete_pending_stream(&task_session_id);
                                                 let (err_frame, end_frame) =
                                                     ws_reject_terminal_frames(&task_session_id, &err_str);
                                                 if socket.send(AxumMessage::Text(err_frame)).await.is_err() {
                                                     break;
                                                 }
-                                                if socket.send(AxumMessage::Text(end_frame)).await.is_err() {
-                                                    break;
+                                                // Never wipe the live turn's snapshot or emit a synthetic `end`
+                                                // when rejecting a second concurrent message on a busy session.
+                                                if reject_reason != "session_busy" {
+                                                    let _ = task_state
+                                                        .agents
+                                                        .session_manager
+                                                        .session_store()
+                                                        .delete_pending_stream(&task_session_id);
+                                                    if socket.send(AxumMessage::Text(end_frame)).await.is_err() {
+                                                        break;
+                                                    }
                                                 }
                                             }
                                         }
@@ -2924,6 +2929,7 @@ async fn handle_ws_socket(
                                                         debug_assert!(
                                                             ws_rejected_blocks_nonstream_fallback()
                                                         );
+                                                        let reject_reason = receive_ack_reject_reason(&e);
                                                         if let Some(ref rid) = task_client_request_id {
                                                             let _ = task_tx
                                                                 .send(StreamEvent {
@@ -2931,7 +2937,7 @@ async fn handle_ws_socket(
                                                                         rid,
                                                                         "rejected",
                                                                         Some(&task_session_id),
-                                                                        Some(receive_ack_reject_reason(&e)),
+                                                                        Some(reject_reason),
                                                                     ),
                                                                 })
                                                                 .await;
@@ -2952,14 +2958,18 @@ async fn handle_ws_socket(
                                                         let _ = task_tx
                                                             .send(StreamEvent { json: err_frame })
                                                             .await;
-                                                        let _ = task_tx
-                                                            .send(StreamEvent { json: end_frame })
-                                                            .await;
-                                                        let _ = task_state
-                                                            .agents
-                                                            .session_manager
-                                                            .session_store()
-                                                            .delete_pending_stream(&snapshot_cleanup_id);
+                                                        // Never wipe the live turn's snapshot or emit a synthetic `end`
+                                                        // when rejecting a second concurrent message on a busy session.
+                                                        if reject_reason != "session_busy" {
+                                                            let _ = task_tx
+                                                                .send(StreamEvent { json: end_frame })
+                                                                .await;
+                                                            let _ = task_state
+                                                                .agents
+                                                                .session_manager
+                                                                .session_store()
+                                                                .delete_pending_stream(&snapshot_cleanup_id);
+                                                        }
                                                     }
                                                 }
                                             });

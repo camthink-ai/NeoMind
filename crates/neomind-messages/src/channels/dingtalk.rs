@@ -197,6 +197,8 @@ impl super::ChannelFactory for DingTalkChannelFactory {
         let secret = config
             .get("secret")
             .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
             .map(|s| s.to_string());
 
         let mut channel = DingTalkChannel::new(name, access_token, secret);

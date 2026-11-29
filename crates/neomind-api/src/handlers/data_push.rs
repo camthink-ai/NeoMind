@@ -262,16 +262,19 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
 )]
 pub async fn list_push_targets_handler(
     State(state): State<ServerState>,
-    Query(_params): Query<ListTargetsQuery>,
+    Query(params): Query<ListTargetsQuery>,
 ) -> HandlerResult<serde_json::Value> {
     let data_push = state.data_push.read().await;
     let manager = data_push
         .as_ref()
         .ok_or_else(|| ErrorResponse::internal("Data push manager not initialized"))?;
 
-    let targets = manager
+    let mut targets = manager
         .list_targets()
         .map_err(|e| ErrorResponse::internal(e.to_string()))?;
+    if let Some(en) = params.enabled {
+        targets.retain(|t| t.enabled == en);
+    }
 
     let masked: Vec<serde_json::Value> = targets.iter().map(target_to_masked_json).collect();
 

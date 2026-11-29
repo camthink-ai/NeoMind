@@ -1216,6 +1216,7 @@ pub(super) fn drive_react_stream(
                     // below inherits the same per-round semantics.
                     thinking_start_time = None;
                     thinking_timeout_warned = false;
+                    thinking_content.clear();
                     has_thinking = false;
                     has_content = false;
                     // Reset repetition tracking for the new round to prevent
@@ -1866,14 +1867,14 @@ pub(super) fn drive_react_stream(
                             if !bulk_behavior {
                                 continue;
                             }
-                            // Also recognize explicit Turn-2 confirmation when the model
-                            // already asked for confirmation in Turn 1 without triggering
-                            // a PendingBulkDelete block.
+                            // Also recognize explicit Turn-2 confirmation ONLY from the
+                            // immediately preceding user turn (never jumping across an
+                            // intervening Cancel/unrelated turn).
                             let explicit_turn2_confirm = recent_user_messages.len() >= 2
                                 && super::tool_exec::user_confirms_follow_up(latest_user)
-                                && recent_user_messages[..recent_user_messages.len() - 1]
-                                    .iter()
-                                    .any(|m| super::tool_exec::user_requests_bulk_delete(m));
+                                && super::tool_exec::user_requests_bulk_delete(
+                                    &recent_user_messages[recent_user_messages.len() - 2],
+                                );
                             let (confirmed, pending_to_clear) =
                                 if turn_confirmed_bulk_domains.contains(&domain) {
                                     (true, None)
@@ -3196,6 +3197,7 @@ pub(super) fn drive_react_stream(
                         tool_calls_detected = false;
                         tool_calls.clear();
                         content_before_tools.clear();
+                        thinking_content.clear();
 
                         yield AgentEvent::IntermediateEnd;
                         continue 'multi_round_loop;

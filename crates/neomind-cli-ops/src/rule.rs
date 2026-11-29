@@ -235,6 +235,13 @@ pub fn compose_rule_update_body(
     let mut body = serde_json::Map::new();
     for f in UPDATE_BODY_FIELDS {
         if let Some(v) = existing.get(f) {
+            // GET /api/rules/:id serializes `condition: None` (Schedule/Manual rules)
+            // as `{"condition_type": "none"}`, which PUT /api/rules/:id rejects.
+            if *f == "condition"
+                && v.get("condition_type").and_then(|ct| ct.as_str()) == Some("none")
+            {
+                continue;
+            }
             body.insert((*f).to_string(), v.clone());
         }
     }
@@ -258,7 +265,10 @@ pub fn compose_rule_update_body(
         || patch.operator.is_some()
         || patch.threshold.is_some();
     if retargeting {
-        let existing_cond = existing.get("condition").and_then(|v| v.as_object());
+        let existing_cond = existing
+            .get("condition")
+            .and_then(|v| v.as_object())
+            .filter(|c| c.get("condition_type").and_then(|v| v.as_str()) == Some("comparison"));
         let existing_source = existing_cond
             .and_then(|c| c.get("source"))
             .and_then(|v| v.as_str())

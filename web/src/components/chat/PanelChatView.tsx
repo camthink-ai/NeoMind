@@ -53,6 +53,7 @@ import {
   type AuthorizeNewOperationConfirm,
 } from "@/lib/chat/authorizeNewOperation"
 import { AuthorizeConfirmBar } from "./AuthorizeConfirmBar"
+import { BulkDeleteConfirmCard } from "./BulkDeleteConfirmCard"
 import { ChatScrollPill } from "./ChatScrollPill"
 import { X, Minimize2, Bot, Plus, Settings, Cpu, Download } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -143,6 +144,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     streamingThinking,
     streamingToolCalls,
     pendingAuthorizeConfirms,
+    pendingBulkDeleteConfirm,
     roundContents,
     streamingRoundThinking,
     currentRound,
@@ -151,6 +153,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     restore,
     restoreIfBehind,
     dismissAuthorizeConfirm,
+    dismissBulkDeleteConfirm,
   } = useChatStream({
     onContextCompacted: (count) => {
       // Post-compact tokenUsage is applied via onTokenUsage when present.
@@ -853,6 +856,18 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     })
   }, [handleSend, i18n.language, dismissAuthorizeConfirm])
 
+  const handleConfirmBulkDelete = useCallback(() => {
+    const phrase = i18n.language?.startsWith('zh') ? '确认删除' : 'confirm delete'
+    dismissBulkDeleteConfirm()
+    void handleSend({ message: phrase })
+  }, [handleSend, i18n.language, dismissBulkDeleteConfirm])
+
+  const handleCancelBulkDelete = useCallback(() => {
+    const phrase = i18n.language?.startsWith('zh') ? '取消删除' : 'cancel delete'
+    dismissBulkDeleteConfirm()
+    void handleSend({ message: phrase })
+  }, [handleSend, i18n.language, dismissBulkDeleteConfirm])
+
   const filteredMessages = useMemo(() => filterPartialMessages(panelMessages), [panelMessages])
 
   // Use the same per-request measurements as the full chat page.
@@ -1179,6 +1194,14 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
           onConfirm={handleConfirmAuthorize}
         />
+        {pendingBulkDeleteConfirm && (
+          <BulkDeleteConfirmCard
+            pending={pendingBulkDeleteConfirm}
+            disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
+            onConfirm={handleConfirmBulkDelete}
+            onCancel={handleCancelBulkDelete}
+          />
+        )}
         <ChatComposer
           value={input}
           onChange={setInput}

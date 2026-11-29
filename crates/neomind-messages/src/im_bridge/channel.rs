@@ -108,6 +108,14 @@ impl MessageChannel for ImChannel {
                 tracing::warn!(platform = %platform, "Unknown IM platform, skipping");
                 continue;
             };
+            if !self.router.is_chat_allowed(chat_id).await {
+                tracing::debug!(
+                    chat_id = %chat_id,
+                    platform = ?platform,
+                    "IM channel: skipping outbound push to chat removed from allowlist"
+                );
+                continue;
+            }
             let Some(bridge) = self.router.registry.get(&platform).await else {
                 // A persisted session whose bridge the operator has since
                 // removed. Skip it; the rest should still get the message.

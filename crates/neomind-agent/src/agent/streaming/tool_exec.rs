@@ -250,7 +250,8 @@ pub(crate) fn display_url_source_block(
 /// Extract every `(domain, target_id)` pair when `cmd` invokes destructive
 /// `neomind <domain> delete <target>` (or `message channel-delete`,
 /// `device types delete`, `widget/extension uninstall`) CLI operations,
-/// including chained `;` / `&&` / `||` / `|` commands in a single shell call.
+/// including chained `;` / `&&` / `||` / `|` commands, global flags with values,
+/// env/path prefixes, and shell loops (`for` / `while` / `xargs`).
 pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, String)> {
     const DELETE_DOMAINS: &[&str] = &[
         "device",
@@ -264,35 +265,83 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         "llm",
         "api-key",
     ];
+    const GLOBAL_VALUE_FLAGS: &[&str] = &[
+        "--format",
+        "-f",
+        "--api-base",
+        "--api-url",
+        "--api-key",
+        "--profile",
+        "--data-dir",
+        "--timeout",
+    ];
+    let lower_cmd = cmd.to_ascii_lowercase();
+    let has_loop_or_xargs = lower_cmd.contains("for ")
+        || lower_cmd.contains("while ")
+        || lower_cmd.contains("xargs ");
+
     let mut out = Vec::new();
     for segment in cmd.split([';', '&', '|', '\n']) {
-        let tokens: Vec<String> = segment
-            .split_whitespace()
-            .filter(|t| !t.starts_with('-'))
-            .map(|t| t.to_string())
-            .collect();
-        if tokens.len() < 3 || !tokens[0].eq_ignore_ascii_case("neomind") {
+        let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(neomind_pos) = raw_tokens.iter().position(|t| {
+            let unquoted = t.trim_matches(|c| c == '"' || c == '\'');
+            let base = unquoted.rsplit('/').next().unwrap_or(unquoted);
+            base.eq_ignore_ascii_case("neomind")
+        }) else {
+            continue;
+        };
+        // Collect positional tokens after `neomind`, skipping flag tokens AND values of
+        // known global flags (e.g. `neomind --format json device delete d1`).
+        let mut tokens: Vec<String> = Vec::new();
+        let mut skip_next = false;
+        for &tok in &raw_tokens[neomind_pos + 1..] {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if tok.starts_with('-') {
+                let flag_name = tok.split('=').next().unwrap_or(tok);
+                if !tok.contains('=')
+                    && GLOBAL_VALUE_FLAGS
+                        .iter()
+                        .any(|f| f.eq_ignore_ascii_case(flag_name))
+                {
+                    skip_next = true;
+                }
+                continue;
+            }
+            tokens.push(tok.trim_matches(|c| c == '"' || c == '\'').to_string());
+        }
+        if tokens.len() < 2 {
             continue;
         }
-        let dom = tokens[1].to_ascii_lowercase();
-        let verb = tokens[2].to_ascii_lowercase();
+        let dom = tokens[0].to_ascii_lowercase();
+        let verb = tokens[1].to_ascii_lowercase();
+        let mut matched: Option<(String, String)> = None;
         if DELETE_DOMAINS.contains(&dom.as_str()) && verb == "delete" {
-            let target = tokens.get(3).cloned().unwrap_or_default();
-            out.push((dom, target));
+            let target = tokens.get(2).cloned().unwrap_or_default();
+            matched = Some((dom, target));
         } else if dom == "message" && verb == "channel-delete" {
-            let target = tokens.get(3).cloned().unwrap_or_default();
-            out.push(("message".to_string(), target));
+            let target = tokens.get(2).cloned().unwrap_or_default();
+            matched = Some(("message".to_string(), target));
         } else if dom == "device"
             && verb == "types"
             && tokens
-                .get(3)
+                .get(2)
                 .is_some_and(|v| v.eq_ignore_ascii_case("delete"))
         {
-            let target = tokens.get(4).cloned().unwrap_or_default();
-            out.push(("device".to_string(), target));
-        } else if matches!(dom.as_str(), "widget" | "extension") && verb == "uninstall" {
             let target = tokens.get(3).cloned().unwrap_or_default();
-            out.push((dom, target));
+            matched = Some(("device".to_string(), target));
+        } else if matches!(dom.as_str(), "widget" | "extension") && verb == "uninstall" {
+            let target = tokens.get(2).cloned().unwrap_or_default();
+            matched = Some((dom, target));
+        }
+        if let Some((d, t)) = matched {
+            out.push((d.clone(), t));
+            // Shell loops / xargs invoking a delete represent multi-target bulk deletion.
+            if has_loop_or_xargs {
+                out.push((d, "*loop*".to_string()));
+            }
         }
     }
     out
@@ -311,17 +360,18 @@ fn is_neomind_delete_cmd(cmd: &str) -> bool {
 /// True when a user message asks for bulk / wildcard deletion across multiple resources.
 pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
-    const ZH_BULK: &[&str] = &[
-        "所有",
-        "全部",
+    const ZH_EXPLICIT_BULK_DELETE: &[&str] = &[
         "清空",
         "全删",
         "全部删",
         "批量删",
         "统统删",
         "一律删",
+        "都删",
     ];
-    const EN_BULK: &[&str] = &[
+    const ZH_SCOPE: &[&str] = &["所有", "全部", "批量", "统统", "一律"];
+    const ZH_DELETE_VERB: &[&str] = &["删", "清除", "移除", "卸载", "销毁", "清理"];
+    const EN_EXPLICIT_BULK_DELETE: &[&str] = &[
         "delete all",
         "delete every",
         "remove all",
@@ -330,69 +380,43 @@ pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
         "wipe all",
         "clear all",
         "bulk delete",
+        "purge all",
+        "uninstall all",
+    ];
+    const EN_SCOPE: &[&str] = &[
         "every single",
         "all devices",
         "all rules",
         "all agents",
         "all dashboards",
+        "all channels",
+        "all targets",
+        "all widgets",
+        "all extensions",
     ];
-    ZH_BULK.iter().any(|k| msg.contains(k)) || EN_BULK.iter().any(|k| lower.contains(k))
+    const EN_DELETE_VERB: &[&str] = &[
+        "delete",
+        "remove",
+        "wipe",
+        "clear",
+        "purge",
+        "uninstall",
+        "drop",
+    ];
+
+    let zh_match = ZH_EXPLICIT_BULK_DELETE.iter().any(|k| msg.contains(k))
+        || (ZH_SCOPE.iter().any(|s| msg.contains(s))
+            && ZH_DELETE_VERB.iter().any(|v| msg.contains(v)));
+    let en_match = EN_EXPLICIT_BULK_DELETE.iter().any(|k| lower.contains(k))
+        || (EN_SCOPE.iter().any(|s| lower.contains(s))
+            && EN_DELETE_VERB.iter().any(|v| lower.contains(v)));
+    zh_match || en_match
 }
 
 /// True when a follow-up user message explicitly confirms (or reiterates) a
 /// previously proposed bulk deletion and does NOT cancel/abort it.
 pub(crate) fn user_confirms_follow_up(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
-    const CANCEL_CUES: &[&str] = &[
-        "取消",
-        "算了",
-        "不要删",
-        "别删",
-        "停止",
-        "cancel",
-        "abort",
-        "don't delete",
-        "do not delete",
-        "never mind",
-        "nevermind",
-    ];
-    if CANCEL_CUES
-        .iter()
-        .any(|k| msg.contains(k) || lower.contains(k))
-    {
-        return false;
-    }
-    const ZH_CONFIRM: &[&str] = &[
-        "确认",
-        "确定",
-        "是的",
-        "好的",
-        "好，",
-        "行，",
-        "可以",
-        "继续",
-        "同意",
-        "对，",
-        "删吧",
-        "清空吧",
-        "删掉",
-        "全删",
-        "全部删",
-    ];
-    const EN_CONFIRM: &[&str] = &[
-        "confirm",
-        "yes",
-        "ok",
-        "okay",
-        "sure",
-        "go ahead",
-        "proceed",
-        "do it",
-        "delete them",
-        "delete all",
-        "wipe",
-    ];
-    ZH_CONFIRM.iter().any(|k| msg.contains(k)) || EN_CONFIRM.iter().any(|k| lower.contains(k))
+    crate::agent::task_continuity::PendingBulkDelete::is_confirm_message(msg)
 }
 
 /// Build a standardized `Confirmation required:` block result for bulk delete.

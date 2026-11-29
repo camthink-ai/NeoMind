@@ -88,9 +88,10 @@ RUN mkdir -p crates/neomind-core/src && echo "" > crates/neomind-core/src/lib.rs
     mkdir -p crates/neomind-rules/src && echo "" > crates/neomind-rules/src/lib.rs && \
     mkdir -p crates/neomind-messages/src && echo "" > crates/neomind-messages/src/lib.rs && \
     mkdir -p crates/neomind-llm-loop/src && echo "" > crates/neomind-llm-loop/src/lib.rs && \
-    mkdir -p crates/neomind-ai-agent/src && echo "" > crates/neomind-ai-agent/src/lib.rs && \
+    mkdir -p crates/neomind-ai-agent/src crates/neomind-ai-agent/tests && echo "" > crates/neomind-ai-agent/src/lib.rs && \
+    for t in t1_event_vision t12_daily_brief t13_partial_meter behavior_matrix t11_throttle_dryrun hold_round2_acceptance hold_round3_acceptance hold_round4_acceptance hold_round5_acceptance hold_round6_acceptance batch1_production presend_intent_durable; do echo "" > "crates/neomind-ai-agent/tests/${t}.rs"; done && \
     mkdir -p crates/neomind-extension-sdk/src && echo "" > crates/neomind-extension-sdk/src/lib.rs && \
-    mkdir -p crates/neomind-extension-runner/src && echo "" > crates/neomind-extension-runner/src/lib.rs && \
+    mkdir -p crates/neomind-extension-runner/src && echo "fn main(){}" > crates/neomind-extension-runner/src/main.rs && \
     mkdir -p crates/neomind-data-push/src && echo "" > crates/neomind-data-push/src/lib.rs && \
     mkdir -p crates/neomind-core/tests/fixtures/smoke-extension/src && echo "" > crates/neomind-core/tests/fixtures/smoke-extension/src/lib.rs && \
     mkdir -p crates/neomind-core/tests/fixtures/smoke-extension && echo "fn main(){}" > crates/neomind-core/tests/fixtures/smoke-extension/build.rs
@@ -204,6 +205,13 @@ RUN set -eu; \
     id="$NEOMIND_BUNDLE_MODEL"; \
     case "$id" in \
       none) echo "NEOMIND_BUNDLE_MODEL=none — no model pre-bundled";; \
+      sparkx2.6-1.7b) \
+        d=/app/data/models/sparkx2.6-1.7b; mkdir -p "$d"; \
+        f="$d/sparkx2.6-1.7b-q4_k_m.gguf"; \
+        sha="7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7"; \
+        curl -fsSL -o "$f" https://huggingface.co/XHToken/Spark-X2.6-1.7B-GGUF/resolve/main/Spark-X2.6-1.7B-Q4_K_M.gguf; \
+        echo "$sha  $f" | sha256sum -c -; \
+        printf '{"id":"sparkx2.6-1.7b","version":"1.0","file_name":"sparkx2.6-1.7b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
       lfm25-2.6b) \
         d=/app/data/models/lfm25-2.6b; mkdir -p "$d"; \
         f="$d/lfm25-2.6b-qad_q4_0.gguf"; \
@@ -227,7 +235,7 @@ RUN set -eu; \
         printf '{"id":"gemma4-e2b","version":"1.0","file_name":"gemma-4-E2B_q4_0-it.qat.gguf","sha256":"%s","quant":"qat_q4_0"}' "$sha" > "$d/manifest.json";; \
       *) echo "Unknown NEOMIND_BUNDLE_MODEL: $id" >&2; exit 1;; \
     esac; \
-    chown -R neomind:neomind /app/data
+    chown neomind:neomind /app && chown -R neomind:neomind /app/data
 
 # Environment defaults
 ENV NEOMIND_WEB_DIR=/var/www/neomind
