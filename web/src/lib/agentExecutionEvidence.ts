@@ -31,6 +31,7 @@ export type FailureKind =
   | 'error'
   | 'failed_action'
   | 'stop_reason'
+  | 'skipped'
   | 'none'
   | 'unknown'
 
@@ -90,17 +91,39 @@ function getDeliveryStateReason(d: ActionDeliveryRecord | null | undefined): str
   return 'reason' in d.state && typeof d.state.reason === 'string' ? d.state.reason : ''
 }
 
+/**
+ * Shared predicate for policy-gated (non-failure) deliveries/actions.
+ * Avoids broad substring `.includes('gated')` which would falsely match English
+ * words like `delegated`, `aggregated`, or `propagated` in real error messages.
+ */
+export function isPolicyGatedDeliveryReason(
+  reason?: string | null,
+  fingerprint?: string | null,
+): boolean {
+  const fp = typeof fingerprint === 'string' ? fingerprint : ''
+  if (fp.endsWith(':gated') || fp.endsWith(':forbidden') || fp.endsWith(':blocked')) {
+    return true
+  }
+  const lower = typeof reason === 'string' ? reason.trim().toLowerCase() : ''
+  if (!lower) return false
+  return (
+    lower.startsWith('gated:') ||
+    lower.includes('alert criteria not met') ||
+    lower.includes('pending_confirmation') ||
+    lower === 'insufficient evidence' ||
+    lower.includes('forbids controlled actions') ||
+    lower === 'depends_on not fresh' ||
+    lower.endsWith('depends_on not fresh')
+  )
+}
+
 function isAlertGatedDelivery(d: ActionDeliveryRecord | null | undefined): boolean {
   if (!d || getDeliveryStateName(d) !== 'rejected') return false
-  const reason = getDeliveryStateReason(d).toLowerCase()
-  const fp = typeof d.action_fingerprint === 'string' ? d.action_fingerprint : ''
-  return reason.includes('alert criteria not met') || fp.endsWith(':gated')
+  return isPolicyGatedDeliveryReason(getDeliveryStateReason(d), d.action_fingerprint)
 }
 
 function isAlertGatedAction(a: { description?: string; result?: string | null }): boolean {
-  const resultLower = (a.result ?? '').toLowerCase()
-  const desc = a.description ?? ''
-  return resultLower.includes('alert criteria not met') || desc.endsWith(':gated')
+  return isPolicyGatedDeliveryReason(a.result, a.description)
 }
 
 function mapDeliveryToAction(d: ActionDeliveryRecord): ActionEvidenceRow {
@@ -162,6 +185,12 @@ function mapToolCallToAction(tc: ToolCallTrace): ActionEvidenceRow {
 function deriveFailure(detail: AgentExecutionDetail): FailureEvidence {
   if (detail.error?.trim()) {
     return { kind: 'error', detail: detail.error.trim(), state: 'known' }
+  }
+
+  if (detail.status === 'Skipped') {
+    const skipReason =
+      detail.skip_reason?.trim() || detail.input_summary?.skip_reason?.trim() || null
+    return { kind: 'skipped', detail: skipReason, state: 'known' }
   }
 
   const failed = (detail.result?.actions_executed ?? []).filter(
@@ -300,11 +329,13 @@ export function deriveAgentExecutionEvidence(
       // prefer the V2 delivery record (preserves fingerprint, state, and alert gating).
       if (v2DeliveryDestinations.has(target)) continue
       const msg = n.message?.trim()
+      const gated = Boolean(n.gated) || isPolicyGatedDeliveryReason(n.error)
       actions.push({
         description: msg ? `notify: ${msg.slice(0, 80)}` : 'notify',
         target,
-        success: Boolean(n.success),
-        result: n.success ? 'sent' : 'failed',
+        success: gated ? true : Boolean(n.success),
+        ...(gated ? { skipped: true } : {}),
+        result: n.success ? 'sent' : gated ? n.error || 'gated' : n.error || 'failed',
         resultState: 'known',
       })
     }

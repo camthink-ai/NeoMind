@@ -6,7 +6,9 @@ import { useTranslation } from 'react-i18next'
 import {
   AlertTriangle,
   CheckCircle2,
+  Clock,
   HelpCircle,
+  MinusCircle,
   XCircle,
 } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
@@ -46,6 +48,8 @@ function failureIcon(kind: FailureKind) {
   switch (kind) {
     case 'none':
       return CheckCircle2
+    case 'skipped':
+      return Clock
     case 'unknown':
       return HelpCircle
     case 'error':
@@ -59,6 +63,7 @@ function failureTone(kind: FailureKind): string {
   switch (kind) {
     case 'none':
       return 'text-success'
+    case 'skipped':
     case 'unknown':
       return 'text-muted-foreground'
     default:
@@ -102,9 +107,11 @@ export function AgentExecutionEvidencePanel({
           'rounded-lg border px-3 py-2.5',
           ev.failure.kind === 'none'
             ? 'border-border bg-card'
-            : ev.failure.kind === 'unknown'
-              ? 'border-warning-light bg-warning-light'
-              : 'border-error-light bg-error-light',
+            : ev.failure.kind === 'skipped'
+              ? 'border-border bg-muted-20'
+              : ev.failure.kind === 'unknown'
+                ? 'border-warning-light bg-warning-light'
+                : 'border-error-light bg-error-light',
         )}
         data-section="failure"
       >
@@ -198,7 +205,9 @@ export function AgentExecutionEvidencePanel({
             <ul className={cn('space-y-2', compact && 'max-h-36 overflow-y-auto')}>
               {ev.actions.map((a, i) => (
                 <li key={i} className="flex items-start gap-2">
-                  {a.success ? (
+                  {a.skipped ? (
+                    <MinusCircle className="h-3.5 w-3.5 text-muted-foreground mt-0.5 shrink-0" />
+                  ) : a.success ? (
                     <CheckCircle2 className="h-3.5 w-3.5 text-success mt-0.5 shrink-0" />
                   ) : (
                     <AlertTriangle className="h-3.5 w-3.5 text-error mt-0.5 shrink-0" />

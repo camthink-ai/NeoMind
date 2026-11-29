@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest'
-import { deriveAgentExecutionEvidence } from '../agentExecutionEvidence'
+import {
+  deriveAgentExecutionEvidence,
+  isPolicyGatedDeliveryReason,
+} from '../agentExecutionEvidence'
 import type { AgentExecutionDetail } from '@/types/agent'
 
 function base(over: Partial<AgentExecutionDetail> = {}): AgentExecutionDetail {
@@ -372,5 +375,58 @@ describe('deriveAgentExecutionEvidence', () => {
       resultState: 'unknown',
     })
     expect(e.failure.kind).toBe('none')
+  })
+
+  it('derives skipped failure kind for Skipped runs (even with :forbidden deliveries) and rejects false-positive "gated" substrings', () => {
+    const skippedRun = deriveAgentExecutionEvidence(
+      base({
+        status: 'Skipped',
+        skip_reason: 'no_usable_event_data',
+        result: {
+          actions_executed: [
+            {
+              action_type: 'device_command',
+              description: 'shutoff:forbidden',
+              target: 'device:valve-1',
+              success: false,
+              result: 'Gated: execution status Skipped forbids controlled actions',
+            },
+          ],
+          notifications_sent: [],
+          summary: '',
+          success_rate: 1,
+        },
+        deliveries: [
+          {
+            execution_id: 'e1',
+            destination: 'device:valve-1',
+            action_fingerprint: 'shutoff:forbidden',
+            idempotent: true,
+            state: {
+              state: 'rejected',
+              reason: 'execution status Skipped forbids controlled actions',
+            },
+          },
+        ],
+      }),
+    )
+    expect(skippedRun.failure).toEqual({
+      kind: 'skipped',
+      detail: 'no_usable_event_data',
+      state: 'known',
+    })
+    expect(skippedRun.actions[0]).toMatchObject({
+      description: 'shutoff:forbidden',
+      success: true,
+      skipped: true,
+    })
+
+    expect(isPolicyGatedDeliveryReason('alert criteria not met', 'shutoff:gated')).toBe(true)
+    expect(isPolicyGatedDeliveryReason('depends_on not fresh', 'shutoff:blocked')).toBe(true)
+    expect(isPolicyGatedDeliveryReason('Gated: pending_confirmation')).toBe(true)
+    expect(
+      isPolicyGatedDeliveryReason('upstream webhook delegated request failed: 502', 'notify'),
+    ).toBe(false)
+    expect(isPolicyGatedDeliveryReason('aggregated gateway timeout', 'shutoff')).toBe(false)
   })
 })

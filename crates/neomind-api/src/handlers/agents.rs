@@ -43,6 +43,16 @@ fn map_agent_error(e: AgentError) -> ErrorResponse {
     }
 }
 
+/// Per-channel readiness diagnostic surfaced on agent spec, plan preview, and dry-run responses.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct ChannelReadinessDto {
+    pub channel: String,
+    /// `"ready"` | `"disabled"` | `"not_found"` | `"no_bound_chats"`
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Envelope returned by create and update endpoints.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct AgentSpecResponse {
@@ -52,6 +62,9 @@ pub struct AgentSpecResponse {
     /// tool policy paired with a backend that does not support tool calling).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    /// Per-channel readiness diagnostics for `agent.notify.channels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_readiness: Vec<ChannelReadinessDto>,
 }
 
 /// Preview request — static plan only.
@@ -64,6 +77,12 @@ pub struct AgentPlanPreviewRequest {
 pub struct AgentPlanPreviewResponse {
     pub effective_plan: EffectivePlan,
     pub dry_run: bool,
+    /// Runtime configuration warnings checked against current server state.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
+    /// Per-channel readiness diagnostics for `draft.notify.channels`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub channel_readiness: Vec<ChannelReadinessDto>,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
@@ -166,6 +185,22 @@ struct AgentExecutionDto {
     /// What the run was given (counts and names), or why it was skipped.
     #[serde(skip_serializing_if = "Option::is_none")]
     input_summary: Option<ExecutionInputSummaryDto>,
+    /// Explicit skip reason when status is Skipped (mirrors input_summary.skip_reason).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skip_reason: Option<String>,
+    /// Alert verdict evaluated on this run (`criteria_met` | `criteria_not_met` | `insufficient_evidence`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    alert_verdict: Option<String>,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    tool_calls_count: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    tool_calls_failed: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    notifications_sent: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    notifications_failed: usize,
+    #[serde(skip_serializing_if = "is_zero_usize")]
+    actions_count: usize,
 }
 
 /// Data collected for API responses.
@@ -226,6 +261,10 @@ fn is_zero_u64(v: &u64) -> bool {
     *v == 0
 }
 
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
+}
+
 /// Execution result for API responses.
 #[derive(Debug, serde::Serialize)]
 struct ExecutionResultDto {
@@ -258,6 +297,10 @@ struct NotificationSentDto {
     message: String,
     sent_at: i64,
     success: bool,
+    /// True when the notification was intentionally skipped by alert/confirmation gating
+    /// rather than failing to deliver.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    gated: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
 }
@@ -276,6 +319,8 @@ struct AgentExecutionDetailDto {
     /// What the run was given (counts and names), or why it was skipped.
     #[serde(skip_serializing_if = "Option::is_none")]
     input_summary: Option<ExecutionInputSummaryDto>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skip_reason: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     decision_process: Option<DecisionProcessDto>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -372,10 +417,29 @@ struct ExecutionInputSummaryDto {
     vision_path: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     skip_reason: Option<String>,
+    /// Distinct source IDs / keys collected during this run (capped for compactness).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    sources: Vec<String>,
+    /// Declared input requirement keys that were missing during collection.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    missing_keys: Vec<String>,
 }
 
 impl From<AgentExecutionRecord> for AgentExecutionDto {
     fn from(record: AgentExecutionRecord) -> Self {
+        let skip_reason = record
+            .input_summary
+            .as_ref()
+            .and_then(|s| s.skip_reason.clone());
+        let (notifications_sent, notifications_failed, actions_count) = record
+            .result
+            .as_ref()
+            .map(|r| {
+                let sent = r.notifications_sent.iter().filter(|n| n.success).count();
+                let failed = r.notifications_sent.iter().filter(|n| !n.success).count();
+                (sent, failed, r.actions_executed.len())
+            })
+            .unwrap_or((0, 0, 0));
         Self {
             id: record.id,
             agent_id: record.agent_id,
@@ -393,7 +457,16 @@ impl From<AgentExecutionRecord> for AgentExecutionDto {
                 image_source_field: s.image_source_field,
                 vision_path: s.vision_path,
                 skip_reason: s.skip_reason,
+                sources: Vec::new(),
+                missing_keys: Vec::new(),
             }),
+            skip_reason,
+            alert_verdict: None,
+            tool_calls_count: 0,
+            tool_calls_failed: 0,
+            notifications_sent,
+            notifications_failed,
+            actions_count,
         }
     }
 }
@@ -453,14 +526,34 @@ fn input_summary_from_evidence(evidence: &serde_json::Value) -> Option<Execution
         .get("skip_reason")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string());
+    let missing_keys: Vec<String> = evidence
+        .get("missing_keys")
+        .and_then(|v| v.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
 
     let mut metrics_collected = 0usize;
     let mut image_extracted: Option<bool> = None;
     let mut image_source_field: Option<String> = None;
     let mut vision_path: Option<String> = None;
+    let mut sources: Vec<String> = Vec::new();
 
     if let Some(items) = items {
         for item in items {
+            if let Some(src) = item
+                .get("source_id")
+                .or_else(|| item.get("key"))
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+            {
+                if sources.len() < 12 && !sources.iter().any(|existing| existing == src) {
+                    sources.push(src.to_string());
+                }
+            }
             let detail = item.get("detail");
             let kind = detail
                 .and_then(|d| d.get("kind"))
@@ -506,6 +599,8 @@ fn input_summary_from_evidence(evidence: &serde_json::Value) -> Option<Execution
         && image_source_field.is_none()
         && vision_path.is_none()
         && skip_reason.is_none()
+        && sources.is_empty()
+        && missing_keys.is_empty()
     {
         return None;
     }
@@ -516,6 +611,8 @@ fn input_summary_from_evidence(evidence: &serde_json::Value) -> Option<Execution
         image_source_field,
         vision_path,
         skip_reason,
+        sources,
+        missing_keys,
     })
 }
 
@@ -582,6 +679,22 @@ fn data_collected_from_evidence(evidence: &serde_json::Value) -> Vec<DataCollect
         .collect()
 }
 
+fn is_gated_delivery(fingerprint: &str, reason: &str) -> bool {
+    if fingerprint.ends_with(":gated")
+        || fingerprint.ends_with(":forbidden")
+        || fingerprint.ends_with(":blocked")
+    {
+        return true;
+    }
+    let lower = reason.trim().to_ascii_lowercase();
+    lower == "alert criteria not met"
+        || lower.contains("alert criteria not met")
+        || lower.contains("pending_confirmation")
+        || lower == "insufficient evidence"
+        || lower.contains("forbids controlled actions")
+        || lower == "depends_on not fresh"
+}
+
 fn dto_from_execution_row(
     record: neomind_storage::agent_store::AgentExecutionRow,
     agent_trigger: Option<&neomind_storage::agent_store::TriggerSpec>,
@@ -599,7 +712,43 @@ fn dto_from_execution_row(
         .and_then(|c| c.as_f64())
         .map(|f| f as f32);
     let input_summary = input_summary_from_evidence(&record.evidence);
+    let skip_reason = input_summary.as_ref().and_then(|s| s.skip_reason.clone());
     let trigger_type = execution_row_trigger_type(&record, agent_trigger);
+    let tool_calls_count = record.tool_calls.len();
+    let tool_calls_failed = record.tool_calls.iter().filter(|tc| !tc.success).count();
+    let mut notifications_sent = 0usize;
+    let mut notifications_failed = 0usize;
+    let mut actions_count = 0usize;
+    for del in &record.deliveries {
+        let dest = del.destination.as_str();
+        let fp = del.action_fingerprint.as_str();
+        let is_gated = match &del.state {
+            neomind_storage::agent_store::DeliveryState::Rejected { reason } => {
+                is_gated_delivery(fp, reason)
+            }
+            _ => fp.ends_with(":gated") || fp.ends_with(":forbidden") || fp.ends_with(":blocked"),
+        };
+        if dest.starts_with("device:") || dest.starts_with("extension:") {
+            if !is_gated {
+                actions_count += 1;
+            }
+        } else {
+            match &del.state {
+                neomind_storage::agent_store::DeliveryState::Accepted
+                | neomind_storage::agent_store::DeliveryState::Confirmed => {
+                    notifications_sent += 1;
+                }
+                neomind_storage::agent_store::DeliveryState::Rejected { .. } if is_gated => {
+                    // Intentionally gated by policy — do not count as a delivery failure.
+                }
+                neomind_storage::agent_store::DeliveryState::Rejected { .. }
+                | neomind_storage::agent_store::DeliveryState::OutcomeUnknown { .. }
+                | neomind_storage::agent_store::DeliveryState::IntentPending => {
+                    notifications_failed += 1;
+                }
+            }
+        }
+    }
     AgentExecutionDto {
         id: record.id,
         agent_id: record.agent_id,
@@ -612,6 +761,13 @@ fn dto_from_execution_row(
         confidence,
         error: record.error,
         input_summary,
+        skip_reason,
+        alert_verdict: record.alert_verdict,
+        tool_calls_count,
+        tool_calls_failed,
+        notifications_sent,
+        notifications_failed,
+        actions_count,
     }
 }
 
@@ -660,26 +816,41 @@ fn detail_dto_from_execution_row(
         })
         .collect();
     let mut actions_executed = Vec::new();
+    let mut gated_action_indices = std::collections::HashSet::new();
     let mut notifications_sent = Vec::new();
     for del in &record.deliveries {
         let dest = del.destination.as_str();
         let fp = del.action_fingerprint.as_str();
-        let (success, state_desc) = match &del.state {
-            neomind_storage::agent_store::DeliveryState::Accepted => (true, "Accepted".to_string()),
+        let (success, gated, state_desc) = match &del.state {
+            neomind_storage::agent_store::DeliveryState::Accepted => {
+                (true, false, "Accepted".to_string())
+            }
             neomind_storage::agent_store::DeliveryState::Confirmed => {
-                (true, "Confirmed".to_string())
+                (true, false, "Confirmed".to_string())
             }
             neomind_storage::agent_store::DeliveryState::Rejected { reason } => {
-                (false, format!("Rejected: {reason}"))
+                let gated = is_gated_delivery(fp, reason);
+                (
+                    false,
+                    gated,
+                    if gated {
+                        format!("Gated: {reason}")
+                    } else {
+                        format!("Rejected: {reason}")
+                    },
+                )
             }
             neomind_storage::agent_store::DeliveryState::OutcomeUnknown { reason } => {
-                (false, format!("OutcomeUnknown: {reason}"))
+                (false, false, format!("OutcomeUnknown: {reason}"))
             }
             neomind_storage::agent_store::DeliveryState::IntentPending => {
-                (false, "IntentPending".to_string())
+                (false, false, "IntentPending".to_string())
             }
         };
         if dest.starts_with("device:") || dest.starts_with("extension:") {
+            if gated {
+                gated_action_indices.insert(actions_executed.len());
+            }
             actions_executed.push(ActionExecutedDto {
                 action_type: if dest.starts_with("device:") {
                     "device_command".into()
@@ -695,23 +866,33 @@ fn detail_dto_from_execution_row(
         } else {
             notifications_sent.push(NotificationSentDto {
                 channel: dest.into(),
-                recipient: dest.into(),
+                // Do not duplicate `channel` into `recipient` (avoids "IM → IM" noise in UI).
+                recipient: String::new(),
                 message: conclusion.clone(),
                 sent_at: record.finished_at / 1000,
                 success,
+                gated,
                 error: if success { None } else { Some(state_desc) },
             });
         }
     }
-    let total_ops = actions_executed.len() + notifications_sent.len();
-    let ok_ops = actions_executed.iter().filter(|a| a.success).count()
-        + notifications_sent.iter().filter(|n| n.success).count();
+    let active_actions: Vec<&ActionExecutedDto> = actions_executed
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, a)| (!gated_action_indices.contains(&idx)).then_some(a))
+        .collect();
+    let active_notifications: Vec<&NotificationSentDto> =
+        notifications_sent.iter().filter(|n| !n.gated).collect();
+    let total_ops = active_actions.len() + active_notifications.len();
+    let ok_ops = active_actions.iter().filter(|a| a.success).count()
+        + active_notifications.iter().filter(|n| n.success).count();
     let success_rate = if total_ops == 0 {
         1.0
     } else {
         ok_ops as f32 / total_ops as f32
     };
     let trigger_type = execution_row_trigger_type(&record, agent_trigger);
+    let skip_reason = input_summary.as_ref().and_then(|s| s.skip_reason.clone());
     AgentExecutionDetailDto {
         id: record.id,
         agent_id: record.agent_id,
@@ -721,6 +902,7 @@ fn detail_dto_from_execution_row(
         duration_ms,
         error: record.error,
         input_summary,
+        skip_reason,
         decision_process: Some(DecisionProcessDto {
             situation_analysis: String::new(),
             data_collected,
@@ -743,6 +925,10 @@ fn detail_dto_from_execution_row(
 
 impl From<AgentExecutionRecord> for AgentExecutionDetailDto {
     fn from(record: AgentExecutionRecord) -> Self {
+        let skip_reason = record
+            .input_summary
+            .as_ref()
+            .and_then(|s| s.skip_reason.clone());
         Self {
             id: record.id,
             agent_id: record.agent_id,
@@ -757,7 +943,10 @@ impl From<AgentExecutionRecord> for AgentExecutionDetailDto {
                 image_source_field: s.image_source_field,
                 vision_path: s.vision_path,
                 skip_reason: s.skip_reason,
+                sources: Vec::new(),
+                missing_keys: Vec::new(),
             }),
+            skip_reason,
             decision_process: Some(DecisionProcessDto {
                 situation_analysis: record.decision_process.situation_analysis,
                 data_collected: record
@@ -833,6 +1022,7 @@ impl From<AgentExecutionRecord> for AgentExecutionDetailDto {
                         message: n.message,
                         sent_at: n.sent_at,
                         success: n.success,
+                        gated: false,
                         error: None,
                     })
                     .collect(),
@@ -1072,6 +1262,13 @@ pub async fn get_agent(
         if let Some(latest_out) = latest_structured_output_for_agent(&rt, &id) {
             obj.insert("latest_output".into(), latest_out);
         }
+        let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
+        if !channel_readiness.is_empty() {
+            obj.insert("channel_readiness".into(), json!(channel_readiness));
+        }
+        if !warnings.is_empty() {
+            obj.insert("warnings".into(), json!(warnings));
+        }
     }
     ok(row)
 }
@@ -1117,10 +1314,9 @@ fn latest_structured_output_for_agent(
     None
 }
 
-/// Build a transient AgentSpec (`config_version = 0`) for static preview without save.
-pub fn preview_draft(draft: AgentSpecDraft) -> Result<AgentPlanPreviewResponse, String> {
+fn transient_spec_from_draft(draft: AgentSpecDraft) -> AgentSpec {
     let now = chrono::Utc::now().timestamp_millis();
-    let spec = AgentSpec {
+    AgentSpec {
         id: "preview".into(),
         name: draft.name,
         description: draft.description,
@@ -1137,7 +1333,12 @@ pub fn preview_draft(draft: AgentSpecDraft) -> Result<AgentPlanPreviewResponse, 
         config_version: 0,
         created_at: now,
         updated_at: now,
-    };
+    }
+}
+
+/// Build a transient AgentSpec (`config_version = 0`) for static preview without save.
+pub fn preview_draft(draft: AgentSpecDraft) -> Result<AgentPlanPreviewResponse, String> {
+    let spec = transient_spec_from_draft(draft);
     let plan = plan_from_spec(&spec);
     if plan.external_read_counts.total() != 0 {
         return Err("static preview must not perform external reads".into());
@@ -1145,17 +1346,30 @@ pub fn preview_draft(draft: AgentSpecDraft) -> Result<AgentPlanPreviewResponse, 
     Ok(AgentPlanPreviewResponse {
         effective_plan: plan,
         dry_run: false,
+        warnings: Vec::new(),
+        channel_readiness: Vec::new(),
     })
 }
 
 /// POST /api/agents/plan-preview — static EffectivePlan, zero external reads.
 pub async fn plan_preview(
+    State(state): State<ServerState>,
     Json(req): Json<AgentPlanPreviewRequest>,
 ) -> HandlerResult<AgentPlanPreviewResponse> {
-    match preview_draft(req.draft) {
-        Ok(resp) => ok(resp),
-        Err(e) => Err(ErrorResponse::bad_request(e)),
+    let spec = transient_spec_from_draft(req.draft);
+    let plan = plan_from_spec(&spec);
+    if plan.external_read_counts.total() != 0 {
+        return Err(ErrorResponse::bad_request(
+            "static preview must not perform external reads",
+        ));
     }
+    let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &spec).await;
+    ok(AgentPlanPreviewResponse {
+        effective_plan: plan,
+        dry_run: false,
+        warnings,
+        channel_readiness,
+    })
 }
 
 /// GET /api/agents/schema — contract descriptor for editor / CLI discovery.
@@ -1186,35 +1400,133 @@ pub async fn agent_schema() -> HandlerResult<Value> {
     }))
 }
 
-/// Collect non-fatal configuration warnings for an agent spec after create/update.
-async fn collect_agent_spec_warnings(state: &ServerState, spec: &AgentSpec) -> Vec<String> {
+/// Count live, allowlisted IM chat targets that `ImChannel::send` would reach right now.
+async fn count_active_im_targets(state: &ServerState) -> usize {
+    let router = state.im_router.read().await.clone();
+    let Some(router) = router else {
+        return 0;
+    };
+    let Ok(sessions) = router.store().list_sessions() else {
+        return 0;
+    };
+    let mut active = 0usize;
+    for (key, _rec) in sessions {
+        let Some((platform_str, chat_id)) = key.split_once(':') else {
+            continue;
+        };
+        let Some(platform) = neomind_messages::im_bridge::ImPlatform::parse(platform_str) else {
+            continue;
+        };
+        if !router.is_chat_allowed(chat_id).await {
+            continue;
+        }
+        if router.registry.get(&platform).await.is_some() {
+            active += 1;
+        }
+    }
+    active
+}
+
+/// Inspect per-channel delivery readiness AND collect non-fatal configuration warnings
+/// in a single pass (one channel-registry read + at most one IM session scan).
+async fn evaluate_readiness_and_warnings(
+    state: &ServerState,
+    spec: &AgentSpec,
+) -> (Vec<ChannelReadinessDto>, Vec<String>) {
     let mut warnings = Vec::new();
+    let mut readiness = Vec::new();
+
+    if (spec.notify.on_complete || spec.notify.on_alert || spec.notify.on_failure)
+        && spec.notify.channels.is_empty()
+    {
+        warnings.push(
+            "Notification trigger is enabled, but notify.channels is empty; no channel delivery will occur."
+                .into(),
+        );
+    }
 
     if !spec.notify.channels.is_empty() {
         let registry = state.core.message_manager.channels().await;
         let guard = registry.read().await;
         let infos = guard.list_info().await;
+        drop(guard);
+
         let available: Vec<&str> = infos.iter().map(|c| c.name.as_str()).collect();
+        readiness.reserve(spec.notify.channels.len());
+        let mut cached_im_targets: Option<usize> = None;
+
         for ch in &spec.notify.channels {
             match infos.iter().find(|c| c.name == *ch) {
                 None => {
-                    if available.is_empty() {
+                    let detail = if available.is_empty() {
                         warnings.push(format!(
                             "Notification channel '{ch}' is not configured (no channels configured). Run `neomind message channel-list` and update `--notify`."
                         ));
+                        "Channel is not configured (no notification channels configured)"
+                            .to_string()
                     } else {
                         warnings.push(format!(
                             "Notification channel '{ch}' is not configured (available: {}). Run `neomind message channel-list` and update `--notify` with an exact channel name.",
                             available.join(", ")
                         ));
-                    }
+                        format!(
+                            "Channel is not configured (available: {})",
+                            available.join(", ")
+                        )
+                    };
+                    readiness.push(ChannelReadinessDto {
+                        channel: ch.clone(),
+                        status: "not_found".into(),
+                        detail: Some(detail),
+                    });
                 }
                 Some(info) if !info.enabled => {
                     warnings.push(format!(
                         "Notification channel '{ch}' is currently disabled and will not deliver messages until enabled."
                     ));
+                    readiness.push(ChannelReadinessDto {
+                        channel: ch.clone(),
+                        status: "disabled".into(),
+                        detail: Some("Channel is disabled and will not deliver messages".into()),
+                    });
                 }
-                Some(_) => {}
+                Some(_) if ch == neomind_messages::im_bridge::channel::IM_CHANNEL_NAME => {
+                    let active_chats = match cached_im_targets {
+                        Some(n) => n,
+                        None => {
+                            let n = count_active_im_targets(state).await;
+                            cached_im_targets = Some(n);
+                            n
+                        }
+                    };
+                    if active_chats == 0 {
+                        warnings.push(
+                            "Notification channel 'IM' has no bound active IM chats yet; messages will only appear in-app until a Telegram/Feishu chat is bound."
+                                .into(),
+                        );
+                        readiness.push(ChannelReadinessDto {
+                            channel: ch.clone(),
+                            status: "no_bound_chats".into(),
+                            detail: Some(
+                                "No active bound IM chats yet; alerts only appear in-app until a Telegram/Feishu chat is bound"
+                                    .into(),
+                            ),
+                        });
+                    } else {
+                        readiness.push(ChannelReadinessDto {
+                            channel: ch.clone(),
+                            status: "ready".into(),
+                            detail: Some(format!("{active_chats} active bound IM chat(s)")),
+                        });
+                    }
+                }
+                Some(_) => {
+                    readiness.push(ChannelReadinessDto {
+                        channel: ch.clone(),
+                        status: "ready".into(),
+                        detail: None,
+                    });
+                }
             }
         }
     }
@@ -1236,7 +1548,228 @@ async fn collect_agent_spec_warnings(state: &ServerState, spec: &AgentSpec) -> V
         }
     }
 
-    warnings
+    (readiness, warnings)
+}
+
+/// Attach additive dry-run observability fields (`input_summary`, `notify_preview`,
+/// `controlled_actions_preview`, `warnings`) onto a serialized `RunResponse` JSON object.
+async fn enrich_dry_run_response(
+    state: &ServerState,
+    spec: &AgentSpec,
+    resp: &RunResponse,
+) -> Value {
+    let mut val = serde_json::to_value(resp).unwrap_or_else(|_| {
+        json!({
+            "agent_id": spec.id,
+            "dry_run": resp.dry_run,
+        })
+    });
+    let (channels, warnings) = evaluate_readiness_and_warnings(state, spec).await;
+
+    let input_summary = resp.execution.as_ref().and_then(|exec| {
+        let ev_val = serde_json::to_value(&exec.evidence).ok()?;
+        input_summary_from_evidence(&ev_val)
+    });
+
+    // Simulate formal side-effect gating (mirrors neomind-ai-agent side_effects/mod.rs).
+    let (would_notify, triggers_matched, notify_reason) = if let Some(exec) =
+        resp.execution.as_ref()
+    {
+        let policy = &spec.notify;
+        if policy.pending_confirmation {
+            (
+                false,
+                Vec::<&str>::new(),
+                "Blocked: notify.pending_confirmation is true".to_string(),
+            )
+        } else if policy.channels.is_empty() {
+            (
+                false,
+                Vec::new(),
+                "No notification channels configured".to_string(),
+            )
+        } else if exec.is_probe {
+            (
+                false,
+                Vec::new(),
+                "Probe runs do not send notifications".into(),
+            )
+        } else {
+            let mut matched = Vec::new();
+            let mut gate_notes = Vec::new();
+            let status_completed = matches!(
+                exec.status,
+                neomind_ai_agent::model::ExecutionStatus::Completed
+                    | neomind_ai_agent::model::ExecutionStatus::Partial
+            );
+            if policy.on_complete && status_completed {
+                matched.push("on_complete");
+            }
+            if policy.on_alert {
+                let fresh = neomind_ai_agent::side_effects::deps_fresh(
+                    &exec.evidence,
+                    &policy.alert_depends_on,
+                );
+                let criteria_met = matches!(
+                    exec.alert_verdict,
+                    Some(neomind_ai_agent::model::AlertVerdict::CriteriaMet)
+                );
+                if fresh && criteria_met {
+                    matched.push("on_alert");
+                } else if !fresh {
+                    gate_notes.push("alert evidence is stale or missing");
+                } else {
+                    gate_notes.push("alert criteria not met");
+                }
+            }
+            if policy.on_failure
+                && matches!(
+                    exec.status,
+                    neomind_ai_agent::model::ExecutionStatus::Failed
+                )
+            {
+                matched.push("on_failure");
+            }
+
+            if !matched.is_empty() {
+                let not_ready: Vec<&str> = channels
+                    .iter()
+                    .filter(|c| c.status != "ready")
+                    .map(|c| c.channel.as_str())
+                    .collect();
+                let mut reason = format!(
+                    "Would notify via {} ({})",
+                    policy.channels.join(", "),
+                    matched.join(", ")
+                );
+                if !not_ready.is_empty() {
+                    reason.push_str(&format!(
+                        " — channel(s) not ready: {}",
+                        not_ready.join(", ")
+                    ));
+                }
+                (true, matched, reason)
+            } else if matches!(
+                exec.status,
+                neomind_ai_agent::model::ExecutionStatus::Skipped
+            ) {
+                (
+                    false,
+                    matched,
+                    "Skipped: execution was skipped before inference".to_string(),
+                )
+            } else if matches!(
+                exec.status,
+                neomind_ai_agent::model::ExecutionStatus::Failed
+            ) {
+                (
+                    false,
+                    matched,
+                    "Execution failed and on_failure notification is disabled".to_string(),
+                )
+            } else if !gate_notes.is_empty() {
+                (false, matched, format!("Gated: {}", gate_notes.join("; ")))
+            } else if !policy.on_complete && !policy.on_alert && !policy.on_failure {
+                (
+                    false,
+                    matched,
+                    "No notification triggers enabled (on_complete/on_alert/on_failure are all false)"
+                        .to_string(),
+                )
+            } else {
+                (
+                    false,
+                    matched,
+                    format!(
+                        "No notification trigger matched for status {:?}",
+                        exec.status
+                    ),
+                )
+            }
+        }
+    } else {
+        (
+            false,
+            Vec::new(),
+            "No execution record returned".to_string(),
+        )
+    };
+
+    let (would_trigger_actions, actions_gated_reason) = if spec.controlled_actions.is_empty() {
+        (Vec::<String>::new(), None::<String>)
+    } else if let Some(exec) = resp.execution.as_ref() {
+        let status_ok = matches!(
+            exec.status,
+            neomind_ai_agent::model::ExecutionStatus::Completed
+                | neomind_ai_agent::model::ExecutionStatus::Partial
+        );
+        if !status_ok {
+            (
+                Vec::new(),
+                Some(format!(
+                    "Controlled actions gated because execution status is {:?}",
+                    exec.status
+                )),
+            )
+        } else if spec.notify.on_alert
+            && !matches!(
+                exec.alert_verdict,
+                Some(neomind_ai_agent::model::AlertVerdict::CriteriaMet)
+            )
+        {
+            (
+                Vec::new(),
+                Some("Controlled actions gated because alert criteria were not met".into()),
+            )
+        } else {
+            let mut ready_actions = Vec::new();
+            let mut blocked_actions = Vec::new();
+            for action in &spec.controlled_actions {
+                if neomind_ai_agent::side_effects::deps_fresh(&exec.evidence, &action.depends_on) {
+                    ready_actions.push(format!("{} -> {}", action.name, action.destination));
+                } else {
+                    blocked_actions.push(action.name.clone());
+                }
+            }
+            let gated_reason = if blocked_actions.is_empty() {
+                None
+            } else {
+                Some(format!(
+                    "Gated due to stale/missing evidence: {}",
+                    blocked_actions.join(", ")
+                ))
+            };
+            (ready_actions, gated_reason)
+        }
+    } else {
+        (Vec::new(), Some("No execution record returned".into()))
+    };
+
+    if let Some(obj) = val.as_object_mut() {
+        if let Some(summary) = input_summary {
+            obj.insert("input_summary".into(), json!(summary));
+        }
+        obj.insert(
+            "notify_preview".into(),
+            json!({
+                "would_notify": would_notify,
+                "triggers_matched": triggers_matched,
+                "reason": notify_reason,
+                "channels": channels,
+            }),
+        );
+        obj.insert(
+            "controlled_actions_preview".into(),
+            json!({
+                "would_trigger": would_trigger_actions,
+                "gated_reason": actions_gated_reason,
+            }),
+        );
+        if !warnings.is_empty() {
+            obj.insert("warnings".into(), json!(warnings));
+        }
+    }
+    val
 }
 
 /// Create a new AI Agent.
@@ -1255,11 +1788,12 @@ pub async fn create_agent(
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
     let (agent, effective_plan) = rt.create(draft).map_err(map_agent_error)?;
-    let warnings = collect_agent_spec_warnings(&state, &agent).await;
+    let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
         agent,
         effective_plan,
         warnings,
+        channel_readiness,
     })
 }
 
@@ -1284,11 +1818,12 @@ pub async fn update_agent(
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
     let (agent, effective_plan) = rt.update(&id, patch).map_err(map_agent_error)?;
-    let warnings = collect_agent_spec_warnings(&state, &agent).await;
+    let (channel_readiness, warnings) = evaluate_readiness_and_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
         agent,
         effective_plan,
         warnings,
+        channel_readiness,
     })
 }
 
@@ -1296,10 +1831,11 @@ pub async fn update_agent(
 pub async fn dry_run_agent(
     State(state): State<ServerState>,
     Path(id): Path<String>,
-) -> HandlerResult<RunResponse> {
+) -> HandlerResult<Value> {
     let rt = require_agent(&state, &id).await?;
+    let (spec, _) = rt.get(&id).map_err(map_agent_error)?;
     let resp = rt.dry_run(&id).await.map_err(map_agent_error)?;
-    ok(resp)
+    ok(enrich_dry_run_response(&state, &spec, &resp).await)
 }
 
 /// GET /api/agents/:id/explain-last — human-readable explanation of the last run.
@@ -1354,7 +1890,15 @@ pub async fn latest_execution_agent(
 ) -> HandlerResult<Value> {
     let rt = require_agent(&state, &id).await?;
     if let Some(exec) = rt.latest_formal(&id) {
-        return ok(serde_json::to_value(exec).unwrap_or(json!({})));
+        let mut val = serde_json::to_value(&exec).unwrap_or(json!({}));
+        if let Some(ev) = val.get("evidence").cloned() {
+            if let Some(summary) = input_summary_from_evidence(&ev) {
+                if let Some(obj) = val.as_object_mut() {
+                    obj.insert("input_summary".into(), json!(summary));
+                }
+            }
+        }
+        return ok(val);
     }
     // Post-restart fallback via durable store.
     if let Some(store) = &rt.durable.store {
@@ -1373,7 +1917,12 @@ pub async fn latest_execution_agent(
             });
         if let Some(exec_id) = last_exec_id {
             if let Ok(Some(row)) = store.get_execution(&exec_id) {
-                return ok(serde_json::to_value(row).unwrap_or(json!({})));
+                let summary = input_summary_from_evidence(&row.evidence);
+                let mut val = serde_json::to_value(row).unwrap_or(json!({}));
+                if let (Some(summary), Some(obj)) = (summary, val.as_object_mut()) {
+                    obj.insert("input_summary".into(), json!(summary));
+                }
+                return ok(val);
             }
         }
     }
@@ -1472,7 +2021,7 @@ pub async fn execute_agent(
     let rt = require_agent(&state, &id).await?;
     let (spec, _plan) = rt.get(&id).map_err(map_agent_error)?;
     let runtime_rec = rt.durable.mem.get_runtime(&id).map_err(map_agent_error)?;
-    let agent_name = spec.name;
+    let agent_name = spec.name.clone();
 
     let caller = if request.input.is_some() || request.data.is_some() {
         Some(neomind_ai_agent::CallerInput {
@@ -1490,13 +2039,7 @@ pub async fn execute_agent(
             .dry_run_with_caller(&id, caller)
             .await
             .map_err(map_agent_error)?;
-        return ok(serde_json::to_value(resp).unwrap_or_else(|_| {
-            json!({
-                "agent_id": id,
-                "agent_name": agent_name,
-                "dry_run": true,
-            })
-        }));
+        return ok(enrich_dry_run_response(&state, &spec, &resp).await);
     }
 
     // Pre-flight admission checks so Paused/Stopped/Busy agents fail immediately instead
@@ -1578,15 +2121,11 @@ pub async fn test_agent(
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
     let rt = require_agent(&state, &id).await?;
+    let (spec, _) = rt.get(&id).map_err(map_agent_error)?;
 
     let resp = rt.dry_run(&id).await.map_err(map_agent_error)?;
 
-    ok(serde_json::to_value(resp).unwrap_or_else(|_| {
-        json!({
-            "agent_id": id,
-            "dry_run": true,
-        })
-    }))
+    ok(enrich_dry_run_response(&state, &spec, &resp).await)
 }
 
 /// Dry-run WITHOUT an agent: builds a transient structured agent from the
@@ -1639,7 +2178,7 @@ pub async fn test_agent_preview(
         TriggerSpec,
     };
 
-    let mode_label = request
+    let _mode_label = request
         .execution_mode
         .clone()
         .unwrap_or_else(|| "focused".into());
@@ -1788,17 +2327,11 @@ pub async fn test_agent_preview(
         updated_at: now_ms,
     };
     let resp = rt
-        .dry_run_ephemeral(preview_spec)
+        .dry_run_ephemeral(preview_spec.clone())
         .await
         .map_err(map_agent_error)?;
 
-    ok(serde_json::to_value(resp).unwrap_or_else(|_| {
-        json!({
-            "agent_id": preview_id,
-            "dry_run": true,
-            "mode": mode_label,
-        })
-    }))
+    ok(enrich_dry_run_response(&state, &preview_spec, &resp).await)
 }
 
 /// Invoke an AI Agent synchronously — waits for execution to complete and returns results.
@@ -1842,10 +2375,11 @@ pub async fn invoke_agent(
     }
 
     let rt = require_agent(&state, &id).await?;
-    let agent_name = rt
-        .get(&id)
-        .map(|(s, _)| s.name)
-        .unwrap_or_else(|_| id.clone());
+    let spec_opt = rt.get(&id).ok().map(|(s, _)| s);
+    let agent_name = spec_opt
+        .as_ref()
+        .map(|s| s.name.clone())
+        .unwrap_or_else(|| id.clone());
     let dry_run = request.dry_run;
     let run_agent_id = id.clone();
     let rt_run = rt.clone();
@@ -1872,13 +2406,20 @@ pub async fn invoke_agent(
     let result = tokio::time::timeout(timeout, handle).await;
 
     match result {
-        Ok(Ok(Ok(resp))) => ok(serde_json::to_value(resp).unwrap_or_else(|_| {
-            json!({
-                "agent_id": id,
-                "agent_name": agent_name,
-                "dry_run": dry_run,
-            })
-        })),
+        Ok(Ok(Ok(resp))) => {
+            if dry_run {
+                if let Some(ref spec) = spec_opt {
+                    return ok(enrich_dry_run_response(&state, spec, &resp).await);
+                }
+            }
+            ok(serde_json::to_value(resp).unwrap_or_else(|_| {
+                json!({
+                    "agent_id": id,
+                    "agent_name": agent_name,
+                    "dry_run": dry_run,
+                })
+            }))
+        }
         Ok(Ok(Err(e))) => Err(map_agent_error(e)),
         Ok(Err(join_err)) => Err(ErrorResponse::internal(format!(
             "Agent '{}' execution task panicked: {}",
@@ -2032,6 +2573,9 @@ pub async fn get_execution(
             });
             if let (Some(bt), Some(obj)) = (brief_text, payload.as_object_mut()) {
                 obj.insert("brief_text".into(), json!(bt));
+            }
+            if let (Some(sr), Some(obj)) = (list.skip_reason, payload.as_object_mut()) {
+                obj.insert("skip_reason".into(), json!(sr));
             }
             return ok(payload);
         }
@@ -2929,5 +3473,140 @@ mod tests {
                 .len()
                 >= 2
         );
+    }
+
+    #[test]
+    fn gated_delivery_predicate_ignores_english_words_containing_gated() {
+        assert!(is_gated_delivery("shutoff:gated", "alert criteria not met"));
+        assert!(is_gated_delivery(
+            "on_alert:exec_1",
+            "Alert criteria not met"
+        ));
+        assert!(is_gated_delivery(
+            "on_complete:exec_1",
+            "pending_confirmation"
+        ));
+        assert!(is_gated_delivery(
+            "on_alert:exec_1",
+            "insufficient evidence"
+        ));
+        assert!(is_gated_delivery(
+            "shutoff:forbidden",
+            "execution status Skipped forbids controlled actions"
+        ));
+        assert!(is_gated_delivery("shutoff:blocked", "depends_on not fresh"));
+
+        // Real delivery failures containing words like "delegated" / "aggregated" must NOT match!
+        assert!(!is_gated_delivery(
+            "on_complete:exec_1",
+            "upstream webhook delegated request failed: 502"
+        ));
+        assert!(!is_gated_delivery(
+            "shutoff:device:valve-1",
+            "aggregated gateway timeout"
+        ));
+    }
+
+    #[test]
+    fn detail_dto_excludes_gated_actions_and_deduplicates_recipient() {
+        use neomind_storage::agent_store::{
+            ActionDeliveryRecord, AgentExecutionRow, AgentExecutionStatus, DeliveryState,
+        };
+        let row = AgentExecutionRow {
+            id: "exec_test".into(),
+            agent_id: "ag_1".into(),
+            config_version: 1,
+            status: AgentExecutionStatus::Completed,
+            started_at: 1_000,
+            finished_at: 1_250,
+            is_probe: false,
+            dry_run: false,
+            trigger_source: Some("schedule".into()),
+            stale_config: None,
+            evidence: json!({"items": [], "missing_keys": []}),
+            deliveries: vec![
+                ActionDeliveryRecord {
+                    execution_id: "exec_test".into(),
+                    destination: "device:valve-1".into(),
+                    action_fingerprint: "shutoff:gated".into(),
+                    depends_on: vec![],
+                    idempotent: true,
+                    state: DeliveryState::Rejected {
+                        reason: "alert criteria not met".into(),
+                    },
+                },
+                ActionDeliveryRecord {
+                    execution_id: "exec_test".into(),
+                    destination: "IM".into(),
+                    action_fingerprint: "on_complete:exec_test".into(),
+                    depends_on: vec![],
+                    idempotent: true,
+                    state: DeliveryState::Accepted,
+                },
+            ],
+            tool_calls: vec![],
+            brief_text: None,
+            conclusion: Some("All nominal".into()),
+            structured_result: None,
+            error: None,
+            alert_verdict: Some("criteria_not_met".into()),
+        };
+
+        let list_dto = dto_from_execution_row(row.clone(), None);
+        assert_eq!(
+            list_dto.actions_count, 0,
+            "gated action must not inflate actions_count"
+        );
+        assert_eq!(list_dto.notifications_sent, 1);
+        assert_eq!(list_dto.notifications_failed, 0);
+
+        let detail = detail_dto_from_execution_row(row, None);
+        let res = detail.result.expect("result present");
+        assert_eq!(
+            res.success_rate, 1.0,
+            "gated action must not penalize success_rate"
+        );
+        assert_eq!(res.notifications_sent[0].channel, "IM");
+        assert_eq!(res.notifications_sent[0].recipient, "");
+
+        // Skipped run with `:forbidden` controlled action receipt must serialize skip_reason
+        // on AgentExecutionDetailDto and keep success_rate = 1.0 / actions_count = 0.
+        let skipped_row = AgentExecutionRow {
+            id: "exec_skip".into(),
+            agent_id: "ag_1".into(),
+            config_version: 1,
+            status: AgentExecutionStatus::Skipped,
+            started_at: 2_000,
+            finished_at: 2_010,
+            is_probe: false,
+            dry_run: false,
+            trigger_source: Some("event".into()),
+            stale_config: None,
+            evidence: json!({"items": [], "missing_keys": [], "skip_reason": "no_usable_event_data"}),
+            deliveries: vec![ActionDeliveryRecord {
+                execution_id: "exec_skip".into(),
+                destination: "device:valve-1".into(),
+                action_fingerprint: "shutoff:forbidden".into(),
+                depends_on: vec![],
+                idempotent: true,
+                state: DeliveryState::Rejected {
+                    reason: "execution status Skipped forbids controlled actions".into(),
+                },
+            }],
+            tool_calls: vec![],
+            brief_text: None,
+            conclusion: None,
+            structured_result: None,
+            error: None,
+            alert_verdict: None,
+        };
+        let skip_list = dto_from_execution_row(skipped_row.clone(), None);
+        assert_eq!(skip_list.actions_count, 0);
+        let skip_detail = detail_dto_from_execution_row(skipped_row, None);
+        assert_eq!(
+            skip_detail.skip_reason.as_deref(),
+            Some("no_usable_event_data")
+        );
+        assert_eq!(skip_detail.result.unwrap().success_rate, 1.0);
     }
 }

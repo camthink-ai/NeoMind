@@ -481,16 +481,22 @@ fn resolve_tool_config_flags(
 
 /// Append API soft-warning text into the CLI success message so Chat models see it.
 fn message_with_warnings(base: String, data: &serde_json::Value) -> String {
-    let warnings = data
-        .get("warnings")
-        .and_then(|v| v.as_array())
-        .or_else(|| {
-            data.get("effective_plan")
-                .and_then(|p| p.get("warnings"))
-                .and_then(|v| v.as_array())
-        })
-        .map(|arr| arr.iter().filter_map(|w| w.as_str()).collect::<Vec<_>>())
-        .unwrap_or_default();
+    let mut warnings: Vec<&str> = Vec::new();
+    for arr in [
+        data.get("warnings").and_then(|v| v.as_array()),
+        data.get("effective_plan")
+            .and_then(|p| p.get("warnings"))
+            .and_then(|v| v.as_array()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        for w in arr.iter().filter_map(|v| v.as_str()) {
+            if !warnings.contains(&w) {
+                warnings.push(w);
+            }
+        }
+    }
     let mut msg = if warnings.is_empty() {
         base
     } else {
@@ -504,6 +510,103 @@ fn message_with_warnings(base: String, data: &serde_json::Value) -> String {
         }
     }
     msg
+}
+
+/// Format a dry-run / test outcome into a compact, actionable summary covering
+/// status, collected inputs, tool calls, notification readiness, and conclusion.
+pub fn dry_run_outcome_message(data: &serde_json::Value, agent_id: &str) -> String {
+    if data.get("still_executing").and_then(|v| v.as_bool()) == Some(true) {
+        return format!(
+            "Agent dry-run still executing in background (id: {agent_id}; not written to formal history)"
+        );
+    }
+
+    let mut parts: Vec<String> = Vec::new();
+    let status = data
+        .pointer("/execution/status")
+        .and_then(|v| v.as_str())
+        .unwrap_or("completed");
+    parts.push(format!("status={status}"));
+
+    if let Some(skip_reason) = data
+        .pointer("/input_summary/skip_reason")
+        .or_else(|| data.pointer("/execution/evidence/skip_reason"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("skip_reason={skip_reason}"));
+    }
+
+    if let Some(metrics) = data
+        .pointer("/input_summary/metrics_collected")
+        .and_then(|v| v.as_u64())
+    {
+        let missing = data
+            .pointer("/input_summary/missing_keys")
+            .and_then(|v| v.as_array())
+            .map(|a| a.len())
+            .unwrap_or(0);
+        if missing > 0 {
+            parts.push(format!("inputs={metrics} (missing={missing})"));
+        } else {
+            parts.push(format!("inputs={metrics}"));
+        }
+    }
+
+    if let Some(tools) = data
+        .pointer("/execution/tool_calls")
+        .and_then(|v| v.as_array())
+    {
+        if !tools.is_empty() {
+            let failed = tools
+                .iter()
+                .filter(|t| t.get("success").and_then(|s| s.as_bool()) == Some(false))
+                .count();
+            if failed > 0 {
+                parts.push(format!("tool_calls={} ({failed} failed)", tools.len()));
+            } else {
+                parts.push(format!("tool_calls={}", tools.len()));
+            }
+        }
+    }
+
+    if let Some(verdict) = data
+        .pointer("/execution/alert_verdict")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+    {
+        parts.push(format!("alert={verdict}"));
+    }
+
+    if let Some(np) = data.get("notify_preview") {
+        if let Some(reason) = np.get("reason").and_then(|v| v.as_str()) {
+            parts.push(format!("notify=\"{reason}\""));
+        }
+    }
+
+    let summary = data
+        .pointer("/execution/conclusion")
+        .or_else(|| data.pointer("/execution/brief_text"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let clipped: String = s.chars().take(140).collect();
+            if s.chars().count() > 140 {
+                format!("{clipped}…")
+            } else {
+                clipped
+            }
+        });
+    if let Some(c) = summary {
+        parts.push(format!("conclusion=\"{c}\""));
+    }
+
+    let base = format!(
+        "Agent dry-run completed (id: {agent_id}; not written to formal history): {}",
+        parts.join(", ")
+    );
+    message_with_warnings(base, data)
 }
 
 /// Create a new agent
@@ -1768,10 +1871,7 @@ pub async fn invoke_agent_with_payload(
         .post_timeout(&format!("/agents/{}/invoke", id), &body, 70)
         .await?;
     let message = if dry_run {
-        message_with_warnings(
-            format!("Agent dry-run completed (id: {id}; not written to formal history)"),
-            &data,
-        )
+        dry_run_outcome_message(&data, &id)
     } else {
         invoke_outcome_message(&data, &id)
     };
@@ -1870,7 +1970,7 @@ pub async fn plan_preview_agent(client: &ApiClient, draft_json: &str) -> Result<
 
 #[cfg(test)]
 mod draft_normalize_tests {
-    use super::normalize_agent_draft;
+    use super::{dry_run_outcome_message, message_with_warnings, normalize_agent_draft};
     use serde_json::json;
 
     #[test]
@@ -1889,6 +1989,50 @@ mod draft_normalize_tests {
             "sensor-001"
         );
     }
+
+    #[test]
+    fn message_with_warnings_merges_and_deduplicates() {
+        let data = json!({
+            "warnings": ["w1", "shared"],
+            "effective_plan": {
+                "trigger_summary": "Manual",
+                "warnings": ["shared", "w2"]
+            }
+        });
+        let msg = message_with_warnings("OK".into(), &data);
+        assert!(msg.contains("Warnings: w1; shared; w2"), "{msg}");
+        assert!(msg.contains("effective_plan: Manual"), "{msg}");
+    }
+
+    #[test]
+    fn dry_run_outcome_message_surfaces_inputs_notify_and_conclusion() {
+        let data = json!({
+            "dry_run": true,
+            "execution": {
+                "status": "completed",
+                "alert_verdict": "criteria_not_met",
+                "tool_calls": [{"name": "shell", "success": true}],
+                "conclusion": "All sensors nominal."
+            },
+            "input_summary": {
+                "metrics_collected": 3,
+                "missing_keys": ["cam"]
+            },
+            "notify_preview": {
+                "would_notify": false,
+                "reason": "Gated: alert criteria not met"
+            },
+            "warnings": ["IM has no bound chats"]
+        });
+        let msg = dry_run_outcome_message(&data, "ag-1");
+        assert!(msg.contains("status=completed"), "{msg}");
+        assert!(msg.contains("inputs=3 (missing=1)"), "{msg}");
+        assert!(msg.contains("tool_calls=1"), "{msg}");
+        assert!(msg.contains("alert=criteria_not_met"), "{msg}");
+        assert!(msg.contains("Gated: alert criteria not met"), "{msg}");
+        assert!(msg.contains("All sensors nominal."), "{msg}");
+        assert!(msg.contains("Warnings: IM has no bound chats"), "{msg}");
+    }
 }
 
 /// Authorized dry-run / structured test for a saved agent.
@@ -1900,10 +2044,8 @@ pub async fn test_agent(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let data = client
         .post_timeout(&format!("/agents/{}/test", id), &json!({}), 70)
         .await?;
-    Ok(CliResponse::success(
-        data.clone(),
-        message_with_warnings(format!("Agent test/dry-run completed (id: {id})"), &data),
-    ))
+    let msg = dry_run_outcome_message(&data, &id);
+    Ok(CliResponse::success(data, msg))
 }
 
 /// Render the invoke outcome for the caller. "Still executing" is a

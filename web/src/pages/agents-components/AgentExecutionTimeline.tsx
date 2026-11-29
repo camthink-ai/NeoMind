@@ -272,34 +272,92 @@ export function AgentExecutionTimeline({
                           isExpanded ? "border-border-hover" : "border-border hover:bg-muted-30"
                         )}
                       >
-                        {/* Header - Always Visible. Status only — a failure
-                            reason runs long and already fills the Situation
-                            Analysis and Conclusion sections below. */}
-                        <div className="flex w-full items-center gap-1 pr-2">
+                        {/* Header - Always Visible with compact summary chips */}
+                        <div className="flex w-full items-start gap-1 pr-2">
                           <button
                             type="button"
                             onClick={() => void toggleExecution(execution.id)}
-                            className="flex min-w-0 flex-1 items-center gap-2.5 p-3 text-left"
+                            className="flex min-w-0 flex-1 flex-col gap-1 p-3 text-left"
                           >
-                            <StatusIcon className={cn("h-4 w-4 shrink-0", statusConfig.color, execution.status === 'Running' && "animate-spin")} />
-                            <span className="shrink-0 text-sm font-medium tabular-nums">
-                              #{executions.length - index}
-                            </span>
-                            <span className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
-                              {formatTimestamp(execution.timestamp, false)}
-                            </span>
-                            {execution.duration_ms > 0 && (
-                              <span className="shrink-0 text-xs text-muted-foreground">
-                                {formatDuration(execution.duration_ms)}
+                            <div className="flex w-full min-w-0 items-center gap-2">
+                              <StatusIcon className={cn("h-4 w-4 shrink-0", statusConfig.color, execution.status === 'Running' && "animate-spin")} />
+                              <span className="shrink-0 text-sm font-medium tabular-nums">
+                                #{executions.length - index}
                               </span>
-                            )}
-                            <span className={cn("ml-auto shrink-0 text-xs", statusConfig.color)}>
-                              {statusConfig.label}
-                            </span>
-                            {isExpanded ? (
-                              <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
-                            ) : (
-                              <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              <span className="min-w-0 truncate text-sm text-muted-foreground tabular-nums">
+                                {formatTimestamp(execution.timestamp, false)}
+                              </span>
+                              {execution.trigger_type && (
+                                <Badge variant="outline" className="hidden sm:inline-flex h-4 shrink-0 px-1.5 text-[10px] font-normal text-muted-foreground">
+                                  {execution.trigger_type}
+                                </Badge>
+                              )}
+                              {execution.duration_ms > 0 && (
+                                <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
+                                  {formatDuration(execution.duration_ms)}
+                                </span>
+                              )}
+                              <span className={cn("ml-auto shrink-0 text-xs", statusConfig.color)}>
+                                {statusConfig.label}
+                              </span>
+                              {isExpanded ? (
+                                <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              ) : (
+                                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                              )}
+                            </div>
+                            {!isExpanded &&
+                              Boolean(
+                                execution.skip_reason ||
+                                  execution.input_summary?.skip_reason ||
+                                  (execution.input_summary &&
+                                    execution.input_summary.metrics_collected > 0) ||
+                                  (execution.tool_calls_count ?? 0) > 0 ||
+                                  (execution.notifications_sent ?? 0) > 0 ||
+                                  (execution.notifications_failed ?? 0) > 0 ||
+                                  execution.error ||
+                                  execution.conclusion,
+                              ) && (
+                              <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-6">
+                                {(execution.skip_reason || execution.input_summary?.skip_reason) && (
+                                  <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-warning border-warning">
+                                    skip: {execution.skip_reason || execution.input_summary?.skip_reason}
+                                  </Badge>
+                                )}
+                                {execution.input_summary && execution.input_summary.metrics_collected > 0 && (
+                                  <span className="text-[11px] text-muted-foreground">
+                                    {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
+                                  </span>
+                                )}
+                                {(execution.tool_calls_count ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground">
+                                    <Wrench className="h-3 w-3" />
+                                    {execution.tool_calls_count}
+                                  </span>
+                                )}
+                                {(execution.notifications_sent ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-success">
+                                    <Bell className="h-3 w-3" />
+                                    {execution.notifications_sent}
+                                  </span>
+                                )}
+                                {(execution.notifications_failed ?? 0) > 0 && (
+                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-error">
+                                    <Bell className="h-3 w-3" />
+                                    {execution.notifications_failed}
+                                  </span>
+                                )}
+                                {(execution.error || execution.conclusion) && (
+                                  <span
+                                    className={cn(
+                                      "min-w-0 flex-1 truncate text-xs",
+                                      execution.error ? "text-error" : "text-muted-foreground"
+                                    )}
+                                  >
+                                    {execution.error || execution.conclusion}
+                                  </span>
+                                )}
+                              </div>
                             )}
                           </button>
                           {onViewExecutionDetail && (
@@ -308,7 +366,7 @@ export function AgentExecutionTimeline({
                               onClick={() => onViewExecutionDetail(agentId, execution.id)}
                               title={t('common:details', 'Details')}
                               aria-label={t('common:details', 'Details')}
-                              className="shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted-50 hover:text-foreground"
+                              className="mt-2 shrink-0 rounded-md p-1.5 text-muted-foreground transition-colors hover:bg-muted-50 hover:text-foreground"
                             >
                               <Maximize2 className="h-3.5 w-3.5" />
                             </button>
@@ -569,14 +627,18 @@ export function AgentExecutionTimeline({
                                             <div className="text-sm flex-1 min-w-0">
                                               <div className="flex items-center gap-2 mb-1">
                                                 <span className="font-medium">{notification.channel}</span>
-                                                <span className="text-xs text-muted-foreground">→</span>
-                                                <span className="text-xs">{notification.recipient}</span>
+                                                {notification.recipient && notification.recipient !== notification.channel && (
+                                                  <>
+                                                    <span className="text-xs text-muted-foreground">→</span>
+                                                    <span className="text-xs">{notification.recipient}</span>
+                                                  </>
+                                                )}
                                               </div>
                                               <div className="text-xs text-muted-foreground mb-2" title={notification.message}>
                                                 {notification.message}
                                               </div>
                                               {notification.error && (
-                                                <div className="text-xs text-destructive mb-2">
+                                                <div className={cn("text-xs mb-2", notification.gated ? "text-muted-foreground" : "text-destructive")}>
                                                   {notification.error}
                                                 </div>
                                               )}
@@ -587,8 +649,21 @@ export function AgentExecutionTimeline({
                                                 </div>
                                               )}
                                             </div>
-                                            <Badge variant={notification.success ? "default" : "destructive"} className="shrink-0">
-                                              {notification.success ? t('common:sent') : t('common:failed')}
+                                            <Badge
+                                              variant={
+                                                notification.success
+                                                  ? "default"
+                                                  : notification.gated
+                                                    ? "secondary"
+                                                    : "destructive"
+                                              }
+                                              className="shrink-0"
+                                            >
+                                              {notification.success
+                                                ? t('common:sent')
+                                                : notification.gated
+                                                  ? t('agents:execution.gatedLabel')
+                                                  : t('common:failed')}
                                             </Badge>
                                           </div>
                                         </Card>

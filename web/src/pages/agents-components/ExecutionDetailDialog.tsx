@@ -26,6 +26,7 @@ import type { AgentExecutionDetail, DataCollected, DeliveryState } from "@/types
 import { FormSection, FormSectionGroup } from "@/components/ui/form-section"
 import { UnifiedFormDialog } from "@/components/dialog/UnifiedFormDialog"
 import { AgentExecutionEvidencePanel } from "@/components/agents/AgentExecutionEvidencePanel"
+import { isPolicyGatedDeliveryReason } from "@/lib/agentExecutionEvidence"
 
 // ============================================================================
 // Pure helper functions (extracted from component for stable reference)
@@ -119,7 +120,15 @@ const getDataDisplayPairs = (data: DataCollected) => {
   return pairs
 }
 
-const getDeliveryBadgeTone = (state: DeliveryState): string => {
+const isGatedDeliveryState = (state: DeliveryState, fingerprint?: string): boolean => {
+  if (state.state !== 'rejected') return false
+  return isPolicyGatedDeliveryReason(state.reason, fingerprint)
+}
+
+const getDeliveryBadgeTone = (state: DeliveryState, gated = false): string => {
+  if (gated) {
+    return 'border-border bg-muted text-muted-foreground'
+  }
   switch (state.state) {
     case 'confirmed':
       return 'border-success-light bg-success-light text-success'
@@ -190,6 +199,8 @@ export function ExecutionDetailDialog({
         return <AlertCircle className="h-4 w-4 text-warning" />
       case 'Running':
         return <Clock className="h-4 w-4 text-info" />
+      case 'Skipped':
+        return <Clock className="h-4 w-4 text-muted-foreground" />
       default:
         return <AlertCircle className="h-4 w-4 text-muted-foreground" />
     }
@@ -233,6 +244,11 @@ export function ExecutionDetailDialog({
             <div className="flex flex-wrap items-center gap-2">
               {getStatusIcon(execution.status)}
               <span className="text-xs font-medium text-foreground">{t(`agents:executionStatus.${execution.status.toLowerCase()}`)}</span>
+              {execution.trigger_type && (
+                <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal bg-card border-glass-border text-muted-foreground">
+                  {execution.trigger_type}
+                </Badge>
+              )}
               {execution.config_version != null && (
                 <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs font-normal bg-card border-glass-border text-muted-foreground">
                   {t('agents:execution.configVersion', { version: execution.config_version })}
@@ -266,31 +282,41 @@ export function ExecutionDetailDialog({
           {/* Evidence: inputs/times, output, actions, failure — missing = unknown */}
           <AgentExecutionEvidencePanel detail={execution} />
 
-          {execution.input_summary &&
-            (execution.input_summary.vision_path ||
-              execution.input_summary.skip_reason ||
-              execution.input_summary.image_extracted != null) && (
-              <div className="flex flex-wrap gap-1.5 px-1">
-                {execution.input_summary.vision_path && (
-                  <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                    vision: {execution.input_summary.vision_path}
-                  </Badge>
-                )}
-                {execution.input_summary.skip_reason && (
-                  <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning">
-                    skip: {execution.input_summary.skip_reason}
-                  </Badge>
-                )}
-                {execution.input_summary.image_extracted != null && (
-                  <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-                    image: {execution.input_summary.image_extracted ? 'yes' : 'no'}
-                    {execution.input_summary.metrics_collected > 0
-                      ? ` · ${execution.input_summary.metrics_collected} metrics`
-                      : ''}
-                  </Badge>
-                )}
-              </div>
-            )}
+          {execution.input_summary && (
+            <div className="flex flex-wrap gap-1.5 px-1">
+              {execution.input_summary.metrics_collected > 0 && (
+                <Badge variant="secondary" className="h-5 px-1.5 text-xs">
+                  {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
+                </Badge>
+              )}
+              {execution.input_summary.sources && execution.input_summary.sources.length > 0 && (
+                <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs text-muted-foreground">
+                  {execution.input_summary.sources.slice(0, 4).join(', ')}
+                  {execution.input_summary.sources.length > 4 ? ` +${execution.input_summary.sources.length - 4}` : ''}
+                </Badge>
+              )}
+              {execution.input_summary.missing_keys && execution.input_summary.missing_keys.length > 0 && (
+                <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning border-warning">
+                  {t('agents:execution.missingKeys', { keys: execution.input_summary.missing_keys.join(', ') })}
+                </Badge>
+              )}
+              {execution.input_summary.vision_path && (
+                <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                  vision: {execution.input_summary.vision_path}
+                </Badge>
+              )}
+              {execution.input_summary.skip_reason && (
+                <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning">
+                  skip: {execution.input_summary.skip_reason}
+                </Badge>
+              )}
+              {execution.input_summary.image_extracted != null && (
+                <Badge variant="secondary" className="h-5 px-1.5 text-xs">
+                  image: {execution.input_summary.image_extracted ? 'yes' : 'no'}
+                </Badge>
+              )}
+            </div>
+          )}
 
           {execution.error && (
             <Card
@@ -342,21 +368,34 @@ export function ExecutionDetailDialog({
                 <div className="space-y-1.5">
                   {execution.deliveries.map((delivery, idx) => {
                     const reason = getDeliveryReason(delivery.state)
+                    const gated = isGatedDeliveryState(delivery.state, delivery.action_fingerprint)
+                    const isAction =
+                      delivery.destination.startsWith('device:') ||
+                      delivery.destination.startsWith('extension:')
                     return (
                       <div key={`${delivery.destination}-${delivery.action_fingerprint}-${idx}`} className="rounded-lg border border-border bg-card p-2">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-xs font-medium truncate">{delivery.destination}</span>
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Badge variant="secondary" className={cn(badgeSize.micro, "h-4 shrink-0 px-1")}>
+                              {isAction ? t('agents:execution.actionKind') : t('agents:execution.notificationKind')}
+                            </Badge>
+                            <span className="font-mono text-xs font-medium truncate">{delivery.destination}</span>
+                          </div>
                           <div className="flex items-center gap-1.5 shrink-0">
                             <Badge variant="outline" className={cn(badgeSize.micro, "h-4 px-1")}>
                               {delivery.idempotent ? t('agents:execution.idempotent') : t('agents:execution.nonIdempotent')}
                             </Badge>
-                            <Badge variant="outline" className={cn(badgeSize.micro, "h-4 px-1.5", getDeliveryBadgeTone(delivery.state))}>
-                              {t(`agents:execution.deliveryState.${delivery.state.state}`)}
+                            <Badge variant="outline" className={cn(badgeSize.micro, "h-4 px-1.5", getDeliveryBadgeTone(delivery.state, gated))}>
+                              {gated
+                                ? t('agents:execution.deliveryState.gated')
+                                : t(`agents:execution.deliveryState.${delivery.state.state}`)}
                             </Badge>
                           </div>
                         </div>
                         {reason && (
-                          <p className={cn(textNano, "mt-1 text-muted-foreground break-words")}>{reason}</p>
+                          <p className={cn(textNano, "mt-1 break-words", gated ? "text-muted-foreground" : "text-error")}>
+                            {reason}
+                          </p>
                         )}
                       </div>
                     )
@@ -450,17 +489,25 @@ export function ExecutionDetailDialog({
                 </FormSection>
               )}
 
-              {/* Reasoning Steps */}
+              {/* Reasoning Steps / Tool Calls */}
               {execution.decision_process.reasoning_steps.length > 0 && (
                 <FormSection
-                  title={t('agents:execution.reasoningSteps', { defaultValue: 'Reasoning Steps' })}
+                  title={`${t('agents:execution.reasoningSteps', { defaultValue: 'Reasoning Steps' })} (${execution.decision_process.reasoning_steps.length})`}
                   collapsible
                 >
                   <div className="space-y-2">
                     {execution.decision_process.reasoning_steps.map((step, idx, arr) => (
                       <div key={idx} className="flex gap-2">
                         <div className="flex flex-col items-center">
-                          <div className={cn("w-5 h-5 rounded-full bg-muted text-primary", textNano, "flex items-center justify-center shrink-0")}>
+                          <div
+                            className={cn(
+                              "w-5 h-5 rounded-full flex items-center justify-center shrink-0",
+                              textNano,
+                              step.step_type === 'error'
+                                ? "bg-error-light text-error"
+                                : "bg-muted text-primary",
+                            )}
+                          >
                             {step.step_number}
                           </div>
                           {idx < arr.length - 1 && (
@@ -470,7 +517,12 @@ export function ExecutionDetailDialog({
                         <div className="flex-1 min-w-0">
                           <div className="text-xs font-medium">{step.description}</div>
                           <div className="flex items-center gap-2 mt-1">
-                            <Badge variant="outline" className={cn(badgeSize.micro, "h-4 px-1")}>{step.step_type}</Badge>
+                            <Badge
+                              variant={step.step_type === 'error' ? 'destructive' : 'outline'}
+                              className={cn(badgeSize.micro, "h-4 px-1")}
+                            >
+                              {step.step_type}
+                            </Badge>
                             {/* Only when the step reported one. A missing
                                 confidence is not a percentage, and rendering
                                 `undefined * 100` would say "NaN%". */}
@@ -480,6 +532,25 @@ export function ExecutionDetailDialog({
                               </span>
                             )}
                           </div>
+                          {(step.input || step.output) && (
+                            <details className="mt-1.5 rounded-md border border-border bg-muted-20 px-2 py-1 text-xs">
+                              <summary className="cursor-pointer select-none text-[11px] text-muted-foreground">
+                                {t('common:details', 'Details')}
+                              </summary>
+                              <div className="mt-1.5 space-y-1.5">
+                                {step.input && (
+                                  <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-card p-1.5 font-mono text-[11px] text-muted-foreground">
+                                    {step.input}
+                                  </pre>
+                                )}
+                                {step.output && (
+                                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-card p-1.5 font-mono text-[11px] text-foreground">
+                                    {step.output}
+                                  </pre>
+                                )}
+                              </div>
+                            </details>
+                          )}
                         </div>
                       </div>
                     ))}

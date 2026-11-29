@@ -41,7 +41,12 @@ export const agentsApi = {
    * POST /api/agents
    */
   createAgent: (draft: AgentSpecDraft) =>
-    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan; warnings?: string[] }>(
+    fetchAPI<{
+      agent: AgentSpec
+      effective_plan: EffectivePlan
+      warnings?: string[]
+      channel_readiness?: import('@/types').ChannelReadiness[]
+    }>(
       '/agents',
       {
         method: 'POST',
@@ -54,7 +59,12 @@ export const agentsApi = {
    * PUT /api/agents/:id
    */
   updateAgent: (id: string, patch: AgentSpecPatch) =>
-    fetchAPI<{ agent: AgentSpec; effective_plan: EffectivePlan; warnings?: string[] }>(
+    fetchAPI<{
+      agent: AgentSpec
+      effective_plan: EffectivePlan
+      warnings?: string[]
+      channel_readiness?: import('@/types').ChannelReadiness[]
+    }>(
       `/agents/${id}`,
       {
         method: 'PUT',
@@ -77,7 +87,12 @@ export const agentsApi = {
    * POST /api/agents/plan-preview
    */
   planPreview: (draft: AgentSpecDraft) =>
-    fetchAPI<{ effective_plan: EffectivePlan; dry_run: boolean }>(
+    fetchAPI<{
+      effective_plan: EffectivePlan
+      dry_run: boolean
+      warnings?: string[]
+      channel_readiness?: import('@/types').ChannelReadiness[]
+    }>(
       '/agents/plan-preview',
       {
         method: 'POST',

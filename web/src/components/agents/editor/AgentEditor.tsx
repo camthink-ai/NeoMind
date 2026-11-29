@@ -76,6 +76,18 @@ interface DryRunPreviewState {
   conclusion: string
   structuredResult?: Record<string, unknown> | null
   evidenceCount?: number
+  durationMs?: number
+  skipReason?: string | null
+  missingKeys?: string[]
+  toolCallsCount?: number
+  alertVerdict?: string | null
+  notifyPreview?: {
+    would_notify: boolean
+    triggers_matched: string[]
+    reason: string
+    channels?: Array<{ channel: string; status: string; detail?: string }>
+  } | null
+  warnings?: string[]
   error?: string | null
 }
 
@@ -134,8 +146,59 @@ function parseDryRunResponse(resp: unknown): DryRunPreviewState {
       : typeof obj.data_sources === 'number'
         ? obj.data_sources
         : undefined
+  const startedAt = typeof exec.started_at === 'number' ? exec.started_at : undefined
+  const finishedAt = typeof exec.finished_at === 'number' ? exec.finished_at : undefined
+  const durationMs =
+    startedAt != null && finishedAt != null && finishedAt >= startedAt
+      ? finishedAt - startedAt
+      : typeof exec.duration_ms === 'number'
+        ? exec.duration_ms
+        : undefined
+  const inputSummary =
+    obj.input_summary && typeof obj.input_summary === 'object'
+      ? (obj.input_summary as Record<string, unknown>)
+      : null
+  const skipReason =
+    (inputSummary && typeof inputSummary.skip_reason === 'string' && inputSummary.skip_reason) ||
+    (exec.evidence &&
+    typeof exec.evidence === 'object' &&
+    typeof (exec.evidence as { skip_reason?: unknown }).skip_reason === 'string'
+      ? ((exec.evidence as { skip_reason: string }).skip_reason)
+      : null)
+  const missingKeys =
+    inputSummary && Array.isArray(inputSummary.missing_keys)
+      ? (inputSummary.missing_keys.filter((k): k is string => typeof k === 'string'))
+      : exec.evidence &&
+          typeof exec.evidence === 'object' &&
+          Array.isArray((exec.evidence as { missing_keys?: unknown[] }).missing_keys)
+        ? ((exec.evidence as { missing_keys: unknown[] }).missing_keys.filter(
+            (k): k is string => typeof k === 'string',
+          ))
+        : undefined
+  const toolCallsCount = Array.isArray(exec.tool_calls) ? exec.tool_calls.length : undefined
+  const alertVerdict = typeof exec.alert_verdict === 'string' ? exec.alert_verdict : null
+  const notifyPreview =
+    obj.notify_preview && typeof obj.notify_preview === 'object'
+      ? (obj.notify_preview as DryRunPreviewState['notifyPreview'])
+      : null
+  const warnings = Array.isArray(obj.warnings)
+    ? obj.warnings.filter((w): w is string => typeof w === 'string')
+    : undefined
   const error = typeof exec.error === 'string' ? exec.error : null
-  return { status, conclusion, structuredResult, evidenceCount: evidenceItems, error }
+  return {
+    status,
+    conclusion,
+    structuredResult,
+    evidenceCount: evidenceItems,
+    durationMs,
+    skipReason,
+    missingKeys: missingKeys && missingKeys.length > 0 ? missingKeys : undefined,
+    toolCallsCount,
+    alertVerdict,
+    notifyPreview,
+    warnings: warnings && warnings.length > 0 ? warnings : undefined,
+    error,
+  }
 }
 
 export function AgentEditor({
@@ -496,7 +559,7 @@ export function AgentEditor({
           data-testid="agent-dry-run-result"
         >
           <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               {dryRunError || dryRunResult?.error ? (
                 <AlertCircle className="h-4 w-4 text-error" />
               ) : (
@@ -510,10 +573,25 @@ export function AgentEditor({
                   {dryRunResult.status}
                 </Badge>
               )}
+              {dryRunResult?.durationMs != null && dryRunResult.durationMs > 0 && (
+                <span className="text-xs font-mono text-muted-foreground tabular-nums">
+                  {dryRunResult.durationMs}ms
+                </span>
+              )}
               {dryRunResult?.evidenceCount != null && (
                 <span className="text-xs text-muted-foreground">
                   {t('agents:editorV2.dryRun.evidenceCount', { count: dryRunResult.evidenceCount })}
                 </span>
+              )}
+              {dryRunResult?.toolCallsCount != null && dryRunResult.toolCallsCount > 0 && (
+                <Badge variant="secondary" className="h-5 px-1.5 text-xs font-normal">
+                  {t('agents:editorV2.dryRun.toolCalls', { count: dryRunResult.toolCallsCount })}
+                </Badge>
+              )}
+              {dryRunResult?.alertVerdict && (
+                <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal">
+                  {t('agents:execution.alertVerdict')}: {dryRunResult.alertVerdict}
+                </Badge>
               )}
             </div>
             <IconButton
@@ -532,11 +610,36 @@ export function AgentEditor({
           {dryRunResult?.error && (
             <p className="text-xs text-error break-words">{dryRunResult.error}</p>
           )}
+          {dryRunResult?.skipReason && (
+            <p className="text-xs text-warning break-words">
+              skip: {dryRunResult.skipReason}
+            </p>
+          )}
+          {dryRunResult?.missingKeys && dryRunResult.missingKeys.length > 0 && (
+            <p className="text-xs text-warning break-words">
+              {t('agents:editorV2.dryRun.missingInputs', { keys: dryRunResult.missingKeys.join(', ') })}
+            </p>
+          )}
           {dryRunResult && !dryRunError && (
             <>
               <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
                 {dryRunResult.conclusion || t('agents:editorV2.dryRun.noConclusion')}
               </p>
+              {dryRunResult.notifyPreview && (
+                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
+                  <span className="font-medium text-muted-foreground">
+                    {t('agents:editorV2.dryRun.notifyPreview')}:
+                  </span>
+                  <span className="text-foreground">{dryRunResult.notifyPreview.reason}</span>
+                </div>
+              )}
+              {dryRunResult.warnings && dryRunResult.warnings.length > 0 && (
+                <ul className="space-y-0.5 rounded-md border border-warning bg-warning-light px-2.5 py-1.5 text-xs text-warning">
+                  {dryRunResult.warnings.map((w, i) => (
+                    <li key={i}>{w}</li>
+                  ))}
+                </ul>
+              )}
               {dryRunResult.structuredResult &&
                 Object.keys(dryRunResult.structuredResult).length > 0 && (
                   <pre className="rounded-md border border-border bg-card p-2.5 font-mono text-xs overflow-auto max-h-36">

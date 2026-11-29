@@ -411,28 +411,31 @@ neomind agent create \
 ### Debug Agent Issues
 
 ```bash
-# 1. Check status and config
+# 1. Check status, config warnings, and notification channel readiness
 neomind agent get <ID>
 
-# 2. See recent execution results (check status, duration, error)
+# 2. Dry-run safely without side effects (verifies input_summary, tool calls, notify_preview & channel_readiness)
+neomind agent test <ID>
+
+# 3. See recent formal execution results (check status, duration, input_summary, error)
 neomind agent latest-execution <ID>
 
-# 3. If latest execution failed, check full conversation to see what happened
+# 4. If latest execution failed, check full conversation to see what happened
 neomind agent conversation <ID> --limit 20
 
-# 4. Check if LLM backend is available
+# 5. Check if LLM backend is available
 neomind llm list
 # If the configured model is not available, update:
 neomind agent update <ID> --llm-backend <available_backend>
 
-# 5. Check agent memory (execution journal + knowledge files)
+# 6. Check agent memory (execution journal + knowledge files)
 neomind agent memory <ID>
 
-# 6. If agent is stuck in a loop, pause and review
+# 7. If agent is stuck in a loop, pause and review
 neomind agent control <ID> paused
 neomind agent conversation <ID> --limit 50
 
-# 7. After fixing, re-activate
+# 8. After fixing, re-activate
 neomind agent control <ID> active
 ```
 

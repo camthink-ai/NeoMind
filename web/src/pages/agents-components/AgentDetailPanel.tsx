@@ -341,11 +341,20 @@ export function AgentDetailPanel({
   useEffect(() => {
     if (!agentId) return
     setExplainLast(null)
-    setPlanOpen((agent?.effective_plan?.warnings?.length ?? 0) > 0)
+    const warningCount =
+      (agent?.effective_plan?.warnings?.length ?? 0) + (agent?.warnings?.length ?? 0)
+    setPlanOpen(warningCount > 0)
     void loadExecutions(agentId)
     void loadMemory(agentId)
     void loadExplainLast(agentId)
-  }, [agentId, agent?.effective_plan?.warnings?.length, loadExecutions, loadMemory, loadExplainLast])
+  }, [
+    agentId,
+    agent?.effective_plan?.warnings?.length,
+    agent?.warnings?.length,
+    loadExecutions,
+    loadMemory,
+    loadExplainLast,
+  ])
 
   // Backends for id->name resolution
   useEffect(() => {
@@ -621,10 +630,24 @@ export function AgentDetailPanel({
                     <div className={cn("grid items-stretch gap-3", explainLast && hasOutputFields ? "lg:grid-cols-2" : "grid-cols-1")}>
                       {explainLast && (
                         <div className="flex min-w-0 flex-col rounded-xl border border-border bg-card p-3.5">
-                          <h4 className="mb-1.5 flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
-                            <Info className="h-3.5 w-3.5 shrink-0 text-primary" />
-                            {t('agents:detail.explainLast')}
-                          </h4>
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <h4 className="flex items-center gap-1.5 text-xs font-semibold text-muted-foreground">
+                              <Info className="h-3.5 w-3.5 shrink-0 text-primary" />
+                              {t('agents:detail.explainLast')}
+                            </h4>
+                            {agent.stats?.last_execution_id && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onViewExecutionDetail(agent.id, agent.stats!.last_execution_id!)
+                                }
+                                className="inline-flex shrink-0 items-center gap-0.5 text-xs text-primary transition-colors hover:underline"
+                              >
+                                {t('agents:detail.viewExecution')}
+                                <ChevronRight className="h-3 w-3" />
+                              </button>
+                            )}
+                          </div>
                           <p className="whitespace-pre-wrap break-words text-xs leading-relaxed text-foreground">
                             {explainLast}
                           </p>
@@ -852,6 +875,34 @@ export function AgentDetailPanel({
                           mono={notifyInfo.channels.length > 0}
                         />
                       </div>
+                      {agent.channel_readiness && agent.channel_readiness.length > 0 && (
+                        <div className="space-y-1 pt-1">
+                          <div className="flex flex-wrap gap-1.5">
+                            {agent.channel_readiness.map((cr, idx) => (
+                              <Badge
+                                key={`${cr.channel}-${idx}`}
+                                variant="outline"
+                                title={cr.detail}
+                                className={cn(
+                                  'h-5 px-1.5 text-[11px] font-normal',
+                                  cr.status === 'ready'
+                                    ? 'border-success-light bg-success-light text-success'
+                                    : 'border-warning bg-warning-light text-warning',
+                                )}
+                              >
+                                {cr.channel}: {t(`agents:detail.readinessStatus.${cr.status}`, { defaultValue: cr.status })}
+                              </Badge>
+                            ))}
+                          </div>
+                          {agent.channel_readiness
+                            .filter((cr) => cr.status !== 'ready' && cr.detail)
+                            .map((cr, idx) => (
+                              <p key={`${cr.channel}-detail-${idx}`} className="text-[11px] leading-snug text-warning">
+                                {cr.detail}
+                              </p>
+                            ))}
+                        </div>
+                      )}
                     </div>
 
                     {/* Card 4: Controlled Actions */}
@@ -919,7 +970,11 @@ export function AgentDetailPanel({
                   </div>
 
                   {/* Collapsible Effective Plan (auto-open when warnings exist) */}
-                  {effectivePlan && (
+                  {effectivePlan && (() => {
+                    const mergedPlanWarnings = Array.from(
+                      new Set([...(effectivePlan.warnings ?? []), ...(agent.warnings ?? [])]),
+                    )
+                    return (
                     <Collapsible open={planOpen} onOpenChange={setPlanOpen}>
                       <div className="min-w-0 overflow-hidden rounded-xl border border-dashed border-border bg-muted-20">
                         <CollapsibleTrigger asChild>
@@ -930,9 +985,9 @@ export function AgentDetailPanel({
                             <span className="flex min-w-0 items-center gap-1.5 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
                               <Sparkles className="h-3.5 w-3.5 shrink-0" />
                               <span className="truncate">{t('agents:detail.effectivePlan')}</span>
-                              {effectivePlan.warnings && effectivePlan.warnings.length > 0 && (
+                              {mergedPlanWarnings.length > 0 && (
                                 <Badge variant="outline" className="ml-1 h-4 shrink-0 border-warning px-1 text-[10px] text-warning">
-                                  {effectivePlan.warnings.length}
+                                  {mergedPlanWarnings.length}
                                 </Badge>
                               )}
                             </span>
@@ -961,14 +1016,14 @@ export function AgentDetailPanel({
                               </ul>
                             </div>
                           )}
-                          {effectivePlan.warnings && effectivePlan.warnings.length > 0 && (
+                          {mergedPlanWarnings.length > 0 && (
                             <div className="min-w-0 space-y-1 rounded-md border border-warning bg-warning-light px-3 py-2">
                               <div className="flex items-center gap-1.5 text-xs font-medium text-warning">
                                 <AlertTriangle className="h-3.5 w-3.5 shrink-0" />
                                 {t('agents:detail.planWarnings')}
                               </div>
                               <ul className="space-y-0.5 break-words text-xs text-warning">
-                                {effectivePlan.warnings.map((w, idx) => (
+                                {mergedPlanWarnings.map((w, idx) => (
                                   <li key={idx}>{w}</li>
                                 ))}
                               </ul>
@@ -977,7 +1032,8 @@ export function AgentDetailPanel({
                         </CollapsibleContent>
                       </div>
                     </Collapsible>
-                  )}
+                    )
+                  })()}
                 </section>
               </div>
             )}

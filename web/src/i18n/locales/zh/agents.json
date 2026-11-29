@@ -193,7 +193,15 @@
     "partialRuns": "部分完成",
     "runsToday": "今日运行",
     "memoryNote": "近期执行日志与智能体知识文件会在每次执行时自动注入作为历史上下文参考（但不会替代缺失的实时数据）。",
-    "noContent": "暂无内容"
+    "noContent": "暂无内容",
+    "viewExecution": "查看执行详情",
+    "channelReadiness": "通道就绪状态",
+    "readinessStatus": {
+      "ready": "就绪",
+      "disabled": "已禁用",
+      "not_found": "未配置",
+      "no_bound_chats": "暂无绑定聊天"
+    }
   },
   "tabs": {
     "agents": "智能体",
@@ -280,10 +288,17 @@
       "rejected": "已拒绝",
       "accepted": "已接收",
       "confirmed": "已确认",
-      "outcome_unknown": "结果未知"
+      "outcome_unknown": "结果未知",
+      "gated": "已门控跳过"
     },
     "idempotent": "幂等",
-    "nonIdempotent": "非幂等"
+    "nonIdempotent": "非幂等",
+    "notificationKind": "通知",
+    "actionKind": "受控动作",
+    "gatedLabel": "未触发告警",
+    "toolCalls": "工具调用",
+    "inputMetrics": "{{count}} 项指标",
+    "missingKeys": "缺失输入: {{keys}}"
   },
   "evidence": {
     "title": "执行证据",
@@ -311,7 +326,8 @@
       "error": "失败 — 执行错误",
       "failed_action": "失败 — 动作错误",
       "stop_reason": "失败 — 停止原因",
-      "unknown": "失败节点未知"
+      "unknown": "失败节点未知",
+      "skipped": "已跳过 — 未触发模型推理"
     }
   },
   "thinking": {
@@ -1058,7 +1074,8 @@
       "authorizedReads": "授权读取",
       "noReads": "无",
       "externalReads": "外部读取计数（静态预览必须为 0）",
-      "warnings": "警告"
+      "warnings": "警告",
+      "notify": "通知策略"
     },
     "tools": {
       "title": "工具",
@@ -1203,7 +1220,10 @@
       "dismiss": "关闭",
       "noConclusion": "试跑已完成（无文本结论）。",
       "failed": "试跑失败",
-      "evidenceCount": "{{count}} 条输入证据"
+      "evidenceCount": "{{count}} 条输入证据",
+      "notifyPreview": "通知预演",
+      "toolCalls": "{{count}} 次工具调用",
+      "missingInputs": "缺失输入: {{keys}}"
     },
     "capability": {
       "vision": "视觉",

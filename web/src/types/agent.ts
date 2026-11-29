@@ -77,6 +77,10 @@ export interface AiAgentDetail extends AiAgent {
   effective_plan?: EffectivePlan
   config_version?: number
   preset?: AgentPresetId
+  /** Non-fatal runtime configuration warnings (channel / backend capability checks). */
+  warnings?: string[]
+  /** Per-channel readiness diagnostics for notify.channels. */
+  channel_readiness?: ChannelReadiness[]
   /** Runtime statistics (AgentRuntimeStats from agent_runtime) */
   stats?: Partial<AgentRuntimeStats> & Partial<AgentStats>
   error_message?: string
@@ -238,6 +242,21 @@ export interface OutputFieldState {
   execution_id?: string
 }
 
+/** Per-channel readiness diagnostic from backend. */
+export interface ChannelReadiness {
+  channel: string
+  status: 'ready' | 'disabled' | 'not_found' | 'no_bound_chats' | string
+  detail?: string
+}
+
+/** Dry-run notification preview computed without side effects. */
+export interface DryRunNotifyPreview {
+  would_notify: boolean
+  triggers_matched: string[]
+  reason: string
+  channels: ChannelReadiness[]
+}
+
 /** What the run was given — mirrors backend `ExecutionInputSummaryDto`. */
 export interface ExecutionInputSummary {
   metrics_collected: number
@@ -247,6 +266,10 @@ export interface ExecutionInputSummary {
   vision_path?: string
   /** `event_image_unreadable` | `report_image_unreadable` | `no_usable_event_data` */
   skip_reason?: string
+  /** Distinct source IDs / keys collected during this run. */
+  sources?: string[]
+  /** Declared input keys that were missing during collection. */
+  missing_keys?: string[]
 }
 
 export interface AgentExecution {
@@ -260,6 +283,13 @@ export interface AgentExecution {
   conclusion?: string
   error?: string
   input_summary?: ExecutionInputSummary
+  skip_reason?: string
+  alert_verdict?: string | null
+  tool_calls_count?: number
+  tool_calls_failed?: number
+  notifications_sent?: number
+  notifications_failed?: number
+  actions_count?: number
 }
 
 /**
@@ -711,6 +741,7 @@ export interface NotificationSent {
   message: string
   sent_at: number
   success: boolean
+  gated?: boolean
   error?: string
 }
 

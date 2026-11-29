@@ -193,7 +193,15 @@
     "partialRuns": "Partial",
     "runsToday": "Today",
     "memoryNote": "Recent execution journal entries and agent knowledge files are automatically injected as historical context on each run (without substituting missing live data).",
-    "noContent": "No content available"
+    "noContent": "No content available",
+    "viewExecution": "View Execution",
+    "channelReadiness": "Channel Readiness",
+    "readinessStatus": {
+      "ready": "Ready",
+      "disabled": "Disabled",
+      "not_found": "Not configured",
+      "no_bound_chats": "No bound chats"
+    }
   },
   "tabs": {
     "agents": "Agents",
@@ -280,10 +288,17 @@
       "rejected": "Rejected",
       "accepted": "Accepted",
       "confirmed": "Confirmed",
-      "outcome_unknown": "Outcome unknown"
+      "outcome_unknown": "Outcome unknown",
+      "gated": "Gated"
     },
     "idempotent": "Idempotent",
-    "nonIdempotent": "Non-idempotent"
+    "nonIdempotent": "Non-idempotent",
+    "notificationKind": "Notification",
+    "actionKind": "Action",
+    "gatedLabel": "Gated",
+    "toolCalls": "Tool Calls",
+    "inputMetrics": "{{count}} metric(s)",
+    "missingKeys": "Missing: {{keys}}"
   },
   "evidence": {
     "title": "Execution evidence",
@@ -311,7 +326,8 @@
       "error": "Failed — execution error",
       "failed_action": "Failed — action error",
       "stop_reason": "Failed — stop reason",
-      "unknown": "Failure node unknown"
+      "unknown": "Failure node unknown",
+      "skipped": "Skipped — did not execute inference"
     }
   },
   "thinking": {
@@ -1058,7 +1074,8 @@
       "authorizedReads": "Authorized reads",
       "noReads": "None",
       "externalReads": "External read counts (must stay 0 in static preview)",
-      "warnings": "Warnings"
+      "warnings": "Warnings",
+      "notify": "Notification"
     },
     "tools": {
       "title": "Tools",
@@ -1203,7 +1220,10 @@
       "dismiss": "Dismiss",
       "noConclusion": "Completed with no conclusion text.",
       "failed": "Dry run failed",
-      "evidenceCount": "{{count}} evidence item(s)"
+      "evidenceCount": "{{count}} evidence item(s)",
+      "notifyPreview": "Notification Preview",
+      "toolCalls": "{{count}} tool call(s)",
+      "missingInputs": "Missing inputs: {{keys}}"
     },
     "capability": {
       "vision": "Vision",
