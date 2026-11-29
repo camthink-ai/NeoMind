@@ -191,7 +191,7 @@ impl MemorySource {
         match self {
             MemorySource::Agent { name, .. } => name.clone(),
             MemorySource::Chat { session_id } => {
-                format!("Chat {}", &session_id[..8.min(session_id.len())])
+                format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)])
             }
             MemorySource::System => "System".to_string(),
         }
@@ -1999,7 +1999,7 @@ impl MarkdownMemoryStore {
                 if path.extension().map(|e| e == "md").unwrap_or(false) {
                     if let Some(session_id) = path.file_stem().and_then(|s| s.to_str()) {
                         let display_name =
-                            format!("Chat {}", &session_id[..8.min(session_id.len())]);
+                            format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)]);
                         if let Some(info) =
                             self.get_file_info(&path, session_id, &display_name, "chat")?
                         {

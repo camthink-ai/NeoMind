@@ -613,7 +613,7 @@ print_post_install() {
             echo "Service commands:"
             echo "  Stop:   launchctl unload ~/Library/LaunchAgents/com.neomind.server.plist"
             echo "  Start:  launchctl load ~/Library/LaunchAgents/com.neomind.server.plist"
-            echo "  Logs:   tail -f ${DATA_DIR}/neomind.log"
+            echo "  Logs:   tail -f \"${DATA_DIR}/neomind.log\""
         else
             echo "To start NeoMind:"
             echo "  ${INSTALL_DIR}/neomind serve"
@@ -738,9 +738,13 @@ install_builtin_model() {
         *) error "Unknown BUILTIN_MODEL: ${id} (sparkx2.6-1.7b | lfm25-2.6b | qwen3.5-4b | gemma4-e2b | none)" ;;
     esac
     dir="${DATA_DIR}/data/models/${id}"
-    $SUDO mkdir -p "$dir"
+    model_sudo="$SUDO"
+    if [ "$OS" = "darwin" ]; then
+        model_sudo=""
+    fi
+    $model_sudo mkdir -p "$dir"
     status "Downloading builtin model ${id}..."
-    $SUDO curl -fsSL -o "$dir/$local" "https://huggingface.co/$repo/resolve/main/$file" || {
+    $model_sudo curl -fsSL -o "$dir/$local" "https://huggingface.co/$repo/resolve/main/$file" || {
         error "Failed to download ${id} from HuggingFace"
     }
     if [ -n "$sha" ]; then
@@ -751,17 +755,19 @@ install_builtin_model() {
         elif available shasum; then
             actual_sha=$(shasum -a 256 "$dir/$local" | awk '{print $1}')
         else
-            $SUDO rm -f "$dir/$local"
+            $model_sudo rm -f "$dir/$local"
             error "Neither sha256sum nor shasum is installed; cannot verify ${id}"
         fi
         if [ "$actual_sha" != "$sha" ]; then
-            $SUDO rm -f "$dir/$local"
+            $model_sudo rm -f "$dir/$local"
             error "SHA-256 mismatch for ${id}: expected ${sha}, got ${actual_sha}"
         fi
         success "SHA-256 verified for ${id}"
     fi
-    $SUDO sh -c "printf '{\"id\":\"%s\",\"version\":\"1.0\",\"file_name\":\"%s\",\"sha256\":\"%s\",\"quant\":\"%s\"}' \"$id\" \"$local\" \"$sha\" \"$quant\" > \"$dir/manifest.json\""
-    $SUDO chown -R neomind:neomind "${DATA_DIR}/data" 2>/dev/null || true
+    $model_sudo sh -c "printf '{\"id\":\"%s\",\"version\":\"1.0\",\"file_name\":\"%s\",\"sha256\":\"%s\",\"quant\":\"%s\"}' \"$id\" \"$local\" \"$sha\" \"$quant\" > \"$dir/manifest.json\""
+    if [ "$OS" != "darwin" ]; then
+        $SUDO chown -R neomind:neomind "${DATA_DIR}/data" 2>/dev/null || true
+    fi
     success "Builtin model ${id} installed -> ${dir}"
 }
 

@@ -143,13 +143,13 @@ export function ScheduleNotifySection({
       : ''
   useEffect(() => {
     if (safeTrigger.kind !== 'event') return
+    setRawFilterError(null)
     setRawFilterText((prev) => {
       try {
         if (JSON.stringify(JSON.parse(prev)) === serializedEventFilter) return prev
       } catch {
         // keep user's invalid draft while typing unless external filter changed
       }
-      setRawFilterError(null)
       return serializedEventFilter
     })
   }, [safeTrigger.kind, serializedEventFilter])
@@ -556,7 +556,7 @@ export function ScheduleNotifySection({
                     }
                     try {
                       const parsed = JSON.parse(trimmed)
-                      if (typeof parsed !== 'object' || parsed === null) {
+                      if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
                         setRawFilterError('Event filter must be a JSON object')
                         return
                       }

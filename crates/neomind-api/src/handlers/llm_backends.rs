@@ -429,9 +429,17 @@ pub async fn create_backend_handler(
     let mut capabilities = if matches!(backend_type, LlmBackendType::Ollama) {
         // For Ollama, try to get capabilities from /api/show endpoint
         let endpoint = req.endpoint.as_deref().unwrap_or("http://localhost:11434");
-        let show_url = format!("{}/api/show", endpoint);
-        match get_model_capabilities_from_show(&reqwest::Client::new(), &show_url, &req.model).await
+        let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
+        let probe_result = match build_safe_llm_probe_client(
+            endpoint,
+            std::time::Duration::from_secs(10),
+        )
+        .await
         {
+            Ok(client) => get_model_capabilities_from_show(&client, &show_url, &req.model).await,
+            Err(e) => Err(e.to_string()),
+        };
+        match probe_result {
             Ok(caps) => {
                 tracing::info!(
                     model = %req.model,
@@ -577,9 +585,17 @@ pub async fn update_backend_handler(
                 .endpoint
                 .as_deref()
                 .unwrap_or("http://localhost:11434");
-            let show_url = format!("{}/api/show", endpoint);
-            match get_model_capabilities_from_show(&reqwest::Client::new(), &show_url, &model).await
+            let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
+            let probe_result = match build_safe_llm_probe_client(
+                endpoint,
+                std::time::Duration::from_secs(10),
+            )
+            .await
             {
+                Ok(client) => get_model_capabilities_from_show(&client, &show_url, &model).await,
+                Err(e) => Err(e.to_string()),
+            };
+            match probe_result {
                 Ok(caps) => {
                     tracing::info!(
                         model = %model,
@@ -1136,6 +1152,103 @@ pub async fn get_backend_stats_handler(
     ok(stats)
 }
 
+enum LlmProbeClientError {
+    BadRequest(String),
+    Unreachable(String),
+    Internal(String),
+}
+
+impl std::fmt::Display for LlmProbeClientError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::BadRequest(msg) | Self::Unreachable(msg) | Self::Internal(msg) => {
+                f.write_str(msg)
+            }
+        }
+    }
+}
+
+/// Build an SSRF-hardened HTTP client for probing user-supplied LLM endpoints
+/// (Ollama / llama.cpp).
+///
+/// Unlike remote-instance probes, loopback (`127.0.0.1` / `::1`) and private
+/// LAN addresses are intentionally allowed because Ollama and llama.cpp
+/// typically run locally or on the local network. Link-local / cloud metadata
+/// (`169.254.0.0/16`, `fe80::/10`), unspecified (`0.0.0.0`, `::`), multicast,
+/// and broadcast destinations are blocked, redirects are disabled, and the
+/// validated DNS result is pinned on the client to prevent DNS rebinding.
+async fn build_safe_llm_probe_client(
+    endpoint: &str,
+    timeout: std::time::Duration,
+) -> Result<reqwest::Client, LlmProbeClientError> {
+    let parsed_url = reqwest::Url::parse(endpoint)
+        .map_err(|e| LlmProbeClientError::BadRequest(format!("Invalid endpoint URL: {e}")))?;
+    if !matches!(parsed_url.scheme(), "http" | "https") {
+        return Err(LlmProbeClientError::BadRequest(
+            "Endpoint URL must use http:// or https://".to_string(),
+        ));
+    }
+    let host = parsed_url
+        .host_str()
+        .ok_or_else(|| LlmProbeClientError::BadRequest("Endpoint URL missing host".to_string()))?;
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    let port = parsed_url.port_or_known_default().unwrap_or(80);
+    let resolved_addrs: Vec<std::net::SocketAddr> =
+        tokio::net::lookup_host((host_unbracketed, port))
+            .await
+            .map_err(|e| {
+                LlmProbeClientError::Unreachable(format!(
+                    "Failed to resolve endpoint host '{host_unbracketed}': {e}"
+                ))
+            })?
+            .collect();
+    if resolved_addrs.is_empty() {
+        return Err(LlmProbeClientError::Unreachable(format!(
+            "Endpoint host '{host_unbracketed}' resolved to no addresses"
+        )));
+    }
+    let is_blocked_ip = |ip: std::net::IpAddr| -> bool {
+        match ip {
+            std::net::IpAddr::V4(v4) => {
+                v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_multicast()
+                    || v4.is_broadcast()
+            }
+            std::net::IpAddr::V6(v6) => {
+                if let Some(v4) = v6.to_ipv4_mapped() {
+                    v4.is_link_local()
+                        || v4.is_unspecified()
+                        || v4.is_multicast()
+                        || v4.is_broadcast()
+                } else {
+                    v6.is_unspecified()
+                        || v6.is_multicast()
+                        || (v6.segments()[0] & 0xffc0) == 0xfe80
+                }
+            }
+        }
+    };
+    for addr in &resolved_addrs {
+        if is_blocked_ip(addr.ip()) {
+            return Err(LlmProbeClientError::BadRequest(format!(
+                "Endpoint URL resolves to a blocked address ({})",
+                addr.ip()
+            )));
+        }
+    }
+
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .redirect(reqwest::redirect::Policy::none());
+    if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
+        builder = builder.resolve_to_addrs(host_unbracketed, &resolved_addrs);
+    }
+    builder
+        .build()
+        .map_err(|e| LlmProbeClientError::Internal(format!("Failed to create HTTP client: {e}")))
+}
+
 /// Fetch available models from an Ollama server
 ///
 /// GET /api/llm-backends/ollama/models?endpoint=http://localhost:11434
@@ -1159,17 +1272,20 @@ pub async fn get_backend_stats_handler(
 pub async fn list_ollama_models_handler(
     Query(params): Query<OllamaModelsQuery>,
 ) -> HandlerResult<serde_json::Value> {
-    use reqwest::Client;
-
     let endpoint = params
         .endpoint
         .unwrap_or_else(|| "http://localhost:11434".to_string());
     let base_url = endpoint.trim_end_matches('/');
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(30))
-        .build()
-        .map_err(|e| ErrorResponse::internal(format!("Failed to create HTTP client: {}", e)))?;
+    let client = build_safe_llm_probe_client(base_url, std::time::Duration::from_secs(30))
+        .await
+        .map_err(|e| match e {
+            LlmProbeClientError::BadRequest(msg) => ErrorResponse::bad_request(msg),
+            LlmProbeClientError::Unreachable(msg) => {
+                ErrorResponse::internal(format!("Failed to connect to Ollama: {msg}"))
+            }
+            LlmProbeClientError::Internal(msg) => ErrorResponse::internal(msg),
+        })?;
 
     // First, get the list of models from /api/tags
     let tags_url = format!("{}/api/tags", base_url);
@@ -1792,17 +1908,43 @@ struct LlamaCppServerInfoResponse {
 pub async fn list_llamacpp_server_info_handler(
     Query(params): Query<LlamaCppServerInfoQuery>,
 ) -> HandlerResult<serde_json::Value> {
-    use reqwest::Client;
-
     let endpoint = params
         .endpoint
         .unwrap_or_else(|| "http://127.0.0.1:8080".to_string());
     let base_url = endpoint.trim_end_matches('/');
 
-    let client = Client::builder()
-        .timeout(std::time::Duration::from_secs(10))
-        .build()
-        .map_err(|e| ErrorResponse::internal(format!("Failed to create HTTP client: {}", e)))?;
+    let start = std::time::Instant::now();
+    let client = match build_safe_llm_probe_client(base_url, std::time::Duration::from_secs(10))
+        .await
+    {
+        Ok(c) => c,
+        Err(LlmProbeClientError::BadRequest(msg)) => return Err(ErrorResponse::bad_request(msg)),
+        Err(LlmProbeClientError::Internal(msg)) => return Err(ErrorResponse::internal(msg)),
+        Err(LlmProbeClientError::Unreachable(msg)) => {
+            let latency_ms = start.elapsed().as_millis() as u64;
+            let capabilities = BackendCapabilities {
+                supports_streaming: true,
+                supports_multimodal: false,
+                supports_thinking: true,
+                supports_tools: true,
+                max_context: 4096,
+                ..Default::default()
+            };
+            return ok(json!({
+                "health": LlamaCppHealthInfo {
+                    status: format!("unreachable: {}", msg),
+                    latency_ms,
+                },
+                "server": LlamaCppServerDetails {
+                    model_name: None,
+                    n_ctx: None,
+                    total_slots: None,
+                    version: None,
+                },
+                "capabilities": capabilities,
+            }));
+        }
+    };
 
     // 1. Health check
     let health_url = format!("{}/health", base_url);
@@ -1811,7 +1953,6 @@ pub async fn list_llamacpp_server_info_handler(
         req = req.bearer_auth(key);
     }
 
-    let start = std::time::Instant::now();
     let health_resp = req.send().await;
     let latency_ms = start.elapsed().as_millis() as u64;
 

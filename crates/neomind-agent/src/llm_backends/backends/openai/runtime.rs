@@ -1031,7 +1031,7 @@ impl CloudRuntime {
                         let body = response.text().await.unwrap_or_default();
                         tracing::warn!(
                             "Rate limited (429) response body: {}",
-                            &body[..body.len().min(500)]
+                            &body[..body.floor_char_boundary(500)]
                         );
                         let _ = tx
                             .send(Err(LlmError::Generation("Rate limited by API".to_string())))
@@ -1308,7 +1308,7 @@ impl CloudRuntime {
                         let body = response.text().await.unwrap_or_default();
                         tracing::warn!(
                             "Rate limited (429) non-streaming body: {}",
-                            &body[..body.len().min(500)]
+                            &body[..body.floor_char_boundary(500)]
                         );
                         let _ = tx
                             .send(Err(LlmError::Generation("Rate limited by API".to_string())))

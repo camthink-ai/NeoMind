@@ -696,35 +696,17 @@ impl ShellTool {
         // Shell sequencing: `&&` (stop on failure) or `;` (always continue).
         // The agent naturally batches, e.g. `neomind device get a; neomind
         // device get b` or `neomind system info; echo "---"; neomind device list`.
-        // Handle in-process when ALL parts are neomind commands; mixed
-        // neomind/non-neomind (e.g. with echo) falls through to subprocess.
-        let has_sep = trimmed.contains("&&") || trimmed.contains(";");
-        if has_sep {
-            // Pick the separator that appears first to split on.
-            let sep = if let Some(amp) = trimmed.find("&&") {
-                if let Some(semi) = trimmed.find(';') {
-                    if semi < amp {
-                        ";"
-                    } else {
-                        "&&"
-                    }
-                } else {
-                    "&&"
-                }
-            } else {
-                ";"
-            };
-            let parts: Vec<&str> = trimmed
-                .split(sep)
-                .map(|s| s.trim())
-                .filter(|s| !s.is_empty())
-                .collect();
-            let all_neomind = parts.len() > 1
-                && parts
-                    .iter()
-                    .all(|p| p.starts_with("neomind ") || *p == "neomind");
-            if all_neomind {
+        // Split ONLY on unquoted operators (so `;` / `&&` inside quoted prompts
+        // or JSON payloads stay intact) and pre-validate EVERY part before
+        // executing part 1 so a non-in-processable tail never causes earlier
+        // mutating commands to double-execute via `/bin/sh -c` fallback.
+        if let Some((sep, parts)) = split_shell_chain_outside_quotes(trimmed) {
+            let all_in_process =
+                parts.len() > 1 && parts.iter().all(|p| can_in_process_dispatch_command(p));
+            if all_in_process {
                 let mut outputs: Vec<String> = Vec::new();
+                let mut stderrs: Vec<String> = Vec::new();
+                let mut last_exit_code = 0;
                 let mut domain_index: Option<String> = None;
                 let mut usage_hint: Option<String> = None;
                 for part in parts {
@@ -733,32 +715,47 @@ impl ShellTool {
                     match Box::pin(self.try_in_process_dispatch(part, timeout)).await {
                         Some(out) => {
                             let code = out.exit_code.unwrap_or(1);
+                            last_exit_code = code;
                             outputs.push(out.stdout);
+                            if !out.stderr.is_empty() {
+                                stderrs.push(out.stderr);
+                            }
                             if domain_index.is_none() {
                                 domain_index = out.domain_index;
                             }
                             if out.usage_hint.is_some() {
                                 usage_hint = out.usage_hint;
                             }
+                            if out.timed_out {
+                                return Some(CommandOutput {
+                                    exit_code: out.exit_code,
+                                    stdout: outputs
+                                        .join(format!("\n--- {} ---\n", sep.trim()).as_str()),
+                                    stderr: stderrs.join("\n"),
+                                    timed_out: true,
+                                    domain_index,
+                                    usage_hint,
+                                });
+                            }
                             // `&&` stops on failure; `;` always continues.
                             if sep == "&&" && code != 0 {
                                 return Some(CommandOutput {
                                     exit_code: Some(code),
                                     stdout: outputs.join("\n--- && ---\n"),
-                                    stderr: out.stderr,
+                                    stderr: stderrs.join("\n"),
                                     timed_out: false,
                                     domain_index,
                                     usage_hint,
                                 });
                             }
                         }
-                        None => return None, // a part isn't in-processable → subprocess
+                        None => return None,
                     }
                 }
                 return Some(CommandOutput {
-                    exit_code: Some(0),
+                    exit_code: Some(last_exit_code),
                     stdout: outputs.join(format!("\n--- {} ---\n", sep.trim()).as_str()),
-                    stderr: String::new(),
+                    stderr: stderrs.join("\n"),
                     timed_out: false,
                     domain_index,
                     usage_hint,
@@ -1325,6 +1322,129 @@ enum TruncationOp {
 }
 
 /// Truncation stages of a split pipeline: `(op, line_count)` per stage.
+/// Split a shell command line on unquoted `&&` or `;` (whichever appears first
+/// outside single/double quotes). Returns `None` if neither operator appears
+/// outside quotes.
+fn split_shell_chain_outside_quotes(input: &str) -> Option<(&'static str, Vec<&str>)> {
+    let bytes = input.as_bytes();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let mut first_sep: Option<&'static str> = None;
+
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if !in_single && b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if !in_double && b == b'\'' {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if !in_single && b == b'"' {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if b == b';' {
+                first_sep = Some(";");
+                break;
+            }
+            if b == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+                first_sep = Some("&&");
+                break;
+            }
+        }
+        i += 1;
+    }
+
+    let sep = first_sep?;
+    let mut parts = Vec::new();
+    let mut start = 0;
+    in_single = false;
+    in_double = false;
+    escaped = false;
+    i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if escaped {
+            escaped = false;
+            i += 1;
+            continue;
+        }
+        if !in_single && b == b'\\' {
+            escaped = true;
+            i += 1;
+            continue;
+        }
+        if !in_double && b == b'\'' {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if !in_single && b == b'"' {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+        if !in_single && !in_double {
+            if sep == ";" && b == b';' {
+                let piece = input[start..i].trim();
+                if !piece.is_empty() {
+                    parts.push(piece);
+                }
+                start = i + 1;
+                i += 1;
+                continue;
+            }
+            if sep == "&&" && b == b'&' && i + 1 < bytes.len() && bytes[i + 1] == b'&' {
+                let piece = input[start..i].trim();
+                if !piece.is_empty() {
+                    parts.push(piece);
+                }
+                start = i + 2;
+                i += 2;
+                continue;
+            }
+        }
+        i += 1;
+    }
+    let tail = input[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    Some((sep, parts))
+}
+
+/// Pre-validate that every segment of a `neomind` command (or `&&` / `;` chain)
+/// can be dispatched in-process before executing part 1, preventing partial
+/// execution followed by `/bin/sh -c` double-execution of earlier mutations.
+fn can_in_process_dispatch_command(command: &str) -> bool {
+    let Some((base, _, _)) = split_truncation_pipeline(command.trim()) else {
+        return false;
+    };
+    let trimmed = base.trim();
+    if let Some((_, parts)) = split_shell_chain_outside_quotes(trimmed) {
+        return parts.len() > 1 && parts.iter().all(|p| can_in_process_dispatch_command(p));
+    }
+    if !trimmed.starts_with("neomind ") && trimmed != "neomind" {
+        return false;
+    }
+    tokenize_neomind_command(trimmed)
+        .map(|argv| argv.first().map(String::as_str) == Some("neomind"))
+        .unwrap_or(false)
+}
+
 type TruncationStages = Vec<(TruncationOp, usize)>;
 
 /// Split a command line into its base command plus an in-process-able

@@ -335,18 +335,38 @@ pub fn run_apply_staged() -> Result<()> {
             _verified_tmp = Some(root_tmp);
             (extracted_bin, extracted_runner, Some(checksums))
         } else if let Some(expected_bin_sha) = checksums.get(&manifest.server_binary) {
-            up::verify_file_sha256(&staged_bin, expected_bin_sha)?;
-            if let (Some(runner_name), Some(runner_path)) =
+            // Copy staged binaries into a root-owned 0700 directory BEFORE verifying SHA-256
+            // so an unprivileged `neomind` user cannot swap them between verify and execution.
+            let root_tmp = up::create_upgrade_tempdir()?;
+            let root_bin = root_tmp.path().join("neomind");
+            std::fs::copy(&staged_bin, &root_bin)?;
+            up::verify_file_sha256(&root_bin, expected_bin_sha)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&root_bin, std::fs::Permissions::from_mode(0o755))?;
+            }
+            let root_runner = if let (Some(runner_name), Some(runner_path)) =
                 (manifest.extension_runner.as_deref(), staged_runner.as_ref())
             {
                 let expected_runner_sha = checksums.get(runner_name).ok_or_else(|| {
                     anyhow!("checksums.txt missing entry for staged runner {runner_name:?}")
                 })?;
-                up::verify_file_sha256(runner_path, expected_runner_sha)?;
-            }
+                let dst = root_tmp.path().join("neomind-extension-runner");
+                std::fs::copy(runner_path, &dst)?;
+                up::verify_file_sha256(&dst, expected_runner_sha)?;
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::PermissionsExt;
+                    std::fs::set_permissions(&dst, std::fs::Permissions::from_mode(0o755))?;
+                }
+                Some(dst)
+            } else {
+                None
+            };
             println!("Verified SHA-256 checksum for {}", manifest.server_binary);
-            _verified_tmp = None;
-            (staged_bin, staged_runner, Some(checksums))
+            _verified_tmp = Some(root_tmp);
+            (root_bin, root_runner, Some(checksums))
         } else {
             return Err(anyhow!(
                 "release checksums.txt for v{version} has no entry for {server_asset} — aborting"

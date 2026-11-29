@@ -232,7 +232,7 @@ impl RateLimitedClient {
             // Retry on 5xx server errors (transient failures)
             if status.is_server_error() {
                 let body_preview = response.text().await.unwrap_or_default();
-                let preview = &body_preview[..body_preview.len().min(200)];
+                let preview = &body_preview[..body_preview.floor_char_boundary(200)];
 
                 warn!(
                     url = %request.url(),

@@ -786,37 +786,41 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       sentContentNodes,
       authorizeNewOperation,
     )
-    if (!isOverrideSend && draftStash && draftSession) {
+    const hasDraftStash = Boolean(!isOverrideSend && draftStash && draftSession)
+    if (hasDraftStash && draftStash && draftSession) {
       // Keep draft by request id until server MessageReceived.
       stashPendingDraft(requestId, draftSession, draftStash)
-      if (!wireOk) {
+    }
+    if (!wireOk) {
+      // beginTurn already armed streaming — terminal-reset even for override sends
+      // (BulkDeleteConfirmCard / AuthorizeConfirmBar) and fresh panel sessions.
+      hardReset()
+      setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
+      if (hasDraftStash && draftStash) {
         settlePendingDraft(requestId, "failed")
-        // beginTurn already armed streaming — terminal-reset without Error+end.
-        hardReset()
-        setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
         setInput(draftStash.message)
         setAttachedImages(draftStash.images)
         setPanelReferences(draftStash.references)
         setPanelContentNodes(draftStash.contentNodes ?? [])
-        setSendPhase("idle")
-        sendInProgressRef.current = false
-        toast({ title: t("errors.sendMessage"), variant: "destructive" })
+      }
+      setSendPhase("idle")
+      sendInProgressRef.current = false
+      toast({ title: t("errors.sendMessage"), variant: "destructive" })
+      return
+    }
+    void ws.waitForReceiveAck(requestId).then((ack) => {
+      if (ack.status === "accepted") {
+        if (hasDraftStash) {
+          settlePendingDraft(requestId, "accepted")
+        }
         return
       }
-      void ws.waitForReceiveAck(requestId).then((ack) => {
-        if (ack.status === "accepted") {
-          settlePendingDraft(requestId, "accepted")
-          return
-        }
-        // rejected / timeout / queue_drop: always leave a terminal UI state.
-        hardReset()
-        setSendPhase("idle")
-        sendInProgressRef.current = false
-        // Persist under the original panel session; hydrate only if still
-        // on that session and the composer is unmodified.
-        // Drop any still-queued copy — no server clientRequestId dedupe yet.
-        // panelSessionIdRef is the LIVE panel session (not send-time close-over).
-        ws.dropPendingByRequestId(requestId)
+      // rejected / timeout / queue_drop: always leave a terminal UI state.
+      hardReset()
+      setSendPhase("idle")
+      sendInProgressRef.current = false
+      ws.dropPendingByRequestId(requestId)
+      if (hasDraftStash) {
         const restored = settlePendingDraft(requestId, "failed")
         if (restored) {
           const live = panelComposerRef.current
@@ -837,9 +841,11 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
             setPanelContentNodes(restored.contentNodes ?? [])
           }
         }
-        toast({ title: t("errors.sendMessage"), variant: "destructive" })
-      })
-    }
+      } else {
+        setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
+      }
+      toast({ title: t("errors.sendMessage"), variant: "destructive" })
+    })
     requestAnimationFrame(() => {
       const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
       if (pm) pm.focus()

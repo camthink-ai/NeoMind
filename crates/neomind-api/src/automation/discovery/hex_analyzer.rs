@@ -388,7 +388,7 @@ impl HexAnalyzer {
     pub fn hex_to_bytes(hex_str: &str) -> Option<Vec<u8>> {
         let clean = hex_str.trim_start_matches("0x").trim_start_matches("0X");
 
-        if !clean.len().is_multiple_of(2) {
+        if !clean.is_ascii() || !clean.len().is_multiple_of(2) {
             return None;
         }
 

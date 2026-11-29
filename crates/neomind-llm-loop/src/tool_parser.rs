@@ -448,7 +448,7 @@ fn extract_tool_call_from_json(value: &Value) -> Option<ToolCall> {
 /// Try to parse XML format tool calls (fallback for models without native tool support).
 fn try_parse_xml(text: &str) -> Option<Result<(String, Vec<ToolCall>)>> {
     let start = text.find("<tool_calls>")?;
-    let end = text.find("</tool_calls>")?;
+    let end = start + text[start..].find("</tool_calls>")?;
 
     let xml_section = &text[start..end + 13];
     let content = format!("{}{}", &text[..start], &text[end + 13..]);
@@ -457,15 +457,15 @@ fn try_parse_xml(text: &str) -> Option<Result<(String, Vec<ToolCall>)>> {
     let mut remaining = xml_section;
 
     while let Some(invoke_start) = remaining.find("<invoke") {
-        let invoke_end = remaining.find("</invoke>")?;
-        let invoke_section = &remaining[invoke_start..invoke_end + 8];
+        let invoke_end = invoke_start + remaining[invoke_start..].find("</invoke>")?;
+        let invoke_section = &remaining[invoke_start..invoke_end + 9];
 
         // Extract tool name
         if let Some(tool_call) = parse_invoke_element(invoke_section) {
             tool_calls.push(tool_call);
         }
 
-        remaining = &remaining[invoke_end + 8..];
+        remaining = &remaining[invoke_end + 9..];
     }
 
     if tool_calls.is_empty() {
@@ -921,7 +921,8 @@ pub fn remove_tool_calls_from_response(response: &str) -> String {
 
     // Remove XML format
     while let Some(start) = result.find("<tool_calls>") {
-        if let Some(end) = result.find("</tool_calls>") {
+        if let Some(rel_end) = result[start..].find("</tool_calls>") {
+            let end = start + rel_end;
             result.replace_range(start..end + 13, "");
             continue;
         }

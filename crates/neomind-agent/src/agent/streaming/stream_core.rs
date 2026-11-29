@@ -1438,7 +1438,8 @@ pub(super) fn drive_react_stream(
 
                                 // Check for XML tool calls in thinking: <tool_calls>...</tool_calls>
                                 if let Some(tool_start) = thinking_with_new.find("<tool_calls>") {
-                                    if let Some(tool_end) = thinking_with_new.find("</tool_calls>") {
+                                    if let Some(rel_end) = thinking_with_new[tool_start..].find("</tool_calls>") {
+                                        let tool_end = tool_start + rel_end;
                                         let tool_content = thinking_with_new[tool_start..tool_end + 13].to_string();
 
                                         // Parse the tool calls from thinking
@@ -1547,7 +1548,8 @@ pub(super) fn drive_react_stream(
                                         content_before_tools = before_tool.to_string();
                                     }
 
-                                    if let Some(tool_end) = buffer.find("</tool_calls>") {
+                                    if let Some(rel_end) = buffer[tool_start..].find("</tool_calls>") {
+                                        let tool_end = tool_start + rel_end;
                                         let tool_content = buffer[tool_start..tool_end + 13].to_string();
                                         // Discard remaining content after XML tool calls (same reason as JSON)
                                         buffer.clear();

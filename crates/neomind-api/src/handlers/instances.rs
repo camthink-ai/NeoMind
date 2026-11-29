@@ -234,10 +234,22 @@ pub async fn test_instance_handler(
     let host = parsed_url
         .host_str()
         .ok_or_else(|| ErrorResponse::bad_request("Instance URL missing host"))?;
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
     let port = parsed_url.port_or_known_default().unwrap_or(80);
-    let addrs = tokio::net::lookup_host((host, port)).await.map_err(|e| {
-        ErrorResponse::bad_request(format!("Failed to resolve instance host '{host}': {e}"))
-    })?;
+    let resolved_addrs: Vec<std::net::SocketAddr> =
+        tokio::net::lookup_host((host_unbracketed, port))
+            .await
+            .map_err(|e| {
+                ErrorResponse::bad_request(format!(
+                    "Failed to resolve instance host '{host_unbracketed}': {e}"
+                ))
+            })?
+            .collect();
+    if resolved_addrs.is_empty() {
+        return Err(ErrorResponse::bad_request(format!(
+            "Instance host '{host_unbracketed}' resolved to no addresses"
+        )));
+    }
     let is_blocked_ip = |ip: std::net::IpAddr| -> bool {
         match ip {
             std::net::IpAddr::V4(v4) => {
@@ -263,7 +275,7 @@ pub async fn test_instance_handler(
             }
         }
     };
-    for addr in addrs {
+    for addr in &resolved_addrs {
         if is_blocked_ip(addr.ip()) {
             return Err(ErrorResponse::bad_request(format!(
                 "Instance URL resolves to a blocked address ({}). Use the local API for localhost instances.",
@@ -273,9 +285,13 @@ pub async fn test_instance_handler(
     }
 
     let start = std::time::Instant::now();
-    let client = reqwest::Client::builder()
+    let mut client_builder = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(10))
-        .redirect(reqwest::redirect::Policy::none())
+        .redirect(reqwest::redirect::Policy::none());
+    if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
+        client_builder = client_builder.resolve_to_addrs(host_unbracketed, &resolved_addrs);
+    }
+    let client = client_builder
         .build()
         .map_err(|e| ErrorResponse::internal(format!("HTTP client error: {}", e)))?;
 

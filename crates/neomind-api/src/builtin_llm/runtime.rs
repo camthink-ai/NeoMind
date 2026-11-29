@@ -611,7 +611,8 @@ fn clean_relative_archive_path(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(clean)
 }
 
-/// Verify a tar symlink/hardlink target does not escape `canonical_out`.
+/// Verify a tar symlink/hardlink target does not escape `canonical_out`,
+/// rejecting both parent-dir escapes and nested symlinks chaining outside `canonical_out`.
 fn validate_tar_link_target(
     canonical_out: &Path,
     dest_parent: &Path,
@@ -627,7 +628,29 @@ fn validate_tar_link_target(
     for comp in target.components() {
         match comp {
             std::path::Component::CurDir => {}
-            std::path::Component::Normal(p) => resolved.push(p),
+            std::path::Component::Normal(p) => {
+                resolved.push(p);
+                // If an existing component on disk is already a symlink, canonicalize it
+                // and verify it stays strictly within `canonical_out` (prevents 2-step
+                // symlink chain escapes where lexical resolution stays inside `canonical_out`).
+                if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+                    if meta.file_type().is_symlink() {
+                        let real = resolved.canonicalize().map_err(|_| {
+                            anyhow::anyhow!(
+                                "unsafe symlink chain in tar archive: {}",
+                                target.display()
+                            )
+                        })?;
+                        if !real.starts_with(canonical_out) {
+                            anyhow::bail!(
+                                "unsafe symlink chain escapes output directory: {}",
+                                target.display()
+                            );
+                        }
+                        resolved = real;
+                    }
+                }
+            }
             std::path::Component::ParentDir => {
                 if !resolved.pop() || !resolved.starts_with(canonical_out) {
                     anyhow::bail!(
@@ -646,6 +669,40 @@ fn validate_tar_link_target(
             "unsafe link target escapes output directory: {}",
             target.display()
         );
+    }
+    Ok(())
+}
+
+fn ensure_no_symlink_escape_ancestors(
+    canonical_out: &Path,
+    dest: &Path,
+) -> anyhow::Result<()> {
+    let rel = dest
+        .strip_prefix(canonical_out)
+        .map_err(|_| anyhow::anyhow!("archive path escapes output directory"))?;
+    let mut cur = canonical_out.to_path_buf();
+    for comp in rel.components() {
+        if let std::path::Component::Normal(part) = comp {
+            cur.push(part);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    let canon = cur.canonicalize().map_err(|e| {
+                        anyhow::anyhow!(
+                            "archive path traverses broken/escaping symlink {}: {e}",
+                            cur.display()
+                        )
+                    })?;
+                    if !canon.starts_with(canonical_out) {
+                        anyhow::bail!(
+                            "archive path traverses symlink escaping output directory: {}",
+                            cur.display()
+                        );
+                    }
+                }
+            } else {
+                break;
+            }
+        }
     }
     Ok(())
 }
@@ -754,6 +811,7 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
             }
             let entry_type = entry.header().entry_type();
             if entry_type.is_dir() {
+                ensure_no_symlink_escape_ancestors(&canonical_out, &dest)?;
                 std::fs::create_dir_all(&dest)?;
                 if !dest.canonicalize()?.starts_with(&canonical_out) {
                     anyhow::bail!(
@@ -763,6 +821,7 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
                 }
             } else if entry_type.is_file() {
                 if let Some(parent) = dest.parent() {
+                    ensure_no_symlink_escape_ancestors(&canonical_out, parent)?;
                     std::fs::create_dir_all(parent)?;
                     if !parent.canonicalize()?.starts_with(&canonical_out) {
                         anyhow::bail!(
@@ -802,6 +861,7 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
                 let parent = dest
                     .parent()
                     .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?;
+                ensure_no_symlink_escape_ancestors(&canonical_out, parent)?;
                 std::fs::create_dir_all(parent)?;
                 let canon_parent = parent.canonicalize()?;
                 if !canon_parent.starts_with(&canonical_out) {

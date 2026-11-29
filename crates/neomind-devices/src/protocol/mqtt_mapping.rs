@@ -293,9 +293,9 @@ impl MqttMapping {
                     .trim_start_matches("0x")
                     .replace([' ', '\n', '\r', '\t'], "");
 
-                if hex_clean.len() % 2 != 0 {
+                if !hex_clean.is_ascii() || hex_clean.len() % 2 != 0 {
                     return Err(MappingError::ParseError(
-                        "Hex string must have even length".to_string(),
+                        "Hex string must be ASCII with even length".to_string(),
                     ));
                 }
 

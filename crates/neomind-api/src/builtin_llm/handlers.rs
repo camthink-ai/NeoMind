@@ -2728,31 +2728,33 @@ pub(crate) async fn ensure_companion(
 
 /// Best-effort kill of whatever process listens on `port` (unix only).
 ///
-/// Used to free a wedged llama-server port before a fresh spawn. Relies on
-/// `lsof`, which is present on macOS and most Linux distros; if unavailable
-/// the subsequent spawn simply reports "address in use".
-#[cfg(unix)]
+/// Used to free a wedged llama-server port before a fresh spawn. Stops any
+/// tracked child process in `LLAMA_SERVERS` first (cross-platform, works on
+/// Windows and minimal Linux containers without `lsof`), then falls back to
+/// `lsof` on Unix for orphaned processes from a previous run.
 pub(crate) fn kill_process_on_port(port: u16) {
-    use std::process::Command;
-    if let Ok(out) = Command::new("lsof")
-        .arg("-ti")
-        .arg(format!("tcp:{}", port))
-        .arg("-sTCP:LISTEN")
-        .output()
+    super::server::stop_llama_server_on_port(port);
+
+    #[cfg(unix)]
     {
-        if out.status.success() {
-            if let Ok(pids) = String::from_utf8(out.stdout) {
-                for pid in pids.split_whitespace() {
-                    tracing::info!(pid, port, "builtin llm: killing process on port");
-                    let _ = Command::new("kill").arg(pid).status();
+        use std::process::Command;
+        if let Ok(out) = Command::new("lsof")
+            .arg("-ti")
+            .arg(format!("tcp:{}", port))
+            .arg("-sTCP:LISTEN")
+            .output()
+        {
+            if out.status.success() {
+                if let Ok(pids) = String::from_utf8(out.stdout) {
+                    for pid in pids.split_whitespace() {
+                        tracing::info!(pid, port, "builtin llm: killing process on port");
+                        let _ = Command::new("kill").arg(pid).status();
+                    }
                 }
             }
         }
     }
 }
-
-#[cfg(not(unix))]
-pub(crate) fn kill_process_on_port(_port: u16) {}
 
 // ---------------------------------------------------------------------------
 // Delete
@@ -2831,31 +2833,47 @@ pub async fn delete_model_handler(
         return ok(json!({ "deleted": deleted, "model_id": model_id, "companion": true }));
     }
 
-    // Stop the server first (best-effort; no process handle survives bootstrap).
-    if health_check(cfg.port).await {
-        tracing::info!(
-            port = cfg.port,
-            "builtin llm: stopping server for model delete"
-        );
-        kill_process_on_port(cfg.port);
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    // Multi-model coexistence: only stop the main llama-server and remove the
+    // shared `builtin` backend instance when deleting the ACTIVE main model (or
+    // the last remaining main model). Deleting an inactive secondary main model
+    // must leave the currently active server and backend instance running.
+    let active_main_id = read_active_model(&mdir);
+    let main_installed: Vec<String> = installed_model_ids(&mdir)
+        .into_iter()
+        .filter(|id| !is_installed_vlm(&mdir, id))
+        .collect();
+    let is_active_main = active_main_id.as_deref() == Some(model_id.as_str())
+        || (active_main_id.is_none()
+            && installed_model(&mdir).is_some_and(|(_, m)| m.id == model_id))
+        || (main_installed.len() <= 1 && main_installed.iter().any(|id| id == &model_id));
 
-    // Drop the manager instance so state stays consistent (a stale builtin
-    // instance pointing at a deleted model would break the next download's
-    // bootstrap bring-up, and activate would reference a dead model).
-    // force_remove: the builtin is usually the ACTIVE backend, which plain
-    // remove_instance refuses to delete — the previously swallowed failure
-    // left an orphan instance listed (and selectable) in the chat picker
-    // forever. Fail loudly BEFORE the files go: files deleted + instance
-    // stuck is exactly the inconsistent state this prevents.
-    if let Ok(manager) = get_instance_manager() {
-        if manager.get_instance(BUILTIN_INSTANCE_ID).is_some() {
-            if let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await {
-                tracing::error!(error = %e, "builtin llm: failed to remove backend instance");
-                return Err(ErrorResponse::internal(format!(
-                    "Failed to remove builtin backend instance: {e}"
-                )));
+    if is_active_main {
+        // Stop the server first (tracked handle + best-effort orphan kill).
+        if health_check(cfg.port).await {
+            tracing::info!(
+                port = cfg.port,
+                "builtin llm: stopping server for active model delete"
+            );
+            kill_process_on_port(cfg.port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+
+        // Drop the manager instance so state stays consistent (a stale builtin
+        // instance pointing at a deleted model would break the next download's
+        // bootstrap bring-up, and activate would reference a dead model).
+        // force_remove: the builtin is usually the ACTIVE backend, which plain
+        // remove_instance refuses to delete — the previously swallowed failure
+        // left an orphan instance listed (and selectable) in the chat picker
+        // forever. Fail loudly BEFORE the files go: files deleted + instance
+        // stuck is exactly the inconsistent state this prevents.
+        if let Ok(manager) = get_instance_manager() {
+            if manager.get_instance(BUILTIN_INSTANCE_ID).is_some() {
+                if let Err(e) = manager.force_remove_instance(BUILTIN_INSTANCE_ID).await {
+                    tracing::error!(error = %e, "builtin llm: failed to remove backend instance");
+                    return Err(ErrorResponse::internal(format!(
+                        "Failed to remove builtin backend instance: {e}"
+                    )));
+                }
             }
         }
     }

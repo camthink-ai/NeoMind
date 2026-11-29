@@ -522,7 +522,7 @@ pub async fn update_channel_handler(
     let registry = state.core.message_manager.channels().await;
 
     // Get existing channel info first
-    let (channel_type, enabled, recipients) = {
+    let (channel_type, enabled, existing_config, recipients) = {
         let registry_guard = registry.read().await;
         let info = registry_guard
             .get_info(&name)
@@ -531,15 +531,32 @@ pub async fn update_channel_handler(
         (
             info.channel_type.clone(),
             info.enabled,
+            info.config.clone(),
             info.recipients.clone().unwrap_or_default(),
         )
     };
 
+    // Merge incoming partial updates onto the existing stored config so omitted
+    // fields (such as existing passwords/tokens/headers) are preserved instead
+    // of being wiped on partial edits. Explicit `null` values remove optional keys.
+    let mut config = match (existing_config, req.config.clone()) {
+        (Some(serde_json::Value::Object(mut base)), serde_json::Value::Object(patch)) => {
+            for (k, v) in patch {
+                if v.is_null() {
+                    base.remove(&k);
+                } else {
+                    base.insert(k, v);
+                }
+            }
+            serde_json::Value::Object(base)
+        }
+        (_, incoming) => incoming,
+    };
     // Include recipients in config for email channels
-    let mut config = req.config.clone();
     if channel_type == "email" && !recipients.is_empty() {
         if let Some(obj) = config.as_object_mut() {
-            obj.insert("recipients".to_string(), serde_json::json!(recipients));
+            obj.entry("recipients".to_string())
+                .or_insert_with(|| serde_json::json!(recipients));
         }
     }
 

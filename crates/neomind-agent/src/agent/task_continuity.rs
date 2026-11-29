@@ -4155,11 +4155,7 @@ pub fn result_fingerprint(result: &str) -> String {
 }
 
 fn short_op_id(id: &str) -> &str {
-    if id.len() > 8 {
-        &id[..8]
-    } else {
-        id
-    }
+    &id[..id.floor_char_boundary(8)]
 }
 
 /// Parse the JSON object printed by `neomind …` CLI inside a `ShellTool` result

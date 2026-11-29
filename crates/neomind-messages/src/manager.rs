@@ -1170,10 +1170,12 @@ pub(crate) fn scrub_credentials(text: &str) -> String {
         //     "***" value, replaced it with itself, and spun forever);
         // (2) a scan cursor that strictly advances past every occurrence.
         let needle = format!("{}=", key);
-        let lowered_needle = needle.to_lowercase();
+        let lowered_needle = needle.to_ascii_lowercase();
         let mut cursor = 0usize;
         while cursor < out.len() {
-            let pos = match out[cursor..].to_lowercase().find(&lowered_needle) {
+            // Use `to_ascii_lowercase` (1:1 byte-offset preserving) instead of Unicode
+            // `to_lowercase` (where chars like `İ` change byte length and shift offsets).
+            let pos = match out[cursor..].to_ascii_lowercase().find(&lowered_needle) {
                 Some(p) => cursor + p,
                 None => break,
             };

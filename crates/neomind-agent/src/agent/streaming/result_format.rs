@@ -360,7 +360,7 @@ pub(crate) fn format_cli_tool_result(
                     read_icon,
                     level,
                     title,
-                    &id[..8.min(id.len())]
+                    &id[..id.floor_char_boundary(8)]
                 ));
             }
             if messages.len() > 15 {

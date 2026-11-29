@@ -876,7 +876,12 @@ impl ExtensionPackage {
                                 file.size()
                             )));
                         }
-                        budget.charge(file.size())?;
+                        if file.size() > budget.remaining_bytes() {
+                            return Err(PackageError::Zip(format!(
+                                "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                                Self::effective_max_total_size()
+                            )));
+                        }
                         let dest = Self::safe_join_within(
                             &dest_dir,
                             name.trim_start_matches(&dir_prefix),
@@ -891,8 +896,7 @@ impl ExtensionPackage {
                         if dest.exists() {
                             let _ = std::fs::remove_file(&dest);
                         }
-                        let mut out = std::fs::File::create(&dest)?;
-                        std::io::copy(&mut file, &mut out)?;
+                        Self::copy_zip_entry_bounded_sync(&mut file, &dest, &name, &mut budget)?;
                         tracing::info!("Extracted bundled library: {}", name);
                     }
                 }
@@ -1065,7 +1069,8 @@ impl ExtensionPackage {
                 src_path
             )));
         }
-        // Zip-bomb defense: reject oversized entries.
+        // Zip-bomb defense: reject oversized entries before touching disk, then
+        // enforce actual decompressed byte cap during streaming.
         if file.size() > Self::effective_max_file_size() {
             return Err(PackageError::Zip(format!(
                 "File '{}' is {} bytes (exceeds {} byte limit)",
@@ -1074,7 +1079,12 @@ impl ExtensionPackage {
                 Self::effective_max_file_size()
             )));
         }
-        budget.charge(file.size())?;
+        if file.size() > budget.remaining_bytes() {
+            return Err(PackageError::Zip(format!(
+                "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                Self::effective_max_total_size()
+            )));
+        }
 
         // Create parent directory
         if let Some(parent) = dst_path.parent() {
@@ -1088,10 +1098,8 @@ impl ExtensionPackage {
             let _ = std::fs::remove_file(dst_path);
         }
 
-        // Stream the entry to disk — never read_to_end, since large model or
-        // binary entries would OOM. std::io::copy uses an 8 KB buffer.
-        let mut out = std::fs::File::create(dst_path)?;
-        std::io::copy(&mut file, &mut out)?;
+        // Stream the entry to disk bounded by actual decompressed bytes.
+        Self::copy_zip_entry_bounded_sync(&mut file, dst_path, src_path, budget)?;
         Ok(())
     }
 
@@ -1132,6 +1140,105 @@ impl ExtensionPackage {
                 .filter(|v| *v > 0)
                 .unwrap_or(Self::MAX_EXTRACT_TOTAL_SIZE)
         })
+    }
+
+    /// Stream a single ZIP entry to `dst_path` while enforcing the per-file and
+    /// cumulative install byte caps on the ACTUAL decompressed byte stream
+    /// (rather than trusting spoofable ZIP central-directory `file.size()`).
+    fn copy_zip_entry_bounded_sync<R: Read>(
+        file: &mut R,
+        dst_path: &Path,
+        entry_name: &str,
+        budget: &mut InstallBudget,
+    ) -> Result<(), PackageError> {
+        budget.check_file_count_before_add()?;
+        let max_file = Self::effective_max_file_size();
+        let cap = max_file.min(budget.remaining_bytes());
+
+        let mut out = std::fs::File::create(dst_path)?;
+        let mut limited = file.take(cap.saturating_add(1));
+        let written = match std::io::copy(&mut limited, &mut out) {
+            Ok(n) => n,
+            Err(e) => {
+                drop(out);
+                let _ = std::fs::remove_file(dst_path);
+                return Err(e.into());
+            }
+        };
+        drop(out);
+        if written > cap {
+            let _ = std::fs::remove_file(dst_path);
+            if written > max_file {
+                return Err(PackageError::Zip(format!(
+                    "File '{}' decompressed past {} byte limit (zip-bomb suspected)",
+                    entry_name, max_file
+                )));
+            }
+            return Err(PackageError::Zip(format!(
+                "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                Self::effective_max_total_size()
+            )));
+        }
+        budget.charge(written)?;
+        Ok(())
+    }
+
+    /// Async counterpart to [`Self::copy_zip_entry_bounded_sync`]: pulls 64 KB
+    /// chunks through a `Read::take` cap and aborts + removes the partial file
+    /// immediately if the decompressed stream exceeds the per-file or install
+    /// budget.
+    async fn copy_zip_entry_bounded_async<R: Read>(
+        file: &mut R,
+        dst_path: &Path,
+        entry_name: &str,
+        budget: &mut InstallBudget,
+    ) -> Result<(), PackageError> {
+        use tokio::io::AsyncWriteExt;
+
+        budget.check_file_count_before_add()?;
+        let max_file = Self::effective_max_file_size();
+        let cap = max_file.min(budget.remaining_bytes());
+
+        let mut out = tokio::fs::File::create(dst_path).await?;
+        let mut limited = file.take(cap.saturating_add(1));
+        let mut buf = [0u8; 64 * 1024];
+        let mut written: u64 = 0;
+        loop {
+            let n = match limited.read(&mut buf) {
+                Ok(n) => n,
+                Err(e) => {
+                    drop(out);
+                    let _ = tokio::fs::remove_file(dst_path).await;
+                    return Err(e.into());
+                }
+            };
+            if n == 0 {
+                break;
+            }
+            written = written.saturating_add(n as u64);
+            if written > cap {
+                drop(out);
+                let _ = tokio::fs::remove_file(dst_path).await;
+                if written > max_file {
+                    return Err(PackageError::Zip(format!(
+                        "File '{}' decompressed past {} byte limit (zip-bomb suspected)",
+                        entry_name, max_file
+                    )));
+                }
+                return Err(PackageError::Zip(format!(
+                    "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                    Self::effective_max_total_size()
+                )));
+            }
+            if let Err(e) = out.write_all(&buf[..n]).await {
+                drop(out);
+                let _ = tokio::fs::remove_file(dst_path).await;
+                return Err(e.into());
+            }
+        }
+        out.flush().await?;
+        budget.charge(written)?;
+        Ok(())
     }
 
     /// Resolve `rel_path` against `dst_dir`, rejecting any entry that would
@@ -1209,20 +1316,23 @@ impl ExtensionPackage {
                         Self::effective_max_file_size()
                     )));
                 }
-                budget.charge(entry_size)?;
+                if entry_size > budget.remaining_bytes() {
+                    return Err(PackageError::Zip(format!(
+                        "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                        Self::effective_max_total_size()
+                    )));
+                }
 
                 // Create parent directory
                 if let Some(parent) = dst_path.parent() {
                     std::fs::create_dir_all(parent)?;
                 }
 
-                // Extract file — streamed (std::io::copy, 8 KB buffer) so a
-                // large entry doesn't get buffered in memory.
+                // Extract file bounded by actual decompressed bytes.
                 if dst_path.exists() {
                     let _ = std::fs::remove_file(&dst_path);
                 }
-                let mut out = std::fs::File::create(&dst_path)?;
-                std::io::copy(&mut file, &mut out)?;
+                Self::copy_zip_entry_bounded_sync(&mut file, &dst_path, &name, budget)?;
             }
         }
 
@@ -1345,7 +1455,12 @@ impl ExtensionPackage {
                 Self::effective_max_file_size()
             )));
         }
-        budget.charge(file.size())?;
+        if file.size() > budget.remaining_bytes() {
+            return Err(PackageError::Zip(format!(
+                "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                Self::effective_max_total_size()
+            )));
+        }
 
         // Create parent directory
         if let Some(parent) = dst_path.parent() {
@@ -1357,21 +1472,8 @@ impl ExtensionPackage {
             let _ = tokio::fs::remove_file(dst_path).await;
         }
 
-        // Stream the entry to disk in chunks — never read_to_end, since large
-        // model/binary entries would OOM. ZipFile is a blocking reader, so we
-        // pull 64 KB at a time through std Read + tokio AsyncWrite.
-        use std::io::Read;
-        use tokio::io::AsyncWriteExt;
-        let mut out = tokio::fs::File::create(dst_path).await?;
-        let mut buf = [0u8; 64 * 1024];
-        loop {
-            let n = file.read(&mut buf)?;
-            if n == 0 {
-                break;
-            }
-            out.write_all(&buf[..n]).await?;
-        }
-        out.flush().await?;
+        // Stream the entry to disk bounded by actual decompressed bytes.
+        Self::copy_zip_entry_bounded_async(&mut file, dst_path, src_path, budget).await?;
         Ok(())
     }
 
@@ -1417,7 +1519,12 @@ impl ExtensionPackage {
                         Self::effective_max_file_size()
                     )));
                 }
-                budget.charge(entry_size)?;
+                if entry_size > budget.remaining_bytes() {
+                    return Err(PackageError::Zip(format!(
+                        "Total extracted size exceeds {} bytes across the whole install (zip-bomb suspected)",
+                        Self::effective_max_total_size()
+                    )));
+                }
 
                 if !matched_any {
                     tokio::fs::create_dir_all(dst_dir).await?;
@@ -1429,22 +1536,11 @@ impl ExtensionPackage {
                     tokio::fs::create_dir_all(parent).await?;
                 }
 
-                // Stream-extract (chunked) — never read_to_end large entries.
-                use std::io::Read as _;
-                use tokio::io::AsyncWriteExt;
+                // Stream-extract bounded by actual decompressed bytes.
                 if dst_path.exists() {
                     let _ = tokio::fs::remove_file(&dst_path).await;
                 }
-                let mut out = tokio::fs::File::create(&dst_path).await?;
-                let mut buf = [0u8; 64 * 1024];
-                loop {
-                    let n = file.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
-                    out.write_all(&buf[..n]).await?;
-                }
-                out.flush().await?;
+                Self::copy_zip_entry_bounded_async(&mut file, &dst_path, &name, budget).await?;
             }
         }
 
@@ -1671,6 +1767,20 @@ impl InstallBudget {
             total_bytes: 0,
             file_count: 0,
         }
+    }
+
+    pub(crate) fn remaining_bytes(&self) -> u64 {
+        ExtensionPackage::effective_max_total_size().saturating_sub(self.total_bytes)
+    }
+
+    pub(crate) fn check_file_count_before_add(&self) -> Result<(), PackageError> {
+        if self.file_count + 1 > ExtensionPackage::MAX_EXTRACT_FILE_COUNT {
+            return Err(PackageError::Zip(format!(
+                "More than {} files extracted across the whole install (zip-bomb suspected)",
+                ExtensionPackage::MAX_EXTRACT_FILE_COUNT
+            )));
+        }
+        Ok(())
     }
 
     /// Charge one extracted file; error when cumulative caps blow.
