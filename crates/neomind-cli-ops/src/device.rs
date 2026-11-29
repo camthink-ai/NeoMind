@@ -453,7 +453,12 @@ pub fn device_control_shell_example(
         return None;
     }
     let command = format!("neomind device control {device_id} {cmd_name}");
-    Some(neomind_core::command_contract::build_structured_shell_example(&command, Some(params)))
+    let effective_params = if params.as_object().is_some_and(|m| m.is_empty()) {
+        None
+    } else {
+        Some(params)
+    };
+    Some(neomind_core::command_contract::build_structured_shell_example(&command, effective_params))
 }
 
 /// Terminal CLI string example `neomind device control <id> <cmd> --params '<JSON>'`.

@@ -115,16 +115,26 @@ impl DomainCommandContract {
             }
             ExpectedJsonKind::Array => {
                 // `dashboard add-components` unwraps `{"components":[...]}` / `{"params":[...]}`
-                // wrapper objects cleanly in `neomind-cli-ops`; accept those wrappers here while
-                // still rejecting arbitrary non-array objects (e.g. `{}` or `{"id":"c1"}`).
-                let wrapped_components_array = self.domain == "dashboard"
+                // wrapper objects and single component objects cleanly in `neomind-cli-ops`;
+                // `dashboard remove-components` unwraps `{"ids":[...]}` wrappers.
+                let wrapped_components_or_single = self.domain == "dashboard"
                     && self.action == "add-components"
                     && value.as_object().is_some_and(|o| {
                         o.get("components")
                             .or_else(|| o.get("params"))
                             .is_some_and(|v| v.is_array())
+                            || o.get("type")
+                                .or_else(|| o.get("component_type"))
+                                .or_else(|| o.get("componentType"))
+                                .and_then(|v| v.as_str())
+                                .is_some_and(|s| !s.trim().is_empty())
                     });
-                if !value.is_array() && !wrapped_components_array {
+                let wrapped_ids_array = self.domain == "dashboard"
+                    && self.action == "remove-components"
+                    && value
+                        .as_object()
+                        .is_some_and(|o| o.get("ids").is_some_and(|v| v.is_array()));
+                if !value.is_array() && !wrapped_components_or_single && !wrapped_ids_array {
                     return Err(format!(
                         "shell params for `{}` on `neomind {} {}` must be a JSON array",
                         spec.flag, self.domain, self.action
@@ -173,7 +183,13 @@ impl DomainCommandContract {
                 }
             }
             ("dashboard", "remove-components") => {
-                if let Some(arr) = value.as_array() {
+                let effective_arr = value.as_array().or_else(|| {
+                    value
+                        .as_object()
+                        .and_then(|o| o.get("ids"))
+                        .and_then(|v| v.as_array())
+                });
+                if let Some(arr) = effective_arr {
                     if arr.is_empty() {
                         return Err(
                             "dashboard remove-components requires a non-empty JSON array of component ID strings"

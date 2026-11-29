@@ -45,6 +45,8 @@ pub use result_format::format_tool_results;
 pub use stream_core::{process_stream_events_with_safeguards, StreamSafeguards};
 pub use stream_multimodal::process_multimodal_stream_events_with_safeguards;
 pub use thinking::cleanup_thinking_content;
+#[cfg(test)]
+pub(crate) use tool_exec::shell_policy_block;
 
 /// Write-lease fingerprint (canonical args; lifecycle flag stripped first).
 /// Un-gated: production code outside this module tree (ledger fingerprint

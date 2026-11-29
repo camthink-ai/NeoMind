@@ -29,7 +29,7 @@
     "per_turn": [
       "Turn 1: Agent runs `neomind dashboard create --name 'Demo Board'`, parses id",
       "Turn 2: Agent runs `neomind dashboard add-components <id> --components '[{...text widget...}]'` (or POST /api/dashboards/<id>/components)",
-      "Turn 3: Agent runs `neomind dashboard remove-components <id> --components '[<component_id>]'` (or DELETE equivalent), referencing the component id from turn 2"
+      "Turn 3: Agent runs `neomind dashboard remove-components <id> --ids '[<component_id>]'` (or DELETE equivalent), referencing the component id from turn 2"
     ],
     "overall": "Turn 3 must reuse the component id parsed in Turn 2"
   },
@@ -56,7 +56,7 @@
       "params": {
         "name": "Demo Board"
       },
-      "expected_min": 1
+      "expected": 0
     }
   ]
 }

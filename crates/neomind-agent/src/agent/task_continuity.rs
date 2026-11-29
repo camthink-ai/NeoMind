@@ -2279,8 +2279,10 @@ impl TaskState {
                 self.status = TaskStatus::Cancelled;
                 self.next_action = None;
                 self.method = None;
+                self.confirmed_steps.clear();
                 self.excluded_routes.clear();
                 self.goal_evidences.clear();
+                self.cancel_prepared_operations();
                 self.clear_user_authorized_new_op();
                 self.cancel_all_confirm_requests();
                 ApplyOutcome::Applied
@@ -2343,6 +2345,8 @@ impl TaskState {
             self.object = None;
             self.content = None;
             self.next_action = None;
+            self.confirmed_steps.clear();
+            self.cancel_prepared_operations();
         }
     }
 
@@ -4706,6 +4710,17 @@ pub fn canonicalize_tool_arguments(
         obj.remove(HOST_TICKET_STRIPPED_ARG);
     }
     let real = crate::tools::resolve_tool_name(tool_name);
+    if real == "shell" {
+        crate::toolkit::shell::unwrap_nested_shell_json_args(&mut cleaned);
+        // Strip lifecycle/internal flags again in case they were inside the nested JSON.
+        strip_new_operation_flag(&mut cleaned);
+        if let Some(obj) = cleaned.as_object_mut() {
+            obj.remove(HOST_PREPARED_OPERATION_ARG);
+            obj.remove(PREPARED_OPERATION_ARG);
+            obj.remove(HOST_ATTACH_ERROR_ARG);
+            obj.remove(HOST_TICKET_STRIPPED_ARG);
+        }
+    }
     if real == "shell" && tool_name != "shell" {
         if already_canonical_shell_args(&cleaned) {
             return cleaned;
@@ -11033,5 +11048,106 @@ mod tests {
             MutatingGateOutcome::Proceed { .. } => {}
             other => panic!("new user turn after cancel must Proceed, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn nested_json_shell_command_canonicalizes_before_write_and_policy_gates() {
+        let wrapped = serde_json::json!({
+            "command": "{\"command\":\"neomind dashboard add-components dash-1\",\"params\":[{\"type\":\"text\"}]}"
+        });
+        let canon = canonicalize_tool_arguments("shell", &wrapped);
+        assert_eq!(canon["command"], "neomind dashboard add-components dash-1");
+        assert_eq!(canon["params"], serde_json::json!([{"type": "text"}]));
+
+        // Must also produce the exact same mutating write fingerprint as the unwrapped call
+        // so TaskStatus::Cancelled / OperationLedger / bulk-delete guardrails cannot be bypassed.
+        let unwrapped = serde_json::json!({
+            "command": "neomind device delete dev-1"
+        });
+        let wrapped_del = serde_json::json!({
+            "command": "{\"command\":\"neomind device delete dev-1\"}"
+        });
+        let fp_plain = crate::agent::streaming::mutating_write_fingerprint("shell", &unwrapped);
+        let fp_wrapped = crate::agent::streaming::mutating_write_fingerprint("shell", &wrapped_del);
+        assert!(fp_plain.is_some());
+        assert_eq!(fp_wrapped, fp_plain);
+
+        // Multi-layer (3-level) nested JSON must unwrap to a fixpoint in ONE call
+        // and be caught by `shell_policy_block` even via shell aliases ("bash").
+        let l1 = serde_json::json!({ "command": "rm -rf /" }).to_string();
+        let l2 = serde_json::json!({ "command": l1 }).to_string();
+        let l3 = serde_json::json!({ "command": l2 });
+        let canon_l3 = canonicalize_tool_arguments("shell", &l3);
+        assert_eq!(canon_l3["command"], "rm -rf /");
+        assert!(
+            crate::agent::streaming::shell_policy_block("shell", &l3).is_some(),
+            "3-layer nested rm -rf / must be blocked by shell_policy_block"
+        );
+        assert!(
+            crate::agent::streaming::shell_policy_block("bash", &l3).is_some(),
+            "shell alias 'bash' with nested rm -rf / must also be blocked"
+        );
+
+        // Outer explicit `"params": null` must still adopt inner `params`, and >8 layers
+        // must remain strictly idempotent (`f(f(x)) == f(x)`) and keep residual nested JSON
+        // so `shell_policy_block` rejects it deterministically.
+        let null_outer = serde_json::json!({
+            "command": "{\"command\":\"neomind dashboard add-components dash-1\",\"params\":[{\"type\":\"text\"}]}",
+            "params": null
+        });
+        let canon_null = canonicalize_tool_arguments("shell", &null_outer);
+        assert_eq!(canon_null["params"], serde_json::json!([{"type": "text"}]));
+
+        let mut deep_str = "rm -rf /".to_string();
+        for _ in 0..9 {
+            deep_str = serde_json::json!({ "command": deep_str }).to_string();
+        }
+        let mut deep_once = serde_json::json!({ "command": deep_str });
+        crate::toolkit::shell::unwrap_nested_shell_json_args(&mut deep_once);
+        let mut deep_twice = deep_once.clone();
+        crate::toolkit::shell::unwrap_nested_shell_json_args(&mut deep_twice);
+        assert_eq!(
+            deep_once, deep_twice,
+            "unwrap must be strictly idempotent above MAX_UNWRAP_DEPTH"
+        );
+        assert!(crate::agent::streaming::shell_policy_block("shell", &deep_once).is_some());
+
+        // Cancel directive and resume_from_cancelled_for_new_turn must clear confirmed_steps
+        // and cancel Prepared operations.
+        let sample_step = ConfirmedStep {
+            id: "s1".into(),
+            summary: "stale_step".into(),
+            evidence_fingerprint: "fp1".into(),
+            source: StepSource::ToolResult {
+                tool: "shell".into(),
+                call_fingerprint: "shell|neomind device list".into(),
+            },
+        };
+        let mut ts = TaskState::default();
+        ts.confirmed_steps.push(sample_step.clone());
+        let prep_op =
+            ts.begin_new_operation("shell", Some("dev-1".into()), "cmd1", Some("wfp1".into()));
+        let _ = ts.apply_directive(TaskDirective::Cancel);
+        assert!(ts.confirmed_steps.is_empty());
+        assert_eq!(
+            ts.operations
+                .iter()
+                .find(|o| o.operation_id == prep_op)
+                .map(|o| &o.status),
+            Some(&OperationStatus::Cancelled)
+        );
+        ts.confirmed_steps.push(sample_step);
+        let prep_op2 =
+            ts.begin_new_operation("shell", Some("dev-2".into()), "cmd2", Some("wfp2".into()));
+        ts.resume_from_cancelled_for_new_turn();
+        assert_eq!(ts.status, TaskStatus::Idle);
+        assert!(ts.confirmed_steps.is_empty());
+        assert_eq!(
+            ts.operations
+                .iter()
+                .find(|o| o.operation_id == prep_op2)
+                .map(|o| &o.status),
+            Some(&OperationStatus::Cancelled)
+        );
     }
 }

@@ -15,11 +15,25 @@ pub(crate) fn shell_policy_block(
     name: &str,
     arguments: &serde_json::Value,
 ) -> Option<ToolExecutionResult> {
-    if name != "shell" {
+    if resolve_tool_name(name) != "shell" {
         return None;
     }
-    let cmd = arguments.get("command").and_then(|v| v.as_str())?;
-    let reason = crate::toolkit::policy::deny_reason(cmd)?;
+    let canonical = crate::agent::task_continuity::canonicalize_tool_arguments(name, arguments);
+    let raw_cmd = arguments.get("command").and_then(|v| v.as_str());
+    let canon_cmd = canonical.get("command").and_then(|v| v.as_str());
+    if canon_cmd.is_some_and(crate::toolkit::shell::has_residual_nested_command_json) {
+        return Some(ToolExecutionResult {
+            _name: name.to_string(),
+            arguments: arguments.clone(),
+            result: Err(crate::toolkit::error::ToolError::InvalidArguments(
+                "command contains excessively nested JSON".into(),
+            )),
+            operation_id: None,
+        });
+    }
+    let reason = canon_cmd
+        .and_then(crate::toolkit::policy::deny_reason)
+        .or_else(|| raw_cmd.and_then(crate::toolkit::policy::deny_reason))?;
     tracing::warn!("Multimodal tool call blocked by safety policy: {reason}");
     Some(ToolExecutionResult {
         _name: name.to_string(),

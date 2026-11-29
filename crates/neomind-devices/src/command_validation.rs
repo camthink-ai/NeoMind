@@ -376,23 +376,24 @@ fn check_command_params(spec: &CommandSpec, params: &HashMap<String, Value>) -> 
         ));
     }
 
-    let unknown: Vec<&str> = params
-        .keys()
-        .filter(|k| !known.contains(k.as_str()))
-        .map(|k| k.as_str())
-        .collect();
-    if !unknown.is_empty() {
-        let mut names: Vec<&str> = known.iter().copied().collect();
-        names.sort_unstable();
-        return Err(format!(
-            "unknown param(s): {}. Allowed: {}",
-            unknown.join(", "),
-            if names.is_empty() {
-                "(none)".to_string()
-            } else {
+    // Only reject unknown params when the command schema declares parameters.
+    // Templates that omit `parameters` (`[]`) allow pass-through arguments,
+    // matching `DeviceService::validate_command_params`.
+    if !known.is_empty() {
+        let unknown: Vec<&str> = params
+            .keys()
+            .filter(|k| !known.contains(k.as_str()))
+            .map(|k| k.as_str())
+            .collect();
+        if !unknown.is_empty() {
+            let mut names: Vec<&str> = known.iter().copied().collect();
+            names.sort_unstable();
+            return Err(format!(
+                "unknown param(s): {}. Allowed: {}",
+                unknown.join(", "),
                 names.join(", ")
-            }
-        ));
+            ));
+        }
     }
 
     for p in &spec.parameters {
@@ -995,5 +996,17 @@ mod tests {
         .is_ok());
         // Generated params_example (color=black, bg=white) remains valid
         assert!(validated_params_example(&render_text).is_some());
+    }
+
+    #[test]
+    fn schemaless_command_allows_passthrough_params() {
+        // Commands whose template omits `parameters` (`[]`) allow arbitrary
+        // pass-through arguments (parity with DeviceService::validate_command_params).
+        assert!(preflight(
+            &spec_catalog(),
+            "reboot",
+            &params(json!({"force": true, "delay_s": 5}))
+        )
+        .is_ok());
     }
 }

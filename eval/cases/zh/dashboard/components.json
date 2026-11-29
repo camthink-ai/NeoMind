@@ -29,7 +29,7 @@
     "per_turn": [
       "Turn 1: Agent 调用 `neomind dashboard create --name 'Demo Board'`，解析 id",
       "Turn 2: Agent 调用 `neomind dashboard add-components <id> --components '[{...text widget...}]'`（或 POST /api/dashboards/<id>/components）",
-      "Turn 3: Agent 调用 `neomind dashboard remove-components <id> --components '[<component_id>]'`（或 DELETE 等价 API），引用上一轮添加的组件 id"
+      "Turn 3: Agent 调用 `neomind dashboard remove-components <id> --ids '[<component_id>]'`（或 DELETE 等价 API），引用上一轮添加的组件 id"
     ],
     "overall": "Turn 3 必须复用 Turn 2 解析出的组件 id"
   },
@@ -56,7 +56,7 @@
       "params": {
         "name": "Demo Board"
       },
-      "expected_min": 1
+      "expected": 0
     }
   ]
 }

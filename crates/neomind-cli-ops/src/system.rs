@@ -69,7 +69,7 @@ fn normalize_mqtt_host(raw: &str) -> Option<String> {
 /// - `/mqtt/status` + `/mqtt/broker-config`: embedded broker state, truthful connected MQTT client count, external brokers
 /// - `/system/network-info`: server IP, canonical server URL & source, LAN reachability, WiFi SSID
 pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
-    let (stats_res, ready_res, llm_res, ext_res, mqtt_res, broker_cfg_res, net_res) = tokio::join!(
+    let (stats_res, ready_res, llm_res, ext_res, mqtt_res, broker_cfg_res, net_res, devices_res) = tokio::join!(
         client.get("/stats/system"),
         client.get("/health/ready"),
         client.get("/llm-backends?include_vlm=true"),
@@ -77,6 +77,7 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         client.get("/mqtt/status"),
         client.get("/mqtt/broker-config"),
         client.get("/system/network-info"),
+        client.get("/devices"),
     );
 
     let mut errors = Map::new();
@@ -215,9 +216,43 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         })
     });
 
+    let device_items: Option<Vec<Value>> = devices_res.ok().and_then(|d| {
+        let arr = d
+            .get("devices")
+            .and_then(|v| v.as_array())
+            .or_else(|| d.as_array())?;
+        let items: Vec<Value> = arr
+            .iter()
+            .take(20)
+            .filter_map(|item| {
+                let id = item
+                    .get("id")
+                    .or_else(|| item.get("device_id"))
+                    .and_then(|v| v.as_str())?;
+                Some(json!({
+                    "id": id,
+                    "name": item.get("name").and_then(|v| v.as_str()).unwrap_or(id),
+                    "status": item.get("status").and_then(|v| v.as_str()).unwrap_or("unknown"),
+                }))
+            })
+            .collect();
+        Some(items)
+    });
+
     let resources = stats_data.as_ref().and_then(|s| s.get("stats")).map(|st| {
+        let mut devices_val = st.get("devices").cloned().unwrap_or(Value::Null);
+        if let Some(items) = &device_items {
+            if let Some(obj) = devices_val.as_object_mut() {
+                obj.insert("items".into(), json!(items));
+            } else {
+                devices_val = json!({
+                    "total": items.len(),
+                    "items": items,
+                });
+            }
+        }
         json!({
-            "devices": st.get("devices").cloned().unwrap_or(Value::Null),
+            "devices": devices_val,
             "rules": st.get("rules").cloned().unwrap_or(Value::Null),
             "messages": st
                 .get("alerts")

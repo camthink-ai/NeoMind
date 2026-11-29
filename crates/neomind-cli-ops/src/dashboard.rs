@@ -609,8 +609,22 @@ pub async fn remove_components(
     id: &str,
     ids: serde_json::Value,
 ) -> Result<CliResponse> {
+    let normalized_ids = match ids {
+        serde_json::Value::Array(arr) => serde_json::Value::Array(arr),
+        serde_json::Value::Object(mut map) => {
+            if let Some(serde_json::Value::Array(arr)) = map.remove("ids") {
+                serde_json::Value::Array(arr)
+            } else {
+                anyhow::bail!("--ids must be a JSON array of component ID strings");
+            }
+        }
+        serde_json::Value::String(s) if !s.trim().is_empty() => {
+            serde_json::Value::Array(vec![serde_json::Value::String(s.trim().to_string())])
+        }
+        _ => anyhow::bail!("--ids must be a JSON array of component ID strings"),
+    };
     let body = json!({
-        "ids": ids,
+        "ids": normalized_ids,
     });
     let enc_id = encode_path_segment(id);
     let data = client

@@ -42,8 +42,9 @@ Use skill(action="load", id="system-info", section="<exact returned title>") onl
 1. **RUN `neomind system info` yourself and report its actual output — do NOT just tell the user to run it, and do NOT narrate steps.** When the user wants the broker address / port / network info (e.g. to connect an ESP32/edge device via MQTT), the answer is one command: `neomind system info`. Execute it and summarize the result.
 2. **`neomind system info` is the source of truth for the ACTIVE broker/network — NOT `neomind connector list`.** `connector list` shows *external* broker subscriptions the user configured; it does NOT return the built-in broker address/port/network the user needs to connect a device. For "what's the broker address / how do I connect" → `neomind system info`.
 3. **Use `neomind system info` — NOT raw OS commands** (`ipconfig`, `ip a`, `ifconfig`, `hostname`). OS commands do NOT know the NeoMind broker/webhook config and may be blocked by the sandbox.
-4. **`neomind system info` returns**: MQTT broker address + port + protocol (`mqtt://` or `mqtts://`), TLS status, auth status + credentials, webhook URL (for HTTP devices), network info (server IP, WiFi SSID), and device connection details (topics, payload formats).
-5. **The only subcommand under `neomind system` is `info`.** Timezone and data retention are NOT here — they live under `neomind settings` (see the `settings-management` skill).
+4. **`neomind system info` returns**: MQTT broker address + port + protocol (`mqtt://` or `mqtts://`), TLS status, auth status + credentials, webhook URL (for HTTP devices), network info (server IP, WiFi SSID), device status summary (`resources.devices.items` with exact `id` and `status`), and device connection details (topics, payload formats).
+5. **Ground device health in exact IDs**: when answering system or device health/status checks (*"is everything normal?"*, *"check device status"*), cite each device's exact `id` (from `resources.devices.items` or `neomind device list`) and online/offline status — not just aggregate counts or display names.
+6. **The only subcommand under `neomind system` is `info`.** Timezone and data retention are NOT here — they live under `neomind settings` (see the `settings-management` skill).
 
 ## Command Reference
 

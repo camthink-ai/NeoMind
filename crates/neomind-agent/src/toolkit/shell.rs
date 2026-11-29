@@ -1850,13 +1850,22 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
             ));
         }
         neomind_cli_ops::json_arg::ExpectedJsonKind::Array if !params_val.is_array() => {
-            let wrapped_components_array = spec.flag == "--components"
+            let wrapped_components_or_single = spec.flag == "--components"
                 && params_val.as_object().is_some_and(|o| {
                     o.get("components")
                         .or_else(|| o.get("params"))
                         .is_some_and(|v| v.is_array())
+                        || o.get("type")
+                            .or_else(|| o.get("component_type"))
+                            .or_else(|| o.get("componentType"))
+                            .and_then(|v| v.as_str())
+                            .is_some_and(|s| !s.trim().is_empty())
                 });
-            if !wrapped_components_array {
+            let wrapped_ids_array = spec.flag == "--ids"
+                && params_val
+                    .as_object()
+                    .is_some_and(|o| o.get("ids").is_some_and(|v| v.is_array()));
+            if !wrapped_components_or_single && !wrapped_ids_array {
                 return Err(format!(
                     "shell params for `{}` must be a JSON array",
                     spec.flag
@@ -2663,6 +2672,94 @@ impl ShellTool {
     }
 }
 
+/// Returns `true` when `cmd` still parses as a JSON object carrying a `"command"` string key.
+pub fn has_residual_nested_command_json(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return false;
+    }
+    serde_json::from_str::<Value>(trimmed)
+        .ok()
+        .and_then(|v| v.as_object().cloned())
+        .and_then(|o| {
+            o.get("command")
+                .and_then(|c| c.as_str())
+                .map(str::to_string)
+        })
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+/// Unwrap nested shell-call JSON mistakenly serialized into `args["command"]`
+/// (e.g. `command: '{"command":"neomind dashboard add-components <ID>","params":[...]}'`).
+///
+/// Loops up to `MAX_UNWRAP_DEPTH` so a single call reaches a strict fixpoint
+/// (`unwrap(unwrap(x)) == unwrap(x)` for ALL depths `0..∞`): if `command` still carries
+/// nested `{"command": ...}` JSON after `MAX_UNWRAP_DEPTH` layers, `args` is restored
+/// unchanged so every downstream gate (`agent_ports`, `shell_policy_block`,
+/// `ShellTool::execute`) deterministically rejects it via `has_residual_nested_command_json`.
+pub fn unwrap_nested_shell_json_args(args: &mut Value) {
+    const MAX_UNWRAP_DEPTH: usize = 8;
+    let Some(first_cmd) = args.get("command").and_then(|v| v.as_str()) else {
+        return;
+    };
+    if !(first_cmd.trim().starts_with('{') && first_cmd.trim().ends_with('}')) {
+        return;
+    }
+    let snapshot = args.clone();
+    let mut unwrapped_any = false;
+    for _ in 0..MAX_UNWRAP_DEPTH {
+        let Some(raw_cmd) = args.get("command").and_then(|v| v.as_str()) else {
+            break;
+        };
+        let trimmed = raw_cmd.trim();
+        if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+            break;
+        }
+        let Ok(Value::Object(mut nested)) = serde_json::from_str::<Value>(trimmed) else {
+            break;
+        };
+        let Some(inner_cmd) = nested
+            .remove("command")
+            .and_then(|v| match v {
+                Value::String(s) => Some(s),
+                _ => None,
+            })
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+        else {
+            break;
+        };
+        let Some(obj) = args.as_object_mut() else {
+            break;
+        };
+        unwrapped_any = true;
+        obj.insert("command".to_string(), Value::String(inner_cmd));
+        if obj.get("params").is_none_or(Value::is_null) {
+            if let Some(inner_params) = nested.remove("params").filter(|v| !v.is_null()) {
+                obj.insert("params".to_string(), inner_params);
+            }
+        }
+        if obj.get("timeout").is_none_or(Value::is_null) {
+            if let Some(inner_timeout) = nested.remove("timeout").filter(|v| !v.is_null()) {
+                obj.insert("timeout".to_string(), inner_timeout);
+            }
+        }
+        if obj.get("working_dir").is_none_or(Value::is_null) {
+            if let Some(inner_wd) = nested.remove("working_dir").filter(|v| !v.is_null()) {
+                obj.insert("working_dir".to_string(), inner_wd);
+            }
+        }
+    }
+    if unwrapped_any
+        && args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .is_some_and(has_residual_nested_command_json)
+    {
+        *args = snapshot;
+    }
+}
+
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &str {
@@ -2741,10 +2838,14 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
     }
 
     fn execution_timeout(&self, args: &Value) -> Result<Duration> {
-        Ok(self.command_timeout(args)? + Duration::from_secs(5))
+        let mut normalized = args.clone();
+        unwrap_nested_shell_json_args(&mut normalized);
+        Ok(self.command_timeout(&normalized)? + Duration::from_secs(5))
     }
 
-    async fn execute(&self, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
+        unwrap_nested_shell_json_args(&mut args);
+
         let command = args
             .get("command")
             .and_then(|v| v.as_str())
@@ -2754,6 +2855,18 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
             return Err(ToolError::InvalidArguments(
                 "command cannot be empty".into(),
             ));
+        }
+
+        if has_residual_nested_command_json(command) {
+            return Err(ToolError::InvalidArguments(
+                "command contains excessively nested JSON".into(),
+            ));
+        }
+
+        if let Some(reason) = crate::toolkit::policy::deny_reason(command) {
+            return Err(ToolError::Execution(format!(
+                "Blocked by safety policy: {reason}"
+            )));
         }
 
         // NM-302: classify-time attach failure (e.g. illegal --params) — surface

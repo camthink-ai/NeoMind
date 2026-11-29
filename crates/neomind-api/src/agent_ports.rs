@@ -704,7 +704,12 @@ impl HostLlmPort {
             let mut tool_results = Vec::with_capacity(calls.len());
             let mut round_any_succeeded = false;
 
-            for (orig_name, args) in calls {
+            for (orig_name, mut args) in calls {
+                if orig_name == "shell"
+                    || neomind_agent::tools::resolve_tool_name(&orig_name) == "shell"
+                {
+                    neomind_agent::toolkit::shell::unwrap_nested_shell_json_args(&mut args);
+                }
                 let call_key = format!("{orig_name}:{args}");
                 let trace_args = sanitize_trace_arguments(&args);
                 assistant_tool_blocks.push(format!(
@@ -776,12 +781,31 @@ impl HostLlmPort {
 
                 // Always enforce catastrophic shell deny-list (defense-in-depth even when
                 // allowed_commands is empty), plus strict allowlist check when configured.
-                if orig_name == "shell" {
+                if orig_name == "shell"
+                    || neomind_agent::tools::resolve_tool_name(&orig_name) == "shell"
+                {
                     let cmd_str = args
                         .get("command")
                         .and_then(|v| v.as_str())
                         .unwrap_or("")
                         .trim();
+                    if neomind_agent::toolkit::shell::has_residual_nested_command_json(cmd_str) {
+                        let reason =
+                            "Shell command rejected: command contains excessively nested JSON."
+                                .to_string();
+                        seen_tool_calls.insert(call_key, (2, true));
+                        recorded_tool_calls.push(ToolCallTrace {
+                            round: round as u32,
+                            name: orig_name.clone(),
+                            arguments: trace_args,
+                            success: false,
+                            result_preview: String::new(),
+                            error: Some(reason.clone()),
+                            duration_ms: 0,
+                        });
+                        tool_results.push(format!("### Tool `{orig_name}` rejected\n{reason}"));
+                        continue;
+                    }
                     if let Some(deny) = neomind_agent::toolkit::policy::deny_reason(cmd_str) {
                         let reason = format!(
                             "Shell command blocked by safety policy ({deny}). Choose a safe read-only command or finish."

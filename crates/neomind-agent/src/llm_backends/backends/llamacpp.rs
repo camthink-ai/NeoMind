@@ -1050,6 +1050,14 @@ impl LlmRuntime for LlamaCppRuntime {
                         u32,
                         AccumulatedToolCall,
                     > = std::collections::HashMap::new();
+                    // Safety cutoff for external llama-server instances running without
+                    // --reasoning-budget: if the model emits 20k+ thinking chars with no
+                    // visible content or tool calls, close the stream so the agent loop
+                    // can immediately retry with thinking disabled.
+                    const MAX_PURE_THINKING_CHARS: usize = 20_000;
+                    let mut thinking_chars: usize = 0;
+                    let mut has_visible_output = false;
+                    let mut abort_thinking_stall = false;
 
                     while let Some(chunk_result) =
                         super::next_bytes_or_end(&mut stream, read_idle_timeout).await
@@ -1132,10 +1140,13 @@ impl LlmRuntime for LlamaCppRuntime {
                                                         let (repaired, visible) =
                                                             content_filter.feed(content);
                                                         if !repaired.is_empty() {
+                                                            thinking_chars +=
+                                                                repaired.chars().count();
                                                             let _ =
                                                                 tx.send(Ok((repaired, true))).await;
                                                         }
                                                         if !visible.is_empty() {
+                                                            has_visible_output = true;
                                                             let _ =
                                                                 tx.send(Ok((visible, false))).await;
                                                         }
@@ -1147,6 +1158,7 @@ impl LlmRuntime for LlamaCppRuntime {
                                                     choice.delta.reasoning_content
                                                 {
                                                     if !reasoning.is_empty() {
+                                                        thinking_chars += reasoning.chars().count();
                                                         let _ = tx
                                                             .send(Ok((reasoning.clone(), true)))
                                                             .await;
@@ -1157,6 +1169,9 @@ impl LlmRuntime for LlamaCppRuntime {
                                                 if let Some(ref tool_calls) =
                                                     choice.delta.tool_calls
                                                 {
+                                                    if !tool_calls.is_empty() {
+                                                        has_visible_output = true;
+                                                    }
                                                     for tc in tool_calls {
                                                         let entry = accumulated_tool_calls
                                                             .entry(tc.index)
@@ -1179,6 +1194,17 @@ impl LlmRuntime for LlamaCppRuntime {
                                                             }
                                                         }
                                                     }
+                                                }
+
+                                                if !has_visible_output
+                                                    && thinking_chars >= MAX_PURE_THINKING_CHARS
+                                                {
+                                                    tracing::warn!(
+                                                        thinking_chars,
+                                                        "llama.cpp stream exceeded pure-thinking safety cap without visible output; closing stream early"
+                                                    );
+                                                    abort_thinking_stall = true;
+                                                    break;
                                                 }
 
                                                 // Check for finish reason - flush tool calls
@@ -1214,6 +1240,9 @@ impl LlmRuntime for LlamaCppRuntime {
                                         }
                                     }
                                 }
+                                if abort_thinking_stall {
+                                    break;
+                                }
                             }
                             Err(e) => {
                                 let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
@@ -1224,12 +1253,16 @@ impl LlmRuntime for LlamaCppRuntime {
                     // Backstop for streams that end without [DONE]: flush
                     // any think-marker repair still held back and log the
                     // repair once per response (idempotent after [DONE]).
-                    let (repaired, visible) = content_filter.finish();
-                    if !repaired.is_empty() {
-                        let _ = tx.send(Ok((repaired, true))).await;
-                    }
-                    if !visible.is_empty() {
-                        let _ = tx.send(Ok((visible, false))).await;
+                    // Skip flushing when aborted due to pure-thinking stall so held
+                    // probing whitespace is never emitted as visible output.
+                    if !abort_thinking_stall {
+                        let (repaired, visible) = content_filter.finish();
+                        if !repaired.is_empty() {
+                            let _ = tx.send(Ok((repaired, true))).await;
+                        }
+                        if !visible.is_empty() {
+                            let _ = tx.send(Ok((visible, false))).await;
+                        }
                     }
                     log_think_filter_stats(&content_filter);
                 }

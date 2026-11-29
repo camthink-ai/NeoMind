@@ -565,7 +565,12 @@ pub(super) fn drive_react_stream(
             // its whole generation budget in the think channel.) Breaking
             // the consume loop funnels into the existing empty-content
             // no-thinking retry, so the user still gets an answer.
-            const THINKING_STALL_ABORT_SECS: u64 = 300;
+            const THINKING_STALL_ABORT_SECS: u64 = 120;
+            // Per-round pure-thinking character ceiling: when a single round
+            // emits > 16K thinking chars (~4K-6K reasoning tokens) with zero
+            // visible content and zero tool calls, break out into the existing
+            // no-thinking retry instead of burning the entire turn budget.
+            const THINKING_STALL_ABORT_CHARS: usize = 16_000;
 
             // === SAFEGUARD: Track recently executed tools for multi-round context ===
             let mut recently_executed_tools: VecDeque<String> = VecDeque::new();
@@ -1408,8 +1413,10 @@ pub(super) fn drive_react_stream(
                                     // retry below, so the turn still answers.
                                     if !has_content
                                         && !tool_calls_detected
-                                        && thinking_elapsed
+                                        && (thinking_elapsed
                                             > Duration::from_secs(THINKING_STALL_ABORT_SECS)
+                                            || thinking_content.chars().count()
+                                                > THINKING_STALL_ABORT_CHARS)
                                     {
                                         tracing::warn!(
                                             elapsed_secs = thinking_elapsed.as_secs(),
@@ -1807,10 +1814,17 @@ pub(super) fn drive_react_stream(
                                     &tc.arguments,
                                     &large_cache,
                                 );
+                                let mut resolved_args =
+                                    resolve_cached_arguments(&tc.arguments, &large_cache, &tc.name);
+                                if crate::tools::resolve_tool_name(&tc.name) == "shell" {
+                                    crate::toolkit::shell::unwrap_nested_shell_json_args(
+                                        &mut resolved_args,
+                                    );
+                                }
                                 (
                                     i,
                                     tc.name.clone(),
-                                    resolve_cached_arguments(&tc.arguments, &large_cache, &tc.name),
+                                    resolved_args,
                                     cached_read,
                                 )
                             })
