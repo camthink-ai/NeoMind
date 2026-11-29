@@ -2328,6 +2328,24 @@ impl TaskState {
         }
     }
 
+    /// Exit `TaskStatus::Cancelled` back to `TaskStatus::Idle` when the user
+    /// sends a brand-new ordinary request (not `Continue` / `Cancel` /
+    /// `Correct` / `AuthorizeNewOperation`).
+    ///
+    /// Clears the cancelled charter (`goal` / `object` / `content` /
+    /// `next_action`) while preserving historical `operations` and
+    /// `write_ledger` anti-replay facts so subsequent unrelated writes in the
+    /// same session are not permanently blocked by `WriteDispatch::BlockedCancelled`.
+    pub fn resume_from_cancelled_for_new_turn(&mut self) {
+        if matches!(self.status, TaskStatus::Cancelled) {
+            self.status = TaskStatus::Idle;
+            self.goal = None;
+            self.object = None;
+            self.content = None;
+            self.next_action = None;
+        }
+    }
+
     /// Prompt block for the production assemble path (goal / done / next).
     /// Returns `None` when there is nothing useful to inject.
     pub fn to_prompt_section(&self) -> Option<String> {
@@ -10957,5 +10975,63 @@ mod tests {
                 .is_none(),
             "clean folded success must stay silent (zero prompt noise)"
         );
+    }
+
+    #[test]
+    fn new_ordinary_user_turn_exits_cancelled_so_future_writes_proceed() {
+        use crate::agent::types::{AgentInternalState, AgentMessage};
+
+        let mut state = AgentInternalState::new("s-cancel-resume".into());
+        // Turn 1: user cancels bulk deletion ("取消删除").
+        let cancel_turn = state.accept_user_message(AgentMessage::user("取消删除"), None, None);
+        assert_eq!(state.task_state.status, TaskStatus::Cancelled);
+
+        // During the cancel turn itself, mutating writes remain blocked.
+        let update_args = serde_json::json!({
+            "command": "neomind agent update agt_4ff98448 --name DailyDeviceReport"
+        });
+        let fp = write_fingerprint("shell", update_args["command"].as_str().unwrap());
+        assert_eq!(
+            state.task_state.dispatch_mutating_write(&fp),
+            WriteDispatch::BlockedCancelled
+        );
+        match evaluate_mutating_gate(
+            &mut state.task_state,
+            "shell",
+            &update_args,
+            &fp,
+            None,
+            cancel_turn.call_site_turn,
+        ) {
+            MutatingGateOutcome::Block { .. } => {}
+            other => panic!("write during cancel turn must Block, got {other:?}"),
+        }
+
+        // Immediate "继续" after cancel must stay Cancelled and remain blocked.
+        let _ = state.accept_user_message(AgentMessage::user("继续"), None, None);
+        assert_eq!(state.task_state.status, TaskStatus::Cancelled);
+        assert_eq!(
+            state.task_state.dispatch_mutating_write(&fp),
+            WriteDispatch::BlockedCancelled
+        );
+
+        // A brand-new ordinary user request exits Cancelled → Idle and allows writes.
+        let next_turn = state.accept_user_message(
+            AgentMessage::user("帮我修复 DailyDeviceReport 的飞书推送问题"),
+            None,
+            None,
+        );
+        assert_eq!(state.task_state.status, TaskStatus::Idle);
+        match evaluate_mutating_gate(
+            &mut state.task_state,
+            "shell",
+            &update_args,
+            &fp,
+            None,
+            next_turn.call_site_turn,
+        ) {
+            MutatingGateOutcome::Proceed { .. } => {}
+            other => panic!("new user turn after cancel must Proceed, got {other:?}"),
+        }
     }
 }

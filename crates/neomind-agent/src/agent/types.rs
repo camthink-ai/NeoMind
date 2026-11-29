@@ -2616,6 +2616,11 @@ impl AgentInternalState {
                     super::task_continuity::parse_user_directive(content)
                 {
                     let _ = self.task_state.apply_directive(directive);
+                } else {
+                    // A brand-new ordinary user request supersedes a previously
+                    // cancelled task so future mutating writes in this session
+                    // are not permanently blocked by `TaskStatus::Cancelled`.
+                    self.task_state.resume_from_cancelled_for_new_turn();
                 }
             }
         }
