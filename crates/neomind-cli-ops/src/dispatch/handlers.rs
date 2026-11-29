@@ -1075,13 +1075,38 @@ pub async fn run_message_cmd_with_context(
             param,
             enabled,
         } => {
-            let resolved_type = channel_type.unwrap_or_else(|| "webhook".to_string());
             let mut all_params = Vec::with_capacity(param.len() + 1);
             if let Some(u) = url {
                 all_params.push(format!("url={}", u));
             }
             all_params.extend(param);
             let config_json = merge_channel_config(config.as_deref(), &all_params)?;
+            let parsed_cfg: serde_json::Value =
+                serde_json::from_str(&config_json).unwrap_or_default();
+            let resolved_type = if let Some(ct) = channel_type
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+            {
+                ct
+            } else if let Some(ct) = parsed_cfg
+                .get("channel_type")
+                .or_else(|| parsed_cfg.get("type"))
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                ct.to_string()
+            } else if parsed_cfg
+                .get("url")
+                .and_then(|v| v.as_str())
+                .is_some_and(|s| !s.trim().is_empty())
+            {
+                "webhook".to_string()
+            } else {
+                anyhow::bail!(
+                    "--channel-type (--type) is required unless a webhook `url` is provided via --url, --param url=..., or --config '{{\"url\":\"...\"}}'. Run `neomind message channel-types` to see available types."
+                );
+            };
             create_channel(&client, &name, &resolved_type, &config_json, enabled).await?
         }
         MessageCommand::ChannelUpdate {

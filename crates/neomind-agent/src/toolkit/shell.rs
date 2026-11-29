@@ -2179,7 +2179,105 @@ fn classify_extension_transport_error(msg: &str) -> String {
 /// NM-302: after a primary JSON flag (`--params`/`--set`/…), a bare `{…}` /
 /// `[…]` value keeps internal `"` as JSON string literals (Spark/small models
 /// often omit the outer quotes around the JSON object).
+/// Quote bare comparison operators (`>`, `>=`, `<`, `<=`) immediately following
+/// `--operator` (outside quotes) so `neomind rule create ... --operator > --threshold 30`
+/// stays on the in-process argv path instead of falling back to `/bin/sh -c` where
+/// `> --threshold` redirects stdout into a file named `--threshold`.
+fn quote_bare_rule_operator_symbols(input: &str) -> std::borrow::Cow<'_, str> {
+    if !input.contains("--operator") || !(input.contains('<') || input.contains('>')) {
+        return std::borrow::Cow::Borrowed(input);
+    }
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len() + 4);
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < bytes.len() {
+        let ch = input[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if !in_single && ch == '\\' {
+            out.push(ch);
+            i += ch_len;
+            if i < bytes.len() {
+                let next_ch = input[i..].chars().next().unwrap();
+                out.push(next_ch);
+                i += next_ch.len_utf8();
+            }
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            out.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            out.push(ch);
+            i += ch_len;
+            continue;
+        }
+        if !in_single
+            && !in_double
+            && input[i..].starts_with("--operator")
+            && (i == 0 || bytes[i - 1].is_ascii_whitespace())
+        {
+            let after_flag = i + "--operator".len();
+            if after_flag < bytes.len() && bytes[after_flag] == b'=' {
+                let op_start = after_flag + 1;
+                for op in [">=", "<=", ">", "<"] {
+                    if input[op_start..].starts_with(op) {
+                        let op_end = op_start + op.len();
+                        if op_end == bytes.len()
+                            || bytes[op_end].is_ascii_whitespace()
+                            || matches!(bytes[op_end], b';' | b'&' | b'|')
+                        {
+                            out.push_str("--operator='");
+                            out.push_str(op);
+                            out.push('\'');
+                            i = op_end;
+                            break;
+                        }
+                    }
+                }
+                if i > after_flag {
+                    continue;
+                }
+            } else if after_flag < bytes.len() && matches!(bytes[after_flag], b' ' | b'\t') {
+                let mut ws_end = after_flag;
+                while ws_end < bytes.len() && matches!(bytes[ws_end], b' ' | b'\t') {
+                    ws_end += 1;
+                }
+                for op in [">=", "<=", ">", "<"] {
+                    if input[ws_end..].starts_with(op) {
+                        let op_end = ws_end + op.len();
+                        if op_end == bytes.len()
+                            || bytes[op_end].is_ascii_whitespace()
+                            || matches!(bytes[op_end], b';' | b'&' | b'|')
+                        {
+                            out.push_str(&input[i..ws_end]);
+                            out.push('\'');
+                            out.push_str(op);
+                            out.push('\'');
+                            i = op_end;
+                            break;
+                        }
+                    }
+                }
+                if i > after_flag {
+                    continue;
+                }
+            }
+        }
+        out.push(ch);
+        i += ch_len;
+    }
+    std::borrow::Cow::Owned(out)
+}
+
 pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<String>, String> {
+    let normalized = quote_bare_rule_operator_symbols(input);
+    let input = normalized.as_ref();
     // Shell-construct guard: a pipe / redirection / command-substitution char
     // OUTSIDE quotes means this is a real shell command line, not a pure
     // `neomind` invocation — bail so the caller routes it to the subprocess
@@ -5866,6 +5964,50 @@ mod p0_2_envelope_help_session_tests {
                 "--params",
                 "[{\"type\":\"text\"}]"
             ]
+        );
+    }
+
+    #[test]
+    fn tokenize_neomind_command_quotes_bare_rule_operators_without_swallowing_real_redirects() {
+        assert_eq!(
+            tokenize_neomind_command(
+                "neomind rule create --name temp_high --trigger-device s1 --metric temp_c --operator > --threshold 30"
+            )
+            .unwrap(),
+            vec![
+                "neomind",
+                "rule",
+                "create",
+                "--name",
+                "temp_high",
+                "--trigger-device",
+                "s1",
+                "--metric",
+                "temp_c",
+                "--operator",
+                ">",
+                "--threshold",
+                "30"
+            ]
+        );
+        assert_eq!(
+            tokenize_neomind_command("neomind rule create --operator=>= --threshold 8").unwrap(),
+            vec![
+                "neomind",
+                "rule",
+                "create",
+                "--operator=>=",
+                "--threshold",
+                "8"
+            ]
+        );
+        assert!(
+            tokenize_neomind_command("neomind rule create --operator >file").is_err(),
+            "attached redirection target must still be rejected as shell construct"
+        );
+        assert!(
+            tokenize_neomind_command("neomind device list > /tmp/out").is_err(),
+            "real shell redirection must still be rejected as shell construct"
         );
     }
 }

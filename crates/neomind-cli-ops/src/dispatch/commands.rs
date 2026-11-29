@@ -2276,8 +2276,12 @@ pub enum MessageCommand {
         /// Channel name (unique identifier).
         #[arg(long)]
         name: String,
-        /// Channel type (defaults to `webhook` when `--url` is provided). Run `channel-types` to see available types.
-        #[arg(long, visible_alias = "type", required_unless_present = "url")]
+        /// Channel type (defaults to `webhook` when a webhook `url` is provided). Run `channel-types` to see available types.
+        #[arg(
+            long,
+            visible_alias = "type",
+            required_unless_present_any = ["url", "config", "param"]
+        )]
         channel_type: Option<String>,
         /// Webhook URL shorthand (auto-selects `--type webhook` if omitted and sets `config.url`).
         #[arg(long)]

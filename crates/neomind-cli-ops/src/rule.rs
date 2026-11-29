@@ -102,6 +102,18 @@ const SEVERITIES: &[&str] = &["info", "warning", "critical", "emergency"];
 /// default here means models can't forget it.
 const DEFAULT_COOLDOWN_MS: u64 = 300_000;
 
+fn normalize_trigger_device_id(device: &str, metric: &str) -> String {
+    let trimmed = device.trim();
+    let without_prefix = trimmed.strip_prefix("device:").unwrap_or(trimmed);
+    let suffix = format!(":{}", metric.trim());
+    if let Some(stripped) = without_prefix.strip_suffix(suffix.as_str()) {
+        if !stripped.is_empty() {
+            return stripped.to_string();
+        }
+    }
+    without_prefix.to_string()
+}
+
 /// Build the rule JSON body from `rule create` flat flags.
 ///
 /// Pure — no I/O, directly unit-testable. Produces the canonical
@@ -136,9 +148,13 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
     };
 
     let source = match (args.trigger_device, args.metric, args.source) {
-        (Some(device), Some(metric), None) => format!("device:{}:{}", device, metric),
+        (Some(device), Some(metric), None) => {
+            let clean_device = normalize_trigger_device_id(device, metric);
+            format!("device:{}:{}", clean_device, metric.trim())
+        }
         (Some(device), Some(metric), Some(source)) => {
-            let derived = format!("device:{}:{}", device, metric);
+            let clean_device = normalize_trigger_device_id(device, metric);
+            let derived = format!("device:{}:{}", clean_device, metric.trim());
             if source == derived {
                 derived
             } else {
@@ -282,9 +298,13 @@ pub fn compose_rule_update_body(
             .and_then(|v| v.as_f64());
 
         let source = match (patch.trigger_device, patch.metric, patch.source) {
-            (Some(device), Some(metric), None) => format!("device:{}:{}", device, metric),
+            (Some(device), Some(metric), None) => {
+                let clean_device = normalize_trigger_device_id(device, metric);
+                format!("device:{}:{}", clean_device, metric.trim())
+            }
             (Some(device), Some(metric), Some(source)) => {
-                let derived = format!("device:{}:{}", device, metric);
+                let clean_device = normalize_trigger_device_id(device, metric);
+                let derived = format!("device:{}:{}", clean_device, metric.trim());
                 if source == derived {
                     derived
                 } else {
@@ -921,5 +941,24 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("conflicts"), "{err}");
+    }
+
+    #[test]
+    fn trigger_device_strips_redundant_datasource_prefix_and_metric_suffix() {
+        let mut args = fast_args();
+        args.trigger_device = Some("device:meeting-room-a-env:co2_ppm");
+        args.metric = Some("co2_ppm");
+        let built = build_rule_body(&args).unwrap();
+        assert_eq!(
+            built["condition"]["source"],
+            "device:meeting-room-a-env:co2_ppm"
+        );
+
+        args.trigger_device = Some("device:meeting-room-a-env");
+        let built2 = build_rule_body(&args).unwrap();
+        assert_eq!(
+            built2["condition"]["source"],
+            "device:meeting-room-a-env:co2_ppm"
+        );
     }
 }

@@ -195,6 +195,7 @@ pub async fn create_channel(
     // Merge config into body (flattened), then enforce explicit --name, --type, --enabled
     // so --config cannot hijack them.
     if let serde_json::Value::Object(mut map) = config_value {
+        map.remove("type");
         body.as_object_mut().unwrap().append(&mut map);
     }
     let obj = body.as_object_mut().unwrap();
