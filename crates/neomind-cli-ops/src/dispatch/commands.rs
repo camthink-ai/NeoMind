@@ -1821,7 +1821,7 @@ pub enum AgentCommand {
         ///     prompt whether to speak (use for "only tell me if it matters")
         /// v2 (clean-slate, additive): {"channels":["name"],"on_complete":true,"on_alert":false,"on_failure":true}.
         /// Do not mix `on` with on_complete/on_alert/on_failure.
-        /// Example: --notify '{"channels":["telegram:main"],"on":"always"}'
+        /// Example: --notify '{"channels":["IM"],"on":"always"}' (use exact channel names from `neomind message channel-list`; never invent placeholders like "feishu:main" or "telegram:main")
         #[arg(long)]
         notify: Option<String>,
         /// Disable all tools (text-only single-pass). Conflicts with --allowed-tools

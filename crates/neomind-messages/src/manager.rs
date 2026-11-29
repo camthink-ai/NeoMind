@@ -426,20 +426,20 @@ impl MessageManager {
         // delivery to every channel behind it — and a hung SMTP server, which
         // has no timeout of its own, stalled the rule engine's notify action.
         let mut tasks: Vec<(String, tokio::task::JoinHandle<Result<()>>)> = Vec::new();
-        for channel_name in channel_names {
-            let Some(channel) = channels.get(&channel_name).await else {
+        for channel_name in &channel_names {
+            let Some(channel) = channels.get(channel_name).await else {
                 continue;
             };
             // Use the registry's effective enabled state — this honors
             // the `set_enabled` override (`PUT /channels/:name/enabled`).
             // Calling `channel.is_enabled()` directly would bypass the
             // override and keep delivering to "disabled" channels.
-            if !channels.is_enabled_effective(&channel_name).await {
+            if !channels.is_enabled_effective(channel_name).await {
                 continue;
             }
             // Explicit routing narrows delivery; None broadcasts.
             if let Some(targets) = &message.target_channels {
-                if !targets.iter().any(|t| t == &channel_name) {
+                if !targets.iter().any(|t| t == channel_name) {
                     tracing::debug!(
                         "Channel '{}' not in target_channels, skipping",
                         channel_name
@@ -448,7 +448,7 @@ impl MessageManager {
                 }
             }
             // Apply filter before sending
-            let filter = channels.get_filter(&channel_name).await;
+            let filter = channels.get_filter(channel_name).await;
             if !filter.matches(&message) {
                 tracing::debug!(
                     "Channel '{}' filter rejected message '{}'",
@@ -466,7 +466,7 @@ impl MessageManager {
 
             let msg = message.clone();
             tasks.push((
-                channel_name,
+                channel_name.clone(),
                 tokio::spawn(async move {
                     // [bounded retry] a single transient failure (429, a
                     // 5s network blip) used to permanently drop the alert
@@ -499,6 +499,17 @@ impl MessageManager {
                     }))
                 }),
             ));
+        }
+        // Surface misconfigured explicit target_channels instead of silently dropping delivery.
+        if let Some(targets) = &message.target_channels {
+            if !targets.is_empty() && tasks.is_empty() && !channel_names.is_empty() {
+                tracing::warn!(
+                    targets = ?targets,
+                    available = ?channel_names,
+                    title = %message.title,
+                    "Message target_channels matched no enabled channel; persisted in-app only"
+                );
+            }
         }
         // Release the channels read lock immediately after spawning delivery
         // tasks so channel CRUD operations are not blocked across 90s+ retries.

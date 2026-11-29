@@ -268,22 +268,35 @@ impl HostLlmPort {
             ..Default::default()
         };
 
-        // Resolve authorized tools from the live ToolRegistry when ToolPolicy enables tools.
-        let (registry_opt, tool_defs, tool_name_map) = if request.tools_enabled {
-            if let Some(ref sm) = self.session_manager {
-                if let Some(registry) = sm.get_tool_registry().await {
-                    let (defs, name_map) =
-                        select_authorized_tools(&registry, request.allowed_tools.as_deref());
-                    (Some(registry), defs, name_map)
+        let backend_supports_tools = instance_opt
+            .as_ref()
+            .map(|i| i.capabilities.supports_tools)
+            .unwrap_or(true);
+        if request.tools_enabled && !backend_supports_tools {
+            tracing::info!(
+                backend = ?instance_opt.as_ref().map(|i| i.id.as_str()),
+                "Backend does not support tool calling; skipping tool definitions for this agent run"
+            );
+        }
+
+        // Resolve authorized tools from the live ToolRegistry when both ToolPolicy
+        // and the resolved backend support tool calling.
+        let (registry_opt, tool_defs, tool_name_map) =
+            if request.tools_enabled && backend_supports_tools {
+                if let Some(ref sm) = self.session_manager {
+                    if let Some(registry) = sm.get_tool_registry().await {
+                        let (defs, name_map) =
+                            select_authorized_tools(&registry, request.allowed_tools.as_deref());
+                        (Some(registry), defs, name_map)
+                    } else {
+                        (None, Vec::new(), HashMap::new())
+                    }
                 } else {
                     (None, Vec::new(), HashMap::new())
                 }
             } else {
                 (None, Vec::new(), HashMap::new())
-            }
-        } else {
-            (None, Vec::new(), HashMap::new())
-        };
+            };
 
         let mut system_text = request.system.clone();
         if !request.history_turns.is_empty() {
@@ -523,6 +536,69 @@ impl HostLlmPort {
             };
 
             if calls.is_empty() {
+                // Guard the forced no-tools final synthesis pass: when a small model
+                // exhausts tool rounds (or consecutive rejected rounds) and still emits
+                // empty output or a raw unexecuted tool fragment (e.g. `command: ...`
+                // or `<tool_call>`), run one clean plain-text synthesis retry; if that
+                // still fails, error out so the run settles as Failed instead of
+                // delivering raw tool syntax as a Completed report.
+                if round_tools.is_none()
+                    && !tool_defs.is_empty()
+                    && (output.text.trim().is_empty()
+                        || looks_like_leaked_tool_invocation(&output.text, &tool_name_map))
+                {
+                    tracing::warn!(
+                        round,
+                        preview = %output.text.chars().take(160).collect::<String>(),
+                        "Final no-tools synthesis pass produced empty or leaked tool-call text; retrying once"
+                    );
+                    let mut synth_messages = messages.clone();
+                    synth_messages.push(Message::user(
+                        "Tool execution is finished and no more tools are available. Do NOT output tool calls, JSON tool invocations, or raw parameter lines like `command: ...`. Write a clear, concise final answer based strictly on the tool results already collected above.",
+                    ));
+                    let mut synth_params = params.clone();
+                    if request.expect_json {
+                        synth_params.json_mode = Some(true);
+                    }
+                    let synth_input = LlmInput {
+                        messages: synth_messages,
+                        params: synth_params,
+                        model: None,
+                        stream: false,
+                        tools: None,
+                    };
+                    let synth_timeout = run_deadline
+                        .saturating_duration_since(Instant::now())
+                        .min(PER_ROUND_LLM_TIMEOUT);
+                    let synth_res = if synth_timeout.is_zero() {
+                        Err(LlmError::Timeout(0))
+                    } else {
+                        tokio::select! {
+                            _ = cancel.cancelled() => return Err(AgentError::Cancelled),
+                            res = tokio::time::timeout(synth_timeout, runtime.generate(synth_input)) => {
+                                match res {
+                                    Ok(r) => r,
+                                    Err(_) => Err(LlmError::Timeout(synth_timeout.as_secs())),
+                                }
+                            }
+                        }
+                    };
+                    match synth_res {
+                        Ok(out)
+                            if !out.text.trim().is_empty()
+                                && !looks_like_leaked_tool_invocation(&out.text, &tool_name_map) =>
+                        {
+                            final_text = out.text;
+                            break;
+                        }
+                        _ => {
+                            return Err(AgentError::Llm(
+                                "Agent exhausted tool rounds and failed to synthesize a final answer (emitted raw tool invocation instead)".into(),
+                            ));
+                        }
+                    }
+                }
+
                 // If the agent declared structured output fields (`expect_json`),
                 // `json_mode` was intentionally off while tools were enabled so the
                 // model could emit native tool calls. When the model finishes with
@@ -1075,6 +1151,97 @@ fn resolve_authorized_tool_name<'a>(
     name_map
         .iter()
         .find_map(|(k, v)| k.eq_ignore_ascii_case(trimmed).then_some(v))
+}
+
+/// Detect when a no-tools final synthesis pass leaked a raw unexecuted tool call
+/// (e.g. `<tool_call>...`, `[{"name":"shell",...}]`, or raw YAML/key-value argument
+/// snippets like `command: neomind ...\ntimeout_secs: 30`) instead of prose.
+fn looks_like_leaked_tool_invocation(
+    text: &str,
+    name_map: &HashMap<String, String>,
+) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // 1) Raw XML/JSON/Pythonic tool call syntax emitted when tools were disabled.
+    let probe = neomind_core::llm::LlmOutput {
+        text: trimmed.to_string(),
+        thinking: None,
+        finish_reason: neomind_core::llm::FinishReason::Stop,
+        usage: None,
+        tool_calls: None,
+    };
+    if !extract_authorized_tool_calls(&probe, name_map).is_empty() {
+        let starts_like_tool = trimmed.starts_with("<tool_call")
+            || trimmed.starts_with('[')
+            || trimmed.starts_with('{')
+            || trimmed.starts_with("```")
+            || trimmed.starts_with("Calling tools:");
+        if starts_like_tool || trimmed.len() < 400 {
+            return true;
+        }
+    }
+
+    // 2) Short YAML/key-value tool argument block (e.g. `command: neomind ...\ntimeout_secs: 30`).
+    let lines: Vec<&str> = trimmed
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.starts_with("```"))
+        .collect();
+    if !lines.is_empty() && lines.len() <= 6 {
+        const TOOL_ARG_KEYS: &[&str] = &[
+            "command",
+            "cmd",
+            "timeout_secs",
+            "timeout",
+            "path",
+            "file_path",
+            "content",
+            "query",
+            "url",
+            "tool",
+            "tool_name",
+            "name",
+            "arguments",
+            "parameters",
+        ];
+        const PRIMARY_TOOL_KEYS: &[&str] = &[
+            "command",
+            "cmd",
+            "tool",
+            "tool_name",
+            "arguments",
+            "parameters",
+        ];
+        let mut all_kv = true;
+        let mut has_primary = false;
+        for line in &lines {
+            match line.split_once(':') {
+                Some((k, v)) if !v.trim().is_empty() => {
+                    let key = k.trim().trim_matches('"').trim_matches('\'');
+                    let lower = key.to_ascii_lowercase();
+                    if !TOOL_ARG_KEYS.contains(&lower.as_str()) {
+                        all_kv = false;
+                        break;
+                    }
+                    if PRIMARY_TOOL_KEYS.contains(&lower.as_str()) {
+                        has_primary = true;
+                    }
+                }
+                _ => {
+                    all_kv = false;
+                    break;
+                }
+            }
+        }
+        if all_kv && has_primary {
+            return true;
+        }
+    }
+
+    false
 }
 
 /// Extract tool calls from native `LlmOutput.tool_calls` or text-protocol fallbacks
@@ -1933,6 +2100,36 @@ impl NotifyPort for HostNotifyPort {
             .create_message(msg)
             .await
             .map_err(|e| AgentError::Delivery(e.to_string()))?;
+
+        // Verify the targeted channel actually exists and is enabled when channels
+        // are registered on this host. Persisting the in-app message above still
+        // succeeds so history is preserved, but reporting Rejected prevents silent
+        // black-holing when an agent specifies a non-existent channel (e.g. "feishu:main"
+        // instead of the configured "feishu-alerts").
+        let registry = self.message_manager.channels().await;
+        let guard = registry.read().await;
+        let infos = guard.list_info().await;
+        if !infos.is_empty() {
+            match infos.iter().find(|c| c.name == channel) {
+                None => {
+                    let available: Vec<&str> = infos.iter().map(|c| c.name.as_str()).collect();
+                    let reason = format!(
+                        "Notification channel '{channel}' not found (configured: {}). Message saved in-app only.",
+                        available.join(", ")
+                    );
+                    tracing::warn!(channel, execution_id, "{reason}");
+                    return Err(AgentError::Delivery(reason));
+                }
+                Some(info) if !info.enabled => {
+                    let reason = format!(
+                        "Notification channel '{channel}' is disabled. Message saved in-app only."
+                    );
+                    tracing::warn!(channel, execution_id, "{reason}");
+                    return Err(AgentError::Delivery(reason));
+                }
+                Some(_) => {}
+            }
+        }
         Ok(())
     }
 }
@@ -2324,5 +2521,107 @@ mod tests {
             shared_mem.agent_id_handle().read().await.is_none(),
             "shared chat MemoryTool must remain unscoped"
         );
+    }
+
+    #[test]
+    fn looks_like_leaked_tool_invocation_catches_raw_tool_fragments_and_allows_prose() {
+        let mut name_map = HashMap::new();
+        name_map.insert("shell".to_string(), "shell".to_string());
+
+        // Exact T4 Run 2 failure mode: raw YAML-style shell arguments leaked on max_rounds.
+        assert!(looks_like_leaked_tool_invocation(
+            "command: neomind message channel-test feishu-alerts\ntimeout_secs: 30",
+            &name_map
+        ));
+        // Raw JSON tool-call array leaked by non-tool-capable or exhausted model.
+        assert!(looks_like_leaked_tool_invocation(
+            r#"[{"id":"call_1","name":"shell","arguments":{"command":"neomind device list"}}]"#,
+            &name_map
+        ));
+        // XML <tool_call> block.
+        assert!(looks_like_leaked_tool_invocation(
+            r#"<tool_call>{"name":"shell","arguments":{"command":"neomind system info"}}</tool_call>"#,
+            &name_map
+        ));
+
+        // Normal Chinese/English reports and structured JSON must NOT be flagged.
+        assert!(!looks_like_leaked_tool_invocation(
+            "今日设备巡检日报：共 31 台设备，在线 4 台，离线 27 台；系统内存使用率 28.4%，磁盘使用率 79.0%。",
+            &name_map
+        ));
+        assert!(!looks_like_leaked_tool_invocation(
+            r#"{"status":"normal","summary":"All 4 online devices healthy"}"#,
+            &name_map
+        ));
+    }
+
+    #[tokio::test]
+    async fn host_notify_port_rejects_unknown_channel_when_channels_registered() {
+        use neomind_messages::{Message as MsgRecord, MessageChannel, MessageManager};
+
+        struct StubChannel {
+            name: String,
+            enabled: bool,
+        }
+
+        #[async_trait]
+        impl MessageChannel for StubChannel {
+            fn name(&self) -> &str {
+                &self.name
+            }
+            fn channel_type(&self) -> &str {
+                "feishu"
+            }
+            fn is_enabled(&self) -> bool {
+                self.enabled
+            }
+            async fn send(&self, _message: &MsgRecord) -> neomind_messages::Result<()> {
+                Ok(())
+            }
+        }
+
+        let manager = Arc::new(MessageManager::new());
+        {
+            let channels = manager.channels().await;
+            let guard = channels.write().await;
+            guard
+                .register(Arc::new(StubChannel {
+                    name: "feishu-alerts".to_string(),
+                    enabled: true,
+                }))
+                .await;
+            guard
+                .register(Arc::new(StubChannel {
+                    name: "disabled-hook".to_string(),
+                    enabled: false,
+                }))
+                .await;
+        }
+        let port = HostNotifyPort::new(manager.clone());
+
+        // Configured & enabled channel succeeds.
+        port.deliver("feishu-alerts", "Daily Report", "All good", "exec_1")
+            .await
+            .expect("enabled configured channel should succeed");
+
+        // Unknown channel (e.g. hallucinated "feishu:main") fails loudly instead of silent success.
+        let err = port
+            .deliver("feishu:main", "Daily Report", "All good", "exec_2")
+            .await
+            .expect_err("unknown channel must return Delivery error");
+        let msg = err.to_string();
+        assert!(msg.contains("feishu:main"), "err={msg}");
+        assert!(msg.contains("feishu-alerts"), "err={msg}");
+
+        // Disabled channel also returns Delivery error.
+        let err = port
+            .deliver("disabled-hook", "Daily Report", "All good", "exec_3")
+            .await
+            .expect_err("disabled channel must return Delivery error");
+        assert!(err.to_string().contains("disabled"), "err={err}");
+
+        // In-app messages were still persisted for auditability.
+        let stored = manager.list_messages().await;
+        assert_eq!(stored.len(), 3);
     }
 }

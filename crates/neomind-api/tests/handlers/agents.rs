@@ -313,21 +313,43 @@ async fn prompt_patch_updates_user_prompt() {
 }
 
 #[tokio::test]
-async fn explicit_notify_channels_are_preserved() {
+async fn explicit_notify_channels_are_preserved_and_unknown_channel_emits_warning() {
     let state = create_test_server_state().await;
-    let id = create_agent_with(
-        &state,
-        json!({
-            "notify": {
-                "channels": ["webhook:ops"],
-                "on_complete": true,
-                "on_alert": false,
-                "on_failure": false,
-                "pending_confirmation": false
-            }
-        }),
+    let body = serde_json::json!({
+        "name": "Warn Test Agent",
+        "user_prompt": "Daily status",
+        "trigger": { "kind": "manual" },
+        "pacing": {},
+        "input": { "requirements": [] },
+        "tool_policy": "disabled",
+        "output": { "fields": [], "publish": false },
+        "notify": {
+            "channels": ["webhook:ops"],
+            "on_complete": true,
+            "on_alert": false,
+            "on_failure": false,
+            "pending_confirmation": false
+        },
+        "controlled_actions": []
+    });
+    let resp = create_agent(
+        State(state.clone()),
+        Json(serde_json::from_value(body).expect("draft")),
     )
-    .await;
+    .await
+    .expect("create_agent");
+    let v = serde_json::to_value(resp.0.data.expect("data")).unwrap();
+    let id = v["agent"]["id"].as_str().expect("agent id").to_string();
+    let warnings = v["warnings"].as_array().expect("warnings array");
+    assert!(
+        warnings
+            .iter()
+            .filter_map(|w| w.as_str())
+            .any(|w| w.contains("webhook:ops") && w.contains("not configured")),
+        "expected unknown-channel warning, got: {:?}",
+        warnings
+    );
+
     let agent = read_back(&state, &id).await;
     assert_eq!(agent["notify"]["channels"], json!(["webhook:ops"]));
     assert_eq!(agent["notify"]["on_complete"], true);

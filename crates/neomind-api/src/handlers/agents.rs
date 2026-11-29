@@ -49,6 +49,10 @@ fn map_agent_error(e: AgentError) -> ErrorResponse {
 pub struct AgentSpecResponse {
     pub agent: AgentSpec,
     pub effective_plan: EffectivePlan,
+    /// Non-fatal configuration warnings (e.g. unknown/disabled notify channel,
+    /// tool policy paired with a backend that does not support tool calling).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warnings: Vec<String>,
 }
 
 /// Preview request — static plan only.
@@ -1168,6 +1172,59 @@ pub async fn agent_schema() -> HandlerResult<Value> {
     }))
 }
 
+/// Collect non-fatal configuration warnings for an agent spec after create/update.
+async fn collect_agent_spec_warnings(state: &ServerState, spec: &AgentSpec) -> Vec<String> {
+    let mut warnings = Vec::new();
+
+    if !spec.notify.channels.is_empty() {
+        let registry = state.core.message_manager.channels().await;
+        let guard = registry.read().await;
+        let infos = guard.list_info().await;
+        let available: Vec<&str> = infos.iter().map(|c| c.name.as_str()).collect();
+        for ch in &spec.notify.channels {
+            match infos.iter().find(|c| c.name == *ch) {
+                None => {
+                    if available.is_empty() {
+                        warnings.push(format!(
+                            "Notification channel '{ch}' is not configured (no channels configured). Run `neomind message channel-list` and update `--notify`."
+                        ));
+                    } else {
+                        warnings.push(format!(
+                            "Notification channel '{ch}' is not configured (available: {}). Run `neomind message channel-list` and update `--notify` with an exact channel name.",
+                            available.join(", ")
+                        ));
+                    }
+                }
+                Some(info) if !info.enabled => {
+                    warnings.push(format!(
+                        "Notification channel '{ch}' is currently disabled and will not deliver messages until enabled."
+                    ));
+                }
+                Some(_) => {}
+            }
+        }
+    }
+
+    if !matches!(spec.tool_policy, neomind_ai_agent::ToolPolicy::Disabled) {
+        if let Ok(manager) = neomind_agent::get_instance_manager() {
+            let instance_opt = match spec.llm_backend_id.as_deref() {
+                Some(id) if id != "default" => manager.get_instance(id),
+                _ => manager.get_active_instance(),
+            };
+            if let Some(inst) = instance_opt {
+                if !inst.capabilities.supports_tools {
+                    warnings.push(format!(
+                        "Resolved LLM backend '{}' ({}) does not support tool calling; tools will be skipped at runtime (use --no-tools or select a tool-capable backend via --llm-backend).",
+                        inst.id, inst.model
+                    ));
+                }
+            }
+        }
+    }
+
+    warnings
+}
+
 /// Create a new AI Agent.
 #[utoipa::path(
     post,
@@ -1184,9 +1241,11 @@ pub async fn create_agent(
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
     let (agent, effective_plan) = rt.create(draft).map_err(map_agent_error)?;
+    let warnings = collect_agent_spec_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
         agent,
         effective_plan,
+        warnings,
     })
 }
 
@@ -1211,9 +1270,11 @@ pub async fn update_agent(
 ) -> HandlerResult<AgentSpecResponse> {
     let rt = state.require_clean_slate().await?;
     let (agent, effective_plan) = rt.update(&id, patch).map_err(map_agent_error)?;
+    let warnings = collect_agent_spec_warnings(&state, &agent).await;
     ok(AgentSpecResponse {
         agent,
         effective_plan,
+        warnings,
     })
 }
 

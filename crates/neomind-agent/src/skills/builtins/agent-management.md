@@ -84,10 +84,10 @@ All agent operations go through `shell`. Always RUN the command yourself and rep
 
 New agents are created **active** and may run immediately. Follow these steps — never paste Chat history into `--prompt`.
 
-1. **Discover real IDs first**: `device list` → `device get <ID>` (metric names/types). Never invent `device_id` / metric fields.
-2. **Pick mode / trigger / notify / tools** from the profile table below. Hard rule: `--no-tools` conflicts with `--notify on=judgment` (judgment needs `--allowed-tools shell`). Use `--output-schema` only for `structured`.
-3. **Isolate context**: distill a clean business `--prompt` (target, criteria, action/output, silence rules). Do not dump chat troubleshooting into the agent.
-4. **Report the effective summary**: after create/update, read back mode, schedule, bindings, tool_config, notify — and surface any `warnings` from the response.
+1. **Discover real IDs & channels first**: `device list` → `device get <ID>` (metric names/types); if external notifications are requested, run `neomind message channel-list` and use the **exact** channel name returned (never invent placeholders like `feishu:main`, `telegram:main`, or `webhook:ops`). Never invent `device_id` / metric fields.
+2. **Pick mode / trigger / notify / tools** from the profile table below. Hard rule: `--no-tools` conflicts with `--notify on=judgment` (judgment needs `--allowed-tools shell`). Prefer `--allowed-tools shell` over unrestricted tools; never enable tools on a backend with `supports_tools: false` (check `neomind llm list` or use `--no-tools`). Use `--output-schema` only for `structured`.
+3. **Isolate context & match user language**: write `--prompt` in the **same language as the user** (Chinese user → Chinese `--prompt`). Distill a clean business task (target, exact read-only CLI commands to run if in `free` mode, output format, silence rules). When `--notify` is already configured with `on="always"` / `on_complete` / `on_alert`, **do NOT** tell the agent inside `--prompt` to call Feishu/webhook/message tools itself — let `--notify` deliver the final answer automatically. Do not dump chat troubleshooting into the agent.
+4. **Report the effective summary**: after create/update, read back mode, schedule, bindings, tool_config, notify — and surface any `warnings` from the response (and fix any invalid channel/backend warning immediately).
 
 | Profile | Mode | Trigger | Notify | Tools | Bindings | Example |
 |---|---|---|---|---|---|---|
@@ -164,7 +164,8 @@ the compact shorthand (`on`) or the explicit three-way `NotifyPolicy` fields
 (`on_complete`, `on_alert`, `on_failure`, `pending_confirmation`):
 
 ```bash
-neomind agent update 冷库巡检 --notify '{"channels":["IM","webhook:ops"],"on":"always"}'
+# Always run `neomind message channel-list` first and pass exact channel names (e.g. "IM", "feishu-alerts").
+neomind agent update 冷库巡检 --notify '{"channels":["IM","<exact-channel-name>"],"on":"always"}'
 neomind agent update 冷库巡检 --notify '{"channels":["IM"],"on_alert":true,"on_failure":true}'
 ```
 

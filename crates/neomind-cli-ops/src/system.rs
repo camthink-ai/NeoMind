@@ -3,6 +3,62 @@ use crate::ApiClient;
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 
+fn bytes_to_gb_rounded(bytes: u64) -> f64 {
+    const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
+    ((bytes as f64 / GIB) * 100.0).round() / 100.0
+}
+
+fn usage_percent_rounded(used: u64, total: u64) -> Option<f64> {
+    if total == 0 {
+        return None;
+    }
+    Some(((used as f64 / total as f64) * 1000.0).round() / 10.0)
+}
+
+/// Normalize a host/IP or full HTTP(S)/MQTT URL down to its bare host for MQTT broker URLs.
+///
+/// Prevents double-scheme URLs such as `mqtt://https://neomind.camthink.ai:8883` when
+/// `/system/network-info` or MQTT settings supply a full URL as `server_ip`.
+fn normalize_mqtt_host(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let without_scheme = match trimmed.find("://") {
+        Some(idx) => &trimmed[idx + 3..],
+        None => trimmed,
+    };
+    let authority = without_scheme
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or("")
+        .trim();
+    if authority.is_empty() {
+        return None;
+    }
+    let hostport = authority.rsplit('@').next().unwrap_or(authority);
+    let host = if hostport.starts_with('[') {
+        match hostport.find(']') {
+            Some(end) => &hostport[..=end],
+            None => hostport,
+        }
+    } else {
+        match hostport.rsplit_once(':') {
+            Some((h, p))
+                if !h.is_empty() && !h.contains(':') && p.chars().all(|c| c.is_ascii_digit()) =>
+            {
+                h
+            }
+            _ => hostport,
+        }
+    };
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_string())
+    }
+}
+
 /// Get comprehensive, neutral runtime system info from the server.
 ///
 /// Aggregates real runtime endpoints in parallel without swallowing errors:
@@ -104,6 +160,44 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
     });
 
     let host = stats_data.as_ref().map(|s| {
+        let total_mem = s.get("total_memory").and_then(|v| v.as_u64());
+        let used_mem = s.get("used_memory").and_then(|v| v.as_u64());
+        let avail_mem = s.get("available_memory").and_then(|v| v.as_u64());
+        let mem_pct = match (used_mem, total_mem) {
+            (Some(u), Some(t)) => usage_percent_rounded(u, t),
+            _ => None,
+        };
+        let enriched_disks = match s.get("disks") {
+            Some(Value::Array(arr)) => Value::Array(
+                arr.iter()
+                    .map(|d| {
+                        let mut cloned = d.clone();
+                        if let Some(obj) = cloned.as_object_mut() {
+                            let total = obj.get("total").and_then(|v| v.as_u64());
+                            let used = obj.get("used").and_then(|v| v.as_u64());
+                            let avail = obj.get("available").and_then(|v| v.as_u64());
+                            if let Some(t) = total {
+                                obj.insert("total_gb".into(), json!(bytes_to_gb_rounded(t)));
+                            }
+                            if let Some(u) = used {
+                                obj.insert("used_gb".into(), json!(bytes_to_gb_rounded(u)));
+                            }
+                            if let Some(a) = avail {
+                                obj.insert("available_gb".into(), json!(bytes_to_gb_rounded(a)));
+                            }
+                            if let (Some(u), Some(t)) = (used, total) {
+                                if let Some(pct) = usage_percent_rounded(u, t) {
+                                    obj.insert("usage_percent".into(), json!(pct));
+                                }
+                            }
+                        }
+                        cloned
+                    })
+                    .collect(),
+            ),
+            Some(other) => other.clone(),
+            None => Value::Null,
+        };
         json!({
             "platform": s.get("platform").cloned().unwrap_or(Value::Null),
             "arch": s.get("arch").cloned().unwrap_or(Value::Null),
@@ -112,8 +206,12 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
             "total_memory": s.get("total_memory").cloned().unwrap_or(Value::Null),
             "used_memory": s.get("used_memory").cloned().unwrap_or(Value::Null),
             "available_memory": s.get("available_memory").cloned().unwrap_or(Value::Null),
+            "total_memory_gb": total_mem.map(bytes_to_gb_rounded),
+            "used_memory_gb": used_mem.map(bytes_to_gb_rounded),
+            "available_memory_gb": avail_mem.map(bytes_to_gb_rounded),
+            "memory_usage_percent": mem_pct,
             "gpus": s.get("gpus").cloned().unwrap_or(Value::Null),
-            "disks": s.get("disks").cloned().unwrap_or(Value::Null),
+            "disks": enriched_disks,
         })
     });
 
@@ -199,16 +297,20 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         let running = list
             .iter()
             .filter(|e| {
-                e.get("state")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|s| s.eq_ignore_ascii_case("running"))
+                e.get("state").and_then(|v| v.as_str()).is_some_and(|s| {
+                    // Matches both "Running" and "Running (Isolated)".
+                    s.trim().to_ascii_lowercase().starts_with("running")
+                })
             })
             .count();
         let failed = list
             .iter()
             .filter(|e| {
                 e.get("state").and_then(|v| v.as_str()).is_some_and(|s| {
-                    s.eq_ignore_ascii_case("failed") || s.eq_ignore_ascii_case("error")
+                    let lower = s.trim().to_ascii_lowercase();
+                    lower.starts_with("failed")
+                        || lower.starts_with("error")
+                        || lower.starts_with("crashed")
                 }) || e
                     .get("last_error")
                     .and_then(|v| v.as_str())
@@ -275,12 +377,13 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
             Some(true) => "mqtts",
             Some(false) | None => "mqtt",
         };
-        let broker_address = match (server_ip, port) {
-            (Some(ip), Some(p)) => Some(format!("{}:{}", ip, p)),
+        let mqtt_host = server_ip.and_then(normalize_mqtt_host);
+        let broker_address = match (mqtt_host.as_deref(), port) {
+            (Some(host), Some(p)) => Some(format!("{}:{}", host, p)),
             _ => None,
         };
-        let broker_url = match (server_ip, port) {
-            (Some(ip), Some(p)) => Some(format!("{}://{}:{}", scheme, ip, p)),
+        let broker_url = match (mqtt_host.as_deref(), port) {
+            (Some(host), Some(p)) => Some(format!("{}://{}:{}", scheme, host, p)),
             _ => None,
         };
         json!({
@@ -646,5 +749,123 @@ mod tests {
         let data = resp.data.as_ref().unwrap();
         assert_eq!(data["ready"], json!(true));
         assert_eq!(data["degraded"], json!(false));
+    }
+
+    #[tokio::test]
+    async fn system_info_normalizes_mqtt_host_counts_isolated_extensions_and_adds_gb_units() {
+        assert_eq!(
+            normalize_mqtt_host("https://neomind.camthink.ai"),
+            Some("neomind.camthink.ai".to_string())
+        );
+        assert_eq!(
+            normalize_mqtt_host("https://neomind.camthink.ai:443/api"),
+            Some("neomind.camthink.ai".to_string())
+        );
+        assert_eq!(
+            normalize_mqtt_host("192.168.1.10:9375"),
+            Some("192.168.1.10".to_string())
+        );
+        assert_eq!(normalize_mqtt_host("[::1]:9375"), Some("[::1]".to_string()));
+        assert_eq!(normalize_mqtt_host("   "), None);
+
+        let base = spawn_mock_server(vec![
+            (
+                "/api/stats/system",
+                200,
+                json!({
+                    "success": true,
+                    "data": {
+                        "version": "1.4.1",
+                        "uptime": 138971,
+                        "platform": "linux",
+                        "arch": "x86_64",
+                        "cpu_count": 8,
+                        "cpu_usage": 15.0,
+                        "total_memory": 33_248_575_488_u64,
+                        "used_memory": 9_450_680_320_u64,
+                        "available_memory": 23_797_895_168_u64,
+                        "gpus": [],
+                        "disks": [
+                            {
+                                "name": "/dev/vda2",
+                                "mount": "/",
+                                "total": 1_373_819_641_856_u64,
+                                "used": 1_085_953_138_688_u64,
+                                "available": 287_866_503_168_u64
+                            }
+                        ]
+                    }
+                }),
+            ),
+            (
+                "/api/extensions",
+                200,
+                json!({
+                    "success": true,
+                    "data": [
+                        {"id": "ext1", "state": "Running (Isolated)", "ai_enabled": true},
+                        {"id": "ext2", "state": "Running", "ai_enabled": true},
+                        {"id": "ext3", "state": "Crashed", "ai_enabled": false}
+                    ]
+                }),
+            ),
+            (
+                "/api/mqtt/status",
+                200,
+                json!({
+                    "success": true,
+                    "data": {
+                        "status": {
+                            "connected": true,
+                            "listen_address": "0.0.0.0:8883",
+                            "listen_port": 8883,
+                            "server_ip": "https://neomind.camthink.ai",
+                            "tls_enabled": true,
+                            "clients_count": 4,
+                            "subscriptions_count": 4,
+                            "devices_count": 31
+                        }
+                    }
+                }),
+            ),
+            (
+                "/api/system/network-info",
+                200,
+                json!({
+                    "success": true,
+                    "data": {
+                        "ip": "https://neomind.camthink.ai",
+                        "server_url": "https://neomind.camthink.ai",
+                        "server_url_source": "configured",
+                        "lan_reachable": true
+                    }
+                }),
+            ),
+        ])
+        .await;
+
+        let client = ApiClient::with_base_url(&base);
+        let resp = system_info(&client).await.unwrap();
+        let data = resp.data.as_ref().expect("data");
+
+        assert_eq!(data["extensions"]["total"], json!(3));
+        assert_eq!(data["extensions"]["running"], json!(2));
+        assert_eq!(data["extensions"]["failed"], json!(1));
+
+        assert_eq!(
+            data["mqtt"]["broker_address"],
+            json!("neomind.camthink.ai:8883")
+        );
+        assert_eq!(
+            data["mqtt"]["broker_url"],
+            json!("mqtts://neomind.camthink.ai:8883")
+        );
+
+        assert_eq!(data["host"]["total_memory_gb"], json!(30.97));
+        assert_eq!(data["host"]["used_memory_gb"], json!(8.8));
+        assert_eq!(data["host"]["memory_usage_percent"], json!(28.4));
+        assert_eq!(data["host"]["disks"][0]["total_gb"], json!(1279.47));
+        assert_eq!(data["host"]["disks"][0]["used_gb"], json!(1011.37));
+        assert_eq!(data["host"]["disks"][0]["usage_percent"], json!(79.0));
     }
 }

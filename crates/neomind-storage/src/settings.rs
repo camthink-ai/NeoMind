@@ -712,7 +712,12 @@ impl ExternalBroker {
     /// Get the broker connection URL with scheme.
     pub fn broker_url_with_scheme(&self) -> String {
         let scheme = if self.tls { "mqtts" } else { "mqtt" };
-        format!("{}://{}:{}", scheme, self.broker, self.port)
+        let trimmed = self.broker.trim();
+        let host = match trimmed.find("://") {
+            Some(idx) => trimmed[idx + 3..].split(['/', '?', '#']).next().unwrap_or(trimmed),
+            None => trimmed,
+        };
+        format!("{}://{}:{}", scheme, host, self.port)
     }
 
     /// Get the default port for the broker (MQTT or MQTTS).
