@@ -5,7 +5,6 @@
  * SimpleNotifySection + NotifyPolicySection with one progressive-disclosure section.
  */
 import { useEffect, useState } from 'react'
-import { Link, useInRouterContext } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, Bell, Calendar, Check, ChevronDown, ChevronRight, Clock, MessageSquare, MousePointerClick, X, Zap } from 'lucide-react'
 import { Input } from '@/components/ui/input'
@@ -122,7 +121,6 @@ export function ScheduleNotifySection({
   inputKeys,
 }: ScheduleNotifySectionProps) {
   const { t } = useTranslation('agents')
-  const inRouter = useInRouterContext()
   const safeTrigger = normalizeTrigger(trigger)
   const safeNotify = normalizeNotify(notify)
   const safePacing: PacingPolicy = { failure_threshold: 3, ...pacing }
@@ -750,15 +748,14 @@ export function ScheduleNotifySection({
             <Label className="text-xs font-medium text-muted-foreground">
               {t('editorV2.notifySimple.channels')}
             </Label>
-            {inRouter ? (
-              <Link to="/messages/channels" className="text-xs text-primary hover:underline">
-                {t('creator.notify.configureChannels')}
-              </Link>
-            ) : (
-              <a href="/messages/channels" className="text-xs text-primary hover:underline">
-                {t('creator.notify.configureChannels')}
-              </a>
-            )}
+            <a
+              href="/messages/channels"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="text-xs text-primary hover:underline"
+            >
+              {t('creator.notify.configureChannels')}
+            </a>
           </div>
           <div className="grid gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
             {(() => {
@@ -842,7 +839,7 @@ export function ScheduleNotifySection({
                   key={`unknown-${unknownName}`}
                   type="button"
                   onClick={() => toggleChannel(unknownName)}
-                  className="flex flex-col gap-1.5 rounded-lg border border-destructive/60 bg-destructive/5 p-3 text-left text-destructive transition-colors hover:bg-destructive/10"
+                  className="flex flex-col gap-1.5 rounded-lg border border-error bg-error-light p-3 text-left text-error transition-opacity hover:opacity-90"
                 >
                   <div className="flex w-full items-center justify-between gap-2">
                     <span className="flex min-w-0 items-center gap-2 text-xs font-medium">
@@ -852,7 +849,7 @@ export function ScheduleNotifySection({
                     <X className="h-3.5 w-3.5 shrink-0" />
                   </div>
                   <div className="text-nano opacity-80">
-                    Not configured · click to remove
+                    {t('editorV2.notifySimple.notConfiguredClickRemove')}
                   </div>
                 </button>
               ))}

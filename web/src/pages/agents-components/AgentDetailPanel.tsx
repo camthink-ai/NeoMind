@@ -43,6 +43,11 @@ import { cn } from "@/lib/utils"
 import { formatRelativeTime, formatTimestamp } from "@/lib/utils/format"
 import { useIsMobile } from "@/hooks/useMobile"
 import { api } from "@/lib/api"
+import {
+  filterAndLocalizeAgentWarnings,
+  formatChannelReadinessHint,
+  formatExplainLastOutput,
+} from "@/lib/agentObservabilityFormat"
 import type {
   AiAgentDetail,
   AgentExecution,
@@ -281,7 +286,8 @@ export function AgentDetailPanel({
   onRefresh,
   inlineMode = false,
 }: AgentDetailPanelProps) {
-  const { t } = useTranslation(['common', 'agents'])
+  const { t, i18n } = useTranslation(['common', 'agents'])
+  const isZh = Boolean(i18n.language?.startsWith('zh'))
   const { handleError } = useErrorHandler()
   const isMobile = useIsMobile()
   const [executions, setExecutions] = useState<AgentExecution[]>([])
@@ -330,31 +336,32 @@ export function AgentDetailPanel({
   const loadExplainLast = useCallback(async (id: string) => {
     try {
       const res = await api.explainLastAgent(id, { skipErrorToast: true })
-      const text = res?.explanation?.trim() || null
+      const text = formatExplainLastOutput(res?.explanation, isZh)
       setExplainLast(text)
     } catch {
       setExplainLast(null)
     }
-  }, [])
+  }, [isZh])
+
+  const filteredWarningsKey = filterAndLocalizeAgentWarnings(
+    [...(agent?.effective_plan?.warnings ?? []), ...(agent?.warnings ?? [])],
+    isZh,
+  ).join('\n')
 
   // Preload executions, memory, and last-run explanation when agent changes
   useEffect(() => {
     if (!agentId) return
     setExplainLast(null)
-    const warningCount =
-      (agent?.effective_plan?.warnings?.length ?? 0) + (agent?.warnings?.length ?? 0)
-    setPlanOpen(warningCount > 0)
     void loadExecutions(agentId)
     void loadMemory(agentId)
     void loadExplainLast(agentId)
-  }, [
-    agentId,
-    agent?.effective_plan?.warnings?.length,
-    agent?.warnings?.length,
-    loadExecutions,
-    loadMemory,
-    loadExplainLast,
-  ])
+  }, [agentId, loadExecutions, loadMemory, loadExplainLast])
+
+  // Auto-open Effective Plan only when agentId or warning content actually changes
+  useEffect(() => {
+    if (!agentId) return
+    setPlanOpen(Boolean(filteredWarningsKey))
+  }, [agentId, filteredWarningsKey])
 
   // Backends for id->name resolution
   useEffect(() => {
@@ -882,7 +889,7 @@ export function AgentDetailPanel({
                               <Badge
                                 key={`${cr.channel}-${idx}`}
                                 variant="outline"
-                                title={cr.detail}
+                                title={formatChannelReadinessHint(cr, t)}
                                 className={cn(
                                   'h-5 px-1.5 text-[11px] font-normal',
                                   cr.status === 'ready'
@@ -895,12 +902,16 @@ export function AgentDetailPanel({
                             ))}
                           </div>
                           {agent.channel_readiness
-                            .filter((cr) => cr.status !== 'ready' && cr.detail)
-                            .map((cr, idx) => (
-                              <p key={`${cr.channel}-detail-${idx}`} className="text-[11px] leading-snug text-warning">
-                                {cr.detail}
-                              </p>
-                            ))}
+                            .filter((cr) => cr.status !== 'ready')
+                            .map((cr, idx) => {
+                              const hint = formatChannelReadinessHint(cr, t)
+                              if (!hint) return null
+                              return (
+                                <p key={`${cr.channel}-detail-${idx}`} className="text-[11px] leading-snug text-warning">
+                                  {hint}
+                                </p>
+                              )
+                            })}
                         </div>
                       )}
                     </div>
@@ -971,8 +982,9 @@ export function AgentDetailPanel({
 
                   {/* Collapsible Effective Plan (auto-open when warnings exist) */}
                   {effectivePlan && (() => {
-                    const mergedPlanWarnings = Array.from(
-                      new Set([...(effectivePlan.warnings ?? []), ...(agent.warnings ?? [])]),
+                    const mergedPlanWarnings = filterAndLocalizeAgentWarnings(
+                      [...(effectivePlan.warnings ?? []), ...(agent.warnings ?? [])],
+                      isZh,
                     )
                     return (
                     <Collapsible open={planOpen} onOpenChange={setPlanOpen}>

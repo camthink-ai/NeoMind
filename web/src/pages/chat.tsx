@@ -1098,6 +1098,9 @@ export function ChatPage() {
       // state even when no Error+end will arrive (queue/wire fail),
       // including override sends from BulkDeleteConfirmCard / AuthorizeConfirmBar.
       hardReset()
+      useStore.setState((s) => ({
+        messages: s.messages.filter((m) => m.id !== userMessage.id),
+      }))
       if (!isOverrideSend && draftStash) {
         settlePendingDraft(requestId, "failed")
         setInput(draftStash.message)
@@ -1118,6 +1121,9 @@ export function ChatPage() {
         // machine (server may omit Error+end on some reject paths).
         hardReset()
         ws.dropPendingByRequestId(requestId)
+        useStore.setState((s) => ({
+          messages: s.messages.filter((m) => m.id !== userMessage.id),
+        }))
         if (!isOverrideSend && draftStash) {
           const restored = settlePendingDraft(requestId, "failed")
           if (restored) {
@@ -1162,13 +1168,17 @@ export function ChatPage() {
 
   const handleConfirmBulkDelete = (pending: PendingBulkDeleteConfirm) => {
     const ids = pending.targets.join(', ')
-    const phrase = i18n.language?.startsWith('zh')
+    const isZh = i18n.language?.startsWith('zh')
+    const domainLabel = t(`chat:bulkDeleteConfirm.domains.${pending.domain}`, {
+      defaultValue: pending.domain,
+    })
+    const phrase = isZh
       ? ids
-        ? `确认删除以下 ${pending.targets.length} 个 ${pending.domain}：${ids}`
-        : `确认删除以上 ${pending.domain}`
+        ? `确认删除以下 ${pending.targets.length} 个${domainLabel}：${ids}`
+        : `确认删除以上${domainLabel}`
       : ids
-        ? `Confirm delete ${pending.targets.length} ${pending.domain}: ${ids}`
-        : `Confirm delete ${pending.domain}`
+        ? `Confirm delete ${pending.targets.length} ${domainLabel}: ${ids}`
+        : `Confirm delete ${domainLabel}`
     dismissBulkDeleteConfirm()
     void handleSend(undefined, { message: phrase })
   }
@@ -1268,6 +1278,7 @@ export function ChatPage() {
 
     // Reset streaming state (local path — the server's `cancelled` ack
     // covers cross-tab cancels via the hook)
+    dismissBulkDeleteConfirm()
     hardReset()
 
     // Kill the detached-turn poll too: the server deletes the pending
@@ -1279,7 +1290,7 @@ export function ChatPage() {
     const cancelMsg: Message = {
       id: generateId(),
       role: "assistant",
-      content: "Request cancelled by user",
+      content: t("chat:message.cancelledByUser"),
       timestamp: Date.now(),
     }
     addMessage(cancelMsg)

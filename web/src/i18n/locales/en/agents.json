@@ -201,6 +201,11 @@
       "disabled": "Disabled",
       "not_found": "Not configured",
       "no_bound_chats": "No bound chats"
+    },
+    "readinessHints": {
+      "no_bound_chats": "No bound IM chat yet — notifications appear in-app until a Telegram or Feishu chat is bound.",
+      "disabled": "Channel is currently disabled and will not deliver messages.",
+      "not_found": "Channel is not configured yet — go to Message Channels to configure it."
     }
   },
   "tabs": {
@@ -298,7 +303,25 @@
     "gatedLabel": "Gated",
     "toolCalls": "Tool Calls",
     "inputMetrics": "{{count}} metric(s)",
-    "missingKeys": "Missing: {{keys}}"
+    "missingKeys": "Missing: {{keys}}",
+    "triggerTypes": {
+      "schedule": "Scheduled",
+      "manual": "Manual",
+      "event": "Event",
+      "dry_run": "Dry Run",
+      "probe": "Probe",
+      "rule": "Rule",
+      "extension": "Extension"
+    },
+    "alertVerdicts": {
+      "criteria_met": "Triggered",
+      "criteria_not_met": "Not met",
+      "insufficient_evidence": "Insufficient evidence"
+    },
+    "skipPrefix": "Skipped",
+    "visionPrefix": "Vision",
+    "imageAttachedYes": "Image attached",
+    "imageAttachedNo": "No image"
   },
   "evidence": {
     "title": "Execution evidence",
@@ -970,7 +993,8 @@
       "onFailure": "Notify on failure",
       "onFailureDesc": "Alert when a run fails",
       "channels": "Channels",
-      "noChannels": "No channels yet"
+      "noChannels": "No channels yet",
+      "notConfiguredClickRemove": "Not configured · click to remove"
     },
     "planLine": {
       "label": "Will run:",
@@ -1229,7 +1253,8 @@
       "vision": "Vision",
       "tools": "Tools",
       "thinking": "Thinking"
-    }
+    },
+    "mobileConfig": "Configuration"
   },
   "detailZones": {
     "runtimePosture": "Runtime Posture",

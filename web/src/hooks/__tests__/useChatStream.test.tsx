@@ -604,4 +604,24 @@ describe('useChatStream', () => {
     act(() => latest.dismissBulkDeleteConfirm())
     expect(latest.pendingBulkDeleteConfirm).toBeNull()
   })
+
+  it('clears deferred pendingBulkDeleteConfirm when turn is cancelled mid-stream', async () => {
+    const onCancelled = vi.fn()
+    render(<Harness sessionId="s1" onCancelled={onCancelled} />)
+    act(() => latest.beginTurn())
+    await act(async () => {
+      emit({
+        type: 'BulkDeleteConfirmRequest',
+        actionId: 'act-cancel-1',
+        domain: 'rule',
+        targets: ['r1', 'r2'],
+        message: 'Confirm deleting 2 rules',
+        sessionId: 's1',
+      })
+      emit({ type: 'cancelled', sessionId: 's1' })
+    })
+    expect(latest.isStreaming).toBe(false)
+    expect(onCancelled).toHaveBeenCalledTimes(1)
+    expect(latest.pendingBulkDeleteConfirm).toBeNull()
+  })
 })

@@ -300,7 +300,36 @@ impl ImRouter {
         //      "working on it", and a question that takes three minutes must not
         //      be met with silence;
         //    - the hard timeout, which reports itself rather than hanging.
-        let run = self.runner.run(&rec.neo_session_id, &m.text);
+        let active_session_id = std::sync::Mutex::new(rec.neo_session_id.clone());
+        let run = async {
+            match self.runner.run(&rec.neo_session_id, &m.text).await {
+                Err(e) => {
+                    let msg = e.to_string();
+                    let lower = msg.to_ascii_lowercase();
+                    let is_missing_session = lower.contains("not found")
+                        && (lower.contains("session") || msg.contains(&rec.neo_session_id));
+                    if !is_missing_session {
+                        return Err(e);
+                    }
+                    // If the Web UI operator deleted old chat sessions in sessions.redb,
+                    // transparently mint a fresh session and rebind rather than wedging IM.
+                    match self.runner.create_session().await {
+                        Ok(new_sid) => {
+                            if let Ok(mut slot) = active_session_id.lock() {
+                                *slot = new_sid.clone();
+                            }
+                            let _ = self.store.reset(&key);
+                            let _ = self
+                                .store
+                                .get_or_create(&key, &new_sid, &rec.bound_agent_id);
+                            self.runner.run(&new_sid, &m.text).await
+                        }
+                        Err(_) => Err(e),
+                    }
+                }
+                Ok(text) => Ok(text),
+            }
+        };
         tokio::pin!(run);
         let mut interim = Box::pin(tokio::time::sleep(self.interim_after));
         let mut deadline = Box::pin(tokio::time::sleep(RUN_TIMEOUT));
@@ -325,8 +354,12 @@ impl ImRouter {
                     // persist never executes. Snapshot once from outside so
                     // the user's message (already in agent memory) survives a
                     // restart instead of vanishing with the dropped future.
-                    if let Err(e) = self.runner.persist(&rec.neo_session_id).await {
-                        tracing::warn!(error=%e, session_id=%rec.neo_session_id, "post-timeout persist failed");
+                    let sid = active_session_id
+                        .lock()
+                        .map(|g| g.clone())
+                        .unwrap_or_else(|_| rec.neo_session_id.clone());
+                    if let Err(e) = self.runner.persist(&sid).await {
+                        tracing::warn!(error=%e, session_id=%sid, "post-timeout persist failed");
                     }
                     break "Request timed out after 10 minutes. Please try again or simplify your request."
                         .to_string();

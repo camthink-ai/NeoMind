@@ -304,7 +304,7 @@ export function UnifiedInputsSection({
                       <span
                         className={cn(
                           'absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full border-2 border-card',
-                          info.online ? 'bg-success' : 'bg-muted-foreground/40',
+                          info.online ? 'bg-success' : 'bg-muted-foreground opacity-50',
                         )}
                       />
                     )}
@@ -979,7 +979,7 @@ export function SourcePickerDialog({
                   <span
                     className={cn(
                       'h-2 w-2 shrink-0 rounded-full',
-                      d.online ? 'bg-success' : 'bg-muted-foreground/40',
+                      d.online ? 'bg-success' : 'bg-muted-foreground opacity-50',
                     )}
                   />
                   <div className="min-w-0 flex-1">

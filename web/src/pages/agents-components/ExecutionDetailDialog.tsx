@@ -27,6 +27,12 @@ import { FormSection, FormSectionGroup } from "@/components/ui/form-section"
 import { UnifiedFormDialog } from "@/components/dialog/UnifiedFormDialog"
 import { AgentExecutionEvidencePanel } from "@/components/agents/AgentExecutionEvidencePanel"
 import { isPolicyGatedDeliveryReason } from "@/lib/agentExecutionEvidence"
+import {
+  formatAlertVerdictLabel,
+  formatDurationCompact,
+  formatExecutionStatusLabel,
+  formatTriggerTypeLabel,
+} from "@/lib/agentObservabilityFormat"
 
 // ============================================================================
 // Pure helper functions (extracted from component for stable reference)
@@ -225,6 +231,7 @@ export function ExecutionDetailDialog({
       title={t('agents:execution.title', { defaultValue: 'Execution' }) + ' #' + executionId?.slice(-6)}
       icon={<Sparkles className="h-4 w-4 text-foreground" strokeWidth={1.75} />}
       width="xl"
+      className="z-[110]"
       loading={loading && !execution}
       preventCloseOnSubmit={false}
       footer={
@@ -243,10 +250,12 @@ export function ExecutionDetailDialog({
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted-20 px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
               {getStatusIcon(execution.status)}
-              <span className="text-xs font-medium text-foreground">{t(`agents:executionStatus.${execution.status.toLowerCase()}`)}</span>
+              <span className="text-xs font-medium text-foreground">
+                {formatExecutionStatusLabel(execution.status, t)}
+              </span>
               {execution.trigger_type && (
                 <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal bg-card border-glass-border text-muted-foreground">
-                  {execution.trigger_type}
+                  {formatTriggerTypeLabel(execution.trigger_type, t)}
                 </Badge>
               )}
               {execution.config_version != null && (
@@ -266,7 +275,8 @@ export function ExecutionDetailDialog({
               )}
               {execution.alert_verdict && (
                 <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal bg-card border-glass-border">
-                  {t('agents:execution.alertVerdict')}: {execution.alert_verdict}
+                  {t('agents:execution.alertVerdict')}:{' '}
+                  {formatAlertVerdictLabel(execution.alert_verdict, t)}
                 </Badge>
               )}
             </div>
@@ -275,12 +285,18 @@ export function ExecutionDetailDialog({
                 <Clock className="h-3.5 w-3.5" />
                 {formatTimestamp(execution.timestamp, false)}
               </span>
-              <span>{execution.duration_ms}ms</span>
+              <span>{formatDurationCompact(execution.duration_ms)}</span>
             </div>
           </div>
 
           {/* Evidence: inputs/times, output, actions, failure — missing = unknown */}
-          <AgentExecutionEvidencePanel detail={execution} />
+          <AgentExecutionEvidencePanel
+            detail={execution}
+            hideOutput={Boolean(
+              execution.decision_process?.conclusion?.trim() ||
+                execution.result?.summary?.trim(),
+            )}
+          />
 
           {execution.input_summary && (
             <div className="flex flex-wrap gap-1.5 px-1">
@@ -302,39 +318,22 @@ export function ExecutionDetailDialog({
               )}
               {execution.input_summary.vision_path && (
                 <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                  vision: {execution.input_summary.vision_path}
+                  {t('agents:execution.visionPrefix')}: {execution.input_summary.vision_path}
                 </Badge>
               )}
               {execution.input_summary.skip_reason && (
                 <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning">
-                  skip: {execution.input_summary.skip_reason}
+                  {t('agents:execution.skipPrefix')}: {execution.input_summary.skip_reason}
                 </Badge>
               )}
               {execution.input_summary.image_extracted != null && (
                 <Badge variant="secondary" className="h-5 px-1.5 text-xs">
-                  image: {execution.input_summary.image_extracted ? 'yes' : 'no'}
+                  {execution.input_summary.image_extracted
+                    ? t('agents:execution.imageAttachedYes')
+                    : t('agents:execution.imageAttachedNo')}
                 </Badge>
               )}
             </div>
-          )}
-
-          {execution.error && (
-            <Card
-              className={cn(
-                'p-3 rounded-xl shadow-none',
-                execution.status === 'Partial' ? 'bg-warning-light border-warning' : 'bg-error-light border-error',
-              )}
-            >
-              <div
-                className={cn(
-                  'flex items-start gap-2',
-                  execution.status === 'Partial' ? 'text-warning' : 'text-error',
-                )}
-              >
-                <AlertCircle className="h-4 w-4 mt-0.5 shrink-0" />
-                <div className="text-xs break-words leading-relaxed">{execution.error}</div>
-              </div>
-            </Card>
           )}
 
           {/* Structured Output (OutputContract projection) */}
@@ -579,10 +578,18 @@ export function ExecutionDetailDialog({
               )}
 
               {/* Conclusion */}
-              <Card className="p-3 bg-muted border-border">
-                <div className="text-xs font-semibold text-primary mb-2">{t('agents:execution.conclusionLabel', { defaultValue: 'Conclusion' })}</div>
-                <MarkdownMessage content={execution.decision_process.conclusion} />
-              </Card>
+              {execution.decision_process.conclusion.trim().length > 0 &&
+                !(
+                  (execution.status === 'Skipped' || execution.status.toLowerCase() === 'skipped') &&
+                  execution.decision_process.conclusion.trim().toLowerCase().startsWith('skipped:')
+                ) && (
+                  <Card className="p-3 bg-muted border-border">
+                    <div className="text-xs font-semibold text-primary mb-2">
+                      {t('agents:execution.conclusionLabel', { defaultValue: 'Conclusion' })}
+                    </div>
+                    <MarkdownMessage content={execution.decision_process.conclusion} />
+                  </Card>
+                )}
 
               {/* LLM Final Response */}
               {execution.result?.summary && (() => {
@@ -607,27 +614,43 @@ export function ExecutionDetailDialog({
                 )
               })()}
 
-              {/* Actions Executed */}
-              {execution.result?.actions_executed && execution.result.actions_executed.length > 0 && (
-                <FormSection
-                  title={t('agents:execution.actionsExecuted', { defaultValue: 'Actions Executed' })}
-                  collapsible
-                >
-                  <div className="space-y-1">
-                    {execution.result.actions_executed.map((action, idx) => (
-                      <div key={idx} className="flex items-center justify-between p-1.5 bg-background rounded border">
-                        <div className="flex-1 min-w-0 mr-2">
-                          <div className="text-xs truncate">{action.description}</div>
-                          <div className={cn(textNano, "text-muted-foreground truncate")}>{action.target}</div>
-                        </div>
-                        <Badge variant={action.success ? "default" : "destructive"} className={cn(badgeSize.micro, "h-4 px-1 shrink-0 inline-flex items-center justify-center")}>
-                          {action.success ? <Check className="h-2.5 w-2.5" /> : <X className="h-2.5 w-2.5" />}
-                        </Badge>
-                      </div>
-                    ))}
-                  </div>
-                </FormSection>
-              )}
+              {/* Actions Executed (omit when V2 deliveries receipt list is already shown above) */}
+              {(!execution.deliveries || execution.deliveries.length === 0) &&
+                execution.result?.actions_executed &&
+                execution.result.actions_executed.length > 0 && (
+                  <FormSection
+                    title={t('agents:execution.actionsExecuted', { defaultValue: 'Actions Executed' })}
+                    collapsible
+                  >
+                    <div className="space-y-1">
+                      {execution.result.actions_executed.map((action, idx) => {
+                        const gated =
+                          !action.success &&
+                          isPolicyGatedDeliveryReason(action.result, action.description)
+                        return (
+                          <div key={idx} className="flex items-center justify-between p-1.5 bg-background rounded border">
+                            <div className="flex-1 min-w-0 mr-2">
+                              <div className="text-xs truncate">{action.description}</div>
+                              <div className={cn(textNano, "text-muted-foreground truncate")}>{action.target}</div>
+                            </div>
+                            <Badge
+                              variant={action.success ? "default" : gated ? "secondary" : "destructive"}
+                              className={cn(badgeSize.micro, "h-4 px-1 shrink-0 inline-flex items-center justify-center")}
+                            >
+                              {action.success ? (
+                                <Check className="h-2.5 w-2.5" />
+                              ) : gated ? (
+                                t('agents:execution.gatedLabel')
+                              ) : (
+                                <X className="h-2.5 w-2.5" />
+                              )}
+                            </Badge>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </FormSection>
+                )}
             </FormSectionGroup>
           )}
         </div>

@@ -176,7 +176,8 @@
     "alt": "Image {{index}}"
   },
   "message": {
-    "charsPerSecond": "chars/s"
+    "charsPerSecond": "chars/s",
+    "cancelledByUser": "Request cancelled by user"
   },
   "a11y": {
     "generating": "Generating a response",
@@ -289,6 +290,16 @@
     "warning": "This operation will permanently delete multiple resources and cannot be undone.",
     "confirm": "Confirm Delete",
     "confirmWithCount": "Confirm Delete ({{count}})",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "domains": {
+      "device": "devices",
+      "rule": "rules",
+      "agent": "agents",
+      "dashboard": "dashboards",
+      "extension": "extensions",
+      "transform": "transforms",
+      "message": "message channels",
+      "llm": "LLM backends"
+    }
   }
 }

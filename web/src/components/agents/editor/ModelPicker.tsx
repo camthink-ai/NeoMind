@@ -28,6 +28,9 @@ export function ModelPicker({ value, onChange, backends }: ModelPickerProps) {
   const { t } = useTranslation('agents')
   const selectValue = value?.trim() ? value : ACTIVE_VALUE
   const activeBackend = backends.find((b) => b.is_active)
+  const resolvedBackend = value?.trim()
+    ? backends.find((b) => b.id === value.trim())
+    : activeBackend
 
   return (
     <Field data-section="model-picker">
@@ -39,7 +42,13 @@ export function ModelPicker({ value, onChange, backends }: ModelPickerProps) {
         onValueChange={(v) => onChange(v === ACTIVE_VALUE ? undefined : v)}
       >
         <SelectTrigger>
-          <SelectValue placeholder={t('editorV2.model.useActive')} />
+          <SelectValue placeholder={t('editorV2.model.useActive')}>
+            {selectValue === ACTIVE_VALUE
+              ? activeBackend
+                ? t('agents:editorV2.model.useActiveNamed', { name: activeBackend.name })
+                : t('editorV2.model.useActive')
+              : resolvedBackend?.name ?? value}
+          </SelectValue>
         </SelectTrigger>
         <SelectContent>
           <SelectItem value={ACTIVE_VALUE}>
@@ -76,6 +85,30 @@ export function ModelPicker({ value, onChange, backends }: ModelPickerProps) {
           ))}
         </SelectContent>
       </Select>
+      {resolvedBackend && (
+        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+          {resolvedBackend.model && (
+            <span className={cn('truncate font-mono text-muted-foreground mr-0.5', textNano)}>
+              {resolvedBackend.model}
+            </span>
+          )}
+          {resolvedBackend.capabilities?.supports_multimodal && (
+            <span className={cn('rounded bg-muted px-1.5 py-0.5 text-muted-foreground', textNano)}>
+              {t('editorV2.capability.vision')}
+            </span>
+          )}
+          {resolvedBackend.capabilities?.supports_tools && (
+            <span className={cn('rounded bg-muted px-1.5 py-0.5 text-muted-foreground', textNano)}>
+              {t('editorV2.capability.tools')}
+            </span>
+          )}
+          {resolvedBackend.capabilities?.supports_thinking && (
+            <span className={cn('rounded bg-muted px-1.5 py-0.5 text-muted-foreground', textNano)}>
+              {t('editorV2.capability.thinking')}
+            </span>
+          )}
+        </div>
+      )}
       {backends.length === 0 && (
         <FieldDescription className="text-xs">
           {t('editorV2.model.noBackends')}

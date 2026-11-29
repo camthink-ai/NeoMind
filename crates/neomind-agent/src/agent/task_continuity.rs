@@ -852,6 +852,10 @@ pub struct PendingBulkDelete {
     pub turn: u64,
 }
 
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
 fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
     let bytes = haystack_lower.as_bytes();
     let wbytes = word.as_bytes();
@@ -861,9 +865,9 @@ fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
     let mut i = 0;
     while i + wbytes.len() <= bytes.len() {
         if &bytes[i..i + wbytes.len()] == wbytes {
-            let before_ok = i == 0 || !bytes[i - 1].is_ascii_alphanumeric();
+            let before_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
             let after_ok =
-                i + wbytes.len() == bytes.len() || !bytes[i + wbytes.len()].is_ascii_alphanumeric();
+                i + wbytes.len() == bytes.len() || !is_ident_byte(bytes[i + wbytes.len()]);
             if before_ok && after_ok {
                 return true;
             }
@@ -873,9 +877,35 @@ fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
     false
 }
 
+fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &str) -> bool {
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    // Structured UI card button payload ("确认删除以下 N 个...：ids" / "Confirm delete N ...: ids")
+    let has_card_colon = (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
+        || (lower.starts_with("confirm delete ") && trimmed.contains(':'));
+    if has_card_colon {
+        return true;
+    }
+    if trimmed.contains('吗') {
+        return false;
+    }
+    trimmed.starts_with("确认删除")
+        || trimmed.starts_with("确认执行批量删除")
+        || lower.starts_with("confirm delete")
+        || lower.starts_with("confirm deletion")
+        || lower.starts_with("confirm bulk deletion")
+}
+
 impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
-        let lower = msg.to_ascii_lowercase();
+        let trimmed = msg.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        // Never misclassify an explicit UI "Confirm delete ..." button payload
+        // as Cancel just because a listed target ID contains words like `_stop` or `停止`.
+        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+            return false;
+        }
         const ZH_CANCEL: &[&str] = &[
             "取消",
             "算了",
@@ -899,9 +929,9 @@ impl PendingBulkDelete {
         const EN_CANCEL_WORDS: &[&str] = &[
             "cancel", "abort", "no", "nope", "stop", "wait", "don't", "dont", "nah",
         ];
-        ZH_CANCEL.iter().any(|k| msg.contains(k))
-            || msg.trim() == "不"
-            || msg.trim() == "别"
+        ZH_CANCEL.iter().any(|k| trimmed.contains(k))
+            || trimmed == "不"
+            || trimmed == "别"
             || EN_CANCEL_PHRASES.iter().any(|k| lower.contains(k))
             || EN_CANCEL_WORDS
                 .iter()
@@ -909,38 +939,59 @@ impl PendingBulkDelete {
     }
 
     pub fn is_confirm_message(msg: &str) -> bool {
-        if Self::is_cancel_message(msg) {
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
             return false;
         }
-        let trimmed = msg.trim();
         let lower = trimmed.to_ascii_lowercase();
-        const ZH_CONFIRM: &[&str] = &[
+        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+            return true;
+        }
+        if Self::is_cancel_message(trimmed) {
+            return false;
+        }
+        // Strip trailing punctuation for short standalone reply matching so
+        // unrelated follow-up requests like "好的，帮我查一下状态" or
+        // "可以帮我查看设备列表吗" never unlock destructive bulk deletion.
+        let bare = trimmed.trim_end_matches(['。', '！', '!', '.', '，', ',', ' ', '~', '～']);
+        let bare_lower = bare.to_ascii_lowercase();
+        let char_len = bare.chars().count();
+
+        const ZH_EXACT: &[&str] = &[
+            "嗯",
+            "好",
+            "行",
+            "对",
+            "是",
+            "删",
             "确认",
             "确定",
             "是的",
             "好的",
-            "好，",
-            "行，",
             "可以",
             "继续",
             "同意",
-            "对，",
             "删吧",
             "清空吧",
             "删掉",
             "全删",
             "全部删",
+            "全部删除",
+            "继续删除",
         ];
-        const ZH_EXACT: &[&str] = &["嗯", "好", "行", "对", "是", "删"];
-        const EN_CONFIRM_PHRASES: &[&str] = &[
-            "go ahead",
-            "do it",
-            "delete them",
-            "delete all",
-            "yes please",
-            "confirm delete",
+        const ZH_DELETE_PHRASES: &[&str] = &[
+            "确认删除",
+            "确定删除",
+            "继续删除",
+            "执行删除",
+            "全部删",
+            "全删",
+            "都删掉",
+            "删掉",
+            "删吧",
+            "清空吧",
         ];
-        const EN_CONFIRM_WORDS: &[&str] = &[
+        const EN_EXACT: &[&str] = &[
             "confirm",
             "confirmed",
             "yes",
@@ -952,13 +1003,29 @@ impl PendingBulkDelete {
             "proceed",
             "continue",
             "wipe",
+            "go ahead",
+            "do it",
+            "yes please",
+            "delete them",
+            "delete all",
+            "yes, delete",
+            "yes delete",
         ];
-        ZH_EXACT.contains(&trimmed)
-            || ZH_CONFIRM.iter().any(|k| trimmed.contains(k))
-            || EN_CONFIRM_PHRASES.iter().any(|k| lower.contains(k))
-            || EN_CONFIRM_WORDS
-                .iter()
-                .any(|w| contains_ascii_word(&lower, w))
+        const EN_DELETE_PHRASES: &[&str] = &[
+            "delete them",
+            "delete all",
+            "confirm delete",
+            "confirm deletion",
+            "proceed with delet",
+        ];
+
+        ZH_EXACT.contains(&bare)
+            || EN_EXACT.contains(&bare_lower.as_str())
+            || (!trimmed.ends_with('?')
+                && !trimmed.ends_with('？')
+                && char_len <= 48
+                && (ZH_DELETE_PHRASES.iter().any(|k| bare.contains(k))
+                    || EN_DELETE_PHRASES.iter().any(|k| bare_lower.contains(k))))
     }
 }
 
@@ -1093,10 +1160,14 @@ impl TaskState {
             let p = self.pending_bulk_delete.as_ref()?;
             if current_turn > p.turn.saturating_add(1) {
                 Some("expired")
-            } else if current_turn == p.turn.saturating_add(1)
-                && PendingBulkDelete::is_cancel_message(latest_user_msg)
-            {
-                Some("cancelled")
+            } else if current_turn == p.turn.saturating_add(1) {
+                if PendingBulkDelete::is_cancel_message(latest_user_msg) {
+                    Some("cancelled")
+                } else if !PendingBulkDelete::is_confirm_message(latest_user_msg) {
+                    Some("superseded")
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -2339,14 +2410,35 @@ impl TaskState {
     /// `write_ledger` anti-replay facts so subsequent unrelated writes in the
     /// same session are not permanently blocked by `WriteDispatch::BlockedCancelled`.
     pub fn resume_from_cancelled_for_new_turn(&mut self) {
-        if matches!(self.status, TaskStatus::Cancelled) {
-            self.status = TaskStatus::Idle;
-            self.goal = None;
-            self.object = None;
-            self.content = None;
-            self.next_action = None;
-            self.confirmed_steps.clear();
-            self.cancel_prepared_operations();
+        match self.status {
+            TaskStatus::Cancelled | TaskStatus::Completed { .. } => {
+                self.status = TaskStatus::Idle;
+                self.goal = None;
+                self.object = None;
+                self.content = None;
+                self.next_action = None;
+                self.method = None;
+                self.excluded_routes.clear();
+                self.confirmed_steps.clear();
+                self.cancel_prepared_operations();
+            }
+            TaskStatus::Halted { .. } => {
+                // Unwedge `Halted` so Turn 2 does not end with `CannotContinue`, while
+                // preserving binding `excluded_routes` / `method` / `goal` / `next_action`
+                // (e.g. `InquireUnknown` follow-ups or user route bans on an uncompleted task).
+                let has_active_context = self.goal.is_some()
+                    || self.method.is_some()
+                    || !self.excluded_routes.is_empty()
+                    || !self.operations.is_empty()
+                    || !self.write_ledger.is_empty();
+                self.status = if has_active_context {
+                    TaskStatus::Active
+                } else {
+                    TaskStatus::Idle
+                };
+                self.cancel_prepared_operations();
+            }
+            TaskStatus::Idle | TaskStatus::Active => {}
         }
     }
 
@@ -2773,14 +2865,32 @@ pub fn parse_user_directive(text: &str) -> Option<TaskDirective> {
         return None;
     }
     let lower = t.to_lowercase();
+    if starts_with_explicit_bulk_confirm_prefix(t, &lower) {
+        return None;
+    }
 
-    // Cancel (zh/en)
+    // Cancel (zh/en) — exact control phrases only so domain requests like
+    // "取消告警规则" / "取消定时推送" / "cancel schedule for pump-1" remain ordinary Turns.
+    let bare_cancel = lower.trim_end_matches(['。', '！', '!', '.', ' ']);
     if matches!(
-        lower.as_str(),
-        "取消" | "取消任务" | "算了" | "停止" | "cancel" | "cancel task" | "stop" | "never mind"
-    ) || lower.starts_with("cancel ")
-        || t.starts_with("取消") && t.chars().count() <= 8
-    {
+        bare_cancel,
+        "取消"
+            | "取消任务"
+            | "取消操作"
+            | "取消执行"
+            | "取消删除"
+            | "算了"
+            | "停止"
+            | "别做了"
+            | "cancel"
+            | "cancel task"
+            | "cancel deletion"
+            | "cancel delete"
+            | "stop"
+            | "abort"
+            | "never mind"
+            | "nevermind"
+    ) {
         return Some(TaskDirective::Cancel);
     }
 
@@ -2813,8 +2923,20 @@ pub fn parse_user_directive(text: &str) -> Option<TaskDirective> {
             return Some(correct_directive_from_text(goal));
         }
     }
-    if t.contains("不是") && t.contains("是") && t.chars().count() < 80 {
-        return Some(correct_directive_from_text(t));
+    // Structural Chinese contrast ("不是 A，是 B" / "不是 A 而是 B"): strip
+    // interrogative "是不是" first and ignore questions so queries like
+    // "帮我查一下状态是不是正常" never get misclassified as TaskDirective::Correct.
+    if t.chars().count() < 80 && !t.ends_with('?') && !t.ends_with('？') {
+        let without_q = t.replace("是不是", "");
+        if let Some((_before, after)) = without_q.split_once("不是") {
+            if after.contains("而是")
+                || after.contains("，是")
+                || after.contains(", 是")
+                || after.contains(" 是")
+            {
+                return Some(correct_directive_from_text(t));
+            }
+        }
     }
     // General reject+prefer route correction (zh/en), e.g. "not webhook,
     // use device-native command". No product-keyword branches.
@@ -3017,16 +3139,38 @@ fn route_polarity(hay_lower: &str, terms: &[&str]) -> RoutePolarity {
 /// free-form long request). Caps length so ordinary task statements stay Turns.
 fn looks_like_route_correction(text: &str) -> bool {
     let t = text.trim();
-    if t.is_empty() || t.chars().count() > 120 {
+    if t.is_empty() || t.chars().count() > 120 || t.ends_with('?') || t.ends_with('？') {
         return false;
     }
-    let lower = t.to_lowercase();
+    let without_q = t.replace("是不是", "");
+    let lower = without_q.to_lowercase();
     let has_notify = text_has_any(&lower, NOTIFY_WEBHOOK_TERMS);
     let has_device = text_has_any(&lower, DEVICE_NATIVE_TERMS);
     let has_reject = text_has_any(&lower, REJECT_CUES);
-    // Need a rejection cue plus at least one route class (typically reject
-    // notify/webhook and/or prefer device-native).
-    has_reject && (has_notify || has_device)
+    if !has_reject {
+        return false;
+    }
+    // Require contrastive route switching (both route classes mentioned, e.g.
+    // "not webhook, use device-native command" / "don't use device, use webhook"),
+    // or an explicit technical route term paired with a prefer cue — so ordinary
+    // task statements like "创建规则，温度正常时不要发通知" stay ordinary Turns.
+    if has_notify && has_device {
+        return true;
+    }
+    const EXPLICIT_ROUTE_TERMS: &[&str] = &[
+        "webhook",
+        "web hook",
+        "device-native",
+        "device native",
+        "device_command",
+        "device command",
+        "native command",
+        "设备原生",
+        "设备命令",
+        "原生命令",
+        "消息通道",
+    ];
+    text_has_any(&lower, EXPLICIT_ROUTE_TERMS) && text_has_any(&lower, PREFER_CUES)
 }
 
 fn parse_correction_constraints(text: &str) -> ParsedCorrectionConstraints {
@@ -11149,5 +11293,94 @@ mod tests {
                 .map(|o| &o.status),
             Some(&OperationStatus::Cancelled)
         );
+    }
+
+    #[test]
+    fn directive_and_bulk_delete_heuristics_avoid_ordinary_turn_false_positives() {
+        // Interrogative "是不是", domain "取消告警规则", and notification conditions
+        // must remain ordinary Turns (None), not Correct or Cancel directives.
+        assert!(parse_user_directive("帮我查一下状态是不是正常").is_none());
+        assert!(parse_user_directive("这个温度传感器是不是离线了？").is_none());
+        assert!(parse_user_directive("取消告警规则").is_none());
+        assert!(parse_user_directive("cancel schedule for pump-1").is_none());
+        assert!(parse_user_directive("创建规则，温度正常时不要发通知").is_none());
+        assert!(
+            parse_user_directive("确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1")
+                .is_none()
+        );
+
+        // Real control phrases and structural corrections still parse cleanly.
+        assert_eq!(
+            parse_user_directive("取消删除"),
+            Some(TaskDirective::Cancel)
+        );
+        assert_eq!(
+            parse_user_directive("Cancel deletion"),
+            Some(TaskDirective::Cancel)
+        );
+        assert!(matches!(
+            parse_user_directive("不是这台设备，是客厅温湿度计"),
+            Some(TaskDirective::Correct { .. })
+        ));
+        assert!(matches!(
+            parse_user_directive("不要发 webhook 通知，直接走设备原生命令"),
+            Some(TaskDirective::Correct { .. })
+        ));
+
+        // Explicit UI confirm button payload must unlock bulk delete even when target IDs
+        // contain `_stop` / `_no_`, while conversational pivots must NOT unlock bulk delete.
+        assert!(PendingBulkDelete::is_confirm_message(
+            "确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1"
+        ));
+        assert!(PendingBulkDelete::is_confirm_message(
+            "Confirm delete 2 rules: emergency_stop_rule, sensor_no_1"
+        ));
+        assert!(!PendingBulkDelete::is_cancel_message(
+            "确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1"
+        ));
+        assert!(PendingBulkDelete::is_confirm_message("好的！"));
+        assert!(!PendingBulkDelete::is_confirm_message(
+            "好的，帮我查一下设备状态"
+        ));
+        assert!(!PendingBulkDelete::is_confirm_message(
+            "ok please check the sensor status first"
+        ));
+        assert!(!PendingBulkDelete::is_confirm_message(
+            "确认删除之后还能恢复吗？"
+        ));
+        assert!(!PendingBulkDelete::is_confirm_message(
+            "Confirm delete — can this be undone?"
+        ));
+
+        let mut ts = TaskState::default();
+        let _ =
+            ts.record_pending_bulk_delete("rule".to_string(), vec!["r1".into(), "r2".into()], 5);
+        let expired = ts.expire_stale_pending_bulk_delete(6, "好的，帮我查一下设备状态");
+        assert_eq!(expired.as_ref().map(|(_, r)| *r), Some("superseded"));
+        assert!(ts.pending_bulk_delete.is_none());
+
+        // On Halted, resume_from_cancelled_for_new_turn transitions to Active and preserves
+        // binding route constraints + goal/next_action; on Completed/Cancelled, it clears them.
+        ts.status = TaskStatus::Halted {
+            reason: "prior halt".into(),
+        };
+        ts.method = Some(ExecutionMethod::DeviceNativeCommand);
+        ts.excluded_routes
+            .push(ExcludedRoute::NotificationOrWebhook);
+        ts.resume_from_cancelled_for_new_turn();
+        assert_eq!(ts.status, TaskStatus::Active);
+        assert_eq!(ts.method, Some(ExecutionMethod::DeviceNativeCommand));
+        assert_eq!(
+            ts.excluded_routes,
+            vec![ExcludedRoute::NotificationOrWebhook]
+        );
+
+        ts.status = TaskStatus::Completed {
+            evidence_id: "op_1".into(),
+        };
+        ts.resume_from_cancelled_for_new_turn();
+        assert_eq!(ts.status, TaskStatus::Idle);
+        assert!(ts.method.is_none());
+        assert!(ts.excluded_routes.is_empty());
     }
 }

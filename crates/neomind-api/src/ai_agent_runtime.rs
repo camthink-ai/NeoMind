@@ -371,16 +371,29 @@ impl HostedAiAgentRuntime {
                 Ok(resp)
             }
             Err(e) => {
-                if emitted_started {
+                if let Ok(rt) = self.durable.mem.get_runtime(id) {
+                    let _ = self.durable.mirror_runtime(&rt);
+                }
+                // `AgentError::Busy` means another run is still in flight and owns the
+                // terminal `AgentExecutionCompleted` event. For `AgentError::Cancelled`
+                // after `emitted_started`, still broadcast a non-error completion so UI
+                // `executingAgents` / `realtimeStatus` / `agentThinking` settle immediately
+                // and refetch the authoritative `'Paused'` status without flashing `'Error'`.
+                if emitted_started && !matches!(e, AgentError::Busy) {
                     if let Some(bus) = &self.event_bus {
                         let now_ms = self.clock.now_ms();
+                        let is_cancelled = matches!(e, AgentError::Cancelled);
                         let _ = bus
                             .publish(NeoMindEvent::AgentExecutionCompleted {
                                 agent_id: id.to_string(),
                                 execution_id,
-                                success: false,
+                                success: is_cancelled,
                                 duration_ms: now_ms.saturating_sub(started_ms).max(0) as u64,
-                                error: Some(e.to_string()),
+                                error: if is_cancelled {
+                                    None
+                                } else {
+                                    Some(e.to_string())
+                                },
                                 timestamp: now_ms / 1000,
                             })
                             .await;
@@ -607,9 +620,12 @@ impl HostedAiAgentRuntime {
                 if let Some(bus) = &self.event_bus {
                     let duration_ms =
                         exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
+                    let is_skipped = matches!(exec.status, ExecutionStatus::Skipped);
                     let success = matches!(
                         exec.status,
-                        ExecutionStatus::Completed | ExecutionStatus::Partial
+                        ExecutionStatus::Completed
+                            | ExecutionStatus::Partial
+                            | ExecutionStatus::Skipped
                     );
                     let _ = bus
                         .publish(NeoMindEvent::AgentExecutionCompleted {
@@ -617,7 +633,7 @@ impl HostedAiAgentRuntime {
                             execution_id: exec.id.clone(),
                             success,
                             duration_ms,
-                            error: exec.error.clone(),
+                            error: if is_skipped { None } else { exec.error.clone() },
                             timestamp: exec.finished_at / 1000,
                         })
                         .await;
@@ -631,6 +647,10 @@ impl HostedAiAgentRuntime {
         let Some(store) = &self.durable.store else {
             return;
         };
+        // Benign skips did not run inference; skip journal noise so memory stays signal-dense.
+        if matches!(exec.status, ExecutionStatus::Skipped) {
+            return;
+        }
         let success = matches!(
             exec.status,
             ExecutionStatus::Completed | ExecutionStatus::Partial

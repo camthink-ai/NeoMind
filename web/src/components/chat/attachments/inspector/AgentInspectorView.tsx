@@ -51,6 +51,7 @@ function formatAgentSchedule(agent: AiAgentDetail & AgentSpec, isZh: boolean): s
     const kind = String(trig.kind || trig.type || "")
     if (kind === "interval" && typeof trig.every_secs === "number") {
       const s = trig.every_secs
+      if (s % 3600 === 0) return isZh ? `每 ${s / 3600} 小时` : `Every ${s / 3600}h`
       if (s % 60 === 0) return isZh ? `每 ${s / 60} 分钟` : `Every ${s / 60}m`
       return isZh ? `每 ${s} 秒` : `Every ${s}s`
     }
@@ -59,6 +60,34 @@ function formatAgentSchedule(agent: AiAgentDetail & AgentSpec, isZh: boolean): s
     if (kind === "manual") return isZh ? "手动触发" : "Manual"
   }
   return "—"
+}
+
+function localizeInspectorStatus(raw: string | undefined | null, isZh: boolean): string {
+  if (!raw) return "—"
+  if (!isZh) return raw
+  switch (raw.trim().toLowerCase()) {
+    case "active":
+      return "运行中"
+    case "executing":
+    case "running":
+      return "执行中"
+    case "paused":
+    case "stopped":
+      return "已暂停"
+    case "completed":
+      return "已完成"
+    case "partial":
+      return "部分完成"
+    case "skipped":
+      return "已跳过"
+    case "error":
+    case "failed":
+      return "异常"
+    case "cancelled":
+      return "已取消"
+    default:
+      return raw
+  }
 }
 
 export function AgentInspectorView({
@@ -144,7 +173,7 @@ export function AgentInspectorView({
                       : "bg-success"
               )}
             />
-            {String(agent.status || fallbackStatusLabel || "—")}
+            {localizeInspectorStatus(String(agent.status || fallbackStatusLabel || ""), isZh)}
           </span>
           {entityId && <CopyIdPill id={entityId} isZh={isZh} />}
         </div>
@@ -177,7 +206,7 @@ export function AgentInspectorView({
                 </span>
                 {latestExecObj?.status && (
                   <Badge variant="secondary" className={textNano}>
-                    {latestExecObj.status}
+                    {localizeInspectorStatus(latestExecObj.status, isZh)}
                   </Badge>
                 )}
               </div>

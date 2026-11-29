@@ -1926,10 +1926,21 @@ pub(super) fn drive_react_stream(
                                     )
                                 };
                                 let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
+                                    let zh_domain = match pending.domain.as_str() {
+                                        "device" => "设备",
+                                        "rule" => "规则",
+                                        "agent" => "智能体",
+                                        "dashboard" => "仪表盘",
+                                        "extension" => "扩展",
+                                        "transform" => "数据转换",
+                                        "message" => "消息通道",
+                                        "llm" => "模型后端",
+                                        other => other,
+                                    };
                                     format!(
-                                        "即将永久删除 {} 个 {} 资源，请确认后继续。",
+                                        "即将永久删除 {} 个{}资源，请确认后继续。",
                                         pending.targets.len().max(1),
-                                        pending.domain
+                                        zh_domain
                                     )
                                 } else {
                                     format!(

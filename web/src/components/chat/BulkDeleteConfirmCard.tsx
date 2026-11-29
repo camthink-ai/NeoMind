@@ -38,24 +38,27 @@ export function BulkDeleteConfirmCard({
   if (!pending) return null
 
   const count = pending.targets.length
+  const domainLabel = t(`chat:bulkDeleteConfirm.domains.${pending.domain}`, {
+    defaultValue: t(`chat:mention.${pending.domain}`, { defaultValue: pending.domain }),
+  })
 
   return (
     <div
-      className="mb-2.5 rounded-xl border border-destructive/40 bg-destructive/5 px-3.5 py-3 shadow-sm"
+      className="mb-2.5 rounded-xl border border-error bg-card px-3.5 py-3 shadow-sm"
       role="alertdialog"
       aria-label={t("chat:bulkDeleteConfirm.title")}
     >
       <div className="flex items-start gap-2.5">
-        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-destructive/15 text-destructive">
+        <div className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-error-light text-error">
           <AlertTriangle className="h-4 w-4" aria-hidden="true" />
         </div>
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-2">
-            <span className="text-xs font-semibold text-destructive">
+            <span className="text-xs font-semibold text-error">
               {t("chat:bulkDeleteConfirm.title")}
             </span>
-            <span className="rounded-md bg-destructive/10 px-1.5 py-0.5 text-[11px] font-medium text-destructive">
-              {pending.domain}
+            <span className="rounded-md bg-error-light px-1.5 py-0.5 text-[11px] font-medium text-error">
+              {domainLabel}
               {count > 0 ? ` · ${count}` : ""}
             </span>
           </div>
@@ -67,7 +70,7 @@ export function BulkDeleteConfirmCard({
               {pending.targets.map((id) => (
                 <code
                   key={id}
-                  className="rounded-md border border-destructive/25 bg-background/80 px-2 py-0.5 text-[11px] font-mono text-foreground"
+                  className="rounded-md border border-border bg-muted-20 px-2 py-0.5 text-[11px] font-mono text-foreground"
                 >
                   {id}
                 </code>

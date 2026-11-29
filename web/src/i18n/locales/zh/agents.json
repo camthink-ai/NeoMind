@@ -201,6 +201,11 @@
       "disabled": "已禁用",
       "not_found": "未配置",
       "no_bound_chats": "暂无绑定聊天"
+    },
+    "readinessHints": {
+      "no_bound_chats": "当前未绑定外部 IM 聊天会话 —— 消息仅保存在站内，绑定 Telegram 或飞书后即可自动外发。",
+      "disabled": "该通知通道当前已禁用，启用前不会外发消息。",
+      "not_found": "该通知通道尚未配置 —— 请前往「消息通道」创建或更新。"
     }
   },
   "tabs": {
@@ -298,7 +303,25 @@
     "gatedLabel": "未触发告警",
     "toolCalls": "工具调用",
     "inputMetrics": "{{count}} 项指标",
-    "missingKeys": "缺失输入: {{keys}}"
+    "missingKeys": "缺失输入: {{keys}}",
+    "triggerTypes": {
+      "schedule": "定时",
+      "manual": "手动",
+      "event": "事件",
+      "dry_run": "试跑",
+      "probe": "探活",
+      "rule": "规则",
+      "extension": "扩展"
+    },
+    "alertVerdicts": {
+      "criteria_met": "已触发",
+      "criteria_not_met": "未触发",
+      "insufficient_evidence": "证据不足"
+    },
+    "skipPrefix": "跳过原因",
+    "visionPrefix": "视觉路径",
+    "imageAttachedYes": "已附带图像",
+    "imageAttachedNo": "无图像"
   },
   "evidence": {
     "title": "执行证据",
@@ -970,7 +993,8 @@
       "onFailure": "失败时通知",
       "onFailureDesc": "运行失败时提醒",
       "channels": "通知通道",
-      "noChannels": "暂无通道"
+      "noChannels": "暂无通道",
+      "notConfiguredClickRemove": "未配置 · 点击移除"
     },
     "planLine": {
       "label": "将按：",
@@ -1229,7 +1253,8 @@
       "vision": "视觉",
       "tools": "工具",
       "thinking": "思考"
-    }
+    },
+    "mobileConfig": "配置"
   },
   "detailZones": {
     "runtimePosture": "运行态势",

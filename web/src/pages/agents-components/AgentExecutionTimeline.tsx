@@ -32,6 +32,11 @@ import { formatTimestamp } from "@/lib/utils/format"
 import { api } from "@/lib/api"
 import { ConclusionContent } from "./ConclusionContent"
 import { AgentExecutionEvidencePanel } from "@/components/agents/AgentExecutionEvidencePanel"
+import { isPolicyGatedDeliveryReason } from "@/lib/agentExecutionEvidence"
+import {
+  formatDurationCompact,
+  formatTriggerTypeLabel,
+} from "@/lib/agentObservabilityFormat"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import type { AgentExecution, AgentExecutionDetail, DataCollected, ReasoningStep, Decision } from "@/types"
 
@@ -232,12 +237,6 @@ export function AgentExecutionTimeline({
     }
   }
 
-  // Format duration
-  const formatDuration = (ms: number) => {
-    if (ms < 1000) return `${ms}ms`
-    return `${(ms / 1000).toFixed(2)}s`
-  }
-
   return (
     <div>
         <div>
@@ -289,12 +288,12 @@ export function AgentExecutionTimeline({
                               </span>
                               {execution.trigger_type && (
                                 <Badge variant="outline" className="hidden sm:inline-flex h-4 shrink-0 px-1.5 text-[10px] font-normal text-muted-foreground">
-                                  {execution.trigger_type}
+                                  {formatTriggerTypeLabel(execution.trigger_type, t)}
                                 </Badge>
                               )}
                               {execution.duration_ms > 0 && (
                                 <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-                                  {formatDuration(execution.duration_ms)}
+                                  {formatDurationCompact(execution.duration_ms)}
                                 </span>
                               )}
                               <span className={cn("ml-auto shrink-0 text-xs", statusConfig.color)}>
@@ -306,59 +305,74 @@ export function AgentExecutionTimeline({
                                 <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
                               )}
                             </div>
-                            {!isExpanded &&
-                              Boolean(
-                                execution.skip_reason ||
-                                  execution.input_summary?.skip_reason ||
+                            {!isExpanded && (() => {
+                              const isSkippedExec =
+                                String(execution.status).toLowerCase() === 'skipped'
+                              const skipReason =
+                                execution.skip_reason || execution.input_summary?.skip_reason
+                              const nonSkippedError = !isSkippedExec ? execution.error : undefined
+                              const cleanConclusion = (() => {
+                                const c = execution.conclusion?.trim()
+                                if (!c) return undefined
+                                if (isSkippedExec && c.toLowerCase().startsWith('skipped:')) {
+                                  return undefined
+                                }
+                                return c
+                              })()
+                              const hasSummaryRow = Boolean(
+                                skipReason ||
                                   (execution.input_summary &&
                                     execution.input_summary.metrics_collected > 0) ||
                                   (execution.tool_calls_count ?? 0) > 0 ||
                                   (execution.notifications_sent ?? 0) > 0 ||
                                   (execution.notifications_failed ?? 0) > 0 ||
-                                  execution.error ||
-                                  execution.conclusion,
-                              ) && (
-                              <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-6">
-                                {(execution.skip_reason || execution.input_summary?.skip_reason) && (
-                                  <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-warning border-warning">
-                                    skip: {execution.skip_reason || execution.input_summary?.skip_reason}
-                                  </Badge>
-                                )}
-                                {execution.input_summary && execution.input_summary.metrics_collected > 0 && (
-                                  <span className="text-[11px] text-muted-foreground">
-                                    {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
-                                  </span>
-                                )}
-                                {(execution.tool_calls_count ?? 0) > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground">
-                                    <Wrench className="h-3 w-3" />
-                                    {execution.tool_calls_count}
-                                  </span>
-                                )}
-                                {(execution.notifications_sent ?? 0) > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-success">
-                                    <Bell className="h-3 w-3" />
-                                    {execution.notifications_sent}
-                                  </span>
-                                )}
-                                {(execution.notifications_failed ?? 0) > 0 && (
-                                  <span className="inline-flex items-center gap-0.5 text-[11px] text-error">
-                                    <Bell className="h-3 w-3" />
-                                    {execution.notifications_failed}
-                                  </span>
-                                )}
-                                {(execution.error || execution.conclusion) && (
-                                  <span
-                                    className={cn(
-                                      "min-w-0 flex-1 truncate text-xs",
-                                      execution.error ? "text-error" : "text-muted-foreground"
-                                    )}
-                                  >
-                                    {execution.error || execution.conclusion}
-                                  </span>
-                                )}
-                              </div>
-                            )}
+                                  nonSkippedError ||
+                                  cleanConclusion,
+                              )
+                              if (!hasSummaryRow) return null
+                              return (
+                                <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5 pl-6">
+                                  {skipReason && (
+                                    <Badge variant="outline" className="h-4 px-1.5 text-[10px] font-normal text-warning border-warning">
+                                      {t('agents:execution.skipPrefix')}: {skipReason}
+                                    </Badge>
+                                  )}
+                                  {execution.input_summary && execution.input_summary.metrics_collected > 0 && (
+                                    <span className="text-[11px] text-muted-foreground">
+                                      {t('agents:execution.inputMetrics', { count: execution.input_summary.metrics_collected })}
+                                    </span>
+                                  )}
+                                  {(execution.tool_calls_count ?? 0) > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[11px] text-muted-foreground">
+                                      <Wrench className="h-3 w-3" />
+                                      {execution.tool_calls_count}
+                                    </span>
+                                  )}
+                                  {(execution.notifications_sent ?? 0) > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[11px] text-success">
+                                      <Bell className="h-3 w-3" />
+                                      {execution.notifications_sent}
+                                    </span>
+                                  )}
+                                  {(execution.notifications_failed ?? 0) > 0 && (
+                                    <span className="inline-flex items-center gap-0.5 text-[11px] text-error">
+                                      <Bell className="h-3 w-3" />
+                                      {execution.notifications_failed}
+                                    </span>
+                                  )}
+                                  {(nonSkippedError || cleanConclusion) && (
+                                    <span
+                                      className={cn(
+                                        "min-w-0 flex-1 truncate text-xs",
+                                        nonSkippedError ? "text-error" : "text-muted-foreground"
+                                      )}
+                                    >
+                                      {nonSkippedError || cleanConclusion}
+                                    </span>
+                                  )}
+                                </div>
+                              )
+                            })()}
                           </button>
                           {onViewExecutionDetail && (
                             <button
@@ -449,20 +463,32 @@ export function AgentExecutionTimeline({
                                   </TimelineSection>
                                 )}
 
-                                {/* Report */}
-                                {/* Report */}
-                                {detail.result?.report && (
-                                  <TimelineSection
-                                    icon={<FileText className="h-4 w-4 text-muted-foreground" />}
-                                    title={t('agents:memory.generatedReport')}
-                                  >
-                                    <Card className="p-3">
-                                      <pre className="text-sm whitespace-pre-wrap font-mono text-xs overflow-x-auto max-h-60">
-                                        {detail.result.report}
-                                      </pre>
-                                    </Card>
-                                  </TimelineSection>
-                                )}
+                                {/* Report (omit when identical to Conclusion so markdown isn't rendered twice) */}
+                                {detail.result?.report && (() => {
+                                  const report = detail.result.report.trim()
+                                  const conclusion = detail.decision_process?.conclusion?.trim() ?? ''
+                                  const normalize = (s: string) => s.replace(/\s+/g, ' ').trim()
+                                  const isDuplicate =
+                                    !report ||
+                                    normalize(report) === normalize(conclusion) ||
+                                    (conclusion.length > 60 &&
+                                      normalize(report).includes(normalize(conclusion).slice(0, 160))) ||
+                                    (report.length > 60 &&
+                                      normalize(conclusion).includes(normalize(report).slice(0, 160)))
+                                  if (isDuplicate) return null
+                                  return (
+                                    <TimelineSection
+                                      icon={<FileText className="h-4 w-4 text-muted-foreground" />}
+                                      title={t('agents:memory.generatedReport')}
+                                    >
+                                      <Card className="p-3">
+                                        <pre className="text-sm whitespace-pre-wrap font-mono text-xs overflow-x-auto max-h-60">
+                                          {report}
+                                        </pre>
+                                      </Card>
+                                    </TimelineSection>
+                                  )
+                                })()}
 
                                 {/* ③ Conclusion + Confidence */}
                                 {(() => {
@@ -572,7 +598,11 @@ export function AgentExecutionTimeline({
                                       title={t('agents:memory.actionsExecuted')}
                                     >
                                       <div className="space-y-2">
-                                        {realActions.map((action: { description: string; target: string; success: boolean; parameters?: Record<string, unknown>; result?: string }, idx: number) => (
+                                        {realActions.map((action: { description: string; target: string; success: boolean; parameters?: Record<string, unknown>; result?: string }, idx: number) => {
+                                          const gated =
+                                            !action.success &&
+                                            isPolicyGatedDeliveryReason(action.result, action.description)
+                                          return (
                                           <Card key={idx} className="p-3 min-w-0">
                                             <div className="flex items-start justify-between gap-3 mb-2">
                                               <div className="text-sm flex-1 min-w-0">
@@ -583,8 +613,21 @@ export function AgentExecutionTimeline({
                                                   {action.target}
                                                 </div>
                                               </div>
-                                              <Badge variant={action.success ? "default" : "destructive"} className="shrink-0">
-                                                {action.success ? t('common:success') : t('common:failed')}
+                                              <Badge
+                                                variant={
+                                                  action.success
+                                                    ? "default"
+                                                    : gated
+                                                      ? "secondary"
+                                                      : "destructive"
+                                                }
+                                                className="shrink-0"
+                                              >
+                                                {action.success
+                                                  ? t('common:success')
+                                                  : gated
+                                                    ? t('agents:execution.gatedLabel')
+                                                    : t('common:failed')}
                                               </Badge>
                                             </div>
                                             {action.parameters && Object.keys(action.parameters).length > 0 && (
@@ -608,7 +651,8 @@ export function AgentExecutionTimeline({
                                               </div>
                                             )}
                                           </Card>
-                                        ))}
+                                          )
+                                        })}
                                       </div>
                                     </TimelineSection>
                                   )

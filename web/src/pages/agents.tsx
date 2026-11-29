@@ -24,7 +24,7 @@ import { useEvents } from "@/hooks/useEvents"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { showErrorToast } from "@/lib/error-messages"
 import { useIsMobile } from "@/hooks/useMobile"
-import { Sparkles, Plus, Brain, Cpu, Settings, BookOpen, Edit, Play, FileText, Wrench, Download, Server } from "lucide-react"
+import { Sparkles, Plus, Brain, Cpu, Settings, BookOpen, Edit, Play, Trash2, FileText, Wrench, Download, Server } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -273,10 +273,19 @@ export function AgentsPage() {
               ? { ...agent, status: newStatus }
               : agent
           ))
-          // Silent refresh — stats/freshness catch up without a full reload
+          // Silent refresh — stats/freshness catch up without a full reload.
+          // Explicitly sync optional fields (`warnings`, `channel_readiness`,
+          // `latest_output`) so cleared warnings don't stick around from `{ ...prev, ...fresh }`.
           api.getAgent(completedData.agent_id).then((fresh) => {
-            setAgents(prev => prev.map(a => a.id === fresh.id ? { ...a, ...fresh } : a))
-            setSelectedAgent(prev => prev?.id === fresh.id ? { ...prev, ...fresh } : prev)
+            const mergeFresh = <T extends AiAgent>(prevItem: T): T => ({
+              ...prevItem,
+              ...fresh,
+              warnings: fresh.warnings,
+              channel_readiness: fresh.channel_readiness,
+              latest_output: fresh.latest_output,
+            })
+            setAgents(prev => prev.map(a => a.id === fresh.id ? mergeFresh(a) : a))
+            setSelectedAgent(prev => prev?.id === fresh.id ? mergeFresh(prev) : prev)
           }).catch(() => {})
 
           // Update selected agent if it's the same one
@@ -370,6 +379,7 @@ export function AgentsPage() {
       await loadItems()
       if (selectedAgent?.id === agent.id) {
         setSelectedAgent(null)
+        setDetailDialogOpen(false)
       }
       toast({
         title: tCommon('success'),
@@ -397,10 +407,14 @@ export function AgentsPage() {
   }
 
   const handleExecute = async (agent: AiAgent) => {
-    // Immediately mark as executing for responsive UI
+    const prevStatus = agent.status
+    // Immediately mark as executing for responsive UI (both grid and detail header)
     setAgents(prev => prev.map(a =>
       a.id === agent.id ? { ...a, status: 'Executing' } : a
     ))
+    setSelectedAgent(prev =>
+      prev?.id === agent.id ? { ...prev, status: 'Executing' } : prev
+    )
     setExecutingAgents(prev => new Map(prev).set(agent.id, Date.now()))
 
     try {
@@ -411,10 +425,13 @@ export function AgentsPage() {
         description: tAgent('executionStarted', { id: agent.name }),
       })
     } catch (error) {
-      // Revert status on error
+      // Revert to original status on error (not hardcoded 'Active')
       setAgents(prev => prev.map(a =>
-        a.id === agent.id ? { ...a, status: 'Active' } : a
+        a.id === agent.id ? { ...a, status: prevStatus } : a
       ))
+      setSelectedAgent(prev =>
+        prev?.id === agent.id ? { ...prev, status: prevStatus } : prev
+      )
       setExecutingAgents(prev => {
         const next = new Map(prev)
         next.delete(agent.id)
@@ -685,7 +702,16 @@ export function AgentsPage() {
       />
 
       {/* Agent Detail Dialog */}
-      <FullScreenDialog open={detailDialogOpen} onOpenChange={setDetailDialogOpen}>
+      <FullScreenDialog
+        open={detailDialogOpen}
+        onOpenChange={(next) => {
+          if (!next && executionDetailOpen) {
+            setExecutionDetailOpen(false)
+            return
+          }
+          setDetailDialogOpen(next)
+        }}
+      >
         <FullScreenDialogHeader
           icon={<Sparkles className="h-5 w-5" strokeWidth={1.75} />}
           iconBg="bg-muted-30 border border-border"
@@ -694,6 +720,22 @@ export function AgentsPage() {
           onClose={() => setDetailDialogOpen(false)}
           actions={
             <>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-error hover:text-error"
+                onClick={() => {
+                  if (!selectedAgent) return
+                  void handleDelete(selectedAgent).then(() => {
+                    // Close detail dialog if deletion completed and cleared selectedAgent
+                  })
+                }}
+                aria-label={tCommon('delete')}
+                title={tCommon('delete')}
+              >
+                <Trash2 className="h-4 w-4 sm:mr-1.5" />
+                <span className="hidden sm:inline">{tCommon('delete')}</span>
+              </Button>
               <Button variant="outline" size="sm" onClick={() => selectedAgent && handleEditFromDetail(selectedAgent)}>
                 <Edit className="h-4 w-4 mr-1.5" />
                 {tAgent('detail.edit')}

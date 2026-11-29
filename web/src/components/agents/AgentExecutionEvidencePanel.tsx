@@ -77,9 +77,26 @@ export function AgentExecutionEvidencePanel({
   compact,
   hideOutput = false,
 }: AgentExecutionEvidencePanelProps) {
-  const { t } = useTranslation(['agents', 'common'])
+  const { t, i18n } = useTranslation(['agents', 'common'])
+  const isZh = Boolean(i18n.language?.startsWith('zh'))
   const ev = deriveAgentExecutionEvidence(detail)
   const FailIcon = failureIcon(ev.failure.kind)
+
+  const formatActionResultText = (raw: string | null): string => {
+    if (!raw) return ''
+    if (!isZh) return raw
+    if (raw === 'accepted') return t('agents:execution.deliveryState.accepted')
+    if (raw === 'confirmed') return t('agents:execution.deliveryState.confirmed')
+    if (raw === 'rejected') return t('agents:execution.deliveryState.rejected')
+    if (raw === 'skipped') return t('agents:execution.gatedLabel')
+    if (raw.startsWith('skipped: ')) {
+      return `${t('agents:execution.gatedLabel')}: ${raw.slice('skipped: '.length)}`
+    }
+    if (raw.startsWith('rejected: ')) {
+      return `${t('agents:execution.deliveryState.rejected')}: ${raw.slice('rejected: '.length)}`
+    }
+    return raw
+  }
 
   return (
     <div
@@ -217,7 +234,7 @@ export function AgentExecutionEvidencePanel({
                     <p className={cn(textNano, 'text-muted-foreground truncate')}>{a.target}</p>
                     <p className={cn(textNano, 'font-mono text-muted-foreground break-words')}>
                       {a.resultState === 'known'
-                        ? a.result
+                        ? formatActionResultText(a.result)
                         : t('agents:evidence.resultUnknown')}
                     </p>
                   </div>

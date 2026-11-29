@@ -163,8 +163,31 @@ impl AgentApplicationService {
         }
         validate_spec(&spec)?;
         spec.config_version += 1;
-        spec.updated_at = self.clock.now_ms();
-        let saved = self.store.save_spec(spec, self.clock.now_ms())?;
+        let now_ms = self.clock.now_ms();
+        spec.updated_at = now_ms;
+        let saved = self.store.save_spec(spec, now_ms)?;
+        if let Ok(mut rt) = self.store.get_runtime(id) {
+            let mut changed = false;
+            // Switching a completed Manual agent to Cron/Interval/Event must re-arm it.
+            if !matches!(saved.trigger, TriggerSpec::Manual)
+                && matches!(rt.status, AgentStatus::Completed)
+            {
+                rt.status = AgentStatus::Active;
+                changed = true;
+            }
+            // Saving an updated spec clears a previous Error halt so fixed Event/Cron agents resume.
+            if matches!(rt.status, AgentStatus::Error) {
+                rt.status = AgentStatus::Active;
+                rt.error_message = None;
+                rt.stats.consecutive_failures = 0;
+                rt.next_probe_at = None;
+                changed = true;
+            }
+            if changed {
+                rt.updated_at = now_ms;
+                let _ = self.store.set_runtime(rt);
+            }
+        }
         let plan = self.effective_plan(&saved.id)?;
         Ok((saved, plan))
     }
@@ -623,8 +646,9 @@ impl AgentApplicationService {
                 matches!(rt.status, AgentStatus::Paused | AgentStatus::Stopped);
             let tz = crate::coordinator::quota::quota_timezone(&spec.pacing, &spec.trigger);
             crate::coordinator::quota::roll_quota_day(&mut rt.stats, self.clock.now_ms(), &tz);
-            rt.stats.total_runs += 1;
-            if !matches!(exec.status, crate::model::ExecutionStatus::Skipped) {
+            let is_skipped = matches!(exec.status, crate::model::ExecutionStatus::Skipped);
+            if !is_skipped {
+                rt.stats.total_runs += 1;
                 rt.stats.runs_today = rt.stats.runs_today.saturating_add(1);
             }
             match exec.status {
@@ -645,14 +669,16 @@ impl AgentApplicationService {
             rt.stats.last_execution_at = Some(exec.finished_at);
             rt.stats.last_execution_id = Some(exec.id.clone());
             let duration_ms = exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
-            let total = rt.stats.total_runs.max(1);
-            rt.stats.avg_duration_ms = (rt
-                .stats
-                .avg_duration_ms
-                .saturating_mul(total - 1)
-                .saturating_add(duration_ms))
-                / total;
-            rt.stats.last_duration_ms = Some(duration_ms);
+            if !is_skipped {
+                let total = rt.stats.total_runs.max(1);
+                rt.stats.avg_duration_ms = (rt
+                    .stats
+                    .avg_duration_ms
+                    .saturating_mul(total - 1)
+                    .saturating_add(duration_ms))
+                    / total;
+                rt.stats.last_duration_ms = Some(duration_ms);
+            }
             if matches!(exec.status, crate::model::ExecutionStatus::Failed) {
                 rt.error_message = exec.error.clone();
                 let threshold = spec.pacing.failure_threshold.max(1);
@@ -673,6 +699,8 @@ impl AgentApplicationService {
                         rt.next_probe_at = None;
                     }
                 }
+            } else if is_skipped {
+                // Keep existing runtime status/error intact on a benign skip.
             } else if keep_operator_halt {
                 rt.error_message = None;
                 rt.next_probe_at = None;
@@ -762,7 +790,15 @@ impl AgentApplicationService {
                 if exec.tool_calls.len() == 1 { "" } else { "s" }
             ));
         }
-        if let Some(err) = &exec.error {
+        if matches!(exec.status, crate::model::ExecutionStatus::Skipped) {
+            let reason = exec
+                .evidence
+                .skip_reason
+                .as_deref()
+                .or(exec.error.as_deref())
+                .unwrap_or("skipped");
+            lines.push(format!("Skip reason: {reason}"));
+        } else if let Some(err) = &exec.error {
             lines.push(format!("Error: {err}"));
         } else {
             if let Some(sr) = &exec.structured_result {
@@ -1205,5 +1241,129 @@ mod tests {
         assert_eq!(svc.formal_history_len(&spec.id), 0);
         assert_eq!(h.notify.count(), 0);
         assert_eq!(svc.runtime(&spec.id).unwrap().status, AgentStatus::Paused);
+    }
+
+    #[tokio::test]
+    async fn update_rearms_completed_and_error_states_and_skipped_runs_stay_neutral() {
+        use crate::model::{
+            ExecutionStatus, FreshnessPolicy, InputModality, InputRequirement, InputSourceRef,
+            MissingPolicy,
+        };
+
+        let h = build_harness(5_000);
+        // 1) Manual agent runs once -> Completed -> edited to Interval -> re-arms to Active
+        let (manual_spec, _) = h
+            .service
+            .create(AgentSpecDraft {
+                name: "manual-to-interval".into(),
+                description: None,
+                user_prompt: "brief".into(),
+                llm_backend_id: Some(LOCAL_BRIEF_BACKEND.into()),
+                preset: None,
+                trigger: TriggerSpec::Manual,
+                pacing: PacingPolicy::default(),
+                input: InputContract::default(),
+                tool_policy: ToolPolicy::Disabled,
+                output: OutputContract::default(),
+                notify: NotifyPolicy::default(),
+                controlled_actions: vec![],
+            })
+            .unwrap();
+        let _ = h.service.invoke(&manual_spec.id).await.unwrap();
+        assert_eq!(
+            h.service.runtime(&manual_spec.id).unwrap().status,
+            AgentStatus::Completed
+        );
+
+        let (_, _) = h
+            .service
+            .update(
+                &manual_spec.id,
+                AgentSpecPatch {
+                    trigger: Some(TriggerSpec::Interval { every_secs: 300 }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rt_after = h.service.runtime(&manual_spec.id).unwrap();
+        assert_eq!(rt_after.status, AgentStatus::Active);
+
+        // 2) Agent with on_missing = Skip on missing required input:
+        //    - Skipped run must not inflate total_runs or overwrite Error -> Active
+        //    - explain_last renders "Skip reason: ..." instead of "Error: ..."
+        let (skip_spec, _) = h
+            .service
+            .create(AgentSpecDraft {
+                name: "skip-guard".into(),
+                description: None,
+                user_prompt: "check sensor".into(),
+                llm_backend_id: Some(LOCAL_BRIEF_BACKEND.into()),
+                preset: None,
+                trigger: TriggerSpec::Interval { every_secs: 60 },
+                pacing: PacingPolicy::default(),
+                input: InputContract {
+                    requirements: vec![InputRequirement {
+                        key: "missing_temp".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "nonexistent-dev".into(),
+                            field: "temperature".into(),
+                        },
+                        operation: None,
+                        params: serde_json::Value::Null,
+                        auth_scope: None,
+                        timeout_secs: 5,
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::Skip,
+                    }],
+                },
+                tool_policy: ToolPolicy::Disabled,
+                output: OutputContract::default(),
+                notify: NotifyPolicy::default(),
+                controlled_actions: vec![],
+            })
+            .unwrap();
+
+        // Simulate prior Error runtime with consecutive failures
+        let mut errored_rt = h.service.runtime(&skip_spec.id).unwrap();
+        errored_rt.status = AgentStatus::Error;
+        errored_rt.stats.consecutive_failures = 3;
+        errored_rt.next_probe_at = Some(99_000);
+        h.store.set_runtime(errored_rt).unwrap();
+
+        let skip_res = h.service.invoke(&skip_spec.id).await.unwrap();
+        assert_eq!(
+            skip_res.execution.as_ref().map(|e| e.status),
+            Some(ExecutionStatus::Skipped)
+        );
+        let rt_after_skip = h.service.runtime(&skip_spec.id).unwrap();
+        assert_eq!(rt_after_skip.stats.total_runs, 0);
+        assert_eq!(rt_after_skip.status, AgentStatus::Error);
+
+        let explain = h.service.explain_last(&skip_spec.id).unwrap();
+        assert!(
+            explain.contains("Skip reason:"),
+            "explain_last should show Skip reason, got: {explain}"
+        );
+        assert!(
+            !explain.contains("Error:"),
+            "explain_last must not label skip as Error, got: {explain}"
+        );
+
+        // Editing the errored spec resets Error -> Active and clears failure counters
+        let (_, _) = h
+            .service
+            .update(
+                &skip_spec.id,
+                AgentSpecPatch {
+                    user_prompt: Some("check sensor fixed".into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let rt_recovered = h.service.runtime(&skip_spec.id).unwrap();
+        assert_eq!(rt_recovered.status, AgentStatus::Active);
+        assert_eq!(rt_recovered.stats.consecutive_failures, 0);
+        assert!(rt_recovered.next_probe_at.is_none());
     }
 }

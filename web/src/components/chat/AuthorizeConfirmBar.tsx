@@ -30,7 +30,7 @@ export function AuthorizeConfirmBar({
 
   return (
     <div
-      className="mb-2 rounded-lg border border-border bg-muted-30 px-3 py-2"
+      className="mb-2 rounded-lg border border-border bg-card px-3 py-2 shadow-sm"
       role="group"
       aria-label={t("authorizeConfirm.title")}
     >

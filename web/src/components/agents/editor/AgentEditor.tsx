@@ -31,6 +31,13 @@ import { showErrorToast } from '@/lib/error-messages'
 import { validateLength, validateRequired } from '@/lib/form-validation'
 import { api } from '@/lib/api'
 import { channelsApi } from '@/lib/api/channels'
+import {
+  filterAndLocalizeAgentWarnings,
+  formatAlertVerdictLabel,
+  formatDryRunNotifyPreview,
+  formatDurationCompact,
+  formatExecutionStatusLabel,
+} from '@/lib/agentObservabilityFormat'
 import { cn } from '@/lib/utils'
 import type {
   AgentExecutionDetail,
@@ -209,7 +216,8 @@ export function AgentEditor({
   evidenceDetail,
   onSave,
 }: AgentEditorProps) {
-  const { t } = useTranslation(['agents', 'common'])
+  const { t, i18n } = useTranslation(['agents', 'common'])
+  const isZh = Boolean(i18n.language?.startsWith('zh'))
   const { toast } = useToast()
 
   const [draft, setDraft] = useState<AgentSpecDraft>(() => emptyDraft())
@@ -316,8 +324,19 @@ export function AgentEditor({
       setToolsCatalog(toolsResp.tools ?? [])
       setChannels(channelsResp.channels ?? [])
     })()
+    const refreshChannelsOnFocus = () => {
+      if (typeof channelsApi.listMessageChannels !== 'function') return
+      void channelsApi
+        .listMessageChannels()
+        .then((r) => {
+          if (!cancelled) setChannels(r.channels ?? [])
+        })
+        .catch(() => {})
+    }
+    window.addEventListener('focus', refreshChannelsOnFocus)
     return () => {
       cancelled = true
+      window.removeEventListener('focus', refreshChannelsOnFocus)
     }
   }, [open])
 
@@ -439,7 +458,8 @@ export function AgentEditor({
     setSaving(true)
     try {
       const res = await onSave(draft)
-      const warnings = res && typeof res === 'object' && Array.isArray(res.warnings) ? res.warnings : []
+      const rawWarnings = res && typeof res === 'object' && Array.isArray(res.warnings) ? res.warnings : []
+      const warnings = filterAndLocalizeAgentWarnings(rawWarnings, isZh)
       toast({
         title: t('common:success'),
         description: agent ? t('agents:agentUpdated') : t('agents:agentCreated'),
@@ -448,7 +468,6 @@ export function AgentEditor({
         toast({
           title: t('common:warning', 'Warning'),
           description: warnings.join(' · '),
-          variant: 'destructive',
         })
       }
       onOpenChange(false)
@@ -548,108 +567,134 @@ export function AgentEditor({
   ) : (
     <div className="mx-auto flex w-full max-w-4xl flex-col gap-5">
       {/* Inline Dry-Run Preview Banner */}
-      {(dryRunResult || dryRunError) && (
-        <div
-          className={cn(
-            'rounded-xl border p-4 space-y-2',
-            dryRunError || dryRunResult?.error
-              ? 'border-error-light bg-error-light'
-              : 'border-primary bg-primary-light',
-          )}
-          data-testid="agent-dry-run-result"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2">
-              {dryRunError || dryRunResult?.error ? (
-                <AlertCircle className="h-4 w-4 text-error" />
-              ) : (
-                <CheckCircle2 className="h-4 w-4 text-success" />
+      {(dryRunResult || dryRunError) &&
+        (() => {
+          const isSkippedDryRun = dryRunResult?.status?.trim().toLowerCase() === 'skipped'
+          const hasDryRunFailure = Boolean(
+            dryRunError || (dryRunResult?.error && !isSkippedDryRun),
+          )
+          const localizedDryRunWarnings = filterAndLocalizeAgentWarnings(
+            dryRunResult?.warnings,
+            isZh,
+          )
+          const cleanConclusion = (() => {
+            const c = dryRunResult?.conclusion?.trim()
+            if (!c) return ''
+            if (isSkippedDryRun && c.toLowerCase().startsWith('skipped:')) return ''
+            return c
+          })()
+          return (
+            <div
+              className={cn(
+                'rounded-xl border p-4 space-y-2',
+                hasDryRunFailure
+                  ? 'border-error-light bg-error-light'
+                  : isSkippedDryRun
+                    ? 'border-border bg-muted-20'
+                    : 'border-primary bg-primary-light',
               )}
-              <span className="text-sm font-semibold text-foreground">
-                {t('agents:editorV2.dryRun.title')}
-              </span>
-              {dryRunResult?.status && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs">
-                  {dryRunResult.status}
-                </Badge>
+              data-testid="agent-dry-run-result"
+            >
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-2">
+                  {hasDryRunFailure ? (
+                    <AlertCircle className="h-4 w-4 text-error" />
+                  ) : isSkippedDryRun ? (
+                    <AlertCircle className="h-4 w-4 text-warning" />
+                  ) : (
+                    <CheckCircle2 className="h-4 w-4 text-success" />
+                  )}
+                  <span className="text-sm font-semibold text-foreground">
+                    {t('agents:editorV2.dryRun.title')}
+                  </span>
+                  {dryRunResult?.status && (
+                    <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                      {formatExecutionStatusLabel(dryRunResult.status, t)}
+                    </Badge>
+                  )}
+                  {dryRunResult?.durationMs != null && dryRunResult.durationMs > 0 && (
+                    <span className="text-xs font-mono text-muted-foreground tabular-nums">
+                      {formatDurationCompact(dryRunResult.durationMs)}
+                    </span>
+                  )}
+                  {dryRunResult?.evidenceCount != null && (
+                    <span className="text-xs text-muted-foreground">
+                      {t('agents:editorV2.dryRun.evidenceCount', { count: dryRunResult.evidenceCount })}
+                    </span>
+                  )}
+                  {dryRunResult?.toolCallsCount != null && dryRunResult.toolCallsCount > 0 && (
+                    <Badge variant="secondary" className="h-5 px-1.5 text-xs font-normal">
+                      {t('agents:editorV2.dryRun.toolCalls', { count: dryRunResult.toolCallsCount })}
+                    </Badge>
+                  )}
+                  {dryRunResult?.alertVerdict && (
+                    <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal">
+                      {t('agents:execution.alertVerdict')}:{' '}
+                      {formatAlertVerdictLabel(dryRunResult.alertVerdict, t)}
+                    </Badge>
+                  )}
+                </div>
+                <IconButton
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setDryRunResult(null)
+                    setDryRunError(null)
+                  }}
+                  aria-label={t('agents:editorV2.dryRun.dismiss')}
+                >
+                  <X className="h-4 w-4" />
+                </IconButton>
+              </div>
+              {dryRunError && <p className="text-xs text-error break-words">{dryRunError}</p>}
+              {dryRunResult?.error && !isSkippedDryRun && (
+                <p className="text-xs text-error break-words">{dryRunResult.error}</p>
               )}
-              {dryRunResult?.durationMs != null && dryRunResult.durationMs > 0 && (
-                <span className="text-xs font-mono text-muted-foreground tabular-nums">
-                  {dryRunResult.durationMs}ms
-                </span>
+              {dryRunResult?.skipReason && (
+                <p className="text-xs text-warning break-words">
+                  {t('agents:execution.skipPrefix')}: {dryRunResult.skipReason}
+                </p>
               )}
-              {dryRunResult?.evidenceCount != null && (
-                <span className="text-xs text-muted-foreground">
-                  {t('agents:editorV2.dryRun.evidenceCount', { count: dryRunResult.evidenceCount })}
-                </span>
+              {dryRunResult?.missingKeys && dryRunResult.missingKeys.length > 0 && (
+                <p className="text-xs text-warning break-words">
+                  {t('agents:editorV2.dryRun.missingInputs', { keys: dryRunResult.missingKeys.join(', ') })}
+                </p>
               )}
-              {dryRunResult?.toolCallsCount != null && dryRunResult.toolCallsCount > 0 && (
-                <Badge variant="secondary" className="h-5 px-1.5 text-xs font-normal">
-                  {t('agents:editorV2.dryRun.toolCalls', { count: dryRunResult.toolCallsCount })}
-                </Badge>
-              )}
-              {dryRunResult?.alertVerdict && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs font-normal">
-                  {t('agents:execution.alertVerdict')}: {dryRunResult.alertVerdict}
-                </Badge>
+              {dryRunResult && !dryRunError && (
+                <>
+                  {(!isSkippedDryRun || cleanConclusion) && (
+                    <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
+                      {cleanConclusion || t('agents:editorV2.dryRun.noConclusion')}
+                    </p>
+                  )}
+                  {dryRunResult.notifyPreview && (
+                    <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
+                      <span className="font-medium text-muted-foreground">
+                        {t('agents:editorV2.dryRun.notifyPreview')}:
+                      </span>
+                      <span className="text-foreground">
+                        {formatDryRunNotifyPreview(dryRunResult.notifyPreview, t, isZh)}
+                      </span>
+                    </div>
+                  )}
+                  {localizedDryRunWarnings.length > 0 && (
+                    <ul className="space-y-0.5 rounded-md border border-warning bg-warning-light px-2.5 py-1.5 text-xs text-warning">
+                      {localizedDryRunWarnings.map((w, i) => (
+                        <li key={i}>{w}</li>
+                      ))}
+                    </ul>
+                  )}
+                  {dryRunResult.structuredResult &&
+                    Object.keys(dryRunResult.structuredResult).length > 0 && (
+                      <pre className="rounded-md border border-border bg-card p-2.5 font-mono text-xs overflow-auto max-h-36">
+                        {JSON.stringify(dryRunResult.structuredResult, null, 2)}
+                      </pre>
+                    )}
+                </>
               )}
             </div>
-            <IconButton
-              type="button"
-              size="sm"
-              onClick={() => {
-                setDryRunResult(null)
-                setDryRunError(null)
-              }}
-              aria-label={t('agents:editorV2.dryRun.dismiss')}
-            >
-              <X className="h-4 w-4" />
-            </IconButton>
-          </div>
-          {dryRunError && <p className="text-xs text-error break-words">{dryRunError}</p>}
-          {dryRunResult?.error && (
-            <p className="text-xs text-error break-words">{dryRunResult.error}</p>
-          )}
-          {dryRunResult?.skipReason && (
-            <p className="text-xs text-warning break-words">
-              skip: {dryRunResult.skipReason}
-            </p>
-          )}
-          {dryRunResult?.missingKeys && dryRunResult.missingKeys.length > 0 && (
-            <p className="text-xs text-warning break-words">
-              {t('agents:editorV2.dryRun.missingInputs', { keys: dryRunResult.missingKeys.join(', ') })}
-            </p>
-          )}
-          {dryRunResult && !dryRunError && (
-            <>
-              <p className="whitespace-pre-wrap text-xs leading-relaxed text-foreground">
-                {dryRunResult.conclusion || t('agents:editorV2.dryRun.noConclusion')}
-              </p>
-              {dryRunResult.notifyPreview && (
-                <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-border bg-card px-2.5 py-1.5 text-xs">
-                  <span className="font-medium text-muted-foreground">
-                    {t('agents:editorV2.dryRun.notifyPreview')}:
-                  </span>
-                  <span className="text-foreground">{dryRunResult.notifyPreview.reason}</span>
-                </div>
-              )}
-              {dryRunResult.warnings && dryRunResult.warnings.length > 0 && (
-                <ul className="space-y-0.5 rounded-md border border-warning bg-warning-light px-2.5 py-1.5 text-xs text-warning">
-                  {dryRunResult.warnings.map((w, i) => (
-                    <li key={i}>{w}</li>
-                  ))}
-                </ul>
-              )}
-              {dryRunResult.structuredResult &&
-                Object.keys(dryRunResult.structuredResult).length > 0 && (
-                  <pre className="rounded-md border border-border bg-card p-2.5 font-mono text-xs overflow-auto max-h-36">
-                    {JSON.stringify(dryRunResult.structuredResult, null, 2)}
-                  </pre>
-                )}
-            </>
-          )}
-        </div>
-      )}
+          )
+        })()}
 
       {/* Step 1: Mission & Data Sources */}
       <FlowCard
@@ -804,7 +849,7 @@ export function AgentEditor({
         workspace={workspace}
         aside={planAside}
         footer={footer}
-        mobileConfigLabel={t('agents:creator.steps.basic')}
+        mobileConfigLabel={t('agents:editorV2.mobileConfig')}
       />
 
       {/* Sibling dialog prevents Radix focus-trap collision with FullScreenDialog */}

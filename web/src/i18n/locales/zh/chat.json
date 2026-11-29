@@ -171,7 +171,8 @@
     "alt": "图片 {{index}}"
   },
   "message": {
-    "charsPerSecond": "字符/秒"
+    "charsPerSecond": "字符/秒",
+    "cancelledByUser": "已取消本次生成"
   },
   "a11y": {
     "generating": "正在生成回复",
@@ -284,6 +285,16 @@
     "warning": "此操作将永久删除多个资源且无法撤销，请核对目标清单后确认。",
     "confirm": "确认删除",
     "confirmWithCount": "确认删除 ({{count}})",
-    "cancel": "取消"
+    "cancel": "取消",
+    "domains": {
+      "device": "设备",
+      "rule": "规则",
+      "agent": "智能体",
+      "dashboard": "仪表盘",
+      "extension": "扩展",
+      "transform": "数据转换",
+      "message": "消息通道",
+      "llm": "模型后端"
+    }
   }
 }

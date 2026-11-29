@@ -867,19 +867,23 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
   const handleConfirmBulkDelete = useCallback((pending: PendingBulkDeleteConfirm) => {
     const ids = pending.targets.join(', ')
-    const phrase = i18n.language?.startsWith('zh')
+    const isZh = i18n.language?.startsWith('zh')
+    const domainLabel = t(`chat:bulkDeleteConfirm.domains.${pending.domain}`, {
+      defaultValue: pending.domain,
+    })
+    const phrase = isZh
       ? ids
-        ? `确认删除以下 ${pending.targets.length} 个 ${pending.domain}：${ids}`
-        : `确认删除以上 ${pending.domain}`
+        ? `确认删除以下 ${pending.targets.length} 个${domainLabel}：${ids}`
+        : `确认删除以上${domainLabel}`
       : ids
-        ? `Confirm delete ${pending.targets.length} ${pending.domain}: ${ids}`
-        : `Confirm delete ${pending.domain}`
+        ? `Confirm delete ${pending.targets.length} ${domainLabel}: ${ids}`
+        : `Confirm delete ${domainLabel}`
     dismissBulkDeleteConfirm()
     void handleSend({ message: phrase })
-  }, [handleSend, i18n.language, dismissBulkDeleteConfirm])
+  }, [handleSend, i18n.language, t, dismissBulkDeleteConfirm])
 
   const handleCancelBulkDelete = useCallback(() => {
-    const phrase = i18n.language?.startsWith('zh') ? '取消删除' : 'cancel delete'
+    const phrase = i18n.language?.startsWith('zh') ? '取消删除' : 'Cancel deletion'
     dismissBulkDeleteConfirm()
     void handleSend({ message: phrase })
   }, [handleSend, i18n.language, dismissBulkDeleteConfirm])
@@ -937,6 +941,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   const handleCancelRequest = useCallback(() => {
     if (!isStreaming) return
     ws.sendMessage("__CANCEL__", undefined)
+    dismissBulkDeleteConfirm()
     hardReset()
     // Drop the pending-poll key with the stream state (the server deletes
     // the snapshot on __CANCEL__; a lingering key would revive a ghost).
@@ -944,10 +949,10 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     addPanelMessage({
       id: generateId(),
       role: "assistant",
-      content: "Request cancelled by user",
+      content: t("chat:message.cancelledByUser"),
       timestamp: Math.floor(Date.now() / 1000),
     })
-  }, [isStreaming, addPanelMessage, hardReset])
+  }, [isStreaming, addPanelMessage, dismissBulkDeleteConfirm, hardReset, t])
 
   return (
     <div className="flex flex-col h-full bg-background">

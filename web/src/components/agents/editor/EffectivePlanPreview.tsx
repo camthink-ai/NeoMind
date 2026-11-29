@@ -9,6 +9,10 @@ import { Loader2, RefreshCw, AlertTriangle } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { agentsApi } from '@/lib/api/agents'
+import {
+  filterAndLocalizeAgentWarnings,
+  formatChannelReadinessHint,
+} from '@/lib/agentObservabilityFormat'
 import type { AgentSpecDraft, ChannelReadiness, EffectivePlan, ToolPolicy } from '@/types'
 
 export type PlanPreviewFn = (
@@ -62,7 +66,8 @@ export function EffectivePlanPreview({
   debounceMs = 400,
   className,
 }: EffectivePlanPreviewProps) {
-  const { t } = useTranslation('agents')
+  const { t, i18n } = useTranslation('agents')
+  const isZh = Boolean(i18n.language?.startsWith('zh'))
   const [plan, setPlan] = useState<EffectivePlan | null>(null)
   const [runtimeWarnings, setRuntimeWarnings] = useState<string[]>([])
   const [channelReadiness, setChannelReadiness] = useState<ChannelReadiness[]>([])
@@ -182,6 +187,7 @@ export function EffectivePlanPreview({
                 if (plan.notify.on_complete) triggers.push(t('detail.notifyOnComplete'))
                 if (plan.notify.on_alert) triggers.push(t('detail.notifyOnAlert'))
                 if (plan.notify.on_failure) triggers.push(t('detail.notifyOnFailure'))
+                if (plan.notify.pending_confirmation) triggers.push(t('detail.notifyPendingConfirmation'))
                 const chText =
                   plan.notify.channels && plan.notify.channels.length > 0
                     ? plan.notify.channels.join(', ')
@@ -197,7 +203,7 @@ export function EffectivePlanPreview({
                         {channelReadiness.map((cr, idx) => (
                           <span
                             key={`${cr.channel}-${idx}`}
-                            title={cr.detail}
+                            title={formatChannelReadinessHint(cr, t)}
                             className={cn(
                               'inline-flex items-center rounded border px-1.5 py-0.5 text-[10px]',
                               cr.status === 'ready'
@@ -216,8 +222,9 @@ export function EffectivePlanPreview({
             </SummaryRow>
           )}
           {(() => {
-            const mergedWarnings = Array.from(
-              new Set([...(plan.warnings ?? []), ...runtimeWarnings]),
+            const mergedWarnings = filterAndLocalizeAgentWarnings(
+              [...(plan.warnings ?? []), ...runtimeWarnings],
+              isZh,
             )
             if (mergedWarnings.length === 0) return null
             return (

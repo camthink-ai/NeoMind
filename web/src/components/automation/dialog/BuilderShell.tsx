@@ -72,7 +72,7 @@ export function BuilderShell({
           <FullScreenDialogMain className="p-4 md:p-5">
             <details className="mb-4 rounded-lg border border-border">
               <summary className="cursor-pointer px-4 py-2.5 text-sm font-medium text-foreground">
-                {mobileConfigLabel ?? '配置'}
+                {mobileConfigLabel ?? 'Config'}
               </summary>
               <div className="space-y-3.5 p-4 pt-0">{config}</div>
             </details>

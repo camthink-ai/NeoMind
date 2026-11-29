@@ -1273,6 +1273,144 @@ pub async fn get_agent(
     ok(row)
 }
 
+fn latest_durable_execution_row(
+    rt: &crate::ai_agent_runtime::HostedAiAgentRuntime,
+    store: &neomind_storage::AgentRecordStore,
+    agent_id: &str,
+) -> Option<neomind_storage::agent_store::AgentExecutionRow> {
+    let mem_rt = rt.service.store.get_runtime(agent_id).ok();
+    let durable_rt = store.get_runtime(agent_id).ok().flatten();
+    let last_exec_id = mem_rt
+        .as_ref()
+        .and_then(|r| r.stats.last_execution_id.clone())
+        .or_else(|| {
+            durable_rt
+                .as_ref()
+                .and_then(|r| r.stats.last_execution_id.clone())
+        });
+    if let Some(exec_id) = last_exec_id {
+        if let Ok(Some(row)) = store.get_execution(&exec_id) {
+            return Some(row);
+        }
+    }
+    // Only scan `list_formal_executions` when runtime stats prove the agent has
+    // actually executed before (e.g. migrated pre-1.4.0 agents where `last_execution_id`
+    // was None). Brand-new 0-run agents return `None` in O(1) without scanning redb.
+    let ever_ran = mem_rt
+        .as_ref()
+        .is_some_and(|r| r.stats.total_runs > 0 || r.stats.last_execution_at.is_some())
+        || durable_rt
+            .as_ref()
+            .is_some_and(|r| r.stats.total_runs > 0 || r.stats.last_execution_at.is_some());
+    if !ever_ran {
+        return None;
+    }
+    store
+        .list_formal_executions(agent_id)
+        .ok()?
+        .into_iter()
+        .next()
+}
+
+fn format_durable_row_explanation(
+    row: &neomind_storage::agent_store::AgentExecutionRow,
+    on_complete: bool,
+) -> String {
+    let status_label = execution_row_status_str(&row.status);
+    let mut lines = vec![format!("Status: {status_label} ({})", row.id)];
+    if let Some(items) = row.evidence.get("items").and_then(|v| v.as_array()) {
+        if !items.is_empty() {
+            let sources: Vec<String> = items
+                .iter()
+                .filter_map(|item| {
+                    let key = item
+                        .get("key")
+                        .or_else(|| item.get("source_id"))?
+                        .as_str()?;
+                    let q = match item.get("quality") {
+                        Some(q) if q.as_str() == Some("fresh") => "fresh",
+                        Some(q) if q.as_str() == Some("stale") => "stale",
+                        Some(q) if q.as_str() == Some("missing") => "missing",
+                        _ => "error",
+                    };
+                    Some(format!("{key} ({q})"))
+                })
+                .collect();
+            if !sources.is_empty() {
+                lines.push(format!("Inputs: {}", sources.join(", ")));
+            }
+        }
+    }
+    if let Some(missing) = row.evidence.get("missing_keys").and_then(|v| v.as_array()) {
+        let keys: Vec<&str> = missing.iter().filter_map(|v| v.as_str()).collect();
+        if !keys.is_empty() {
+            lines.push(format!("Missing: {}", keys.join(", ")));
+        }
+    }
+    if !row.tool_calls.is_empty() {
+        let names: Vec<&str> = row.tool_calls.iter().map(|t| t.name.as_str()).collect();
+        lines.push(format!(
+            "Tools: {} ({} call{})",
+            names.join(" -> "),
+            row.tool_calls.len(),
+            if row.tool_calls.len() == 1 { "" } else { "s" }
+        ));
+    }
+    if matches!(
+        row.status,
+        neomind_storage::agent_store::AgentExecutionStatus::Skipped
+    ) {
+        let reason = row
+            .evidence
+            .get("skip_reason")
+            .and_then(|v| v.as_str())
+            .or(row.error.as_deref())
+            .unwrap_or("skipped");
+        lines.push(format!("Skip reason: {reason}"));
+    } else if let Some(err) = row.error.as_deref().filter(|s| !s.is_empty()) {
+        lines.push(format!("Error: {err}"));
+    } else {
+        if let Some(sr) = row
+            .structured_result
+            .as_ref()
+            .filter(|v| !v.as_object().is_some_and(|m| m.is_empty()))
+        {
+            lines.push(format!("Output: {sr}"));
+        }
+        if let Some(c) = row
+            .conclusion
+            .as_deref()
+            .or(row.brief_text.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            let preview: String = c.chars().take(240).collect();
+            lines.push(format!("Summary: {preview}"));
+        }
+    }
+    let notify_n = row
+        .deliveries
+        .iter()
+        .filter(|d| d.action_fingerprint.starts_with("on_"))
+        .count();
+    let verdict_label = match row.alert_verdict.as_deref() {
+        Some("criteria_met") => "alert criteria met",
+        Some("criteria_not_met") => "no alert triggered",
+        Some("insufficient_evidence") => "insufficient evidence",
+        _ => "no alert evaluation",
+    };
+    if notify_n > 0 {
+        lines.push(format!("Notification: sent ({notify_n}, {verdict_label})"));
+    } else if !on_complete {
+        lines.push(format!(
+            "Notification: not sent ({verdict_label}; completion notify off)"
+        ));
+    } else {
+        lines.push(format!("Notification: not sent ({verdict_label})"));
+    }
+    lines.join("\n")
+}
+
 fn latest_structured_output_for_agent(
     rt: &crate::ai_agent_runtime::HostedAiAgentRuntime,
     agent_id: &str,
@@ -1284,30 +1422,13 @@ fn latest_structured_output_for_agent(
     {
         return Some(sr);
     }
-    // O(1) lookup via runtime.stats.last_execution_id to avoid deserializing
-    // the full execution history for every agent on GET /api/agents after restart.
     if let Some(store) = &rt.durable.store {
-        let last_exec_id = rt
-            .service
-            .store
-            .get_runtime(agent_id)
-            .ok()
-            .and_then(|r| r.stats.last_execution_id)
-            .or_else(|| {
-                store
-                    .get_runtime(agent_id)
-                    .ok()
-                    .flatten()
-                    .and_then(|r| r.stats.last_execution_id)
-            });
-        if let Some(exec_id) = last_exec_id {
-            if let Ok(Some(row)) = store.get_execution(&exec_id) {
-                if let Some(sr) = row
-                    .structured_result
-                    .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
-                {
-                    return Some(sr);
-                }
+        if let Some(row) = latest_durable_execution_row(rt, store, agent_id) {
+            if let Some(sr) = row
+                .structured_result
+                .filter(|v| v.as_object().is_some_and(|m| !m.is_empty()))
+            {
+                return Some(sr);
             }
         }
     }
@@ -1436,11 +1557,12 @@ async fn evaluate_readiness_and_warnings(
     let mut warnings = Vec::new();
     let mut readiness = Vec::new();
 
-    if (spec.notify.on_complete || spec.notify.on_alert || spec.notify.on_failure)
-        && spec.notify.channels.is_empty()
-    {
+    // Note: `on_failure: true` with `channels: []` is the intentional default
+    // ("QUIET_NOTIFY" — record failure alerts in-app without external spam), so
+    // only warn when explicit completion or alert push triggers have no channels.
+    if (spec.notify.on_complete || spec.notify.on_alert) && spec.notify.channels.is_empty() {
         warnings.push(
-            "Notification trigger is enabled, but notify.channels is empty; no channel delivery will occur."
+            "Notification trigger is enabled, but notify.channels is empty; no external channel delivery will occur."
                 .into(),
         );
     }
@@ -1846,34 +1968,15 @@ pub async fn explain_last_agent(
     let rt = require_agent(&state, &id).await?;
     let mut explanation = rt.explain_last(&id).map_err(map_agent_error)?;
     // Post-restart fallback: InMemoryAgentStore does not hydrate formal_history on boot,
-    // so read the latest durable row via runtime.stats.last_execution_id when present.
+    // so read the latest durable row via runtime.stats.last_execution_id (or formal list).
     if explanation == "No formal execution yet." {
+        let on_complete = rt
+            .get(&id)
+            .map(|(s, _)| s.notify.on_complete)
+            .unwrap_or(false);
         if let Some(store) = &rt.durable.store {
-            let last_exec_id = rt
-                .service
-                .store
-                .get_runtime(&id)
-                .ok()
-                .and_then(|r| r.stats.last_execution_id)
-                .or_else(|| {
-                    store
-                        .get_runtime(&id)
-                        .ok()
-                        .flatten()
-                        .and_then(|r| r.stats.last_execution_id)
-                });
-            if let Some(exec_id) = last_exec_id {
-                if let Ok(Some(row)) = store.get_execution(&exec_id) {
-                    let conclusion = row
-                        .conclusion
-                        .as_deref()
-                        .or(row.brief_text.as_deref())
-                        .unwrap_or("(none)");
-                    explanation = format!(
-                        "execution_id={}\nstatus={:?}\nconclusion={}\nalert={:?}",
-                        row.id, row.status, conclusion, row.alert_verdict
-                    );
-                }
+            if let Some(row) = latest_durable_execution_row(&rt, store, &id) {
+                explanation = format_durable_row_explanation(&row, on_complete);
             }
         }
     }
@@ -1889,42 +1992,66 @@ pub async fn latest_execution_agent(
     Path(id): Path<String>,
 ) -> HandlerResult<Value> {
     let rt = require_agent(&state, &id).await?;
+    let agent_trigger = rt
+        .durable
+        .store
+        .as_ref()
+        .and_then(|s| s.get_spec(&id).ok().flatten().map(|sp| sp.trigger));
+
+    // Prefer durable row so pre- and post-restart schemas match `AgentExecutionDetail`
+    // while retaining raw fields (`started_at`, `finished_at`, `evidence`) for CLI callers.
+    if let Some(store) = &rt.durable.store {
+        if let Some(row) = latest_durable_execution_row(&rt, store, &id) {
+            let mut val = serde_json::to_value(&row).unwrap_or(json!({}));
+            let detail = detail_dto_from_execution_row(row, agent_trigger.as_ref());
+            if let Some(obj) = val.as_object_mut() {
+                obj.insert("timestamp".into(), json!(detail.timestamp));
+                obj.insert("trigger_type".into(), json!(detail.trigger_type));
+                obj.insert("status".into(), json!(detail.status));
+                obj.insert("duration_ms".into(), json!(detail.duration_ms));
+                if let Some(summary) = detail.input_summary {
+                    obj.insert("input_summary".into(), json!(summary));
+                }
+                if let Some(sr) = detail.skip_reason {
+                    obj.insert("skip_reason".into(), json!(sr));
+                }
+                if let Some(dp) = detail.decision_process {
+                    obj.insert("decision_process".into(), json!(dp));
+                }
+                if let Some(res) = detail.result {
+                    obj.insert("result".into(), json!(res));
+                }
+            }
+            return ok(val);
+        }
+    }
     if let Some(exec) = rt.latest_formal(&id) {
         let mut val = serde_json::to_value(&exec).unwrap_or(json!({}));
-        if let Some(ev) = val.get("evidence").cloned() {
-            if let Some(summary) = input_summary_from_evidence(&ev) {
-                if let Some(obj) = val.as_object_mut() {
+        let status_pascal = match exec.status {
+            neomind_ai_agent::model::ExecutionStatus::Completed => "Completed",
+            neomind_ai_agent::model::ExecutionStatus::Partial => "Partial",
+            neomind_ai_agent::model::ExecutionStatus::Skipped => "Skipped",
+            neomind_ai_agent::model::ExecutionStatus::Failed => "Failed",
+        };
+        let duration_ms = exec.finished_at.saturating_sub(exec.started_at).max(0) as u64;
+        let ev_opt = val.get("evidence").cloned();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("status".into(), json!(status_pascal));
+            obj.insert(
+                "timestamp".into(),
+                json!(format_datetime(exec.finished_at / 1000)),
+            );
+            obj.insert("duration_ms".into(), json!(duration_ms));
+            if let Some(ev) = ev_opt {
+                if let Some(summary) = input_summary_from_evidence(&ev) {
+                    if let Some(ref sr) = summary.skip_reason {
+                        obj.insert("skip_reason".into(), json!(sr));
+                    }
                     obj.insert("input_summary".into(), json!(summary));
                 }
             }
         }
         return ok(val);
-    }
-    // Post-restart fallback via durable store.
-    if let Some(store) = &rt.durable.store {
-        let last_exec_id = rt
-            .service
-            .store
-            .get_runtime(&id)
-            .ok()
-            .and_then(|r| r.stats.last_execution_id)
-            .or_else(|| {
-                store
-                    .get_runtime(&id)
-                    .ok()
-                    .flatten()
-                    .and_then(|r| r.stats.last_execution_id)
-            });
-        if let Some(exec_id) = last_exec_id {
-            if let Ok(Some(row)) = store.get_execution(&exec_id) {
-                let summary = input_summary_from_evidence(&row.evidence);
-                let mut val = serde_json::to_value(row).unwrap_or(json!({}));
-                if let (Some(summary), Some(obj)) = (summary, val.as_object_mut()) {
-                    obj.insert("input_summary".into(), json!(summary));
-                }
-                return ok(val);
-            }
-        }
     }
     Err(ErrorResponse::not_found(format!(
         "No formal execution for agent {id}"
@@ -2394,12 +2521,24 @@ pub async fn invoke_agent(
         None
     };
 
+    // Pre-allocate execution_id for formal runs so a 60s background fallback
+    // returns the exact execution_id the caller can poll.
+    let prealloc_exec_id = format!("exec_{}", &uuid::Uuid::new_v4().to_string()[..8]);
+    let eid_for_task = prealloc_exec_id.clone();
+
     // Wait up to 60s for the result; longer runs keep going in background.
     let handle = tokio::spawn(async move {
         if dry_run {
             rt_run.dry_run_with_caller(&run_agent_id, caller).await
         } else {
-            rt_run.invoke_with_caller(&run_agent_id, caller).await
+            rt_run
+                .submit_with_caller_and_id(
+                    &run_agent_id,
+                    neomind_ai_agent::SubmitSource::Manual,
+                    caller,
+                    Some(eid_for_task),
+                )
+                .await
         }
     });
     let timeout = std::time::Duration::from_secs(60);
@@ -2437,6 +2576,7 @@ pub async fn invoke_agent(
                 }))
             } else {
                 ok(json!({
+                    "execution_id": prealloc_exec_id,
                     "agent_id": id,
                     "agent_name": agent_name,
                     "status": "Executing",
@@ -2761,7 +2901,8 @@ pub async fn set_agent_status(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ErrorResponse::bad_request("Missing status field"))?;
 
-    let new_status = match status_str {
+    let normalized_status = status_str.trim().to_ascii_lowercase();
+    let new_status = match normalized_status.as_str() {
         "active" => AgentStatus::Active,
         "paused" => AgentStatus::Paused,
         "error" => AgentStatus::Error,
@@ -2778,11 +2919,11 @@ pub async fn set_agent_status(
     rt.set_agent_status(&id, cs_status)
         .map_err(map_agent_error)?;
 
-    tracing::debug!("Updated AI Agent {} status to: {}", id, status_str);
+    tracing::debug!("Updated AI Agent {} status to: {:?}", id, cs_status);
 
     ok(json!({
         "id": id,
-        "status": status_str,
+        "status": format!("{cs_status:?}"),
     }))
 }
 

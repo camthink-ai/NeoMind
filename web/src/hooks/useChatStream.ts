@@ -294,18 +294,21 @@ export function useChatStream(options: UseChatStreamOptions) {
       const now = Date.now()
       if (errorAtRef.current !== null && now - errorAtRef.current > ERROR_GRACE_MS) {
         stopWatchdog()
+        setPendingBulkDeleteConfirm(null)
         hardReset()
         optionsRef.current.onStalled?.("error without terminal event")
         return
       }
       if (now - lastEventAtRef.current > STREAM_IDLE_MS) {
         stopWatchdog()
+        setPendingBulkDeleteConfirm(null)
         hardReset()
         optionsRef.current.onStalled?.("stream idle")
         return
       }
       if (now - turnStartAtRef.current > STREAM_TOTAL_MS) {
         stopWatchdog()
+        setPendingBulkDeleteConfirm(null)
         hardReset()
         optionsRef.current.onStalled?.("stream total timeout")
       }
@@ -630,8 +633,10 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "cancelled":
         // No trailing 'end' is guaranteed on this path — reset here or the
-        // composer stays locked and the bubble spins forever.
+        // composer stays locked and the bubble spins forever. Also discard any
+        // deferred bulk-delete confirmation queued during the aborted turn.
         stopWatchdog()
+        setPendingBulkDeleteConfirm(null)
         hardReset()
         optionsRef.current.onCancelled?.()
         break
@@ -728,7 +733,7 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamingContent,
     streamingThinking,
     streamingToolCalls,
-    pendingAuthorizeConfirms: activePendingAuthorizeConfirms,
+    pendingAuthorizeConfirms: isStreaming ? [] : activePendingAuthorizeConfirms,
     // Defer surfacing the bulk-delete confirmation card until the current turn
     // finishes streaming so users never see a premature disabled button while
     // the assistant is still writing its explanation.
