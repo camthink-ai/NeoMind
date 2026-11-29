@@ -174,6 +174,49 @@ const ACTION_PROMISE_PATTERNS: &[&str] = &[
     "i'm going to test",
     "i'm going to query",
     "i'm going to add",
+    // Multi-turn mutation/verification verbs observed in 1.7B eval traces
+    // ("I'll remove the markdown-display component…", "I'll tweak…",
+    // "Now I'll update its endpoint…", "Let me verify…").
+    "i will remove",
+    "i'll remove",
+    "let me remove",
+    "i'm going to remove",
+    "i will update",
+    "i'll update",
+    "let me update",
+    "i'm going to update",
+    "i will tweak",
+    "i'll tweak",
+    "let me tweak",
+    "i'm going to tweak",
+    "i will modify",
+    "i'll modify",
+    "let me modify",
+    "i'm going to modify",
+    "i will edit",
+    "i'll edit",
+    "let me edit",
+    "i'm going to edit",
+    "i will verify",
+    "i'll verify",
+    "let me verify",
+    "i'm going to verify",
+    "i will create",
+    "i'll create",
+    "let me create",
+    "i'm going to create",
+    "我来移除",
+    "我将移除",
+    "我会移除",
+    "让我移除",
+    "我来更新",
+    "我将更新",
+    "我会更新",
+    "让我更新",
+    "我来修改",
+    "我将修改",
+    "我会修改",
+    "让我修改",
     "我来列出",
     "我将列出",
     "我会列出",
@@ -223,7 +266,7 @@ const NARRATION_MAX_CHARS: usize = 500;
 /// in "随时告诉我，我来帮你一步步实现！" was misclassified, the nudge round
 /// ran, and the small model answered the nudge with a bare `[]` — replacing
 /// the real answer in the UI. Position, not just presence, decides.
-const PROMISE_HEAD_CHARS: usize = 80;
+const PROMISE_HEAD_CHARS: usize = 120;
 
 fn narration_has_promise_actor(text: &str) -> bool {
     let lower = text.to_lowercase();

@@ -845,7 +845,17 @@ pub async fn create_device(
         body["adapter_id"] = json!(cid);
     }
 
-    let mut data = client.post("/devices", &body).await?;
+    let mut data = client.post("/devices", &body).await.map_err(|e| {
+        let msg = e.to_string();
+        if msg.contains("Device type template") && msg.contains("not found") {
+            let base = msg.split("\nHint:").next().unwrap_or(&msg);
+            anyhow::anyhow!(
+                "{base}\nHint: Built-in device types only cover preloaded hardware. Register a custom template first with `neomind device types create --id {device_type} --name \"{device_type}\" --metric temp_c:float:°C` (or `--sample '{{\"temp\":25}}'`; see `neomind device types create --help`), then re-run `neomind device create`."
+            )
+        } else {
+            e
+        }
+    })?;
 
     // For webhook devices, automatically enrich with the ingest webhook URL so
     // the caller immediately gets a ready-to-test endpoint in one turn.

@@ -52,9 +52,113 @@ fn extract_list_array(data: &serde_json::Value, key: &str) -> Option<Vec<serde_j
         })
 }
 
-/// Get transform by ID
+/// Percent-encode a single URL path segment (RFC 3986 unreserved set) and guard
+/// dot-segments (`.` / `..`) so arbitrary transform names never collide with
+/// sibling routes, fragments, or query strings.
+fn encode_path_segment(s: &str) -> String {
+    if s == "." {
+        return "%2E".to_string();
+    }
+    if s == ".." {
+        return "%2E%2E".to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn looks_like_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+/// Resolve a transform ID or unique name to its canonical automation ID.
+async fn resolve_transform_id(client: &ApiClient, id_or_name: &str) -> Result<String> {
+    let trimmed = id_or_name.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Transform ID or name must not be empty.");
+    }
+    if looks_like_uuid(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    let Ok(data) = client.get("/automations/transforms").await else {
+        return Ok(trimmed.to_string());
+    };
+    let Some(transforms) = extract_list_array(&data, "transforms") else {
+        return Ok(trimmed.to_string());
+    };
+    for t in &transforms {
+        if t.get("id").and_then(|v| v.as_str()) == Some(trimmed) {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let exact: Vec<&str> = transforms
+        .iter()
+        .filter(|t| t.get("name").and_then(|v| v.as_str()) == Some(trimmed))
+        .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
+        .collect();
+    match exact.as_slice() {
+        [single] => return Ok((*single).to_string()),
+        many if many.len() > 1 => {
+            anyhow::bail!(
+                "Multiple transforms match name '{}' ({}). Specify the exact transform ID from `neomind transform list`.",
+                trimmed,
+                many.join(", ")
+            );
+        }
+        _ => {}
+    }
+    let ci: Vec<&str> = transforms
+        .iter()
+        .filter(|t| {
+            t.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(trimmed))
+        })
+        .filter_map(|t| t.get("id").and_then(|v| v.as_str()))
+        .collect();
+    match ci.as_slice() {
+        [single] => Ok((*single).to_string()),
+        many if many.len() > 1 => anyhow::bail!(
+            "Multiple transforms match name '{}' ({}). Specify the exact transform ID from `neomind transform list`.",
+            trimmed,
+            many.join(", ")
+        ),
+        _ => {
+            // Avoid colliding with static `/automations/transforms` or `/automations/templates` routes.
+            if trimmed.eq_ignore_ascii_case("transforms")
+                || trimmed.eq_ignore_ascii_case("templates")
+            {
+                anyhow::bail!(
+                    "Transform '{}' not found — check exact ID or name with `neomind transform list`.",
+                    trimmed
+                );
+            }
+            Ok(trimmed.to_string())
+        }
+    }
+}
+
+/// Get transform by ID or unique name
 pub async fn get_transform(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/automations/{}", id)).await?;
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.get(&format!("/automations/{}", enc)).await?;
     Ok(CliResponse::success(data, "Transform retrieved"))
 }
 
@@ -64,9 +168,11 @@ pub async fn get_transform_executions(
     id: &str,
     limit: Option<usize>,
 ) -> Result<CliResponse> {
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
     let lim = limit.unwrap_or(10);
     let data = client
-        .get(&format!("/automations/{}/executions?limit={}", id, lim))
+        .get(&format!("/automations/{}/executions?limit={}", enc, lim))
         .await?;
     let count = data
         .get("count")
@@ -240,30 +346,38 @@ pub async fn update_transform(
     {
         body["definition"] = definition;
     }
-    let data = client.put(&format!("/automations/{}", id), &body).await?;
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.put(&format!("/automations/{}", enc), &body).await?;
     Ok(CliResponse::success(data, "Transform updated"))
 }
 
 /// Delete transform
 pub async fn delete_transform(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    client.delete(&format!("/automations/{}", id)).await?;
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    client.delete(&format!("/automations/{}", enc)).await?;
     Ok(CliResponse::success(
-        json!({ "id": id }),
+        json!({ "id": resolved }),
         "Transform deleted",
     ))
 }
 
 /// Enable a transform (unified form, equivalent to `update <id> --enabled true`).
 pub async fn enable_transform(client: &ApiClient, id: &str) -> Result<CliResponse> {
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": true });
-    let data = client.put(&format!("/automations/{}", id), &body).await?;
+    let data = client.put(&format!("/automations/{}", enc), &body).await?;
     Ok(CliResponse::success(data, "Transform enabled"))
 }
 
 /// Disable a transform (unified form, equivalent to `update <id> --enabled false`).
 pub async fn disable_transform(client: &ApiClient, id: &str) -> Result<CliResponse> {
+    let resolved = resolve_transform_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": false });
-    let data = client.put(&format!("/automations/{}", id), &body).await?;
+    let data = client.put(&format!("/automations/{}", enc), &body).await?;
     Ok(CliResponse::success(data, "Transform disabled"))
 }
 

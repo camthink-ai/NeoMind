@@ -349,13 +349,20 @@ pub enum ApiKeyCommand {
         #[arg(long)]
         data_dir: Option<String>,
     },
-    /// Delete an API key by name.
+    /// Delete an API key by name or ID.
     ///
     /// Removes the key immediately; all requests using it will be rejected.
     /// Example: `neomind api-key delete my-app`
     Delete {
-        /// Key name to delete.
+        /// Key name or ID to delete.
+        #[arg(required_unless_present_any = ["id_opt", "name_opt"], default_value = "")]
         name: String,
+        /// Key ID to delete (alternative to positional `<NAME>`).
+        #[arg(long = "id", conflicts_with = "name")]
+        id_opt: Option<String>,
+        /// Key name to delete (alternative to positional `<NAME>`).
+        #[arg(short = 'n', long = "name", conflicts_with_all = ["name", "id_opt"])]
+        name_opt: Option<String>,
         /// Data directory path. Omit to auto-detect the install's store.
         #[arg(long)]
         data_dir: Option<String>,
@@ -1099,7 +1106,7 @@ pub enum DeviceTypeCommand {
         #[arg(conflicts_with = "id")]
         id_pos: Option<String>,
         /// Unique type ID (auto-generated from name if omitted; safe fallback for non-ASCII names).
-        #[arg(short, long)]
+        #[arg(short, long, visible_alias = "device-type")]
         id: Option<String>,
         /// Type display name (defaults to `<ID>` if omitted).
         #[arg(short, long, required_unless_present_any = ["id", "id_pos"])]

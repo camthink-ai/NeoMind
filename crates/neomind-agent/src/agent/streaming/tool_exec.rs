@@ -294,7 +294,7 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         lower_cmd.contains("for ") || lower_cmd.contains("while ") || lower_cmd.contains("xargs ");
 
     let mut out = Vec::new();
-    for segment in cmd.split([';', '&', '|', '\n']) {
+    'segment: for segment in cmd.split([';', '&', '|', '\n']) {
         let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
         let Some(neomind_pos) = raw_tokens.iter().position(|t| {
             let unquoted = t.trim_matches(|c| c == '"' || c == '\'');
@@ -305,25 +305,56 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         };
         // Collect positional tokens after `neomind`, skipping flag tokens AND values of
         // known global flags (e.g. `neomind --format json device delete d1`).
+        // Also extract `--id` / `--name` / `-n` values (`--id=k1` or `--id k1`) and
+        // skip help-only probes (`--help` / `-h` before `--`) without ignoring a real
+        // resource named `"help"` or `"-h"` passed via `--name -h` / `-- -h`.
         let mut tokens: Vec<String> = Vec::new();
         let mut skip_next = false;
+        let mut target_flag_next = false;
+        let mut after_double_dash = false;
         for &tok in &raw_tokens[neomind_pos + 1..] {
+            let unquoted = tok.trim_matches(|c| c == '"' || c == '\'');
             if skip_next {
                 skip_next = false;
                 continue;
             }
-            if tok.starts_with('-') {
-                let flag_name = tok.split('=').next().unwrap_or(tok);
-                if !tok.contains('=')
-                    && GLOBAL_VALUE_FLAGS
-                        .iter()
-                        .any(|f| f.eq_ignore_ascii_case(flag_name))
-                {
-                    skip_next = true;
-                }
+            if target_flag_next {
+                target_flag_next = false;
+                tokens.push(unquoted.to_string());
                 continue;
             }
-            tokens.push(tok.trim_matches(|c| c == '"' || c == '\'').to_string());
+            if !after_double_dash {
+                if unquoted == "--" {
+                    after_double_dash = true;
+                    continue;
+                }
+                if matches!(unquoted, "--help" | "-h") {
+                    continue 'segment;
+                }
+                if unquoted.starts_with('-') {
+                    let (flag_name, eq_val) = match unquoted.split_once('=') {
+                        Some((f, v)) => (f, Some(v)),
+                        None => (unquoted, None),
+                    };
+                    if matches!(flag_name, "--id" | "--name" | "-n") {
+                        if let Some(v) = eq_val {
+                            tokens.push(v.trim_matches(|c| c == '"' || c == '\'').to_string());
+                        } else {
+                            target_flag_next = true;
+                        }
+                        continue;
+                    }
+                    if eq_val.is_none()
+                        && GLOBAL_VALUE_FLAGS
+                            .iter()
+                            .any(|f| f.eq_ignore_ascii_case(flag_name))
+                    {
+                        skip_next = true;
+                    }
+                    continue;
+                }
+            }
+            tokens.push(unquoted.to_string());
         }
         if tokens.len() < 2 {
             continue;
@@ -1087,6 +1118,40 @@ mod cache_regressions {
                 ("message".to_string(), "ops-1".to_string()),
                 ("device".to_string(), "custom_pump".to_string()),
             ]
+        );
+
+        assert!(
+            extract_all_neomind_delete_targets("neomind llm delete old-backend --help").is_empty(),
+            "--help discovery call must never be classified as a destructive delete"
+        );
+        assert!(
+            extract_all_neomind_delete_targets("neomind llm delete old-backend \"--help\"")
+                .is_empty(),
+            "quoted --help must never be classified as a destructive delete"
+        );
+        assert!(
+            extract_all_neomind_delete_targets("neomind device delete -h").is_empty(),
+            "-h discovery call must never be classified as a destructive delete"
+        );
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "neomind api-key delete a && neomind api-key delete help"
+            ),
+            vec![
+                ("api-key".to_string(), "a".to_string()),
+                ("api-key".to_string(), "help".to_string()),
+            ],
+            "resource literally named 'help' must still be counted as a delete target"
+        );
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "neomind api-key delete --id=k1 && neomind api-key delete --name=k2"
+            ),
+            vec![
+                ("api-key".to_string(), "k1".to_string()),
+                ("api-key".to_string(), "k2".to_string()),
+            ],
+            "--id=<val> and --name=<val> must extract concrete delete targets"
         );
     }
 }

@@ -1051,10 +1051,10 @@ impl LlmRuntime for LlamaCppRuntime {
                         AccumulatedToolCall,
                     > = std::collections::HashMap::new();
                     // Safety cutoff for external llama-server instances running without
-                    // --reasoning-budget: if the model emits 20k+ thinking chars with no
-                    // visible content or tool calls, close the stream so the agent loop
-                    // can immediately retry with thinking disabled.
-                    const MAX_PURE_THINKING_CHARS: usize = 20_000;
+                    // --reasoning-budget: if the model emits 52k+ thinking chars with no
+                    // visible content or tool calls (above stream_core's 48k ceiling),
+                    // close the stream so the agent loop can retry without wedging the slot.
+                    const MAX_PURE_THINKING_CHARS: usize = 52_000;
                     let mut thinking_chars: usize = 0;
                     let mut has_visible_output = false;
                     let mut abort_thinking_stall = false;

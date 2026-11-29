@@ -239,6 +239,33 @@ pub fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
         }
         other => return other,
     };
+    // Unwrap JSON-encoded component object strings inside arrays
+    // (e.g. `["{\"id\":\"card-1\",\"type\":\"markdown-display\",...}"]`),
+    // and collapse `[id_string, component_object]` 2-tuples emitted by small
+    // models (`["markdown-display-1", {"type": "markdown-display", ...}]`).
+    for item in &mut arr {
+        if let serde_json::Value::String(s) = item {
+            let trimmed = s.trim();
+            if trimmed.starts_with('{') {
+                if let Ok(parsed @ serde_json::Value::Object(_)) =
+                    serde_json::from_str::<serde_json::Value>(trimmed)
+                {
+                    *item = parsed;
+                }
+            }
+        }
+    }
+    if arr.len() == 2 && arr[0].is_string() && arr[1].is_object() {
+        let cid = arr[0].as_str().unwrap_or("").trim().to_string();
+        if !cid.is_empty() && !cid.starts_with('{') {
+            let mut obj_val = arr.pop().unwrap();
+            arr.clear();
+            if let Some(obj) = obj_val.as_object_mut() {
+                obj.entry("id".to_string()).or_insert_with(|| json!(cid));
+            }
+            arr.push(obj_val);
+        }
+    }
     for item in &mut arr {
         normalize_component_obj(item);
     }
@@ -751,5 +778,27 @@ mod tests {
 
         let from_num = parse_component_set_patch("refresh_secs=30").unwrap();
         assert_eq!(from_num["refresh_secs"], 30);
+    }
+
+    #[test]
+    fn normalize_components_array_unwraps_json_strings_and_id_object_tuples() {
+        let str_wrapped = json!([
+            r#"{"id":"markdown-display-1","type":"markdown-display","title":"Markdown Display"}"#
+        ]);
+        let out = normalize_components_array(str_wrapped);
+        let arr = out.as_array().unwrap();
+        assert_eq!(arr.len(), 1);
+        assert_eq!(arr[0]["id"], "markdown-display-1");
+        assert_eq!(arr[0]["type"], "markdown-display");
+
+        let tuple_pair = json!([
+            "markdown-display-1",
+            {"type": "markdown-display", "title": "Hello World"}
+        ]);
+        let out2 = normalize_components_array(tuple_pair);
+        let arr2 = out2.as_array().unwrap();
+        assert_eq!(arr2.len(), 1);
+        assert_eq!(arr2[0]["id"], "markdown-display-1");
+        assert_eq!(arr2[0]["type"], "markdown-display");
     }
 }

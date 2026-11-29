@@ -1878,23 +1878,46 @@ async fn run_api_key_cmd(cmd: ApiKeyCommand) -> Result<()> {
                 );
             }
         }
-        ApiKeyCommand::Delete { name, data_dir } => {
+        ApiKeyCommand::Delete {
+            name,
+            id_opt,
+            name_opt,
+            data_dir,
+        } => {
+            let (needle, explicit_id, explicit_name) = if let Some(id_val) = id_opt {
+                (id_val.trim().to_string(), true, false)
+            } else if let Some(name_val) = name_opt {
+                (name_val.trim().to_string(), false, true)
+            } else {
+                (name.trim().to_string(), false, false)
+            };
+            if needle.is_empty() {
+                anyhow::bail!("API key name or ID must not be empty");
+            }
             let data_dir = api_key_data_dir(data_dir)?;
             let auth = neomind_api::auth::AuthState::new_with_data_dir(&data_dir);
             let keys = auth.list_keys().await;
-            let target = keys.iter().find(|(_, info)| info.name == name);
+            let target = if explicit_id {
+                keys.iter().find(|(_, info)| info.id == needle)
+            } else if explicit_name {
+                keys.iter().find(|(_, info)| info.name == needle)
+            } else {
+                keys.iter()
+                    .find(|(_, info)| info.id == needle)
+                    .or_else(|| keys.iter().find(|(_, info)| info.name == needle))
+            };
 
             match target {
                 Some((hash, info)) => {
                     let removed = auth.delete_key_by_hash(hash).await;
                     if removed {
-                        println!("Deleted API key '{}' (ID: {})", name, info.id);
+                        println!("Deleted API key '{}' (ID: {})", info.name, info.id);
                     } else {
-                        anyhow::bail!("Failed to delete API key '{}'", name);
+                        anyhow::bail!("Failed to delete API key '{}'", needle);
                     }
                 }
                 None => {
-                    anyhow::bail!("API key '{}' not found", name);
+                    anyhow::bail!("API key '{}' not found", needle);
                 }
             }
         }

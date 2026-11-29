@@ -826,6 +826,8 @@ async fn api_key_crud_contract() {
     let (deleted, _) = run_api_key_cmd_with_context(
         ApiKeyCommand::Delete {
             name: "ci-bot".to_string(),
+            id_opt: None,
+            name_opt: None,
             data_dir: None,
         },
         &ctx,

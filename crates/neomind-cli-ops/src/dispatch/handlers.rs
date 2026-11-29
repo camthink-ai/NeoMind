@@ -1704,25 +1704,68 @@ pub async fn run_api_key_cmd_with_context(
                 "API keys listed".to_string(),
             )
         }
-        ApiKeyCommand::Delete { name, .. } => {
+        ApiKeyCommand::Delete {
+            name,
+            id_opt,
+            name_opt,
+            ..
+        } => {
+            let (target, explicit_id, explicit_name) = if let Some(id_val) = id_opt {
+                (id_val.trim().to_string(), true, false)
+            } else if let Some(name_val) = name_opt {
+                (name_val.trim().to_string(), false, true)
+            } else {
+                (name.trim().to_string(), false, false)
+            };
+            if target.is_empty() {
+                return Ok((
+                    CliResponse::error_with_suggestion(
+                        "API key name or ID must not be empty".to_string(),
+                        "INVALID_ARGUMENT",
+                        "Run 'neomind api-key list' to see existing keys",
+                    ),
+                    fmt,
+                ));
+            }
             let out = client.get("/auth/keys").await?;
-            let matches: Vec<&serde_json::Value> = out
+            let arr = out
                 .get("keys")
                 .and_then(|k| k.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter(|k| k.get("name").and_then(|n| n.as_str()) == Some(name.as_str()))
-                        .collect()
-                })
+                .cloned()
                 .unwrap_or_default();
+            let matches: Vec<&serde_json::Value> = if explicit_id {
+                arr.iter()
+                    .filter(|k| k.get("id").and_then(|i| i.as_str()) == Some(target.as_str()))
+                    .collect()
+            } else if explicit_name {
+                arr.iter()
+                    .filter(|k| k.get("name").and_then(|n| n.as_str()) == Some(target.as_str()))
+                    .collect()
+            } else {
+                let id_matches: Vec<&serde_json::Value> = arr
+                    .iter()
+                    .filter(|k| k.get("id").and_then(|i| i.as_str()) == Some(target.as_str()))
+                    .collect();
+                if !id_matches.is_empty() {
+                    id_matches
+                } else {
+                    arr.iter()
+                        .filter(|k| k.get("name").and_then(|n| n.as_str()) == Some(target.as_str()))
+                        .collect()
+                }
+            };
             match matches.as_slice() {
                 [] => CliResponse::error_with_suggestion(
-                    format!("API key '{name}' not found"),
+                    format!("API key '{target}' not found"),
                     "NOT_FOUND",
                     "Run 'neomind api-key list' to see existing keys",
                 ),
                 [first, rest @ ..] => {
                     let id = first.get("id").and_then(|i| i.as_str()).unwrap_or_default();
+                    let resolved_name = first
+                        .get("name")
+                        .and_then(|n| n.as_str())
+                        .unwrap_or(target.as_str());
                     client.delete(&format!("/auth/keys/{id}")).await?;
                     let note = if rest.is_empty() {
                         String::new()
@@ -1733,8 +1776,8 @@ pub async fn run_api_key_cmd_with_context(
                         )
                     };
                     CliResponse::success(
-                        serde_json::json!({ "deleted_id": id, "name": name }),
-                        format!("Deleted API key '{name}' (id {id}){note}"),
+                        serde_json::json!({ "deleted_id": id, "name": resolved_name }),
+                        format!("Deleted API key '{resolved_name}' (id {id}){note}"),
                     )
                 }
             }

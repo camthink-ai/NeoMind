@@ -1137,6 +1137,15 @@ mod narration_tests {
         assert!(is_narration_without_action(
             "Sure! I can help with that. Let me check your devices first."
         ));
+        assert!(is_narration_without_action(
+            "I'll remove the markdown-display component from the Dashboard."
+        ));
+        assert!(is_narration_without_action(
+            "I'll tweak the value-card component in place using update-component."
+        ));
+        assert!(is_narration_without_action(
+            "The target was created (id: 927fe0bc-55b5-42a6-b460-b75ce7d71f23). Now I'll update its endpoint to the requested value."
+        ));
     }
 
     /// The nudge prompt must be ONE language, matching the narration being
