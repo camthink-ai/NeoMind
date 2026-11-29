@@ -673,10 +673,7 @@ fn validate_tar_link_target(
     Ok(())
 }
 
-fn ensure_no_symlink_escape_ancestors(
-    canonical_out: &Path,
-    dest: &Path,
-) -> anyhow::Result<()> {
+fn ensure_no_symlink_escape_ancestors(canonical_out: &Path, dest: &Path) -> anyhow::Result<()> {
     let rel = dest
         .strip_prefix(canonical_out)
         .map_err(|_| anyhow::anyhow!("archive path escapes output directory"))?;

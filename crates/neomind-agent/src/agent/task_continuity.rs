@@ -941,8 +941,17 @@ impl PendingBulkDelete {
             "confirm delete",
         ];
         const EN_CONFIRM_WORDS: &[&str] = &[
-            "confirm", "confirmed", "yes", "yeah", "yep", "ok", "okay", "sure", "proceed",
-            "continue", "wipe",
+            "confirm",
+            "confirmed",
+            "yes",
+            "yeah",
+            "yep",
+            "ok",
+            "okay",
+            "sure",
+            "proceed",
+            "continue",
+            "wipe",
         ];
         ZH_EXACT.contains(&trimmed)
             || ZH_CONFIRM.iter().any(|k| trimmed.contains(k))

@@ -276,9 +276,8 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         "--timeout",
     ];
     let lower_cmd = cmd.to_ascii_lowercase();
-    let has_loop_or_xargs = lower_cmd.contains("for ")
-        || lower_cmd.contains("while ")
-        || lower_cmd.contains("xargs ");
+    let has_loop_or_xargs =
+        lower_cmd.contains("for ") || lower_cmd.contains("while ") || lower_cmd.contains("xargs ");
 
     let mut out = Vec::new();
     for segment in cmd.split([';', '&', '|', '\n']) {

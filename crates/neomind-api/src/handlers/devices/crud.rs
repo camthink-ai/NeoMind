@@ -1016,7 +1016,10 @@ pub async fn update_device_handler(
         // Merge incoming keys onto existing connection_config so partial updates
         // (e.g. `device update <ID> --topic new/up`) never wipe command_topic,
         // webhook_token, json_path, or other existing fields.
-        let merged_json = match (serde_json::to_value(&existing.connection_config), config_json) {
+        let merged_json = match (
+            serde_json::to_value(&existing.connection_config),
+            config_json,
+        ) {
             (Ok(serde_json::Value::Object(mut base)), serde_json::Value::Object(patch)) => {
                 for (k, v) in patch {
                     if v.is_null() {

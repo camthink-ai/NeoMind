@@ -430,15 +430,13 @@ pub async fn create_backend_handler(
         // For Ollama, try to get capabilities from /api/show endpoint
         let endpoint = req.endpoint.as_deref().unwrap_or("http://localhost:11434");
         let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
-        let probe_result = match build_safe_llm_probe_client(
-            endpoint,
-            std::time::Duration::from_secs(10),
-        )
-        .await
-        {
-            Ok(client) => get_model_capabilities_from_show(&client, &show_url, &req.model).await,
-            Err(e) => Err(e.to_string()),
-        };
+        let probe_result =
+            match build_safe_llm_probe_client(endpoint, std::time::Duration::from_secs(10)).await {
+                Ok(client) => {
+                    get_model_capabilities_from_show(&client, &show_url, &req.model).await
+                }
+                Err(e) => Err(e.to_string()),
+            };
         match probe_result {
             Ok(caps) => {
                 tracing::info!(
@@ -586,15 +584,15 @@ pub async fn update_backend_handler(
                 .as_deref()
                 .unwrap_or("http://localhost:11434");
             let show_url = format!("{}/api/show", endpoint.trim_end_matches('/'));
-            let probe_result = match build_safe_llm_probe_client(
-                endpoint,
-                std::time::Duration::from_secs(10),
-            )
-            .await
-            {
-                Ok(client) => get_model_capabilities_from_show(&client, &show_url, &model).await,
-                Err(e) => Err(e.to_string()),
-            };
+            let probe_result =
+                match build_safe_llm_probe_client(endpoint, std::time::Duration::from_secs(10))
+                    .await
+                {
+                    Ok(client) => {
+                        get_model_capabilities_from_show(&client, &show_url, &model).await
+                    }
+                    Err(e) => Err(e.to_string()),
+                };
             match probe_result {
                 Ok(caps) => {
                     tracing::info!(
@@ -1210,10 +1208,7 @@ async fn build_safe_llm_probe_client(
     let is_blocked_ip = |ip: std::net::IpAddr| -> bool {
         match ip {
             std::net::IpAddr::V4(v4) => {
-                v4.is_link_local()
-                    || v4.is_unspecified()
-                    || v4.is_multicast()
-                    || v4.is_broadcast()
+                v4.is_link_local() || v4.is_unspecified() || v4.is_multicast() || v4.is_broadcast()
             }
             std::net::IpAddr::V6(v6) => {
                 if let Some(v4) = v6.to_ipv4_mapped() {

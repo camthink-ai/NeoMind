@@ -714,7 +714,10 @@ impl ExternalBroker {
         let scheme = if self.tls { "mqtts" } else { "mqtt" };
         let trimmed = self.broker.trim();
         let host = match trimmed.find("://") {
-            Some(idx) => trimmed[idx + 3..].split(['/', '?', '#']).next().unwrap_or(trimmed),
+            Some(idx) => trimmed[idx + 3..]
+                .split(['/', '?', '#'])
+                .next()
+                .unwrap_or(trimmed),
             None => trimmed,
         };
         format!("{}://{}:{}", scheme, host, self.port)

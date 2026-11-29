@@ -510,8 +510,7 @@ impl HostLlmPort {
                             .iter()
                             .rev()
                             .find(|m| {
-                                m.role == MessageRole::User
-                                    && m.text().contains("## Tool Results")
+                                m.role == MessageRole::User && m.text().contains("## Tool Results")
                             })
                             .map(|m| m.text())
                     } else {
@@ -628,7 +627,10 @@ impl HostLlmPort {
                     match synth_res {
                         Ok(out)
                             if !out.text.trim().is_empty()
-                                && !looks_like_leaked_tool_invocation(&out.text, &tool_name_map) =>
+                                && !looks_like_leaked_tool_invocation(
+                                    &out.text,
+                                    &tool_name_map,
+                                ) =>
                         {
                             final_text = out.text;
                             break;
@@ -1198,10 +1200,7 @@ fn resolve_authorized_tool_name<'a>(
 /// Detect when a no-tools final synthesis pass leaked a raw unexecuted tool call
 /// (e.g. `<tool_call>...`, `[{"name":"shell",...}]`, or raw YAML/key-value argument
 /// snippets like `command: neomind ...\ntimeout_secs: 30`) instead of prose.
-fn looks_like_leaked_tool_invocation(
-    text: &str,
-    name_map: &HashMap<String, String>,
-) -> bool {
+fn looks_like_leaked_tool_invocation(text: &str, name_map: &HashMap<String, String>) -> bool {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return false;

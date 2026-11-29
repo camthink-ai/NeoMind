@@ -1440,12 +1440,10 @@ pub async fn update_agent(
 
     // Fetch existing agent when partial updates need to preserve existing fields
     // (e.g. --system-prompt without --user-prompt, cron without --timezone, or --output-schema / --execution-mode).
-    let cron_missing_tz = body
-        .get("schedule")
-        .is_some_and(|s| {
-            s.get("schedule_type").and_then(|v| v.as_str()) == Some("cron")
-                && s.get("timezone").is_none()
-        });
+    let cron_missing_tz = body.get("schedule").is_some_and(|s| {
+        s.get("schedule_type").and_then(|v| v.as_str()) == Some("cron")
+            && s.get("timezone").is_none()
+    });
     let needs_existing_for_merge = (body.get("system_prompt").is_some()
         && body.get("user_prompt").is_none())
         || cron_missing_tz
