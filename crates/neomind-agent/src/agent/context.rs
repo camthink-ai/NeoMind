@@ -566,11 +566,11 @@ pub(crate) fn build_context_window(
     // Adaptive compaction: scale parameters with model context capacity
     // Larger contexts (32k+) should preserve far more history
     let (keep_tools, compress_threshold, keep_recent, min_recent) = if max_tokens > 16000 {
-        (8, 36, 16, 8) // Large context: very gentle
+        (8, 36, 16, 8) // Large context (16K+): very gentle
     } else if max_tokens > 8000 {
-        (6, 24, 12, 6) // Medium context: moderate
+        (4, 20, 10, 6) // 8K tier (e.g. 8192): preserve generation headroom
     } else {
-        (2, 12, 6, 4) // Small context: aggressive (original)
+        (2, 12, 6, 4) // Sub-8K context: aggressive (original)
     };
 
     // Watermark-gated tool-result clearing: when the conversation fits comfortably

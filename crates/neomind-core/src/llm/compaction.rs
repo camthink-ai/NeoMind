@@ -156,7 +156,7 @@ impl CompactionConfig {
                 min_recent_messages: 6,
                 max_message_length: 16384,
                 compact_tool_results: true,
-                keep_recent_tool_results: 6,
+                keep_recent_tool_results: 4,
             }
         } else {
             Self::default()

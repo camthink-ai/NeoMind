@@ -661,6 +661,7 @@
     "--name",
     "--param",
     "--type",
+    "--url",
     "--verbose"
    ],
    "channel-delete": [

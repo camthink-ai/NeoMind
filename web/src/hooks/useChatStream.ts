@@ -316,6 +316,7 @@ export function useChatStream(options: UseChatStreamOptions) {
    *  finished message will keep (pass to nothing; it rides the result). */
   const beginTurn = useCallback((messageId?: string): string => {
     hardReset()
+    setPendingBulkDeleteConfirm(null)
     interruptedRef.current = false // fresh turn — accumulator is continuous
     const id = messageId || generateId()
     streamingMessageIdRef.current = id

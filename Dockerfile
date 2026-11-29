@@ -70,6 +70,8 @@ COPY crates/neomind-storage/Cargo.toml crates/neomind-storage/Cargo.toml
 COPY crates/neomind-devices/Cargo.toml crates/neomind-devices/Cargo.toml
 COPY crates/neomind-rules/Cargo.toml crates/neomind-rules/Cargo.toml
 COPY crates/neomind-messages/Cargo.toml crates/neomind-messages/Cargo.toml
+COPY crates/neomind-llm-loop/Cargo.toml crates/neomind-llm-loop/Cargo.toml
+COPY crates/neomind-ai-agent/Cargo.toml crates/neomind-ai-agent/Cargo.toml
 COPY crates/neomind-extension-sdk/Cargo.toml crates/neomind-extension-sdk/Cargo.toml
 COPY crates/neomind-extension-runner/Cargo.toml crates/neomind-extension-runner/Cargo.toml
 COPY crates/neomind-data-push/Cargo.toml crates/neomind-data-push/Cargo.toml
@@ -85,6 +87,8 @@ RUN mkdir -p crates/neomind-core/src && echo "" > crates/neomind-core/src/lib.rs
     mkdir -p crates/neomind-devices/src && echo "" > crates/neomind-devices/src/lib.rs && \
     mkdir -p crates/neomind-rules/src && echo "" > crates/neomind-rules/src/lib.rs && \
     mkdir -p crates/neomind-messages/src && echo "" > crates/neomind-messages/src/lib.rs && \
+    mkdir -p crates/neomind-llm-loop/src && echo "" > crates/neomind-llm-loop/src/lib.rs && \
+    mkdir -p crates/neomind-ai-agent/src && echo "" > crates/neomind-ai-agent/src/lib.rs && \
     mkdir -p crates/neomind-extension-sdk/src && echo "" > crates/neomind-extension-sdk/src/lib.rs && \
     mkdir -p crates/neomind-extension-runner/src && echo "" > crates/neomind-extension-runner/src/lib.rs && \
     mkdir -p crates/neomind-data-push/src && echo "" > crates/neomind-data-push/src/lib.rs && \

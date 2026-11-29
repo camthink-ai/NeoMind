@@ -1075,52 +1075,169 @@ pub async fn install_widget_file(client: &ApiClient, path: &str) -> Result<CliRe
 /// Extract `manifest.json` and `bundle.js` directly in memory from a `.tar.gz` / `.tgz` archive.
 ///
 /// Tolerates archives where the files sit at the archive root OR inside a nested
-/// directory (e.g. `tar -czf widget.tgz -C /tmp /tmp/my-widget`). Never writes to disk.
+/// directory (e.g. `tar -czf widget.tgz -C /tmp /tmp/my-widget`). Skips `node_modules/`,
+/// `__MACOSX/`, and hidden dot-entries, prefers the shallowest match, caps decompressed
+/// sizes (`1 MiB` manifest, `16 MiB` bundle) to prevent gzip-bomb OOMs, and never writes
+/// to disk.
 fn extract_widget_from_targz(path: &Path) -> Result<(String, Vec<u8>)> {
     use std::io::Read;
+    const MAX_MANIFEST_BYTES: u64 = 1_048_576;
+    const MAX_BUNDLE_BYTES: u64 = 16_777_216;
+
     let file = fs::File::open(path)?;
     let gz = flate2::read::GzDecoder::new(file);
     let mut archive = tar::Archive::new(gz);
 
-    let mut manifest_bytes: Option<Vec<u8>> = None;
-    let mut bundle_bytes: Option<Vec<u8>> = None;
+    let mut best_manifest: Option<(usize, Vec<u8>)> = None;
+    let mut best_bundle: Option<(usize, Vec<u8>)> = None;
 
     for entry in archive.entries()? {
-        let mut entry = entry?;
+        let entry = entry?;
         if !entry.header().entry_type().is_file() {
             continue;
         }
         let entry_path = entry.path()?.into_owned();
+        let mut depth = 0usize;
+        let mut ignored = false;
+        for comp in entry_path.components() {
+            if let std::path::Component::Normal(os) = comp {
+                let s = os.to_string_lossy();
+                if s == "node_modules" || s == "__MACOSX" || (s.starts_with('.') && s != ".") {
+                    ignored = true;
+                    break;
+                }
+                depth += 1;
+            }
+        }
+        if ignored {
+            continue;
+        }
         let fname = entry_path
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("");
-        if fname == "manifest.json" && manifest_bytes.is_none() {
+        if fname == "manifest.json" && best_manifest.as_ref().is_none_or(|(d, _)| depth < *d) {
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            manifest_bytes = Some(buf);
-        } else if fname == "bundle.js" && bundle_bytes.is_none() {
+            entry.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_MANIFEST_BYTES {
+                anyhow::bail!(
+                    "manifest.json in archive exceeds {} bytes limit",
+                    MAX_MANIFEST_BYTES
+                );
+            }
+            best_manifest = Some((depth, buf));
+        } else if fname == "bundle.js" && best_bundle.as_ref().is_none_or(|(d, _)| depth < *d) {
             let mut buf = Vec::new();
-            entry.read_to_end(&mut buf)?;
-            bundle_bytes = Some(buf);
+            entry.take(MAX_BUNDLE_BYTES + 1).read_to_end(&mut buf)?;
+            if buf.len() as u64 > MAX_BUNDLE_BYTES {
+                anyhow::bail!(
+                    "bundle.js in archive exceeds {} bytes limit",
+                    MAX_BUNDLE_BYTES
+                );
+            }
+            best_bundle = Some((depth, buf));
         }
-        if manifest_bytes.is_some() && bundle_bytes.is_some() {
+        if best_manifest.as_ref().is_some_and(|(d, _)| *d <= 1)
+            && best_bundle.as_ref().is_some_and(|(d, _)| *d <= 1)
+        {
             break;
         }
     }
 
-    let manifest_raw = manifest_bytes.ok_or_else(|| {
+    let (_, manifest_raw) = best_manifest.ok_or_else(|| {
         anyhow::anyhow!(
             "manifest.json not found inside tar archive: {}",
             path.display()
         )
     })?;
-    let bundle_raw = bundle_bytes.ok_or_else(|| {
+    let (_, bundle_raw) = best_bundle.ok_or_else(|| {
         anyhow::anyhow!("bundle.js not found inside tar archive: {}", path.display())
     })?;
     let manifest_text = String::from_utf8(manifest_raw)
         .map_err(|e| anyhow::anyhow!("manifest.json in archive is not valid UTF-8: {}", e))?;
     Ok((manifest_text, bundle_raw))
+}
+
+fn validate_widget_contents(
+    manifest_opt: Option<&str>,
+    bundle_opt: Option<&str>,
+    resolved_display: &str,
+    fallback_label: &str,
+) -> CliResponse {
+    let mut errors: Vec<String> = Vec::new();
+    let mut widget_id = None;
+    let mut global_name = None;
+
+    match manifest_opt {
+        None => errors.push("missing manifest.json".to_string()),
+        Some(raw) => match serde_json::from_str::<serde_json::Value>(raw) {
+            Ok(m) if m.is_object() => {
+                widget_id = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
+                global_name = m
+                    .get("global_name")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string);
+                if widget_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                    errors.push("manifest.json missing non-empty 'id'".to_string());
+                }
+                if m.get("name").is_none() {
+                    errors.push("manifest.json missing 'name'".to_string());
+                }
+                if global_name
+                    .as_deref()
+                    .map(str::trim)
+                    .unwrap_or("")
+                    .is_empty()
+                {
+                    errors.push("manifest.json missing non-empty 'global_name'".to_string());
+                }
+            }
+            _ => errors.push("manifest.json is not a valid JSON object".to_string()),
+        },
+    }
+
+    let bundle_bytes = match bundle_opt {
+        None => {
+            errors.push("missing bundle.js".to_string());
+            0
+        }
+        Some(b) => {
+            if b.trim().is_empty() {
+                errors.push("bundle.js is empty".to_string());
+            } else if let Some(ref gn) = global_name {
+                if !b.contains(gn) {
+                    errors.push(format!(
+                        "bundle.js does not reference manifest global_name '{}'",
+                        gn
+                    ));
+                }
+            }
+            b.len()
+        }
+    };
+
+    if !errors.is_empty() {
+        return CliResponse::error_with_suggestion(
+            format!("Widget validation failed: {}", errors.join("; ")),
+            "INVALID_WIDGET",
+            "Fix manifest.json / bundle.js and re-run `neomind widget validate <path>` before `neomind widget install`.",
+        );
+    }
+
+    CliResponse::success(
+        json!({
+            "valid": true,
+            "path": resolved_display,
+            "id": widget_id,
+            "global_name": global_name,
+            "bundle_bytes": bundle_bytes,
+        }),
+        format!(
+            "Widget '{}' validated ({} bytes bundle.js) — ready for `neomind widget install`",
+            widget_id.as_deref().unwrap_or(fallback_label),
+            bundle_bytes
+        ),
+    )
 }
 
 /// Uninstall widget
@@ -1156,81 +1273,17 @@ pub fn validate_widget(path: &str) -> Result<CliResponse> {
     if resolved.is_dir() {
         let manifest_path = resolved.join("manifest.json");
         let bundle_path = resolved.join("bundle.js");
-        let mut errors: Vec<String> = Vec::new();
-        let mut widget_id = None;
-        let mut global_name = None;
-
-        if !manifest_path.exists() {
-            errors.push("missing manifest.json".to_string());
-        } else {
-            match fs::read_to_string(&manifest_path)
-                .ok()
-                .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-            {
-                Some(m) if m.is_object() => {
-                    widget_id = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
-                    global_name = m
-                        .get("global_name")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_string);
-                    if widget_id.as_deref().map(str::trim).unwrap_or("").is_empty() {
-                        errors.push("manifest.json missing non-empty 'id'".to_string());
-                    }
-                    if m.get("name").is_none() {
-                        errors.push("manifest.json missing 'name'".to_string());
-                    }
-                    if global_name
-                        .as_deref()
-                        .map(str::trim)
-                        .unwrap_or("")
-                        .is_empty()
-                    {
-                        errors.push("manifest.json missing non-empty 'global_name'".to_string());
-                    }
-                }
-                _ => errors.push("manifest.json is not a valid JSON object".to_string()),
-            }
-        }
-
-        let bundle_bytes = if !bundle_path.exists() {
-            errors.push("missing bundle.js".to_string());
-            0
-        } else {
-            let b = fs::read_to_string(&bundle_path).unwrap_or_default();
-            if b.trim().is_empty() {
-                errors.push("bundle.js is empty".to_string());
-            } else if let Some(ref gn) = global_name {
-                if !b.contains(gn) {
-                    errors.push(format!(
-                        "bundle.js does not reference manifest global_name '{}'",
-                        gn
-                    ));
-                }
-            }
-            b.len()
-        };
-
-        if !errors.is_empty() {
-            return Ok(CliResponse::error_with_suggestion(
-                format!("Widget validation failed: {}", errors.join("; ")),
-                "INVALID_WIDGET",
-                "Fix manifest.json / bundle.js and re-run `neomind widget validate <path>` before `neomind widget install`.",
-            ));
-        }
-
-        return Ok(CliResponse::success(
-            json!({
-                "valid": true,
-                "path": resolved.display().to_string(),
-                "id": widget_id,
-                "global_name": global_name,
-                "bundle_bytes": bundle_bytes,
-            }),
-            format!(
-                "Widget '{}' validated ({} bytes bundle.js) — ready for `neomind widget install`",
-                widget_id.as_deref().unwrap_or(path),
-                bundle_bytes
-            ),
+        let manifest_str = manifest_path
+            .exists()
+            .then(|| fs::read_to_string(&manifest_path).unwrap_or_default());
+        let bundle_str = bundle_path
+            .exists()
+            .then(|| fs::read_to_string(&bundle_path).unwrap_or_default());
+        return Ok(validate_widget_contents(
+            manifest_str.as_deref(),
+            bundle_str.as_deref(),
+            &resolved.display().to_string(),
+            path,
         ));
     }
 
@@ -1241,28 +1294,23 @@ pub fn validate_widget(path: &str) -> Result<CliResponse> {
         .to_ascii_lowercase();
     if lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz") {
         let (manifest_text, bundle_bytes) = extract_widget_from_targz(&resolved)?;
-        let m: serde_json::Value = serde_json::from_str(&manifest_text)
-            .map_err(|e| anyhow::anyhow!("manifest.json is not valid JSON: {}", e))?;
-        let widget_id = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
-        return Ok(CliResponse::success(
-            json!({
-                "valid": true,
-                "path": resolved.display().to_string(),
-                "id": widget_id,
-                "bundle_bytes": bundle_bytes.len(),
-            }),
-            format!(
-                "Widget archive '{}' validated ({} bytes bundle.js) — ready for `neomind widget install`",
-                widget_id.as_deref().unwrap_or(path),
-                bundle_bytes.len()
-            ),
+        let bundle_text = String::from_utf8(bundle_bytes)
+            .map_err(|e| anyhow::anyhow!("bundle.js in archive is not valid UTF-8: {}", e))?;
+        return Ok(validate_widget_contents(
+            Some(&manifest_text),
+            Some(&bundle_text),
+            &resolved.display().to_string(),
+            path,
         ));
     }
 
     let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
     if !ext.eq_ignore_ascii_case("zip") {
         return Ok(CliResponse::error(
-            format!("Expected widget directory or .zip package, got: {}", path),
+            format!(
+                "Expected widget directory, .zip, or .tar.gz/.tgz package, got: {}",
+                path
+            ),
             "INVALID_PATH_TYPE",
         ));
     }
