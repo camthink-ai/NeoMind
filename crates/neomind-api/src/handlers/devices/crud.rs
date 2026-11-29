@@ -997,13 +997,26 @@ pub async fn update_device_handler(
         validate_offline_timeout(secs)?;
     }
 
-    // Parse connection_config if provided
-    let connection_config = if let Some(config_json) = req.connection_config {
+    // Parse connection_config if provided (normalizing common MQTT topic key aliases
+    // symmetrically with add_device_handler so PUT /api/devices/:id callers cannot
+    // silently misbind telemetry_topic / command_topic).
+    let connection_config = if let Some(mut config_json) = req.connection_config {
+        if let Some(obj) = config_json.as_object_mut() {
+            if !obj.contains_key("telemetry_topic") {
+                if let Some(v) = obj.remove("topic").or_else(|| obj.remove("telemetryTopic")) {
+                    obj.insert("telemetry_topic".to_string(), v);
+                }
+            }
+            if !obj.contains_key("command_topic") {
+                if let Some(v) = obj.remove("commandTopic") {
+                    obj.insert("command_topic".to_string(), v);
+                }
+            }
+        }
         serde_json::from_value(config_json).map_err(|e| {
             ErrorResponse::bad_request(format!("Invalid connection_config: {}", e)).with_hint(
                 "Optional adapter fields: MQTT — telemetry_topic, command_topic, json_path; \
-                 Home Assistant — entity_id. Typos are NOT rejected (stored as metadata): \
-                 'topic'/'telemetryTopic' silently creates a device that never receives data.",
+                 Home Assistant — entity_id.",
             )
         })?
     } else {

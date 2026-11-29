@@ -95,7 +95,10 @@ pub async fn list_channels(client: &ApiClient) -> Result<CliResponse> {
 
 /// Get channel by name
 pub async fn get_channel(client: &ApiClient, name: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/messages/channels/{}", name)).await?;
+    let enc_name = encode_path_segment(name);
+    let data = client
+        .get(&format!("/messages/channels/{}", enc_name))
+        .await?;
     Ok(CliResponse::success(data, "Channel retrieved"))
 }
 
@@ -415,16 +418,18 @@ pub async fn manage_channel_recipients(
 
 /// Delete a message channel
 pub async fn delete_channel(client: &ApiClient, name: &str) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let data = client
-        .delete(&format!("/messages/channels/{}", name))
+        .delete(&format!("/messages/channels/{}", enc_name))
         .await?;
     Ok(CliResponse::success(data, "Channel deleted"))
 }
 
 /// Test a channel
 pub async fn test_channel(client: &ApiClient, name: &str) -> Result<CliResponse> {
+    let enc_name = encode_path_segment(name);
     let data = client
-        .post(&format!("/messages/channels/{}/test", name), &json!({}))
+        .post(&format!("/messages/channels/{}/test", enc_name), &json!({}))
         .await?;
     Ok(CliResponse::success(data, "Channel test completed"))
 }

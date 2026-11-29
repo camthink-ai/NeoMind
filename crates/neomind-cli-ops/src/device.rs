@@ -1725,9 +1725,8 @@ pub async fn list_drafts(client: &ApiClient) -> Result<CliResponse> {
 
 /// Get a specific device draft
 pub async fn get_draft(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
-    let data = client
-        .get(&format!("/devices/drafts/{}", device_id))
-        .await?;
+    let enc_id = encode_path_segment(device_id);
+    let data = client.get(&format!("/devices/drafts/{}", enc_id)).await?;
     Ok(CliResponse::success(data, "Device draft retrieved"))
 }
 
@@ -1745,16 +1744,18 @@ pub async fn approve_draft(
     if let Some(t) = device_type {
         body["device_type"] = json!(t);
     }
+    let enc_id = encode_path_segment(device_id);
     let data = client
-        .post(&format!("/devices/drafts/{}/approve", device_id), &body)
+        .post(&format!("/devices/drafts/{}/approve", enc_id), &body)
         .await?;
     Ok(CliResponse::success(data, "Device draft approved"))
 }
 
 /// Reject a device draft
 pub async fn reject_draft(client: &ApiClient, device_id: &str) -> Result<CliResponse> {
+    let enc_id = encode_path_segment(device_id);
     client
-        .post(&format!("/devices/drafts/{}/reject", device_id), &json!({}))
+        .post(&format!("/devices/drafts/{}/reject", enc_id), &json!({}))
         .await?;
     Ok(CliResponse::success(
         json!({ "id": device_id }),
