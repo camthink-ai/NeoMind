@@ -452,6 +452,10 @@ pub(super) fn drive_react_stream(
             // for the behavior-based bulk-delete guardrail (>= 2 distinct targets).
             let mut turn_delete_targets: std::collections::HashMap<String, Vec<String>> =
                 std::collections::HashMap::new();
+            // Once a bulk-delete domain is confirmed in this turn, keep it confirmed
+            // across all retry/continuation tool rounds within this same turn.
+            let mut turn_confirmed_bulk_domains: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             // Auto-expire stale (>1 turn old) or user-cancelled PendingBulkDelete so
             // follow-up unrelated tasks never break context or get stuck.
             {
@@ -1845,31 +1849,49 @@ pub(super) fn drive_react_stream(
                             }
                         }
                         for (domain, batch_targets) in batch_by_domain {
-                            let seen = turn_delete_targets.entry(domain.clone()).or_default();
+                            // Combine targets that ALREADY SUCCEEDED earlier in this turn
+                            // with targets in THIS batch (failed 404/parse retries must
+                            // never accumulate into a false-positive bulk delete).
+                            let mut all_targets = turn_delete_targets
+                                .get(&domain)
+                                .cloned()
+                                .unwrap_or_default();
                             for t in &batch_targets {
-                                if !seen.contains(t) {
-                                    seen.push(t.clone());
+                                if !all_targets.contains(t) {
+                                    all_targets.push(t.clone());
                                 }
                             }
-                            let all_targets = seen.clone();
                             let bulk_behavior = all_targets.len() >= 2
                                 || super::tool_exec::user_requests_bulk_delete(latest_user);
                             if !bulk_behavior {
                                 continue;
                             }
-                            let (confirmed, pending_to_clear) = {
-                                let mut st = internal_state.write().await;
-                                if st.task_state.is_bulk_delete_confirmed(
-                                    &domain,
-                                    call_site_turn,
-                                    latest_user,
-                                ) {
-                                    (true, st.task_state.clear_pending_bulk_delete())
+                            // Also recognize explicit Turn-2 confirmation when the model
+                            // already asked for confirmation in Turn 1 without triggering
+                            // a PendingBulkDelete block.
+                            let explicit_turn2_confirm = recent_user_messages.len() >= 2
+                                && super::tool_exec::user_confirms_follow_up(latest_user)
+                                && recent_user_messages[..recent_user_messages.len() - 1]
+                                    .iter()
+                                    .any(|m| super::tool_exec::user_requests_bulk_delete(m));
+                            let (confirmed, pending_to_clear) =
+                                if turn_confirmed_bulk_domains.contains(&domain) {
+                                    (true, None)
                                 } else {
-                                    (false, None)
-                                }
-                            };
+                                    let mut st = internal_state.write().await;
+                                    if st.task_state.is_bulk_delete_confirmed(
+                                        &domain,
+                                        call_site_turn,
+                                        latest_user,
+                                    ) || explicit_turn2_confirm
+                                    {
+                                        (true, st.task_state.clear_pending_bulk_delete())
+                                    } else {
+                                        (false, None)
+                                    }
+                                };
                             if confirmed {
+                                turn_confirmed_bulk_domains.insert(domain.clone());
                                 confirmed_bulk_domains.insert(domain.clone());
                                 if let Some(cleared) = pending_to_clear {
                                     yield AgentEvent::BulkDeleteConfirmCleared {
@@ -2471,13 +2493,21 @@ pub(super) fn drive_react_stream(
                                     round_had_help = true;
                                     skill_exploration.observe_shell_command(cmd);
                                 }
-                                if super::intent::is_mutation_command(cmd)
-                                    && matches!(
-                                        &execution.result,
-                                        Ok(out) if crate::toolkit::tool::effective_success("shell", out)
-                                    )
-                                {
-                                    successful_mutations.push(cmd.to_string());
+                                if matches!(
+                                    &execution.result,
+                                    Ok(out) if crate::toolkit::tool::effective_success("shell", out)
+                                ) {
+                                    if super::intent::is_mutation_command(cmd) {
+                                        successful_mutations.push(cmd.to_string());
+                                    }
+                                    for (domain, target) in
+                                        super::tool_exec::extract_all_neomind_delete_targets(cmd)
+                                    {
+                                        let seen = turn_delete_targets.entry(domain).or_default();
+                                        if !target.is_empty() && !seen.contains(&target) {
+                                            seen.push(target);
+                                        }
+                                    }
                                 }
                             }
                         } else if real_name == "device_command"

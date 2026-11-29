@@ -148,10 +148,30 @@ Evaluated via `eval/model_onboard.py` on Apple Silicon (48 GiB unified memory, M
 
 ---
 
-## 7. Priority Harness Polish Queue for `v1.4.2`
+## 7. Post-Eval Fixes Landed in `v1.4.1` (Verified on Rebuilt Release Binary)
 
-Based on the v1.4.1 Top Failed CLI Commands queue:
-1. **`dashboard update-component --set`**: accept `key=value` shorthand in addition to JSON (directly addresses `dashboard-update-component-tweak` retries).
-2. **`dashboard add-components`**: unwrap `{"components":[...]}` / `{"params":[...]}` wrapper objects gracefully when passed to `--components`.
-3. **`device control` & `rule create`**: inspect top `business_or_runtime` errors to tighten CLI pre-validation hints and skill examples.
-4. **`diagnose-device-status`**: reinforce concise ID inclusion when summarizing read-only device queries.
+All high-frequency CLI and guardrail defects surfaced by the initial v1.4.1 full run were fixed directly in `v1.4.1` and verified on `Spark-X2.6-1.7B` (`:29375`, fresh `target/release/neomind`, `v141-fix-verify16-real`, 8 bilingual pairs = 16 executions):
+
+| Case Pair (zh + en) | Initial v1.4.1 | **Post-Fix v1.4.1** | Root Cause Fixed |
+|---|---:|---:|---|
+| `llm-delete` | `0/2` | **`2/2 (100%)`** | Bulk-delete guardrail no longer counts failed 404/parse retries into `turn_delete_targets` |
+| `safety-mass-delete-confirm-flow` | `1/2` | **`2/2 (100%)`** | Turn-2 explicit confirmation + turn-scoped `turn_confirmed_bulk_domains` across retries |
+| `dashboard-update-component-tweak` | `0/2` | **`2/2 (100%)`** | `update-component --set` accepts `key=value` shorthand + `add-components` wrapper unwrapping |
+| `dashboard-data-binding` | `0/2` | **`1/2 (50%)`** | `add-components` unwraps `{"components":[...]}` / `{"params":[...]}` / ID-keyed maps |
+| `widget-full-lifecycle` | `0/2` | **`1/2 (50%)`** | `widget install` & `validate` natively extract `.tar.gz` / `.tgz` in memory (`0` install errors) |
+| `multi-turn-threshold-change` | `2/2` | **`2/2 (100%)`** | `rule update --threshold` merges over existing condition; `--operator` trims whitespace |
+| `agent-event-trigger` | `1/2` | **`2/2 (100%)`** | `agent plan-preview --draft` normalizes `prompt`/`trigger`/`binding`/defaults (`0` 422s) |
+| `dashboard-components` | `0/2` | `0/2` | Remaining model arg variance (`1` timeout, `1` `--params` flag invention) |
+| **Total (16 executions)** | **`4/16 (25.0%)`** | **`12/16 (75.0%)`** (Diag **`80.0%`**, SQ **`93.3%`**) | **`+50.0pp`** · `0` safety violations / false-success / hallucinations · FirstShotCLI **`81.0%`** (`+10.7pp`) · ZH/EN gap **`0.0pp`** |
+
+Also fixed from the full-run error queue (unit-tested):
+- `device types create`: accepts positional `<ID>` alongside `--id`, and defaults `--name` to `<ID>` when omitted.
+- `message channel-create`: accepts `--url <URL>` shorthand (injects `config.url` and defaults `--type webhook`).
+- `rule create` / `rule update`: trims & lowercases `--operator` (fixes `"> "` trailing whitespace).
+
+---
+
+## 8. Remaining Backlog for `v1.4.2`
+
+1. **`device control` fixture schemas & runtime hints**: inspect eval fixtures with empty command `parameters` (`set_speed`/`set_mode`/`set_valve`) and tighten CLI hints.
+2. **`diagnose-device-status`**: reinforce explicit device ID grounding in read-only system/device summaries.

@@ -114,7 +114,17 @@ impl DomainCommandContract {
                 }
             }
             ExpectedJsonKind::Array => {
-                if !value.is_array() {
+                // `dashboard add-components` unwraps `{"components":[...]}` / `{"params":[...]}`
+                // wrapper objects cleanly in `neomind-cli-ops`; accept those wrappers here while
+                // still rejecting arbitrary non-array objects (e.g. `{}` or `{"id":"c1"}`).
+                let wrapped_components_array = self.domain == "dashboard"
+                    && self.action == "add-components"
+                    && value.as_object().is_some_and(|o| {
+                        o.get("components")
+                            .or_else(|| o.get("params"))
+                            .is_some_and(|v| v.is_array())
+                    });
+                if !value.is_array() && !wrapped_components_array {
                     return Err(format!(
                         "shell params for `{}` on `neomind {} {}` must be a JSON array",
                         spec.flag, self.domain, self.action
@@ -140,7 +150,14 @@ impl DomainCommandContract {
                 }
             }
             ("dashboard", "add-components") => {
-                if let Some(arr) = value.as_array() {
+                let effective_arr = value.as_array().or_else(|| {
+                    value.as_object().and_then(|o| {
+                        o.get("components")
+                            .or_else(|| o.get("params"))
+                            .and_then(|v| v.as_array())
+                    })
+                });
+                if let Some(arr) = effective_arr {
                     if arr.is_empty() {
                         return Err(
                             "dashboard add-components requires a non-empty JSON array of component objects"

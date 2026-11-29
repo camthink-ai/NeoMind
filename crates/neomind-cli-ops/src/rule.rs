@@ -108,9 +108,10 @@ const DEFAULT_COOLDOWN_MS: u64 = 300_000;
 /// single-comparison, single-notify-action shape; complex rules go through
 /// `--body` instead.
 pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value> {
+    let normalized_op = args.operator.trim().to_ascii_lowercase();
     let operator = OPERATORS
         .iter()
-        .find(|(alias, _)| *alias == args.operator)
+        .find(|(alias, _)| *alias == normalized_op.as_str())
         .map(|(_, canonical)| canonical.to_string())
         .ok_or_else(|| {
             anyhow::anyhow!(
@@ -257,8 +258,35 @@ pub fn compose_rule_update_body(
         || patch.operator.is_some()
         || patch.threshold.is_some();
     if retargeting {
+        let existing_cond = existing.get("condition").and_then(|v| v.as_object());
+        let existing_source = existing_cond
+            .and_then(|c| c.get("source"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let existing_op = existing_cond
+            .and_then(|c| c.get("operator"))
+            .and_then(|v| v.as_str())
+            .map(str::to_string);
+        let existing_threshold = existing_cond
+            .and_then(|c| c.get("threshold"))
+            .and_then(|v| v.as_f64());
+
         let source = match (patch.trigger_device, patch.metric, patch.source) {
             (Some(device), Some(metric), None) => format!("device:{}:{}", device, metric),
+            (Some(device), Some(metric), Some(source)) => {
+                let derived = format!("device:{}:{}", device, metric);
+                if source == derived {
+                    derived
+                } else {
+                    anyhow::bail!(
+                        "conflicting source flags: --trigger-device '{}' + --metric '{}' builds '{}', which conflicts with --source '{}'; pass one or make them match",
+                        device,
+                        metric,
+                        derived,
+                        source
+                    );
+                }
+            }
             (None, None, Some(source)) => {
                 let parts: Vec<&str> = source.split(':').collect();
                 let valid =
@@ -271,30 +299,42 @@ pub fn compose_rule_update_body(
                 }
                 source.to_string()
             }
+            (None, None, None) => existing_source.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "re-targeting needs the complete condition: pass --trigger-device + --metric (or --source), --operator and --threshold together — or use --body with the full definition"
+                )
+            })?,
             _ => anyhow::bail!(
                 "re-targeting needs the complete condition: pass --trigger-device + --metric (or --source), --operator and --threshold together — or use --body with the full definition"
             ),
         };
         let operator = match patch.operator {
-            Some(op) => OPERATORS
-                .iter()
-                .find(|(alias, _)| *alias == op)
-                .map(|(_, canonical)| canonical.to_string())
-                .ok_or_else(|| {
-                    anyhow::anyhow!(
-                        "invalid --operator '{}': valid values are greater_than | less_than | greater_equal | less_equal | equal | not_equal",
-                        op
-                    )
-                })?,
-            None => anyhow::bail!(
-                "re-targeting needs --operator (and --threshold) together with the trigger flags — or use --body with the full definition"
-            ),
+            Some(op) => {
+                let norm = op.trim().to_ascii_lowercase();
+                OPERATORS
+                    .iter()
+                    .find(|(alias, _)| *alias == norm.as_str())
+                    .map(|(_, canonical)| canonical.to_string())
+                    .ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "invalid --operator '{}': valid values are greater_than | less_than | greater_equal | less_equal | equal | not_equal",
+                            op
+                        )
+                    })?
+            }
+            None => existing_op.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "re-targeting needs --operator (and --threshold) together with the trigger flags — or use --body with the full definition"
+                )
+            })?,
         };
         let threshold = match patch.threshold {
             Some(t) => t,
-            None => anyhow::bail!(
-                "re-targeting needs --threshold (and --operator) together with the trigger flags — or use --body with the full definition"
-            ),
+            None => existing_threshold.ok_or_else(|| {
+                anyhow::anyhow!(
+                    "re-targeting needs --threshold (and --operator) together with the trigger flags — or use --body with the full definition"
+                )
+            })?,
         };
         body.as_object_mut()
             .expect("projected body is an object")
@@ -602,9 +642,19 @@ mod tests {
     }
 
     #[test]
-    fn threshold_only_patch_requires_the_full_condition_flags() {
+    fn threshold_only_patch_preserves_existing_source_and_operator() {
         let p = patch(None, None, None, None, Some(15.0), None);
-        let err = compose_rule_update_body(&existing_rule(), &p)
+        let body = compose_rule_update_body(&existing_rule(), &p).unwrap();
+        assert_eq!(
+            body["condition"]["source"],
+            "device:sensor-002:values.battery"
+        );
+        assert_eq!(body["condition"]["operator"], "less_than");
+        assert_eq!(body["condition"]["threshold"], 15.0);
+        // Without an existing comparison condition, threshold-only still fails clearly.
+        let mut no_cond = existing_rule();
+        no_cond.as_object_mut().unwrap().remove("condition");
+        let err = compose_rule_update_body(&no_cond, &p)
             .unwrap_err()
             .to_string();
         assert!(err.contains("complete condition"), "{err}");
@@ -612,6 +662,23 @@ mod tests {
             err.contains("--body"),
             "must teach the full-body alternative: {err}"
         );
+    }
+
+    #[test]
+    fn operator_trims_whitespace_and_case() {
+        let args = RuleFastPathArgs {
+            name: "co2",
+            trigger_device: Some("room-1"),
+            metric: Some("co2_ppm"),
+            source: None,
+            operator: " > ",
+            threshold: 1000.0,
+            notify: None,
+            severity: None,
+            cooldown: None,
+        };
+        let body = build_rule_body(&args).unwrap();
+        assert_eq!(body["condition"]["operator"], "greater_than");
     }
 
     #[test]

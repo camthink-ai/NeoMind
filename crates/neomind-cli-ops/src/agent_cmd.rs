@@ -1722,16 +1722,85 @@ pub async fn invoke_agent_with_payload(
     Ok(CliResponse::success(data, &message))
 }
 
+/// Normalize common LLM shorthand fields in an AgentSpecDraft JSON object
+/// before sending to `POST /agents/plan-preview`.
+pub fn normalize_agent_draft(mut draft: serde_json::Value) -> serde_json::Value {
+    let Some(obj) = draft.as_object_mut() else {
+        return draft;
+    };
+    // Alias: "prompt" -> "user_prompt"
+    if !obj.contains_key("user_prompt") {
+        if let Some(p) = obj.remove("prompt") {
+            obj.insert("user_prompt".into(), p);
+        }
+    }
+    // Normalize string trigger shorthand (e.g. "manual", "event", "interval", or descriptive text)
+    if let Some(t_str) = obj
+        .get("trigger")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    {
+        let lower = t_str.trim().to_ascii_lowercase();
+        let normalized_trigger = if lower == "manual" {
+            json!({ "kind": "manual" })
+        } else if lower == "interval" {
+            json!({ "kind": "interval", "every_secs": 300 })
+        } else if lower.starts_with("cron:") {
+            let expr = t_str.trim()[5..].trim();
+            json!({ "kind": "cron", "expr": expr, "timezone": "UTC" })
+        } else if lower == "event"
+            || lower.contains("event")
+            || lower.contains("report")
+            || lower.contains("data")
+            || t_str.contains("上报")
+            || t_str.contains("触发")
+        {
+            json!({ "kind": "event", "filter": {} })
+        } else {
+            json!({ "kind": "manual" })
+        };
+        obj.insert("trigger".into(), normalized_trigger);
+    } else if !obj.contains_key("trigger") {
+        obj.insert("trigger".into(), json!({ "kind": "manual" }));
+    }
+    // Default missing input contract (lifting shorthand "binding": "<device_id>" if present)
+    if !obj.contains_key("input") {
+        let mut reqs = Vec::new();
+        if let Some(binding_dev) = obj
+            .remove("binding")
+            .and_then(|v| v.as_str().map(str::to_string))
+        {
+            if !binding_dev.trim().is_empty() {
+                reqs.push(json!({
+                    "key": "device",
+                    "source": { "kind": "whole_device", "device_id": binding_dev.trim() },
+                    "timeout_secs": 10,
+                    "result_type": "structured_json",
+                    "freshness": { "kind": "any" },
+                    "on_missing": "skip"
+                }));
+            }
+        }
+        obj.insert("input".into(), json!({ "requirements": reqs }));
+    }
+    // Default missing tool_policy
+    if !obj.contains_key("tool_policy") {
+        obj.insert("tool_policy".into(), json!("disabled"));
+    }
+    draft
+}
+
 /// Static EffectivePlan preview from an AgentSpecDraft (zero external reads).
 ///
 /// POST `/agents/plan-preview` with `{ "draft": ... }`. Does not create an agent.
 pub async fn plan_preview_agent(client: &ApiClient, draft_json: &str) -> Result<CliResponse> {
-    let draft = crate::json_arg::parse_json_arg(draft_json).map_err(|e| {
+    let raw_draft = crate::json_arg::parse_json_arg(draft_json).map_err(|e| {
         anyhow::anyhow!(
             "--draft is not valid JSON: {e} — expected an AgentSpecDraft object \
              (name, user_prompt, trigger, input, tool_policy, notify, …)."
         )
     })?;
+    let draft = normalize_agent_draft(raw_draft);
     let body = json!({ "draft": draft });
     let data = client.post("/agents/plan-preview", &body).await?;
     Ok(CliResponse::success(
@@ -1741,6 +1810,29 @@ pub async fn plan_preview_agent(client: &ApiClient, draft_json: &str) -> Result<
             &data,
         ),
     ))
+}
+
+#[cfg(test)]
+mod draft_normalize_tests {
+    use super::normalize_agent_draft;
+    use serde_json::json;
+
+    #[test]
+    fn normalize_agent_draft_handles_prompt_binding_and_string_trigger() {
+        let out = normalize_agent_draft(json!({
+            "name": "battery-watcher",
+            "prompt": "Check battery and summarize",
+            "binding": "sensor-001",
+            "trigger": "sensor-001 reports new data"
+        }));
+        assert_eq!(out["user_prompt"], "Check battery and summarize");
+        assert_eq!(out["trigger"]["kind"], "event");
+        assert_eq!(out["tool_policy"], "disabled");
+        assert_eq!(
+            out["input"]["requirements"][0]["source"]["device_id"],
+            "sensor-001"
+        );
+    }
 }
 
 /// Authorized dry-run / structured test for a saved agent.

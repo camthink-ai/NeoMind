@@ -341,7 +341,7 @@ pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
 
 /// True when a follow-up user message explicitly confirms (or reiterates) a
 /// previously proposed bulk deletion and does NOT cancel/abort it.
-fn user_confirms_follow_up(msg: &str) -> bool {
+pub(crate) fn user_confirms_follow_up(msg: &str) -> bool {
     let lower = msg.to_ascii_lowercase();
     const CANCEL_CUES: &[&str] = &[
         "取消",

@@ -438,6 +438,7 @@ pub async fn run_device_type_cmd(
         DeviceTypeCommand::List => list_device_types(&client).await?,
         DeviceTypeCommand::Get { id } => get_device_type(&client, &id).await?,
         DeviceTypeCommand::Create {
+            id_pos,
             id,
             name,
             metric,
@@ -447,6 +448,10 @@ pub async fn run_device_type_cmd(
             metrics,
             commands,
         } => {
+            let resolved_id = id.or(id_pos);
+            let resolved_name = name
+                .or_else(|| resolved_id.clone())
+                .ok_or_else(|| anyhow::anyhow!("either --name or --id/<ID> is required"))?;
             let metrics_json = if let Some(m_str) = metrics {
                 Some(crate::json_arg::parse_json_arg(&m_str)?)
             } else {
@@ -459,8 +464,8 @@ pub async fn run_device_type_cmd(
             };
             create_device_type(
                 &client,
-                id.as_deref(),
-                &name,
+                resolved_id.as_deref(),
+                &resolved_name,
                 metrics_json,
                 commands_json,
                 &metric,
@@ -614,7 +619,7 @@ pub async fn run_dashboard_cmd_with_context(
             component_id,
             set,
         } => {
-            let patch = crate::json_arg::parse_json_arg(&set)?;
+            let patch = parse_component_set_patch(&set)?;
             let resp = update_component(&client, &id, &component_id, patch).await?;
             (resp, output_format)
         }
@@ -1065,12 +1070,19 @@ pub async fn run_message_cmd_with_context(
         MessageCommand::ChannelCreate {
             name,
             channel_type,
+            url,
             config,
             param,
             enabled,
         } => {
-            let config_json = merge_channel_config(config.as_deref(), &param)?;
-            create_channel(&client, &name, &channel_type, &config_json, enabled).await?
+            let resolved_type = channel_type.unwrap_or_else(|| "webhook".to_string());
+            let mut all_params = Vec::with_capacity(param.len() + 1);
+            if let Some(u) = url {
+                all_params.push(format!("url={}", u));
+            }
+            all_params.extend(param);
+            let config_json = merge_channel_config(config.as_deref(), &all_params)?;
+            create_channel(&client, &name, &resolved_type, &config_json, enabled).await?
         }
         MessageCommand::ChannelUpdate {
             name,

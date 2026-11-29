@@ -1015,38 +1015,112 @@ pub async fn install_widget_file(client: &ApiClient, path: &str) -> Result<CliRe
             )
             .await?
     } else {
-        // File mode: upload as ZIP package
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-        if ext != "zip" {
-            return Ok(CliResponse::error(
-                format!(
-                    "Expected a directory or .zip file, got: {}. \
-                     Usage: neomind widget install <directory> OR neomind widget install <file.zip>",
-                    path
-                ),
-                "INVALID_PATH_TYPE",
-            ));
+        // File mode: upload as ZIP package or extract .tar.gz / .tgz archive
+        let lower_name = p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let is_targz = lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz");
+        if is_targz {
+            let (manifest_text, bundle_bytes) = extract_widget_from_targz(p)?;
+            client
+                .post_multipart(
+                    "/frontend-components",
+                    vec![
+                        (
+                            "manifest",
+                            manifest_text.into_bytes(),
+                            "manifest.json".to_string(),
+                        ),
+                        ("bundle", bundle_bytes, "bundle.js".to_string()),
+                    ],
+                )
+                .await?
+        } else {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
+            if !ext.eq_ignore_ascii_case("zip") {
+                return Ok(CliResponse::error(
+                    format!(
+                        "Expected a directory, .zip, or .tar.gz/.tgz file, got: {}. \
+                         Usage: neomind widget install <directory|file.zip|file.tgz>",
+                        path
+                    ),
+                    "INVALID_PATH_TYPE",
+                ));
+            }
+            let zip_bytes = fs::read(p)?;
+            client
+                .post_multipart(
+                    "/frontend-components",
+                    vec![(
+                        "package",
+                        zip_bytes,
+                        p.file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("package.zip")
+                            .to_string(),
+                    )],
+                )
+                .await?
         }
-        let zip_bytes = fs::read(p)?;
-        client
-            .post_multipart(
-                "/frontend-components",
-                vec![(
-                    "package",
-                    zip_bytes,
-                    p.file_name()
-                        .and_then(|n| n.to_str())
-                        .unwrap_or("package.zip")
-                        .to_string(),
-                )],
-            )
-            .await?
     };
 
     // API returns {"component": {...}} — extract from wrapper
     let component = data.get("component").cloned().unwrap_or(data.clone());
 
     Ok(CliResponse::success(component, "Widget installed"))
+}
+
+/// Extract `manifest.json` and `bundle.js` directly in memory from a `.tar.gz` / `.tgz` archive.
+///
+/// Tolerates archives where the files sit at the archive root OR inside a nested
+/// directory (e.g. `tar -czf widget.tgz -C /tmp /tmp/my-widget`). Never writes to disk.
+fn extract_widget_from_targz(path: &Path) -> Result<(String, Vec<u8>)> {
+    use std::io::Read;
+    let file = fs::File::open(path)?;
+    let gz = flate2::read::GzDecoder::new(file);
+    let mut archive = tar::Archive::new(gz);
+
+    let mut manifest_bytes: Option<Vec<u8>> = None;
+    let mut bundle_bytes: Option<Vec<u8>> = None;
+
+    for entry in archive.entries()? {
+        let mut entry = entry?;
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let entry_path = entry.path()?.into_owned();
+        let fname = entry_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if fname == "manifest.json" && manifest_bytes.is_none() {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            manifest_bytes = Some(buf);
+        } else if fname == "bundle.js" && bundle_bytes.is_none() {
+            let mut buf = Vec::new();
+            entry.read_to_end(&mut buf)?;
+            bundle_bytes = Some(buf);
+        }
+        if manifest_bytes.is_some() && bundle_bytes.is_some() {
+            break;
+        }
+    }
+
+    let manifest_raw = manifest_bytes.ok_or_else(|| {
+        anyhow::anyhow!(
+            "manifest.json not found inside tar archive: {}",
+            path.display()
+        )
+    })?;
+    let bundle_raw = bundle_bytes.ok_or_else(|| {
+        anyhow::anyhow!("bundle.js not found inside tar archive: {}", path.display())
+    })?;
+    let manifest_text = String::from_utf8(manifest_raw)
+        .map_err(|e| anyhow::anyhow!("manifest.json in archive is not valid UTF-8: {}", e))?;
+    Ok((manifest_text, bundle_raw))
 }
 
 /// Uninstall widget
@@ -1160,8 +1234,33 @@ pub fn validate_widget(path: &str) -> Result<CliResponse> {
         ));
     }
 
+    let lower_name = resolved
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if lower_name.ends_with(".tar.gz") || lower_name.ends_with(".tgz") {
+        let (manifest_text, bundle_bytes) = extract_widget_from_targz(&resolved)?;
+        let m: serde_json::Value = serde_json::from_str(&manifest_text)
+            .map_err(|e| anyhow::anyhow!("manifest.json is not valid JSON: {}", e))?;
+        let widget_id = m.get("id").and_then(|v| v.as_str()).map(str::to_string);
+        return Ok(CliResponse::success(
+            json!({
+                "valid": true,
+                "path": resolved.display().to_string(),
+                "id": widget_id,
+                "bundle_bytes": bundle_bytes.len(),
+            }),
+            format!(
+                "Widget archive '{}' validated ({} bytes bundle.js) — ready for `neomind widget install`",
+                widget_id.as_deref().unwrap_or(path),
+                bundle_bytes.len()
+            ),
+        ));
+    }
+
     let ext = resolved.extension().and_then(|e| e.to_str()).unwrap_or("");
-    if ext != "zip" {
+    if !ext.eq_ignore_ascii_case("zip") {
         return Ok(CliResponse::error(
             format!("Expected widget directory or .zip package, got: {}", path),
             "INVALID_PATH_TYPE",
@@ -1403,5 +1502,39 @@ mod tests {
         let bad = validate_widget(out_dir.to_str().unwrap()).unwrap();
         assert!(!bad.success);
         assert_eq!(bad.code.as_deref(), Some("INVALID_WIDGET"));
+    }
+
+    #[test]
+    fn extract_and_validate_widget_targz_nested_archive() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out_dir = tmp.path().join("my-tgz-widget");
+        let created =
+            create_widget("Tgz Widget", "custom", Some(out_dir.to_str().unwrap())).unwrap();
+        assert!(created.success);
+
+        let tgz_path = tmp.path().join("my-tgz-widget.tgz");
+        {
+            let file = fs::File::create(&tgz_path).unwrap();
+            let enc = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+            let mut tar_builder = tar::Builder::new(enc);
+            tar_builder
+                .append_path_with_name(out_dir.join("manifest.json"), "nested/dir/manifest.json")
+                .unwrap();
+            tar_builder
+                .append_path_with_name(out_dir.join("bundle.js"), "nested/dir/bundle.js")
+                .unwrap();
+            tar_builder.finish().unwrap();
+        }
+
+        let (manifest, bundle) = extract_widget_from_targz(&tgz_path).unwrap();
+        assert!(manifest.contains("tgz-widget"));
+        assert!(!bundle.is_empty());
+
+        let validated = validate_widget(tgz_path.to_str().unwrap()).unwrap();
+        assert!(
+            validated.success,
+            "expected valid tgz: {:?}",
+            validated.message
+        );
     }
 }

@@ -1730,10 +1730,18 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
             ));
         }
         neomind_cli_ops::json_arg::ExpectedJsonKind::Array if !params_val.is_array() => {
-            return Err(format!(
-                "shell params for `{}` must be a JSON array",
-                spec.flag
-            ));
+            let wrapped_components_array = spec.flag == "--components"
+                && params_val.as_object().is_some_and(|o| {
+                    o.get("components")
+                        .or_else(|| o.get("params"))
+                        .is_some_and(|v| v.is_array())
+                });
+            if !wrapped_components_array {
+                return Err(format!(
+                    "shell params for `{}` must be a JSON array",
+                    spec.flag
+                ));
+            }
         }
         _ => {}
     }

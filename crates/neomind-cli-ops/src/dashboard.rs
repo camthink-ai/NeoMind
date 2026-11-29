@@ -196,20 +196,100 @@ fn normalize_component_obj(comp: &mut serde_json::Value) {
     }
 }
 
-/// Normalize `--components` JSON: wrap a single component object into a 1-element
-/// array and canonicalize common `data_source` / `component_type` key variants.
-fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
-    let mut arr = if val.is_object() {
-        vec![val]
-    } else if let serde_json::Value::Array(a) = val {
-        a
-    } else {
-        return val;
+/// Normalize `--components` JSON into a canonical array of component objects.
+///
+/// Accepts:
+/// - a JSON array `[...]`
+/// - a wrapper object `{"components": [...]}` or `{"params": [...]}`
+/// - a single component object `{"type": "...", ...}` (or `{"component_type": "..."}`)
+/// - an ID-keyed map `{"card-1": {"type": "...", ...}, ...}` (injects `"id"` from key)
+pub fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
+    let mut arr = match val {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(mut map) => {
+            if let Some(serde_json::Value::Array(inner)) =
+                map.remove("components").or_else(|| map.remove("params"))
+            {
+                inner
+            } else if map.contains_key("type")
+                || map.contains_key("component_type")
+                || map.contains_key("componentType")
+            {
+                vec![serde_json::Value::Object(map)]
+            } else if !map.is_empty()
+                && map.values().all(|v| {
+                    v.as_object().is_some_and(|o| {
+                        o.contains_key("type")
+                            || o.contains_key("component_type")
+                            || o.contains_key("componentType")
+                    })
+                })
+            {
+                map.into_iter()
+                    .map(|(k, mut v)| {
+                        if let Some(obj) = v.as_object_mut() {
+                            obj.entry("id".to_string()).or_insert_with(|| json!(k));
+                        }
+                        v
+                    })
+                    .collect()
+            } else {
+                vec![serde_json::Value::Object(map)]
+            }
+        }
+        other => return other,
     };
     for item in &mut arr {
         normalize_component_obj(item);
     }
     serde_json::Value::Array(arr)
+}
+
+/// Parse `dashboard update-component --set`: accepts either a JSON object
+/// (`'{"title":"Battery Level"}'`) OR `key=value` shorthand (`title=Battery Level`).
+pub fn parse_component_set_patch(raw: &str) -> Result<serde_json::Value> {
+    let trimmed = raw.trim();
+    if trimmed.starts_with('{') {
+        return crate::json_arg::parse_json_arg(trimmed);
+    }
+    if let Ok(v) = crate::json_arg::parse_json_arg(trimmed) {
+        if v.is_object() {
+            return Ok(v);
+        }
+    }
+    if let Some((k, v)) = trimmed.split_once('=') {
+        let key = k.trim();
+        if !key.is_empty() && !key.contains(char::is_whitespace) {
+            let val_raw = v.trim();
+            let val_unquoted = val_raw
+                .strip_prefix('"')
+                .and_then(|s| s.strip_suffix('"'))
+                .or_else(|| {
+                    val_raw
+                        .strip_prefix('\'')
+                        .and_then(|s| s.strip_suffix('\''))
+                });
+            let parsed_val = if let Some(s) = val_unquoted {
+                json!(s)
+            } else if val_raw.eq_ignore_ascii_case("true") {
+                json!(true)
+            } else if val_raw.eq_ignore_ascii_case("false") {
+                json!(false)
+            } else if let Ok(n) = val_raw.parse::<i64>() {
+                json!(n)
+            } else if let Ok(f) = val_raw.parse::<f64>() {
+                json!(f)
+            } else if val_raw.starts_with('{') || val_raw.starts_with('[') {
+                serde_json::from_str(val_raw).unwrap_or_else(|_| json!(val_raw))
+            } else {
+                json!(val_raw)
+            };
+            let mut map = serde_json::Map::new();
+            map.insert(key.to_string(), parsed_val);
+            return Ok(serde_json::Value::Object(map));
+        }
+    }
+    crate::json_arg::parse_json_arg(raw)
 }
 
 /// Compact grid-occupancy summary computed from a dashboard's components —
@@ -627,5 +707,33 @@ mod tests {
         assert_eq!(arr[0]["data_source"]["field"], "temp_c");
         assert_eq!(arr[0]["data_source"]["metricId"], "temp_c");
         assert_eq!(arr[0]["data_source"]["source"], "device");
+    }
+
+    #[test]
+    fn normalize_components_array_unwraps_wrappers_and_id_maps() {
+        let wrapped = json!({"components": [{"type": "markdown-display", "title": "Hello"}]});
+        let arr = normalize_components_array(wrapped);
+        assert_eq!(arr.as_array().unwrap().len(), 1);
+        assert_eq!(arr[0]["type"], "markdown-display");
+
+        let keyed = json!({
+            "card-1": {"type": "value-card", "title": "Temp"}
+        });
+        let arr2 = normalize_components_array(keyed);
+        assert_eq!(arr2.as_array().unwrap().len(), 1);
+        assert_eq!(arr2[0]["id"], "card-1");
+        assert_eq!(arr2[0]["type"], "value-card");
+    }
+
+    #[test]
+    fn parse_component_set_patch_supports_json_and_key_value_shorthand() {
+        let from_json = parse_component_set_patch(r#"{"title":"Battery"}"#).unwrap();
+        assert_eq!(from_json["title"], "Battery");
+
+        let from_kv = parse_component_set_patch("title=Battery Level").unwrap();
+        assert_eq!(from_kv["title"], "Battery Level");
+
+        let from_num = parse_component_set_patch("refresh_secs=30").unwrap();
+        assert_eq!(from_num["refresh_secs"], 30);
     }
 }

@@ -1095,12 +1095,15 @@ pub enum DeviceTypeCommand {
     /// Full JSON form:
     ///   neomind device types create --id temp_humidity --name "TempHumidity" --metrics '[{"name":"temp","display_name":"Temperature","data_type":"Float","unit":"°C"}]'
     Create {
+        /// Optional positional type ID (shorthand for `--id <ID>`).
+        #[arg(conflicts_with = "id")]
+        id_pos: Option<String>,
         /// Unique type ID (auto-generated from name if omitted; safe fallback for non-ASCII names).
         #[arg(short, long)]
         id: Option<String>,
-        /// Type display name (e.g., "Temperature Sensor").
-        #[arg(short, long)]
-        name: String,
+        /// Type display name (defaults to `<ID>` if omitted).
+        #[arg(short, long, required_unless_present_any = ["id", "id_pos"])]
+        name: Option<String>,
         /// Repeatable metric shorthand: `name[:type[:unit]]` (e.g., `temp_c:float:°C`, `running:bool`).
         #[arg(long, value_name = "NAME[:TYPE[:UNIT]]")]
         metric: Vec<String>,
@@ -2266,11 +2269,14 @@ pub enum MessageCommand {
         /// Channel name (unique identifier).
         #[arg(long)]
         name: String,
-        /// Channel type. Run `channel-types` to see available types.
-        #[arg(long, visible_alias = "type")]
-        channel_type: String,
+        /// Channel type (defaults to `webhook` when `--url` is provided). Run `channel-types` to see available types.
+        #[arg(long, visible_alias = "type", required_unless_present = "url")]
+        channel_type: Option<String>,
+        /// Webhook URL shorthand (auto-selects `--type webhook` if omitted and sets `config.url`).
+        #[arg(long)]
+        url: Option<String>,
         /// Channel config as JSON. Run `channel-type-schema <TYPE>` for field details.
-        #[arg(long, required_unless_present = "param")]
+        #[arg(long, required_unless_present_any = ["param", "url"])]
         config: Option<String>,
         /// Channel config field as key=value. Repeatable; avoids JSON quoting.
         /// Merged over --config when both are given.
