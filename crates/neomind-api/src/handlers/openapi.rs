@@ -123,6 +123,7 @@ route index (including not-yet-schematized endpoints): /api/docs/routes.json."
         crate::handlers::dashboards::duplicate_dashboard_handler,
         crate::handlers::dashboards::list_templates_handler,
         crate::handlers::dashboards::get_template_handler,
+        crate::handlers::dashboard_snapshot::get_dashboard_snapshot_handler,
         // ---- shares ----
         crate::handlers::dashboards::get_shared_dashboard_handler,
         crate::handlers::dashboard_snapshot::get_shared_dashboard_snapshot_handler,

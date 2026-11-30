@@ -10,10 +10,10 @@ origin: builtin
 priority: 85
 token_budget: 14000
 triggers:
-  keywords: [dashboard, 仪表盘, 仪表板, create dashboard, 组件, widget, component, 数据源, data source, dashboard component, dashboard widget, 绑定数据, bind data, 创建仪表盘, 监控面板, share dashboard, 共享仪表盘, add-components, 添加组件, 删除组件, remove component, 显示到, 展示到, 放到首页, 上屏, show on, display on, home page, visualization, 可视化]
+  keywords: [dashboard, 仪表盘, 仪表板, create dashboard, 组件, widget, component, 数据源, data source, dashboard component, dashboard widget, 绑定数据, bind data, 创建仪表盘, 监控面板, share dashboard, 共享仪表盘, add-components, 添加组件, 删除组件, remove component, 显示到, 展示到, 放到首页, 上屏, show on, display on, home page, visualization, 可视化, screenshot, snapshot, 截图, 快照, 墨水屏, e-ink, eink]
   tool_target:
     - tool: dashboard
-      actions: [list, get, create, update, delete, share, add-components, update-component, remove-components]
+      actions: [list, get, create, update, delete, share, snapshot, add-components, update-component, remove-components]
     - tool: widget
       actions: [list, get]
     - tool: device
@@ -46,7 +46,8 @@ Load widget/layout/binding reference sections before constructing complex config
 | `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
 | `neomind dashboard remove-components <id>` (with shell `params: ["<cid>"]`) | Remove components by ID |
 | `neomind dashboard delete <id>` | Delete a dashboard |
-| `neomind dashboard share <id>` | Share a dashboard |
+| `neomind dashboard share <id>` | Share a dashboard (returns `share_url` + live `snapshot_url`) |
+| `neomind dashboard snapshot <id>` | Render dashboard PNG/JPG snapshot (`--width`/`--height`/`--fit`/`--eink`/`--palette`/`--rotate`/`--share-url`) |
 | `neomind widget list` | List all ready-to-use widgets (built-in, custom/market, extension) |
 | `neomind widget get <type-or-id>` | Inspect `config_schema` & copy-ready `usage_example` for any widget |
 | `neomind widget market-list` | Browse installable marketplace widgets |
@@ -73,7 +74,8 @@ Ask → answer from this guide with examples (**zero shell writes**). Inspect �
 | `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
 | `neomind dashboard remove-components <id>` (with shell `params: ["<cid>"]`) | Remove components by ID |
 | `neomind dashboard delete <id>` | Delete a dashboard |
-| `neomind dashboard share <id>` | Share a dashboard |
+| `neomind dashboard share <id>` | Share a dashboard (returns `share_url` + live `snapshot_url`) |
+| `neomind dashboard snapshot <id>` | Render dashboard PNG/JPG snapshot (`--width`/`--height`/`--fit`/`--eink`/`--palette`/`--rotate`/`--share-url`) |
 | `neomind widget list` | List all ready-to-use widgets (built-in, custom/market, extension) |
 | `neomind widget get <type-or-id>` | Inspect `config_schema` & copy-ready `usage_example` for any widget |
 | `neomind widget market-list` | Browse installable marketplace widgets |
@@ -522,12 +524,31 @@ neomind dashboard add-components <ID> --components '[
 ## Share Dashboard
 
 ```bash
-neomind dashboard share <ID> --public=true
+neomind dashboard share <ID> --public=false
 neomind dashboard share <ID> --public=true --expires 24h
 neomind dashboard share <ID> --public=true --expires 7d
 neomind dashboard share <ID> --public=true --expires never
 ```
-`--expires` accepts hours (`24`, `24h`), days (`7d`), minutes (`30m`), or `never`.
+`--expires` accepts hours (`24`, `24h`), days (`7d`), minutes (`30m`), or `never`. Response includes both `share_url` and `snapshot_url`.
+
+## Dashboard Snapshot & E-ink Delivery
+
+Use `neomind dashboard snapshot <ID>` to render a live server-side PNG/JPEG (no browser engine needed):
+
+- **Full-length inspection / inline markdown image** (omit `--height` → `--fit full`, renders every row without crushing cards):
+  ```bash
+  neomind dashboard snapshot <ID>
+  # Returns `path` and `image_url` (e.g. /api/images/dashboard-....png) that you can embed as ![Dashboard](/api/images/...)
+  ```
+- **E-ink / fixed-screen URL delivery** (`--share-url` ensures a read-only share token and returns a public `snapshot_url` you can send to the device via `neomind device control`):
+  ```bash
+  neomind dashboard snapshot <ID> --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --rotate 0 --share-url
+  ```
+- **Layout fit & width handling**:
+  - `--fit full` (default when `--height` omitted): tall full-length image containing all rows.
+  - `--fit fit` (default when `--height` given): uniformly scales the full board into exact `W×H` (or pass `--fit clip` to crop only the top viewport).
+  - Narrow widths (`--width < 640`, e.g. `400×300`) automatically reflow 12-column desktop widgets into 1–2 readable columns with zero overlap.
+  - Palettes: `full`, `bw`, `gray4`, `bwr`, `bwry`, `6c`. Supports HTTP `ETag` / `304 Not Modified`.
 
 ## Common Errors & Solutions
 

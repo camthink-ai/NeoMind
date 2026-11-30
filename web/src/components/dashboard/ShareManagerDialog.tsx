@@ -49,6 +49,7 @@ interface ShareToken {
 }
 
 type ResolutionPreset = 'auto' | '800x480' | '400x300' | '1200x825' | '1280x800'
+type SnapshotFitMode = 'auto' | 'full' | 'fit' | 'clip'
 type SnapshotFormat = 'png' | 'jpg'
 type SnapshotPalette = 'full' | 'bw' | 'gray4' | 'bwr' | 'bwry' | '6c'
 type SnapshotRotate = '0' | '90' | '180' | '270'
@@ -78,6 +79,7 @@ export function ShareManagerDialog({
   const [permissionInteractive, setPermissionInteractive] = useState(false)
   const [expiresHours, setExpiresHours] = useState<number | ''>('')
   const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>('auto')
+  const [snapshotFit, setSnapshotFit] = useState<SnapshotFitMode>('auto')
   const [snapshotFormat, setSnapshotFormat] = useState<SnapshotFormat>('png')
   const [snapshotPalette, setSnapshotPalette] = useState<SnapshotPalette>('full')
   const [snapshotRotate, setSnapshotRotate] = useState<SnapshotRotate>('0')
@@ -157,6 +159,9 @@ export function ShareManagerDialog({
     } else {
       params.set('w', '1200')
     }
+    if (snapshotFit !== 'auto') {
+      params.set('fit', snapshotFit)
+    }
     params.set('format', snapshotFormat)
     if (snapshotPalette !== 'full') {
       params.set('eink', '1')
@@ -166,7 +171,7 @@ export function ShareManagerDialog({
       params.set('rotate', snapshotRotate)
     }
     return params.toString()
-  }, [resolutionPreset, snapshotFormat, snapshotPalette, snapshotRotate])
+  }, [resolutionPreset, snapshotFit, snapshotFormat, snapshotPalette, snapshotRotate])
 
   const buildSnapshotUrl = useCallback(
     (st: ShareToken) => {
@@ -213,7 +218,7 @@ export function ShareManagerDialog({
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
               <div className="space-y-1">
                 <Label className={cn(textNano, 'text-muted-foreground')}>
                   {t('visualDashboard.share.snapshot.resolution')}
@@ -231,6 +236,25 @@ export function ShareManagerDialog({
                     <SelectItem value="400x300">{t('visualDashboard.share.snapshot.preset400x300')}</SelectItem>
                     <SelectItem value="1200x825">{t('visualDashboard.share.snapshot.preset1200x825')}</SelectItem>
                     <SelectItem value="1280x800">{t('visualDashboard.share.snapshot.preset1280x800')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.fit')}
+                </Label>
+                <Select
+                  value={snapshotFit}
+                  onValueChange={(v) => setSnapshotFit(v as SnapshotFitMode)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{t('visualDashboard.share.snapshot.fitAuto')}</SelectItem>
+                    <SelectItem value="full">{t('visualDashboard.share.snapshot.fitFull')}</SelectItem>
+                    <SelectItem value="fit">{t('visualDashboard.share.snapshot.fitContain')}</SelectItem>
+                    <SelectItem value="clip">{t('visualDashboard.share.snapshot.fitClip')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

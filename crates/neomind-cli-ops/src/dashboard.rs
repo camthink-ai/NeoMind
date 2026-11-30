@@ -693,6 +693,259 @@ pub async fn share_dashboard(
     Ok(CliResponse::success(data, "Dashboard shared"))
 }
 
+/// Parameters for `neomind dashboard snapshot`.
+#[derive(Debug, Clone, Default)]
+pub struct SnapshotArgs {
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fit: Option<String>,
+    pub format: Option<String>,
+    pub theme: Option<String>,
+    pub eink: bool,
+    pub palette: Option<String>,
+    pub rotate: Option<u16>,
+    pub out: Option<String>,
+    pub share_url: bool,
+}
+
+fn build_snapshot_query(args: &SnapshotArgs) -> String {
+    let mut pairs: Vec<(&'static str, String)> = Vec::new();
+    if let Some(w) = args.width {
+        pairs.push(("w", w.to_string()));
+    }
+    if let Some(h) = args.height {
+        pairs.push(("h", h.to_string()));
+    }
+    if let Some(fit) = args.fit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        pairs.push(("fit", fit.to_string()));
+    }
+    if let Some(fmt) = args
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        pairs.push(("format", fmt.to_string()));
+    }
+    if let Some(theme) = args
+        .theme
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        pairs.push(("theme", theme.to_string()));
+    }
+    if args.eink {
+        pairs.push(("eink", "1".to_string()));
+    }
+    if let Some(palette) = args
+        .palette
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        pairs.push(("palette", palette.to_string()));
+    }
+    if let Some(rotate) = args.rotate {
+        pairs.push(("rotate", rotate.to_string()));
+    }
+    pairs
+        .into_iter()
+        .map(|(k, v)| format!("{}={}", k, encode_path_segment(&v)))
+        .collect::<Vec<_>>()
+        .join("&")
+}
+
+fn sanitize_slug(raw: &str) -> String {
+    let slug: String = raw
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '-'
+            }
+        })
+        .collect();
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() {
+        "dashboard".to_string()
+    } else {
+        trimmed.chars().take(32).collect()
+    }
+}
+
+/// Render a live dashboard snapshot to disk (and optionally return a public `snapshot_url`).
+pub async fn snapshot_dashboard(
+    client: &ApiClient,
+    id: &str,
+    args: &SnapshotArgs,
+) -> Result<CliResponse> {
+    let enc_id = encode_path_segment(id);
+    let qs = build_snapshot_query(args);
+    let endpoint = if qs.is_empty() {
+        format!("/dashboards/{}/snapshot", enc_id)
+    } else {
+        format!("/dashboards/{}/snapshot?{}", enc_id, qs)
+    };
+
+    let (bytes, content_type, snap_w, snap_h) = client.get_bytes(&endpoint).await?;
+    let is_jpg = content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("jpeg") || ct.contains("jpg"))
+        || matches!(
+            args.format
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
+            Some("jpg") | Some("jpeg")
+        );
+    let ext = if is_jpg { "jpg" } else { "png" };
+
+    let (saved_path, image_url) = if let Some(out_path) = args.out.as_deref() {
+        let p = std::path::PathBuf::from(out_path);
+        if let Some(parent) = p.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+            std::fs::create_dir_all(parent)?;
+        }
+        std::fs::write(&p, &bytes)?;
+        (p.to_string_lossy().to_string(), None)
+    } else {
+        let ts = chrono::Utc::now().timestamp_millis();
+        let filename = format!("dashboard-{}-{}.{}", sanitize_slug(id), ts, ext);
+        let data_dir = crate::data_dir::resolve(None)
+            .unwrap_or_else(|_| std::path::PathBuf::from(crate::auto_auth::resolve_data_dir()));
+        let images_dir = data_dir.join("images");
+        if std::fs::create_dir_all(&images_dir).is_ok() {
+            let p = images_dir.join(&filename);
+            if std::fs::write(&p, &bytes).is_ok() {
+                (
+                    p.to_string_lossy().to_string(),
+                    Some(format!("/api/images/{}", filename)),
+                )
+            } else {
+                let p = std::env::temp_dir().join(&filename);
+                std::fs::write(&p, &bytes)?;
+                (p.to_string_lossy().to_string(), None)
+            }
+        } else {
+            let p = std::env::temp_dir().join(&filename);
+            std::fs::write(&p, &bytes)?;
+            (p.to_string_lossy().to_string(), None)
+        }
+    };
+
+    let mut share_url_full: Option<String> = None;
+    let mut snapshot_url_full: Option<String> = None;
+    if args.share_url {
+        let now = chrono::Utc::now().timestamp();
+        let existing_token = client
+            .get(&format!("/dashboards/{}/share", enc_id))
+            .await
+            .ok()
+            .and_then(|v| {
+                let arr = v
+                    .as_array()
+                    .or_else(|| v.get("data").and_then(|d| d.as_array()))?;
+                arr.iter()
+                    .find(|item| {
+                        let interactive = item
+                            .pointer("/permissions/allow_interactive")
+                            .and_then(|b| b.as_bool())
+                            .unwrap_or(false);
+                        let expired = item
+                            .get("expires_at")
+                            .and_then(|e| e.as_i64())
+                            .is_some_and(|exp| exp <= now);
+                        !interactive && !expired
+                    })
+                    .and_then(|item| item.get("token").and_then(|t| t.as_str()))
+                    .map(str::to_string)
+            });
+
+        let token = match existing_token {
+            Some(t) => Some(t),
+            None => client
+                .post(
+                    &format!("/dashboards/{}/share", enc_id),
+                    &json!({ "permissions": { "allow_interactive": false } }),
+                )
+                .await
+                .ok()
+                .and_then(|v| {
+                    v.get("token")
+                        .or_else(|| v.pointer("/data/token"))
+                        .and_then(|t| t.as_str())
+                        .map(str::to_string)
+                }),
+        };
+
+        if let Some(tok) = token {
+            let origin = client.origin_url();
+            share_url_full = Some(format!("{}/share/{}", origin, tok));
+            snapshot_url_full = Some(if qs.is_empty() {
+                format!("{}/api/share/{}/snapshot", origin, tok)
+            } else {
+                format!("{}/api/share/{}/snapshot?{}", origin, tok, qs)
+            });
+        }
+    }
+
+    let mut payload = json!({
+        "dashboard_id": id,
+        "path": saved_path,
+        "format": ext,
+        "bytes": bytes.len(),
+        "width": snap_w,
+        "height": snap_h,
+    });
+    if let Some(u) = image_url.as_ref() {
+        payload["image_url"] = json!(u);
+    }
+    if let Some(su) = share_url_full.as_ref() {
+        payload["share_url"] = json!(su);
+    }
+    if let Some(sn) = snapshot_url_full.as_ref() {
+        payload["snapshot_url"] = json!(sn);
+    }
+
+    let dims = match (snap_w, snap_h) {
+        (Some(w), Some(h)) => format!("{}x{}", w, h),
+        _ => "auto".to_string(),
+    };
+    let msg = match (image_url.as_deref(), snapshot_url_full.as_deref()) {
+        (Some(iu), Some(sn)) => format!(
+            "Rendered snapshot ({}, {} bytes) at {} (image_url: {}, snapshot_url: {})",
+            dims,
+            bytes.len(),
+            saved_path,
+            iu,
+            sn
+        ),
+        (Some(iu), None) => format!(
+            "Rendered snapshot ({}, {} bytes) at {} (image_url: {})",
+            dims,
+            bytes.len(),
+            saved_path,
+            iu
+        ),
+        (None, Some(sn)) => format!(
+            "Rendered snapshot ({}, {} bytes) at {} (snapshot_url: {})",
+            dims,
+            bytes.len(),
+            saved_path,
+            sn
+        ),
+        (None, None) => format!(
+            "Rendered snapshot ({}, {} bytes) at {}",
+            dims,
+            bytes.len(),
+            saved_path
+        ),
+    };
+
+    Ok(CliResponse::success(payload, msg))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

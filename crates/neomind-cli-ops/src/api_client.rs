@@ -146,6 +146,79 @@ impl ApiClient {
         format!("{}{}", self.base_url, path)
     }
 
+    /// Return the server origin URL without the trailing `/api` suffix.
+    pub fn origin_url(&self) -> String {
+        self.base_url
+            .trim_end_matches('/')
+            .strip_suffix("/api")
+            .unwrap_or(self.base_url.trim_end_matches('/'))
+            .to_string()
+    }
+
+    /// GET a binary payload (e.g. rendered dashboard PNG/JPEG snapshot), returning
+    /// `(bytes, content_type, x_snapshot_width, x_snapshot_height)`.
+    pub async fn get_bytes(
+        &self,
+        path: &str,
+    ) -> Result<(Vec<u8>, Option<String>, Option<u32>, Option<u32>)> {
+        for attempt in 0..=MAX_RETRIES {
+            let url = self.url_for(path);
+            let resp = self
+                .add_auth(self.client.get(&url))
+                .send()
+                .await
+                .map_err(Self::map_reqwest_error)?;
+            let status = resp.status();
+            if status.as_u16() == 401
+                && attempt < MAX_RETRIES
+                && self.should_refresh_api_key_on_401()
+            {
+                self.refresh_api_key();
+                continue;
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                let msg = serde_json::from_str::<serde_json::Value>(&text)
+                    .map(|v| extract_error_message(&v))
+                    .unwrap_or_else(|_| text.clone());
+                anyhow::bail!(
+                    "API error ({}): {}{}",
+                    status,
+                    msg,
+                    if status == reqwest::StatusCode::UNAUTHORIZED {
+                        self.unauthorized_hint_for_client()
+                    } else if status == reqwest::StatusCode::NOT_FOUND {
+                        "\nHint: not found — check the exact ID using this resource's list command"
+                    } else {
+                        ""
+                    }
+                );
+            }
+            let content_type = resp
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_string);
+            let width = resp
+                .headers()
+                .get("x-snapshot-width")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u32>().ok());
+            let height = resp
+                .headers()
+                .get("x-snapshot-height")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<u32>().ok());
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(Self::map_reqwest_error)?
+                .to_vec();
+            return Ok((bytes, content_type, width, height));
+        }
+        anyhow::bail!("API request failed after retry — is the server running? Try: neomind health")
+    }
+
     pub async fn get(&self, path: &str) -> Result<serde_json::Value> {
         for attempt in 0..=MAX_RETRIES {
             let url = self.url_for(path);

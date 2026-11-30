@@ -93,7 +93,7 @@ fn collect_known_widget_types(state: &ServerState) -> std::collections::HashSet<
 /// by name (or reuse the name after a `dashboard get` that itself accepts
 /// names); a get-by-name that succeeds followed by a mutation-by-name that
 /// 404s traps small models into hallucinating success (observed 2026-08-23).
-fn resolve_dashboard(
+pub(crate) fn resolve_dashboard(
     state: &ServerState,
     id_or_name: &str,
 ) -> Result<StoredDashboard, ErrorResponse> {

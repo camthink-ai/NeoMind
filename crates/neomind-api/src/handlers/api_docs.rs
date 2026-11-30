@@ -1676,6 +1676,11 @@ pub static ROUTES: &[RouteDoc] = &[
     },
     RouteDoc {
         method: "GET",
+        path: "/api/dashboards/:id/snapshot",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "GET",
         path: "/api/auth/keys",
         auth: "jwt-or-api-key",
     },

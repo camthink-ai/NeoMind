@@ -34,7 +34,10 @@ use std::{
 use tokio::sync::Semaphore;
 
 use crate::{
-    handlers::{dashboards::validate_share_token, ServerState},
+    handlers::{
+        dashboards::{resolve_dashboard, validate_share_token},
+        ServerState,
+    },
     models::error::ErrorResponse,
 };
 
@@ -47,8 +50,10 @@ const SNAPSHOT_MAX_IMAGE_BYTES: usize = 16 * 1024 * 1024;
 pub struct SnapshotQuery {
     /// Target width in pixels (default 1200, clamped 200..=2400)
     pub w: Option<u32>,
-    /// Target height in pixels (auto-computed from dashboard rows if omitted, clamped 240..=2400)
+    /// Target height in pixels (240..=2400; omit for full-length tall image)
     pub h: Option<u32>,
+    /// Layout fit mode: "auto" (default: full if h omitted else fit), "full" (tall image), "fit" (scale whole board), "clip" (top viewport)
+    pub fit: Option<String>,
     /// Output format: "png" (default) or "jpg" / "jpeg"
     pub format: Option<String>,
     /// JPEG quality 30..=100 (default 88)
@@ -170,10 +175,43 @@ impl EinkPalette {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SnapshotFit {
+    Full,
+    Fit,
+    Clip,
+}
+
+impl SnapshotFit {
+    fn from_param(s: Option<&str>, has_explicit_height: bool) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("full") => Self::Full,
+            Some("fit") | Some("contain") => Self::Fit,
+            Some("clip") | Some("crop") => Self::Clip,
+            _ => {
+                if has_explicit_height {
+                    Self::Fit
+                } else {
+                    Self::Full
+                }
+            }
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Full => "full",
+            Self::Fit => "fit",
+            Self::Clip => "clip",
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedSnapshotOptions {
     pub width: u32,
-    pub height: u32,
+    pub target_height: Option<u32>,
+    pub fit: SnapshotFit,
     pub format: SnapshotFormat,
     pub quality: u8,
     pub theme: SnapshotTheme,
@@ -187,6 +225,8 @@ pub struct ResolvedSnapshotOptions {
 struct CachedSnapshot {
     bytes: Arc<Vec<u8>>,
     content_type: &'static str,
+    width: u32,
+    height: u32,
     etag: String,
     expires_at: Instant,
 }
@@ -237,7 +277,8 @@ pub struct ResolvedWidgetData {
     params(
         ("token" = String, Path, description = "Share token"),
         ("w" = Option<u32>, Query, description = "Width in pixels (200..=2400, default 1200)"),
-        ("h" = Option<u32>, Query, description = "Height in pixels (240..=2400, auto if omitted)"),
+        ("h" = Option<u32>, Query, description = "Height in pixels (240..=2400; omit for full-length tall image)"),
+        ("fit" = Option<String>, Query, description = "Layout fit: auto, full (tall image), fit (scale whole board), clip (top viewport)"),
         ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 88)"),
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
@@ -283,12 +324,61 @@ pub async fn get_shared_dashboard_snapshot_handler(
         }
     };
 
-    let opts = resolve_snapshot_options(&dashboard, &query);
+    render_and_serve_dashboard_snapshot(&state, &dashboard, &query, &req_headers).await
+}
+
+/// Render a live dashboard snapshot as PNG or JPEG (authenticated — JWT or API key).
+#[utoipa::path(
+    get,
+    path = "/api/dashboards/{id}/snapshot",
+    tag = "dashboards",
+    params(
+        ("id" = String, Path, description = "Dashboard ID or name"),
+        ("w" = Option<u32>, Query, description = "Width in pixels (200..=2400, default 1200)"),
+        ("h" = Option<u32>, Query, description = "Height in pixels (240..=2400; omit for full-length tall image)"),
+        ("fit" = Option<String>, Query, description = "Layout fit: auto, full (tall image), fit (scale whole board), clip (top viewport)"),
+        ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
+        ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 88)"),
+        ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
+        ("eink" = Option<bool>, Query, description = "High-contrast E-ink layout mode"),
+        ("palette" = Option<String>, Query, description = "E-ink palette: full, bw, gray4, bwr, bwry, 6c"),
+        ("rotate" = Option<u16>, Query, description = "Clockwise rotation degrees: 0, 90, 180, 270"),
+        ("header" = Option<bool>, Query, description = "Show top title/timestamp header bar"),
+        ("nocache" = Option<bool>, Query, description = "Bypass 15s cache")
+    ),
+    responses(
+        (status = 200, description = "Rendered dashboard PNG/JPEG image"),
+        (status = 304, description = "Not Modified (matching ETag)"),
+        (status = 404, description = "Dashboard not found"),
+    )
+)]
+pub async fn get_dashboard_snapshot_handler(
+    State(state): State<ServerState>,
+    Path(id): Path<String>,
+    Query(query): Query<SnapshotQuery>,
+    req_headers: HeaderMap,
+) -> Response {
+    let dashboard = match resolve_dashboard(&state, &id) {
+        Ok(d) => d,
+        Err(e) => return e.into_response(),
+    };
+
+    render_and_serve_dashboard_snapshot(&state, &dashboard, &query, &req_headers).await
+}
+
+async fn render_and_serve_dashboard_snapshot(
+    state: &ServerState,
+    dashboard: &Dashboard,
+    query: &SnapshotQuery,
+    req_headers: &HeaderMap,
+) -> Response {
+    let opts = resolve_snapshot_options(query);
     let cache_key = format!(
-        "{}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}",
         dashboard.id,
         opts.width,
-        opts.height,
+        opts.target_height,
+        opts.fit.as_str(),
         opts.format.as_str(),
         opts.quality,
         opts.theme.as_str(),
@@ -307,12 +397,14 @@ pub async fn get_shared_dashboard_snapshot_handler(
             guard.get(&cache_key).cloned()
         };
         if let Some(cached) = hit {
-            if etag_matches(&req_headers, &cached.etag) {
+            if etag_matches(req_headers, &cached.etag) {
                 return build_not_modified_response(&cached.etag);
             }
             return build_image_response(
                 cached.bytes.as_ref().clone(),
                 cached.content_type,
+                cached.width,
+                cached.height,
                 &cached.etag,
             );
         }
@@ -325,7 +417,7 @@ pub async fn get_shared_dashboard_snapshot_handler(
         }
     };
 
-    let widgets = resolve_dashboard_widgets(&state, &dashboard).await;
+    let widgets = resolve_dashboard_widgets(state, dashboard).await;
     let now_label = chrono::Utc::now().format("%Y-%m-%d %H:%M UTC").to_string();
     let render_dash = dashboard.clone();
     let render_opts = opts.clone();
@@ -335,8 +427,8 @@ pub async fn get_shared_dashboard_snapshot_handler(
     })
     .await;
 
-    let (bytes, etag) = match rendered {
-        Ok(Ok(pair)) => pair,
+    let (bytes, out_w, out_h, etag) = match rendered {
+        Ok(Ok(tuple)) => tuple,
         Ok(Err(e)) => {
             return ErrorResponse::internal(format!("Snapshot render failed: {}", e))
                 .into_response();
@@ -365,17 +457,19 @@ pub async fn get_shared_dashboard_snapshot_handler(
             CachedSnapshot {
                 bytes: Arc::new(bytes.clone()),
                 content_type,
+                width: out_w,
+                height: out_h,
                 etag: etag.clone(),
                 expires_at: now + SNAPSHOT_CACHE_TTL,
             },
         );
     }
 
-    if etag_matches(&req_headers, &etag) {
+    if etag_matches(req_headers, &etag) {
         return build_not_modified_response(&etag);
     }
 
-    build_image_response(bytes, content_type, &etag)
+    build_image_response(bytes, content_type, out_w, out_h, &etag)
 }
 
 fn etag_matches(headers: &HeaderMap, etag: &str) -> bool {
@@ -398,42 +492,30 @@ fn build_not_modified_response(etag: &str) -> Response {
         .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response())
 }
 
-fn build_image_response(bytes: Vec<u8>, content_type: &'static str, etag: &str) -> Response {
+fn build_image_response(
+    bytes: Vec<u8>,
+    content_type: &'static str,
+    width: u32,
+    height: u32,
+    etag: &str,
+) -> Response {
     Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header("X-Snapshot-Width", width.to_string())
+        .header("X-Snapshot-Height", height.to_string())
         .header(header::ETAG, etag)
         .header(header::CACHE_CONTROL, "public, max-age=15")
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
-pub fn resolve_snapshot_options(
-    dashboard: &Dashboard,
-    query: &SnapshotQuery,
-) -> ResolvedSnapshotOptions {
+pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOptions {
     let width = query.w.unwrap_or(1200).clamp(200, 2400);
+    let target_height = query.h.map(|h| h.clamp(240, 2400));
+    let fit = SnapshotFit::from_param(query.fit.as_deref(), target_height.is_some());
     let eink = query.eink.unwrap_or(false);
     let show_header = query.header.unwrap_or(true);
-
-    let max_row = dashboard
-        .components
-        .iter()
-        .map(|c| c.position.y.saturating_add(c.position.h))
-        .max()
-        .unwrap_or(4)
-        .clamp(1, 100);
-
-    let auto_height = {
-        let cols = dashboard.layout.columns.clamp(1, 24);
-        let pad = 16u32;
-        let inner_w = width.saturating_sub(pad * 2);
-        let row_unit = (inner_w / cols).clamp(64, 140);
-        let header_h = if show_header { 48 } else { 0 };
-        (header_h + pad * 2 + max_row.saturating_mul(row_unit)).clamp(240, 2400)
-    };
-
-    let height = query.h.unwrap_or(auto_height).clamp(240, 2400);
     let palette = match query.palette.as_deref() {
         Some(p) => EinkPalette::from_param(Some(p)),
         None if eink => EinkPalette::Bw,
@@ -446,7 +528,8 @@ pub fn resolve_snapshot_options(
 
     ResolvedSnapshotOptions {
         width,
-        height,
+        target_height,
+        fit,
         format: SnapshotFormat::from_param(query.format.as_deref()),
         quality: query.quality.unwrap_or(88).clamp(30, 100),
         theme: if eink {
@@ -935,6 +1018,20 @@ fn palette_for(opts: &ResolvedSnapshotOptions) -> PaletteColors {
     }
 }
 
+fn parse_hex_rgba(hex_str: &str) -> Rgba<u8> {
+    let hex = hex_str.trim().trim_start_matches('#');
+    if hex.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&hex[0..2], 16),
+            u8::from_str_radix(&hex[2..4], 16),
+            u8::from_str_radix(&hex[4..6], 16),
+        ) {
+            return Rgba([r, g, b, 255]);
+        }
+    }
+    Rgba([255, 255, 255, 255])
+}
+
 #[derive(Debug, Clone, Copy)]
 struct RectF {
     x: f32,
@@ -943,40 +1040,134 @@ struct RectF {
     h: f32,
 }
 
-fn component_rect(
-    comp: &DashboardComponent,
+fn is_compact_reflow_widget(component_type: &str) -> bool {
+    matches!(
+        component_type,
+        "value-card" | "led-indicator" | "toggle-switch" | "progress-bar" | "pie-chart"
+    )
+}
+
+fn narrow_widget_height(component_type: &str) -> f32 {
+    if is_compact_reflow_widget(component_type) {
+        84.0
+    } else if matches!(
+        component_type,
+        "line-chart"
+            | "area-chart"
+            | "bar-chart"
+            | "sparkline"
+            | "agent-monitor-widget"
+            | "ai-analyst"
+            | "image-display"
+            | "image-history"
+    ) {
+        136.0
+    } else {
+        88.0
+    }
+}
+
+/// Lay out all dashboard components cleanly either on the desktop grid (`width >= 640`)
+/// or with responsive 1–2 column reflow on narrow screens (`width < 640`).
+/// Returns `(placed_rects_matching_components_order, natural_canvas_height)`.
+fn layout_components(
+    dashboard: &Dashboard,
     cols: u32,
     width: u32,
-    height: u32,
+    explicit_canvas_h: Option<u32>,
     show_header: bool,
-    max_row: u32,
-) -> RectF {
+) -> (Vec<RectF>, u32) {
     let pad = 16.0f32;
     let gap = 12.0f32;
     let header_h = if show_header { 48.0f32 } else { 0.0f32 };
+    let max_allowed_h = (6_400_000 / width.max(1)).clamp(240, 4800);
     let usable_w = (width as f32 - pad * 2.0).max(100.0);
-    let usable_h = (height as f32 - header_h - pad * 2.0).max(100.0);
 
-    let cols_f = cols.max(1) as f32;
-    let rows_f = max_row.max(1) as f32;
-    let cell_w = usable_w / cols_f;
-    let cell_h = usable_h / rows_f;
+    if dashboard.components.is_empty() {
+        let natural_h = explicit_canvas_h.unwrap_or(320).clamp(240, max_allowed_h);
+        return (Vec::new(), natural_h);
+    }
 
-    let x = pad + (comp.position.x as f32) * cell_w + gap * 0.5;
-    let y = header_h + pad + (comp.position.y as f32) * cell_h + gap * 0.5;
-    let w = ((comp.position.w.max(1) as f32) * cell_w - gap).max(24.0);
-    let h = ((comp.position.h.max(1) as f32) * cell_h - gap).max(24.0);
+    if width < 640 {
+        let mut order: Vec<usize> = (0..dashboard.components.len()).collect();
+        order.sort_by_key(|&i| {
+            let p = &dashboard.components[i].position;
+            (p.y, p.x, i)
+        });
 
-    RectF { x, y, w, h }
-}
+        let mut rects = vec![
+            RectF {
+                x: 0.0,
+                y: 0.0,
+                w: 0.0,
+                h: 0.0
+            };
+            dashboard.components.len()
+        ];
+        let two_col = width >= 360;
+        let half_w = ((usable_w - gap) * 0.5).max(80.0);
+        let mut cursor_y = header_h + pad;
+        let mut col_idx = 0usize;
+        let mut row_max_h = 0.0f32;
 
-pub fn render_dashboard_snapshot_bytes(
-    dashboard: &Dashboard,
-    widgets: &HashMap<String, ResolvedWidgetData>,
-    opts: &ResolvedSnapshotOptions,
-    timestamp_label: &str,
-) -> Result<(Vec<u8>, String), String> {
-    let cols = dashboard.layout.columns.clamp(1, 24);
+        for idx in order {
+            let comp = &dashboard.components[idx];
+            let compact = is_compact_reflow_widget(&comp.component_type);
+            let h = narrow_widget_height(&comp.component_type);
+
+            if two_col && compact {
+                let x = pad + (col_idx as f32) * (half_w + gap);
+                rects[idx] = RectF {
+                    x,
+                    y: cursor_y,
+                    w: half_w,
+                    h,
+                };
+                row_max_h = row_max_h.max(h);
+                if col_idx == 1 {
+                    cursor_y += row_max_h + gap;
+                    col_idx = 0;
+                    row_max_h = 0.0;
+                } else {
+                    col_idx = 1;
+                }
+            } else {
+                if col_idx == 1 {
+                    cursor_y += row_max_h + gap;
+                    col_idx = 0;
+                    row_max_h = 0.0;
+                }
+                rects[idx] = RectF {
+                    x: pad,
+                    y: cursor_y,
+                    w: usable_w,
+                    h,
+                };
+                cursor_y += h + gap;
+            }
+        }
+        if col_idx == 1 {
+            cursor_y += row_max_h + gap;
+        }
+
+        let natural_h = (cursor_y - gap + pad).ceil().max(240.0) as u32;
+        let natural_h = natural_h.clamp(240, max_allowed_h);
+
+        if let Some(target_h) = explicit_canvas_h {
+            if target_h != natural_h && natural_h > 0 {
+                let scale_y = (target_h as f32 - header_h - pad * 2.0).max(60.0)
+                    / (natural_h as f32 - header_h - pad * 2.0).max(60.0);
+                let top = header_h + pad;
+                for r in &mut rects {
+                    r.y = top + (r.y - top) * scale_y;
+                    r.h = (r.h * scale_y).max(24.0);
+                }
+            }
+            return (rects, target_h);
+        }
+        return (rects, natural_h);
+    }
+
     let max_row = dashboard
         .components
         .iter()
@@ -984,9 +1175,71 @@ pub fn render_dashboard_snapshot_bytes(
         .max()
         .unwrap_or(4)
         .clamp(1, 100);
+    let inner_w = width.saturating_sub(32);
+    let row_px = (inner_w / cols.max(1)).clamp(64, 120);
+    let natural_h =
+        (header_h as u32 + 32 + max_row.saturating_mul(row_px)).clamp(240, max_allowed_h);
+    let render_h = explicit_canvas_h.unwrap_or(natural_h);
+
+    let usable_h = (render_h as f32 - header_h - pad * 2.0).max(100.0);
+    let cell_w = usable_w / cols.max(1) as f32;
+    let cell_h = usable_h / max_row as f32;
+
+    let rects = dashboard
+        .components
+        .iter()
+        .map(|comp| {
+            let x = pad + (comp.position.x as f32) * cell_w + gap * 0.5;
+            let y = header_h + pad + (comp.position.y as f32) * cell_h + gap * 0.5;
+            let w = ((comp.position.w.max(1) as f32) * cell_w - gap).max(24.0);
+            let h = ((comp.position.h.max(1) as f32) * cell_h - gap).max(24.0);
+            RectF { x, y, w, h }
+        })
+        .collect();
+
+    (rects, render_h)
+}
+
+pub fn render_dashboard_snapshot_bytes(
+    dashboard: &Dashboard,
+    widgets: &HashMap<String, ResolvedWidgetData>,
+    opts: &ResolvedSnapshotOptions,
+    timestamp_label: &str,
+) -> Result<(Vec<u8>, u32, u32, String), String> {
+    let cols = dashboard.layout.columns.clamp(1, 24);
+    let (_, natural_h) = layout_components(dashboard, cols, opts.width, None, opts.show_header);
+
+    let (rects, render_h, post_op) = match (opts.fit, opts.target_height) {
+        (SnapshotFit::Full, _) | (_, None) => {
+            let (rects, h) = layout_components(dashboard, cols, opts.width, None, opts.show_header);
+            (rects, h, None)
+        }
+        (SnapshotFit::Fit, Some(target_h)) => {
+            if natural_h <= ((target_h as f32 * 1.15).round() as u32) {
+                let (rects, h) = layout_components(
+                    dashboard,
+                    cols,
+                    opts.width,
+                    Some(target_h),
+                    opts.show_header,
+                );
+                (rects, h, None)
+            } else {
+                let (rects, h) =
+                    layout_components(dashboard, cols, opts.width, None, opts.show_header);
+                (rects, h, Some((SnapshotFit::Fit, target_h)))
+            }
+        }
+        (SnapshotFit::Clip, Some(target_h)) => {
+            let h = natural_h.max(target_h);
+            let (rects, actual_h) =
+                layout_components(dashboard, cols, opts.width, Some(h), opts.show_header);
+            (rects, actual_h, Some((SnapshotFit::Clip, target_h)))
+        }
+    };
 
     let (svg, image_overlays) =
-        render_dashboard_svg(dashboard, widgets, opts, cols, max_row, timestamp_label);
+        render_dashboard_svg(dashboard, widgets, opts, &rects, render_h, timestamp_label);
 
     let usvg_opt = resvg::usvg::Options {
         fontdb: Arc::clone(font_database()),
@@ -997,7 +1250,7 @@ pub fn render_dashboard_snapshot_bytes(
     let tree = resvg::usvg::Tree::from_str(&svg, &usvg_opt)
         .map_err(|e| format!("Failed to parse snapshot SVG: {}", e))?;
 
-    let mut pixmap = resvg::tiny_skia::Pixmap::new(opts.width, opts.height)
+    let mut pixmap = resvg::tiny_skia::Pixmap::new(opts.width, render_h)
         .ok_or_else(|| "Failed to allocate snapshot pixmap".to_string())?;
     resvg::render(
         &tree,
@@ -1006,7 +1259,7 @@ pub fn render_dashboard_snapshot_bytes(
     );
 
     // Convert premultiplied tiny_skia Pixmap pixels to unpremultiplied RgbaImage
-    let mut rgba_bytes = Vec::with_capacity((opts.width * opts.height * 4) as usize);
+    let mut rgba_bytes = Vec::with_capacity((opts.width * render_h * 4) as usize);
     for px in pixmap.pixels() {
         if px.alpha() == 0 {
             rgba_bytes.extend_from_slice(&[255, 255, 255, 255]);
@@ -1016,12 +1269,30 @@ pub fn render_dashboard_snapshot_bytes(
         }
     }
 
-    let mut img = RgbaImage::from_raw(opts.width, opts.height, rgba_bytes)
+    let mut img = RgbaImage::from_raw(opts.width, render_h, rgba_bytes)
         .ok_or_else(|| "Failed to build RgbaImage".to_string())?;
 
     // Composite any decoded camera / image widgets inside their card inner rects
     for (rect, overlay_img) in image_overlays {
         composite_fit_image(&mut img, &overlay_img, rect);
+    }
+
+    match post_op {
+        Some((SnapshotFit::Fit, target_h)) => {
+            let scale = target_h as f32 / render_h.max(1) as f32;
+            let scaled_w = ((opts.width as f32 * scale).round() as u32).clamp(1, opts.width);
+            let scaled = imageops::resize(&img, scaled_w, target_h, FilterType::Triangle);
+            let bg_px = parse_hex_rgba(palette_for(opts).bg);
+            let mut canvas = RgbaImage::from_pixel(opts.width, target_h, bg_px);
+            let offset_x = ((opts.width.saturating_sub(scaled_w)) / 2) as i64;
+            imageops::overlay(&mut canvas, &scaled, offset_x, 0);
+            img = canvas;
+        }
+        Some((SnapshotFit::Clip, target_h)) => {
+            let crop_h = target_h.min(img.height());
+            img = imageops::crop_imm(&img, 0, 0, opts.width, crop_h).to_image();
+        }
+        _ => {}
     }
 
     img = match opts.rotate {
@@ -1035,17 +1306,15 @@ pub fn render_dashboard_snapshot_bytes(
         apply_palette_dither(&mut img, opts.palette);
     }
 
+    let out_w = img.width();
+    let out_h = img.height();
+
     let mut encoded = Vec::new();
     match opts.format {
         SnapshotFormat::Png => {
             let encoder = PngEncoder::new(&mut encoded);
             encoder
-                .write_image(
-                    img.as_raw(),
-                    img.width(),
-                    img.height(),
-                    image::ExtendedColorType::Rgba8,
-                )
+                .write_image(img.as_raw(), out_w, out_h, image::ExtendedColorType::Rgba8)
                 .map_err(|e| format!("PNG encode failed: {}", e))?;
         }
         SnapshotFormat::Jpeg => {
@@ -1064,7 +1333,7 @@ pub fn render_dashboard_snapshot_bytes(
 
     let hash = Sha256::digest(&encoded);
     let etag = format!("\"{}\"", hex::encode(&hash[..8]));
-    Ok((encoded, etag))
+    Ok((encoded, out_w, out_h, etag))
 }
 
 fn composite_fit_image(canvas: &mut RgbaImage, src: &RgbaImage, rect: RectF) {
@@ -1088,8 +1357,8 @@ fn render_dashboard_svg(
     dashboard: &Dashboard,
     widgets: &HashMap<String, ResolvedWidgetData>,
     opts: &ResolvedSnapshotOptions,
-    cols: u32,
-    max_row: u32,
+    rects: &[RectF],
+    canvas_height: u32,
     timestamp_label: &str,
 ) -> (String, Vec<(RectF, RgbaImage)>) {
     let pal = palette_for(opts);
@@ -1099,12 +1368,12 @@ fn render_dashboard_svg(
     svg.push_str(&format!(
         r#"<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="0 0 {w} {h}">"#,
         w = opts.width,
-        h = opts.height
+        h = canvas_height
     ));
     svg.push_str(&format!(
         r#"<rect x="0" y="0" width="{w}" height="{h}" fill="{bg}" />"#,
         w = opts.width,
-        h = opts.height,
+        h = canvas_height,
         bg = pal.bg
     ));
 
@@ -1133,20 +1402,12 @@ fn render_dashboard_svg(
         svg.push_str(&format!(
             r#"<text x="{cx}" y="{cy}" font-size="16" text-anchor="middle" fill="{muted}">No components on dashboard</text>"#,
             cx = opts.width / 2,
-            cy = opts.height / 2,
+            cy = canvas_height / 2,
             muted = pal.muted
         ));
     }
 
-    for comp in &dashboard.components {
-        let rect = component_rect(
-            comp,
-            cols,
-            opts.width,
-            opts.height,
-            opts.show_header,
-            max_row,
-        );
+    for (comp, &rect) in dashboard.components.iter().zip(rects.iter()) {
         let data = widgets.get(&comp.id);
         let radius = if opts.eink { "4" } else { "10" };
 
@@ -1822,50 +2083,222 @@ mod tests {
             },
         );
 
-        let png_opts = resolve_snapshot_options(
-            &dash,
-            &SnapshotQuery {
-                w: Some(800),
-                h: Some(480),
-                format: Some("png".to_string()),
-                quality: None,
-                theme: None,
-                eink: Some(true),
-                palette: Some("bw".to_string()),
-                rotate: Some(90),
-                header: Some(true),
-                nocache: None,
-            },
-        );
-        let (png_bytes, etag) =
+        let png_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(800),
+            h: Some(480),
+            fit: None,
+            format: Some("png".to_string()),
+            quality: None,
+            theme: None,
+            eink: Some(true),
+            palette: Some("bw".to_string()),
+            rotate: Some(90),
+            header: Some(true),
+            nocache: None,
+        });
+        let (png_bytes, out_w, out_h, etag) =
             render_dashboard_snapshot_bytes(&dash, &widgets, &png_opts, "2026-11-30 08:30 UTC")
                 .expect("PNG render must succeed");
         assert!(png_bytes.starts_with(b"\x89PNG\r\n\x1a\n"));
         assert!(etag.starts_with('"') && etag.ends_with('"'));
+        assert_eq!((out_w, out_h), (480, 800));
         let decoded = image::load_from_memory(&png_bytes).unwrap();
         // Rotated 90 deg from 800x480 -> 480x800
         assert_eq!(decoded.width(), 480);
         assert_eq!(decoded.height(), 800);
 
-        let jpg_opts = resolve_snapshot_options(
-            &dash,
-            &SnapshotQuery {
-                w: Some(800),
-                h: Some(480),
-                format: Some("jpg".to_string()),
-                quality: Some(85),
-                theme: Some("dark".to_string()),
-                eink: Some(false),
-                palette: Some("full".to_string()),
-                rotate: Some(0),
-                header: Some(true),
-                nocache: None,
-            },
-        );
-        let (jpg_bytes, _) =
+        let jpg_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(800),
+            h: Some(480),
+            fit: None,
+            format: Some("jpg".to_string()),
+            quality: Some(85),
+            theme: Some("dark".to_string()),
+            eink: Some(false),
+            palette: Some("full".to_string()),
+            rotate: Some(0),
+            header: Some(true),
+            nocache: None,
+        });
+        let (jpg_bytes, jpg_w, jpg_h, _) =
             render_dashboard_snapshot_bytes(&dash, &widgets, &jpg_opts, "2026-11-30 08:30 UTC")
                 .expect("JPEG render must succeed");
+        assert_eq!((jpg_w, jpg_h), (800, 480));
         assert!(jpg_bytes.starts_with(&[0xFF, 0xD8, 0xFF]));
+    }
+
+    #[test]
+    fn tall_dashboard_full_fit_and_clip_modes() {
+        let mut dash = sample_dashboard();
+        // Push bottom edge down to row 10
+        dash.components.push(DashboardComponent {
+            id: "c3".to_string(),
+            component_type: "value-card".to_string(),
+            position: ComponentPosition {
+                x: 0,
+                y: 8,
+                w: 12,
+                h: 2,
+                min_w: None,
+                min_h: None,
+                max_w: None,
+                max_h: None,
+            },
+            title: Some("Bottom Row".to_string()),
+            data_source: None,
+            display: None,
+            config: None,
+            actions: None,
+        });
+        let widgets = HashMap::new();
+
+        // fit=full (or h omitted) produces tall full-length image
+        let full_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(1200),
+            h: None,
+            fit: Some("full".to_string()),
+            format: Some("png".to_string()),
+            quality: None,
+            theme: None,
+            eink: None,
+            palette: None,
+            rotate: None,
+            header: Some(true),
+            nocache: None,
+        });
+        let (_, fw, fh, _) =
+            render_dashboard_snapshot_bytes(&dash, &widgets, &full_opts, "2026-11-30 08:30 UTC")
+                .expect("full tall render must succeed");
+        assert_eq!(fw, 1200);
+        assert!(fh > 700, "expected tall height > 700, got {}", fh);
+
+        // fit=fit scales tall dashboard cleanly into exact 800x480
+        let fit_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(800),
+            h: Some(480),
+            fit: Some("fit".to_string()),
+            format: Some("png".to_string()),
+            quality: None,
+            theme: None,
+            eink: Some(true),
+            palette: Some("bw".to_string()),
+            rotate: None,
+            header: Some(true),
+            nocache: None,
+        });
+        let (fit_bytes, fit_w, fit_h, _) =
+            render_dashboard_snapshot_bytes(&dash, &widgets, &fit_opts, "2026-11-30 08:30 UTC")
+                .expect("fit render must succeed");
+        assert_eq!((fit_w, fit_h), (800, 480));
+        let fit_decoded = image::load_from_memory(&fit_bytes).unwrap();
+        assert_eq!((fit_decoded.width(), fit_decoded.height()), (800, 480));
+
+        // fit=clip crops top viewport into exact 800x480
+        let clip_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(800),
+            h: Some(480),
+            fit: Some("clip".to_string()),
+            format: Some("png".to_string()),
+            quality: None,
+            theme: None,
+            eink: None,
+            palette: None,
+            rotate: None,
+            header: Some(true),
+            nocache: None,
+        });
+        let (clip_bytes, clip_w, clip_h, _) =
+            render_dashboard_snapshot_bytes(&dash, &widgets, &clip_opts, "2026-11-30 08:30 UTC")
+                .expect("clip render must succeed");
+        assert_eq!((clip_w, clip_h), (800, 480));
+        let clip_decoded = image::load_from_memory(&clip_bytes).unwrap();
+        assert_eq!((clip_decoded.width(), clip_decoded.height()), (800, 480));
+    }
+
+    #[test]
+    fn narrow_width_reflows_without_overlapping_cards() {
+        let mut dash = sample_dashboard();
+        dash.components = vec![
+            DashboardComponent {
+                id: "n1".to_string(),
+                component_type: "value-card".to_string(),
+                position: ComponentPosition {
+                    x: 0,
+                    y: 0,
+                    w: 4,
+                    h: 2,
+                    min_w: None,
+                    min_h: None,
+                    max_w: None,
+                    max_h: None,
+                },
+                title: Some("A".to_string()),
+                data_source: None,
+                display: None,
+                config: None,
+                actions: None,
+            },
+            DashboardComponent {
+                id: "n2".to_string(),
+                component_type: "led-indicator".to_string(),
+                position: ComponentPosition {
+                    x: 4,
+                    y: 0,
+                    w: 4,
+                    h: 2,
+                    min_w: None,
+                    min_h: None,
+                    max_w: None,
+                    max_h: None,
+                },
+                title: Some("B".to_string()),
+                data_source: None,
+                display: None,
+                config: None,
+                actions: None,
+            },
+            DashboardComponent {
+                id: "n3".to_string(),
+                component_type: "line-chart".to_string(),
+                position: ComponentPosition {
+                    x: 8,
+                    y: 0,
+                    w: 4,
+                    h: 2,
+                    min_w: None,
+                    min_h: None,
+                    max_w: None,
+                    max_h: None,
+                },
+                title: Some("C".to_string()),
+                data_source: None,
+                display: None,
+                config: None,
+                actions: None,
+            },
+        ];
+
+        let (rects, nh) = layout_components(&dash, 12, 400, None, true);
+        assert_eq!(rects.len(), 3);
+        assert!(nh >= 240);
+        for r in &rects {
+            assert!(r.x >= 0.0 && r.x + r.w <= 400.0, "out of bounds: {:?}", r);
+        }
+        // Assert no two rects overlap
+        for i in 0..rects.len() {
+            for j in (i + 1)..rects.len() {
+                let a = rects[i];
+                let b = rects[j];
+                let overlap_x = a.x < b.x + b.w && b.x < a.x + a.w;
+                let overlap_y = a.y < b.y + b.h && b.y < a.y + a.h;
+                assert!(
+                    !(overlap_x && overlap_y),
+                    "cards overlap: {:?} vs {:?}",
+                    a,
+                    b
+                );
+            }
+        }
     }
 
     #[test]

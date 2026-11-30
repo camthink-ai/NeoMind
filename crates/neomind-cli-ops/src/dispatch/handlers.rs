@@ -637,6 +637,38 @@ pub async fn run_dashboard_cmd_with_context(
                 share_dashboard(&client, &id, public.unwrap_or(false), expires.as_deref()).await?;
             (resp, output_format)
         }
+        DashboardCommand::Snapshot {
+            id,
+            width,
+            height,
+            fit,
+            format,
+            theme,
+            eink,
+            palette,
+            rotate,
+            out,
+            share_url,
+        } => {
+            let resp = snapshot_dashboard(
+                &client,
+                &id,
+                &SnapshotArgs {
+                    width,
+                    height,
+                    fit,
+                    format,
+                    theme,
+                    eink,
+                    palette,
+                    rotate,
+                    out,
+                    share_url,
+                },
+            )
+            .await?;
+            (resp, output_format)
+        }
     };
 
     // Format and print output

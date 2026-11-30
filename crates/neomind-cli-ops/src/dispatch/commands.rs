@@ -1329,19 +1329,67 @@ pub enum DashboardCommand {
     },
     /// Share dashboard.
     ///
-    /// Generates a shareable link for the dashboard. Use --public=true for open access
-    /// or --expires to set a time-limited link. Defaults to private (--public=false).
-    /// Example: `neomind dashboard share dash-001 --public=true --expires 7d`
+    /// Generates a shareable link for the dashboard (`share_url`) AND a public
+    /// live image URL (`snapshot_url`) suitable for E-ink screens or AI inspection.
+    /// Use --public=true for interactive access or --expires to set a time-limited link.
+    /// Defaults to read-only (--public=false).
+    /// Example: `neomind dashboard share dash-001 --public=false --expires 7d`
     Share {
         /// Dashboard ID.
         #[arg(required = true)]
         id: String,
-        /// Make public (use --public=true or --public=false). Defaults to false.
+        /// Make interactive (use --public=true or --public=false). Defaults to false.
         #[arg(short, long)]
         public: Option<bool>,
         /// Expiration duration: hours (e.g. 24, 24h), days (7d), minutes (30m), or never.
         #[arg(short, long)]
         expires: Option<String>,
+    },
+    /// Render a live dashboard snapshot image (PNG/JPEG) or get a shareable snapshot URL.
+    ///
+    /// Renders the dashboard natively on the server (no browser required).
+    /// Omit `--height` (or pass `--fit full`) for a full-length tall image; pass
+    /// `--width` and `--height` (e.g. `800` x `480`) with `--fit fit|clip` for fixed
+    /// E-ink displays. Use `--share-url` to also return a public live `snapshot_url`
+    /// that an E-ink device can pull directly.
+    ///
+    /// Examples:
+    ///   `neomind dashboard snapshot dash-001`
+    ///   `neomind dashboard snapshot dash-001 --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --share-url`
+    Snapshot {
+        /// Dashboard ID or name.
+        #[arg(required = true)]
+        id: String,
+        /// Width in pixels (200..=2400, default 1200).
+        #[arg(short = 'w', long)]
+        width: Option<u32>,
+        /// Height in pixels (240..=2400; omit for full-length tall image).
+        #[arg(long)]
+        height: Option<u32>,
+        /// Layout fit mode: auto, full (tall image), fit (scale whole board), clip (top viewport).
+        #[arg(long)]
+        fit: Option<String>,
+        /// Output format: png (default) or jpg.
+        #[arg(long)]
+        format: Option<String>,
+        /// Theme: light (default) or dark.
+        #[arg(long)]
+        theme: Option<String>,
+        /// High-contrast E-ink layout mode.
+        #[arg(long, default_value_t = false)]
+        eink: bool,
+        /// E-ink dithering palette: full, bw, gray4, bwr, bwry, 6c.
+        #[arg(long)]
+        palette: Option<String>,
+        /// Clockwise rotation degrees: 0, 90, 180, 270.
+        #[arg(long)]
+        rotate: Option<u16>,
+        /// Output file path (defaults to `<data_dir>/images/dashboard-<id>-<ts>.<ext>`).
+        #[arg(short = 'o', long)]
+        out: Option<String>,
+        /// Also ensure a read-only share link and return a public live `snapshot_url` for E-ink devices.
+        #[arg(long, default_value_t = false)]
+        share_url: bool,
     },
 }
 
@@ -3540,6 +3588,44 @@ mod unify_enable_disable_tests {
                 assert_eq!(compress, Some(false));
             }
             other => panic!("expected Device::History, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn dashboard_snapshot_parses_all_flags() {
+        let cmd = parse(
+            "dashboard snapshot dash-001 --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --rotate 90 --share-url --out /tmp/d.jpg",
+        );
+        let Command::Dashboard { dashboard_cmd } = cmd else {
+            panic!("expected Dashboard, got {cmd:?}");
+        };
+        match dashboard_cmd {
+            super::DashboardCommand::Snapshot {
+                id,
+                width,
+                height,
+                fit,
+                format,
+                theme,
+                eink,
+                palette,
+                rotate,
+                out,
+                share_url,
+            } => {
+                assert_eq!(id, "dash-001");
+                assert_eq!(width, Some(800));
+                assert_eq!(height, Some(480));
+                assert_eq!(fit.as_deref(), Some("fit"));
+                assert_eq!(format.as_deref(), Some("jpg"));
+                assert_eq!(theme, None);
+                assert!(eink);
+                assert_eq!(palette.as_deref(), Some("bwr"));
+                assert_eq!(rotate, Some(90));
+                assert_eq!(out.as_deref(), Some("/tmp/d.jpg"));
+                assert!(share_url);
+            }
+            other => panic!("expected Dashboard::Snapshot, got {other:?}"),
         }
     }
 

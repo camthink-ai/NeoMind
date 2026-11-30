@@ -1032,6 +1032,11 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/dashboards/:id/share/:token",
             delete(dashboards::revoke_share_handler),
         )
+        // Authenticated dashboard snapshot image (PNG/JPEG, E-ink dithering)
+        .route(
+            "/api/dashboards/:id/snapshot",
+            get(crate::handlers::dashboard_snapshot::get_dashboard_snapshot_handler),
+        )
         // Extension sync status (read-only)
         .route(
             "/api/extensions/sync-status",
