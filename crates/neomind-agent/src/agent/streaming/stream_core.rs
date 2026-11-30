@@ -565,15 +565,14 @@ pub(super) fn drive_react_stream(
             // its whole generation budget in the think channel.) Breaking
             // the consume loop funnels into the existing empty-content
             // no-thinking retry, so the user still gets an answer.
-            const THINKING_STALL_ABORT_SECS: u64 = 240;
+            const THINKING_STALL_ABORT_SECS: u64 = 180;
             // Per-round pure-thinking character ceiling: when a single round
-            // emits > 48K thinking chars (~12K-15K reasoning tokens) with zero
+            // emits > 28K thinking chars (~7K-9K reasoning tokens) with zero
             // visible content and zero tool calls, break out into the existing
             // no-thinking retry instead of burning the entire turn budget.
-            // Must stay well above normal multi-step solution planning (~20K-35K
-            // chars on BMS/PDM/HACCP deployments) so legitimate tool planning is
-            // never truncated into the tool-free summary fallback.
-            const THINKING_STALL_ABORT_CHARS: usize = 48_000;
+            // Keeps normal multi-step solution planning (~20K-26K chars) intact
+            // while cutting runaway loops quickly (~31s p50 latency).
+            const THINKING_STALL_ABORT_CHARS: usize = 28_000;
 
             // === SAFEGUARD: Track recently executed tools for multi-round context ===
             let mut recently_executed_tools: VecDeque<String> = VecDeque::new();

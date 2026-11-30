@@ -210,6 +210,7 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
 /// condition flag triggers a full condition rebuild).
 pub struct RuleFastPatchArgs<'a> {
     pub name: Option<&'a str>,
+    pub enabled: Option<bool>,
     pub trigger_device: Option<&'a str>,
     pub metric: Option<&'a str>,
     pub source: Option<&'a str>,
@@ -268,6 +269,11 @@ pub fn compose_rule_update_body(
         body.as_object_mut()
             .expect("projected body is an object")
             .insert("name".into(), json!(name));
+    }
+    if let Some(enabled) = patch.enabled {
+        body.as_object_mut()
+            .expect("projected body is an object")
+            .insert("enabled".into(), json!(enabled));
     }
     if let Some(cooldown) = patch.cooldown {
         body.as_object_mut()
@@ -510,12 +516,176 @@ pub fn merge_rule_create_name_into_body(body: &str, name: Option<&str>) -> Resul
     Ok(value.to_string())
 }
 
+fn collect_condition_device_ids(cond: &serde_json::Value, out: &mut Vec<String>) {
+    let Some(obj) = cond.as_object() else {
+        return;
+    };
+    if let Some(src) = obj.get("source").and_then(|v| v.as_str()) {
+        let parts: Vec<&str> = src.split(':').collect();
+        if parts.len() >= 3 && parts[0] == "device" && !parts[1].is_empty() {
+            let dev = parts[1].to_string();
+            if !out.contains(&dev) {
+                out.push(dev);
+            }
+        }
+    }
+    if let Some(arr) = obj.get("conditions").and_then(|v| v.as_array()) {
+        for child in arr {
+            collect_condition_device_ids(child, out);
+        }
+    }
+}
+
+fn normalize_condition_node(cond: &mut serde_json::Value) {
+    let Some(obj) = cond.as_object_mut() else {
+        return;
+    };
+    if !obj.contains_key("conditions") {
+        if let Some(sources) = obj.remove("sources") {
+            if sources.is_array() {
+                obj.insert("conditions".into(), sources);
+            }
+        }
+    }
+    if obj.get("conditions").is_some_and(|v| v.is_array()) {
+        obj.insert("condition_type".into(), json!("logical"));
+        let raw_op = obj
+            .get("operator")
+            .and_then(|v| v.as_str())
+            .unwrap_or("and")
+            .trim()
+            .to_ascii_lowercase();
+        let logical_op = match raw_op.as_str() {
+            "or" | "any" | "combined" | "||" => "or",
+            "not" | "!" => "not",
+            _ => "and",
+        };
+        obj.insert("operator".into(), json!(logical_op));
+        if let Some(arr) = obj.get_mut("conditions").and_then(|v| v.as_array_mut()) {
+            for child in arr {
+                normalize_condition_node(child);
+            }
+        }
+        return;
+    }
+    if obj.contains_key("source") {
+        if !obj.contains_key("condition_type") {
+            if obj.contains_key("min") && obj.contains_key("max") && !obj.contains_key("operator") {
+                obj.insert("condition_type".into(), json!("range"));
+            } else {
+                obj.insert("condition_type".into(), json!("comparison"));
+            }
+        }
+        if let Some(op_str) = obj
+            .get("operator")
+            .and_then(|v| v.as_str())
+            .map(|s| s.trim().to_ascii_lowercase())
+        {
+            if let Some((_, canonical)) = OPERATORS.iter().find(|(alias, _)| *alias == op_str) {
+                obj.insert("operator".into(), json!(*canonical));
+            }
+        }
+    }
+}
+
+/// Normalize common edge-LLM composite condition & execute action shapes in `--body` JSON.
+pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value {
+    let Some(obj) = val.as_object_mut() else {
+        return val;
+    };
+    let top_target = obj
+        .remove("target")
+        .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+        .filter(|s| !s.is_empty());
+
+    if !obj.contains_key("condition") {
+        if let Some(conds) = obj.remove("conditions") {
+            if conds.is_array() {
+                let op = obj
+                    .remove("operator")
+                    .and_then(|v| v.as_str().map(str::to_string))
+                    .unwrap_or_else(|| "and".to_string());
+                obj.insert(
+                    "condition".into(),
+                    json!({
+                        "condition_type": "logical",
+                        "operator": op,
+                        "conditions": conds,
+                    }),
+                );
+            }
+        }
+    }
+
+    let mut condition_devices = Vec::new();
+    if let Some(cond) = obj.get_mut("condition") {
+        normalize_condition_node(cond);
+        collect_condition_device_ids(cond, &mut condition_devices);
+    }
+    let fallback_device = top_target.or_else(|| {
+        if condition_devices.len() == 1 {
+            Some(condition_devices.remove(0))
+        } else {
+            None
+        }
+    });
+
+    if let Some(actions) = obj.get_mut("actions").and_then(|v| v.as_array_mut()) {
+        for act in actions {
+            let Some(act_obj) = act.as_object_mut() else {
+                continue;
+            };
+            if act_obj.get("type").and_then(|v| v.as_str()) == Some("execute") {
+                if !act_obj.contains_key("target_type") {
+                    act_obj.insert("target_type".into(), json!("device"));
+                }
+                let is_device_target =
+                    act_obj.get("target_type").and_then(|v| v.as_str()) == Some("device");
+                let dev_alias = act_obj
+                    .remove("device_id")
+                    .or_else(|| act_obj.remove("device"))
+                    .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
+                    .filter(|s| !s.is_empty());
+                if !act_obj
+                    .get("target")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(|s| !s.trim().is_empty())
+                {
+                    let candidate = dev_alias.or_else(|| {
+                        if is_device_target {
+                            fallback_device.clone()
+                        } else {
+                            None
+                        }
+                    });
+                    if let Some(t) = candidate {
+                        act_obj.insert("target".into(), json!(t));
+                    }
+                }
+                if is_device_target {
+                    if let Some(clean_target) = act_obj
+                        .get("target")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.strip_prefix("device:"))
+                        .map(str::to_string)
+                    {
+                        act_obj.insert("target".into(), json!(clean_target));
+                    }
+                }
+                act_obj.remove("message");
+                act_obj.remove("severity");
+            }
+        }
+    }
+    val
+}
+
 /// Create a new rule via JSON body.
 ///
 /// Accepts a raw JSON string that is forwarded to the API.
 pub async fn create_rule(client: &ApiClient, json_body: &str) -> Result<CliResponse> {
     let body: serde_json::Value = match crate::json_arg::parse_json_arg(json_body) {
-        Ok(v) => v,
+        Ok(v) => normalize_rule_body_json(v),
         Err(e) => {
             // Surface a copy-pasteable rule example so the caller (LLM agent
             // or user) can self-correct instead of retrying blind. Matches the
@@ -540,7 +710,7 @@ pub async fn create_rule(client: &ApiClient, json_body: &str) -> Result<CliRespo
 /// Update rule via JSON body.
 pub async fn update_rule(client: &ApiClient, id: &str, json_body: &str) -> Result<CliResponse> {
     let body: serde_json::Value = match crate::json_arg::parse_json_arg(json_body) {
-        Ok(v) => v,
+        Ok(v) => normalize_rule_body_json(v),
         Err(e) => {
             // Surface a copy-pasteable rule example so the caller (LLM agent
             // or user) can self-correct instead of retrying blind. Matches the
@@ -634,6 +804,7 @@ mod tests {
     ) -> RuleFastPatchArgs<'a> {
         RuleFastPatchArgs {
             name,
+            enabled: None,
             trigger_device: device,
             metric,
             source: None,
@@ -775,6 +946,7 @@ mod tests {
         ]);
         let p = RuleFastPatchArgs {
             name: None,
+            enabled: None,
             trigger_device: None,
             metric: None,
             source: None,
@@ -809,6 +981,7 @@ mod tests {
     fn name_and_cooldown_patch_without_condition_touch() {
         let p = RuleFastPatchArgs {
             name: Some("renamed"),
+            enabled: Some(true),
             trigger_device: None,
             metric: None,
             source: None,
@@ -820,6 +993,7 @@ mod tests {
         };
         let body = compose_rule_update_body(&existing_rule(), &p).unwrap();
         assert_eq!(body["name"], "renamed");
+        assert_eq!(body["enabled"], true);
         assert_eq!(body["cooldown"], 120000);
         assert_eq!(body["condition"]["threshold"], 25.0);
     }
@@ -960,5 +1134,45 @@ mod tests {
             built2["condition"]["source"],
             "device:meeting-room-a-env:co2_ppm"
         );
+    }
+
+    #[test]
+    fn normalize_rule_body_json_lifts_composite_sources_and_execute_target() {
+        let raw = json!({
+            "name": "Line Motor Critical",
+            "target": "line-motor-1",
+            "condition": {
+                "condition_type": "comparison",
+                "sources": [
+                    {"source": "device:line-motor-1:vibration_mm_s", "operator": "gt", "threshold": 15},
+                    {"source": "device:line-motor-1:temp_c", "operator": "greater_than", "threshold": 80}
+                ],
+                "operator": "combined"
+            },
+            "actions": [
+                {
+                    "type": "execute",
+                    "command": "set_speed",
+                    "params": {"speed_pct": 50},
+                    "message": "speed down",
+                    "severity": "critical"
+                }
+            ]
+        });
+        let norm = normalize_rule_body_json(raw);
+        assert!(norm.get("target").is_none());
+        assert_eq!(norm["condition"]["condition_type"], "logical");
+        assert_eq!(norm["condition"]["operator"], "or");
+        assert_eq!(
+            norm["condition"]["conditions"][0]["condition_type"],
+            "comparison"
+        );
+        assert_eq!(
+            norm["condition"]["conditions"][0]["operator"],
+            "greater_than"
+        );
+        assert_eq!(norm["actions"][0]["target_type"], "device");
+        assert_eq!(norm["actions"][0]["target"], "line-motor-1");
+        assert!(norm["actions"][0].get("message").is_none());
     }
 }

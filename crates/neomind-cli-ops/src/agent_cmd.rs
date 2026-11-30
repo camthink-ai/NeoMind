@@ -1867,9 +1867,25 @@ pub async fn invoke_agent_with_payload(
     if dry_run {
         body["dry_run"] = json!(true);
     }
-    let data = client
-        .post_timeout(&format!("/agents/{}/invoke", id), &body, 70)
-        .await?;
+    let invoke_path = format!("/agents/{}/invoke", id);
+    let mut attempts = 0usize;
+    let data = loop {
+        match client.post_timeout(&invoke_path, &body, 70).await {
+            Ok(d) => break d,
+            Err(e) => {
+                let msg = e.to_string();
+                let is_busy = msg.contains("(409")
+                    || msg.contains("409 Conflict")
+                    || msg.to_ascii_lowercase().contains("busy");
+                if is_busy && attempts < 12 {
+                    attempts += 1;
+                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
+                    continue;
+                }
+                return Err(e);
+            }
+        }
+    };
     let message = if dry_run {
         dry_run_outcome_message(&data, &id)
     } else {

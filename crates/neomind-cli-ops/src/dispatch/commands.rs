@@ -1426,6 +1426,8 @@ pub enum RuleCommand {
     },
     /// Update rule.
     ///
+    /// Note: to simply enable or disable a rule, prefer `neomind rule enable <ID>` or `neomind rule disable <ID>`.
+    ///
     /// Fast path to re-target or re-threshold a rule (flags, no JSON — the
     /// existing rule is fetched, the condition is rebuilt, actions are
     /// preserved, and the full definition is PUT):
@@ -1450,8 +1452,8 @@ pub enum RuleCommand {
             short,
             long,
             conflicts_with_all = [
-                "name", "trigger_device", "source", "metric", "operator", "threshold", "notify",
-                "severity", "cooldown",
+                "name", "enabled", "trigger_device", "source", "metric", "operator", "threshold",
+                "notify", "severity", "cooldown",
             ]
         )]
         body: Option<String>,
@@ -1486,6 +1488,9 @@ pub enum RuleCommand {
         /// New cooldown in ms between triggers.
         #[arg(long)]
         cooldown: Option<u64>,
+        /// Enable or disable the rule (`true` / `false`). Prefer `neomind rule enable <ID>` / `disable <ID>`.
+        #[arg(long)]
+        enabled: Option<bool>,
     },
     /// Delete rule.
     ///

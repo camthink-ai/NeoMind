@@ -2630,6 +2630,8 @@ fn is_targeted_parse_hint(hint: &str) -> bool {
     hint.starts_with("ID is a positional argument")
         || hint.starts_with("Device-defined command parameters")
         || hint.contains("does not take CLI `--params`")
+        || hint.starts_with("Subcommand is `neomind system info`")
+        || hint.starts_with("Notification channel commands live under")
 }
 
 impl ShellTool {
@@ -2650,8 +2652,25 @@ impl ShellTool {
             return None;
         }
 
+        let bare_domain = neomind_cli_ops::json_arg::domain_token_index(&argv)
+            .and_then(|idx| argv.get(idx))
+            .map(String::as_str)
+            .filter(|s| !s.starts_with('-'))
+            .unwrap_or("");
         let (domain, action) =
-            neomind_cli_ops::json_arg::domain_action_from_argv(&argv).unwrap_or(("", ""));
+            neomind_cli_ops::json_arg::domain_action_from_argv(&argv).unwrap_or((bare_domain, ""));
+        if domain == "system-info" {
+            return Some(
+                "Subcommand is `neomind system info` (space, not hyphen). To inspect live devices as well, run `neomind system info` and `neomind device list`."
+                    .to_string(),
+            );
+        }
+        if matches!(domain, "channel" | "channel-list" | "channel-create") {
+            return Some(
+                "Notification channel commands live under `neomind message`: run `neomind message channel-list` or `neomind message channel-create`."
+                    .to_string(),
+            );
+        }
         let combined = format!("{} {}", stdout, stderr).to_lowercase();
 
         let is_not_found = combined.contains("not found")
@@ -6009,5 +6028,19 @@ mod p0_2_envelope_help_session_tests {
             tokenize_neomind_command("neomind device list > /tmp/out").is_err(),
             "real shell redirection must still be rejected as shell construct"
         );
+    }
+
+    #[test]
+    fn recovery_hint_catches_bare_system_info_and_channel_list_subcommands() {
+        let sys_hint =
+            ShellTool::recovery_hint("neomind system-info", "", "error: unrecognized subcommand")
+                .expect("system-info hint");
+        assert!(sys_hint.contains("neomind system info"));
+        assert!(sys_hint.contains("neomind device list"));
+
+        let ch_hint =
+            ShellTool::recovery_hint("neomind channel-list", "", "error: unrecognized subcommand")
+                .expect("channel-list hint");
+        assert!(ch_hint.contains("neomind message channel-list"));
     }
 }

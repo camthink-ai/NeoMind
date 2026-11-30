@@ -717,6 +717,7 @@ pub async fn run_rule_cmd_with_context(
             notify,
             severity,
             cooldown,
+            enabled,
         } => {
             let rule_id = id.or(id_flag).ok_or_else(|| {
                 anyhow::anyhow!("rule ID is required: pass it positionally (`rule update <ID> --body ...`) or as --id <ID>.\nHint: list rules with: neomind rule list")
@@ -725,6 +726,7 @@ pub async fn run_rule_cmd_with_context(
                 Some(b) => update_rule(&client, &rule_id, &b).await?,
                 None => {
                     let has_any = name.is_some()
+                        || enabled.is_some()
                         || trigger_device.is_some()
                         || metric.is_some()
                         || source.is_some()
@@ -737,12 +739,13 @@ pub async fn run_rule_cmd_with_context(
                         anyhow::bail!(
                             "nothing to update: pass a JSON body via shell params \
                              ({{command:\"neomind rule update <ID>\", params:{{...}}}}) \
-                             or fast-path flags (--name / --trigger-device + --metric + \
+                             or fast-path flags (--name / --enabled / --trigger-device + --metric + \
                              --operator + --threshold / --notify / --cooldown)"
                         );
                     }
                     let patch = crate::rule::RuleFastPatchArgs {
                         name: name.as_deref(),
+                        enabled,
                         trigger_device: trigger_device.as_deref(),
                         metric: metric.as_deref(),
                         source: source.as_deref(),
@@ -890,13 +893,18 @@ pub async fn run_agent_cmd_with_context(
             priority,
             context_window_size,
         } => {
-            // Handle --every shortcut: parse duration to interval schedule
-            let (resolved_st, resolved_sc) = if let Some(dur) = &every {
-                let secs = parse_duration(dur);
-                (Some("interval".to_string()), Some(secs.to_string()))
-            } else {
-                (schedule_type.clone(), schedule_config.clone())
-            };
+            // Handle --every shortcut: parse duration to interval schedule, unless
+            // caller explicitly requested `--schedule-type manual` or `event`.
+            let explicit_non_interval = schedule_type.as_deref().is_some_and(|st| {
+                st.eq_ignore_ascii_case("manual") || st.eq_ignore_ascii_case("event")
+            });
+            let (resolved_st, resolved_sc) =
+                if let (Some(dur), false) = (&every, explicit_non_interval) {
+                    let secs = parse_duration(dur);
+                    (Some("interval".to_string()), Some(secs.to_string()))
+                } else {
+                    (schedule_type.clone(), schedule_config.clone())
+                };
             create_agent(
                 &client,
                 &name,

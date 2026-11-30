@@ -834,11 +834,42 @@ pub async fn create_device(
         "adapter_type": adapter_type,
         "connection_config": conn_cfg
     });
+    let mut explicit_id_set = false;
     if let Some(id) = device_id {
         // Only forward non-empty strings — clap passes empty string when the
         // user explicitly sets `--id ""`, treat that as "auto-generate".
         if !id.is_empty() {
             body["device_id"] = json!(id);
+            explicit_id_set = true;
+        }
+    }
+    // When `--id` is omitted and `--name` is a clean ASCII slug containing `-` or `_`
+    // (e.g. "Greenhouse-Sensor" / "greenhouse-sensor"), use its lowercase slug as
+    // `device_id` if no device with that ID exists yet.
+    if !explicit_id_set {
+        let trimmed_name = name.trim();
+        let is_ascii_slug = (2..=64).contains(&trimmed_name.len())
+            && trimmed_name
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && trimmed_name
+                .bytes()
+                .last()
+                .is_some_and(|b| b.is_ascii_alphanumeric())
+            && (trimmed_name.contains('-') || trimmed_name.contains('_'))
+            && trimmed_name
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_');
+        if is_ascii_slug {
+            let candidate_id = trimmed_name.to_ascii_lowercase();
+            let check_path = format!("/devices/{}", encode_path_segment(&candidate_id));
+            if matches!(
+                client.get(&check_path).await,
+                Err(ref e) if e.to_string().contains("404") || e.to_string().to_ascii_lowercase().contains("not found")
+            ) {
+                body["device_id"] = json!(candidate_id);
+            }
         }
     }
     if let Some(cid) = adapter_id.map(str::trim).filter(|s| !s.is_empty()) {
@@ -903,7 +934,9 @@ pub async fn update_device(
 ) -> Result<CliResponse> {
     let mut body = json!({});
     if let Some(n) = name {
-        body["name"] = json!(n);
+        let clean = n.trim();
+        let clean = clean.strip_prefix("name=").unwrap_or(clean);
+        body["name"] = json!(clean);
     }
     if let Some(config) = connection_config {
         body["connection_config"] = build_connection_config(Some(config), None, None);

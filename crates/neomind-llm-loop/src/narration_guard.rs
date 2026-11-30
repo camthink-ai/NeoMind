@@ -205,6 +205,14 @@ const ACTION_PROMISE_PATTERNS: &[&str] = &[
     "i'll create",
     "let me create",
     "i'm going to create",
+    "i will retry",
+    "i'll retry",
+    "let me retry",
+    "i'm going to retry",
+    "i will re-run",
+    "i'll re-run",
+    "let me re-run",
+    "i'm going to re-run",
     "我来移除",
     "我将移除",
     "我会移除",
@@ -341,6 +349,50 @@ pub fn is_narration_without_action(text: &str) -> bool {
     }
     let head: String = trimmed.chars().take(PROMISE_HEAD_CHARS).collect();
     let lower = head.to_lowercase();
+    // Single-line present-participle action announcements observed in multi-turn
+    // sessions ("Re-enabling transform c2f.", "Deleting transform c2f.",
+    // "The call failed. Retrying with the correct shell params approach."),
+    // excluding gerund-subject / outcome sentences ("Deleting a device permanently…",
+    // "Enabling TLS requires…", "Updating transform c2f succeeded.").
+    if !trimmed.contains('\n') && trimmed.chars().count() <= PROMISE_HEAD_CHARS {
+        const PARTICIPLE_OPENERS: &[&str] = &[
+            "re-enabling ",
+            "enabling ",
+            "disabling ",
+            "deleting ",
+            "removing ",
+            "updating ",
+            "retrying ",
+        ];
+        const GERUND_OR_OUTCOME_PREDICATES: &[&str] = &[
+            " succeeded",
+            " failed",
+            " completed",
+            " is ",
+            " was ",
+            " are ",
+            " were ",
+            " requires ",
+            " permanently ",
+            " cannot ",
+            " stops ",
+            " removes ",
+        ];
+        if PARTICIPLE_OPENERS.iter().any(|p| {
+            let clause = if lower.starts_with(p) {
+                Some(lower.as_str())
+            } else {
+                lower.find(&format!(". {p}")).map(|idx| &lower[idx + 2..])
+            };
+            clause.is_some_and(|c| {
+                !GERUND_OR_OUTCOME_PREDICATES
+                    .iter()
+                    .any(|pred| c.contains(pred))
+            })
+        }) {
+            return true;
+        }
+    }
     ACTION_PROMISE_PATTERNS.iter().any(|p| {
         if p.is_ascii() {
             english_promise_pattern_hits(&lower, p)

@@ -1146,6 +1146,20 @@ mod narration_tests {
         assert!(is_narration_without_action(
             "The target was created (id: 927fe0bc-55b5-42a6-b460-b75ce7d71f23). Now I'll update its endpoint to the requested value."
         ));
+        assert!(is_narration_without_action("Re-enabling transform c2f."));
+        assert!(is_narration_without_action("Deleting transform c2f."));
+        assert!(is_narration_without_action(
+            "The add-components call failed due to the wrong parameter syntax. Retrying with the correct shell params approach."
+        ));
+        assert!(!is_narration_without_action(
+            "Deleting a device permanently removes it and all telemetry."
+        ));
+        assert!(!is_narration_without_action(
+            "Enabling TLS requires a certificate and private key."
+        ));
+        assert!(!is_narration_without_action(
+            "Updating transform c2f succeeded."
+        ));
     }
 
     /// The nudge prompt must be ONE language, matching the narration being
