@@ -13,6 +13,84 @@ use axum::{
     routing::get,
     Router,
 };
+#[cfg(not(feature = "static"))]
+use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
+
+/// In-process frontend asset resolver hook (e.g. Tauri embedded `asset_resolver()`).
+pub type FrontendAssetResolver = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
+
+static CUSTOM_ASSET_RESOLVER: OnceLock<FrontendAssetResolver> = OnceLock::new();
+
+/// Register a process-wide fallback asset resolver for the API server.
+pub fn register_frontend_asset_resolver(resolver: FrontendAssetResolver) {
+    let _ = CUSTOM_ASSET_RESOLVER.set(resolver);
+}
+
+#[cfg(not(feature = "static"))]
+fn resolve_custom_asset(raw_path: &str) -> Option<(Vec<u8>, String)> {
+    let trimmed = raw_path.trim_start_matches('/');
+    if trimmed.starts_with("api/") || trimmed.starts_with("ws") {
+        return None;
+    }
+    let resolver = CUSTOM_ASSET_RESOLVER.get()?;
+    if trimmed.is_empty() {
+        return resolver("index.html");
+    }
+    if let Some(hit) = resolver(trimmed) {
+        return Some(hit);
+    }
+    let is_file = trimmed
+        .rsplit('/')
+        .next()
+        .is_some_and(|seg| seg.contains('.'));
+    if !is_file {
+        return resolver("index.html");
+    }
+    None
+}
+
+/// Resolve the runtime directory containing built frontend assets (`index.html`),
+/// honoring `NEOMIND_WEB_DIR` first and probing standard deployment/workspace paths.
+#[cfg(not(feature = "static"))]
+pub fn resolve_web_dir() -> Option<PathBuf> {
+    if let Ok(explicit) = std::env::var("NEOMIND_WEB_DIR") {
+        let trimmed = explicit.trim();
+        if !trimmed.is_empty() {
+            let dir = PathBuf::from(trimmed);
+            return dir.join("index.html").is_file().then_some(dir);
+        }
+    }
+
+    let mut candidates = vec![PathBuf::from("/var/www/neomind"), PathBuf::from("web/dist")];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("web/dist"));
+            candidates.push(exe_dir.join("../web/dist"));
+            candidates.push(exe_dir.join("../../web/dist"));
+            candidates.push(exe_dir.join("../Resources/web"));
+        }
+    }
+
+    candidates
+        .into_iter()
+        .find(|dir| dir.join("index.html").is_file())
+}
+
+/// Check whether frontend assets are actually served by this API server process.
+pub fn has_frontend_assets() -> bool {
+    #[cfg(feature = "static")]
+    {
+        has_embedded_assets()
+    }
+    #[cfg(not(feature = "static"))]
+    {
+        resolve_web_dir().is_some()
+            || CUSTOM_ASSET_RESOLVER
+                .get()
+                .is_some_and(|r| r("index.html").is_some())
+    }
+}
 
 #[cfg(feature = "static")]
 use rust_embed::RustEmbed;
@@ -122,11 +200,21 @@ pub async fn serve_asset(Path(path): Path<String>) -> impl IntoResponse {
 /// Serve an embedded static file (fallback when static feature is disabled).
 #[cfg(not(feature = "static"))]
 pub async fn serve_asset(Path(path): Path<String>) -> impl IntoResponse {
-    let path = path.trim_start_matches('/');
+    let trimmed = path.trim_start_matches('/');
 
     // For API routes, return 404 (they should be handled elsewhere)
-    if path.starts_with("api/") || path.starts_with("ws") {
+    if trimmed.starts_with("api/") || trimmed.starts_with("ws") {
         return StatusCode::NOT_FOUND.into_response();
+    }
+
+    if let Some((bytes, mime)) = resolve_custom_asset(trimmed) {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&mime)
+                .unwrap_or_else(|_| HeaderValue::from_static("application/octet-stream")),
+        );
+        return (StatusCode::OK, headers, bytes).into_response();
     }
 
     // Return a helpful message when static assets are not embedded
@@ -184,6 +272,15 @@ pub async fn serve_index() -> impl IntoResponse {
 /// Serve the main index.html entry point (fallback when static feature is disabled).
 #[cfg(not(feature = "static"))]
 pub async fn serve_index() -> impl IntoResponse {
+    if let Some((bytes, mime)) = resolve_custom_asset("") {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_str(&mime).unwrap_or_else(|_| HeaderValue::from_static("text/html")),
+        );
+        return (StatusCode::OK, headers, bytes).into_response();
+    }
+
     let html = r#"
 <!DOCTYPE html>
 <html>
@@ -258,29 +355,21 @@ where
     router.merge(static_routes)
 }
 
-/// Configure static file serving using runtime directory.
-/// If `NEOMIND_WEB_DIR` contains frontend files, serves them via ServeDir.
-/// Otherwise falls back to API-only mode with a placeholder page.
+/// Configure static file serving using runtime directory or registered resolver.
 #[cfg(not(feature = "static"))]
 pub fn configure_static_file_serving<S>(router: Router<S>) -> Router<S>
 where
     S: Clone + Send + Sync + 'static,
 {
-    let web_dir =
-        std::env::var("NEOMIND_WEB_DIR").unwrap_or_else(|_| "/var/www/neomind".to_string());
-
-    let index_path = std::path::Path::new(&web_dir).join("index.html");
-    if index_path.exists() {
+    if let Some(web_dir) = resolve_web_dir() {
         use tower_http::services::{ServeDir, ServeFile};
-        tracing::info!("Serving frontend static files from: {}", web_dir);
+        tracing::info!("Serving frontend static files from: {}", web_dir.display());
+        let index_path = web_dir.join("index.html");
         // ServeDir handles static files; Cache-Control is set by the per-path
         // middleware in router.rs (cache_headers_layer) applied to the fallback.
         router.fallback_service(ServeDir::new(&web_dir).fallback(ServeFile::new(index_path)))
     } else {
-        tracing::info!(
-            "No frontend files found at {}, serving API-only mode",
-            web_dir
-        );
+        tracing::info!("No frontend web directory found, using custom resolver or API-only mode");
         let static_routes = Router::new()
             .route("/*path", get(serve_asset))
             .route("/", get(serve_index));
@@ -296,6 +385,7 @@ mod tests {
     fn test_has_embedded_assets() {
         // Should return a boolean without panicking
         let _ = has_embedded_assets();
+        let _ = has_frontend_assets();
     }
 
     #[test]

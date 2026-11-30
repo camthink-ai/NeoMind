@@ -455,7 +455,7 @@ async fn render_and_serve_dashboard_snapshot(
         }
     };
 
-    let base_url = resolve_snapshot_base_url();
+    let base_url = resolve_snapshot_base_url(req_headers).await;
     let target_url = format!(
         "{}/share/{}?snapshot=1&theme={}&header={}&eink={}",
         base_url,
@@ -596,19 +596,70 @@ pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOption
     }
 }
 
-fn resolve_snapshot_base_url() -> String {
+/// Extract strictly loopback HTTP origin (`http://127.0.0.1[:port]`, `http://localhost[:port]`,
+/// or `http://[::1][:port]`) from an Origin or Referer header to prevent SSRF.
+fn extract_loopback_origin(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    let rest = trimmed.strip_prefix("http://")?;
+    let authority = rest.split(['/', '?', '#']).next()?;
+    if authority.is_empty() || authority.contains('@') {
+        return None;
+    }
+
+    let is_loopback = if let Some(after_bracket) = authority.strip_prefix("[::1]") {
+        after_bracket.is_empty()
+            || after_bracket
+                .strip_prefix(':')
+                .is_some_and(|p| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
+    } else if let Some((host, port)) = authority.split_once(':') {
+        matches!(host, "127.0.0.1" | "localhost")
+            && !port.is_empty()
+            && port.chars().all(|c| c.is_ascii_digit())
+    } else {
+        matches!(authority, "127.0.0.1" | "localhost")
+    };
+
+    is_loopback.then(|| format!("http://{}", authority))
+}
+
+async fn resolve_snapshot_base_url(req_headers: &HeaderMap) -> String {
     if let Ok(raw) = std::env::var("NEOMIND_SNAPSHOT_BASE_URL") {
         let trimmed = raw.trim().trim_end_matches('/');
         if !trimmed.is_empty() {
             return trimmed.to_string();
         }
     }
+
     let port = crate::server::http_bind_port();
-    if port > 0 {
+    let api_base = if port > 0 {
         format!("http://127.0.0.1:{}", port)
     } else {
         "http://127.0.0.1:9375".to_string()
+    };
+
+    if crate::server::assets::has_frontend_assets() {
+        return api_base;
     }
+
+    for hdr in [header::ORIGIN, header::REFERER] {
+        if let Some(val) = req_headers.get(&hdr).and_then(|v| v.to_str().ok()) {
+            if let Some(origin) = extract_loopback_origin(val) {
+                return origin;
+            }
+        }
+    }
+
+    if tokio::time::timeout(
+        Duration::from_millis(100),
+        tokio::net::TcpStream::connect("127.0.0.1:5173"),
+    )
+    .await
+    .is_ok_and(|res| res.is_ok())
+    {
+        return "http://127.0.0.1:5173".to_string();
+    }
+
+    api_base
 }
 
 /// Locate an installed Chrome, Microsoft Edge, Chromium, or Brave executable on the host.
@@ -1327,6 +1378,30 @@ mod tests {
                 rgb
             );
         }
+    }
+
+    #[test]
+    fn extract_loopback_origin_accepts_only_loopback_http() {
+        assert_eq!(
+            extract_loopback_origin("http://localhost:5173/share/abc?x=1").as_deref(),
+            Some("http://localhost:5173")
+        );
+        assert_eq!(
+            extract_loopback_origin("http://127.0.0.1:5173/").as_deref(),
+            Some("http://127.0.0.1:5173")
+        );
+        assert_eq!(
+            extract_loopback_origin("http://[::1]:5173/dash").as_deref(),
+            Some("http://[::1]:5173")
+        );
+        assert_eq!(
+            extract_loopback_origin("http://localhost").as_deref(),
+            Some("http://localhost")
+        );
+        assert!(extract_loopback_origin("https://evil.com/x").is_none());
+        assert!(extract_loopback_origin("http://192.168.1.5:5173").is_none());
+        assert!(extract_loopback_origin("http://localhost@evil.com:5173").is_none());
+        assert!(extract_loopback_origin("javascript:alert(1)").is_none());
     }
 
     #[tokio::test]

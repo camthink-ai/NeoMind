@@ -346,6 +346,18 @@ fn start_axum_server(
     let server_thread = Arc::clone(&state.server_thread);
     let shutdown_handle = state.shutdown_handle.clone();
     let done = Arc::clone(&state.done);
+    // Expose Tauri's embedded frontend assets (frontendDist) to the local
+    // HTTP server so headless Chrome/Edge snapshots work in desktop builds
+    // without a separate web directory (returns None in `tauri dev`, letting
+    // snapshot resolution fall back to Vite :5173).
+    let asset_handle = app_handle.clone();
+    edge_api::server::assets::register_frontend_asset_resolver(Arc::new(move |path: &str| {
+        asset_handle
+            .asset_resolver()
+            .get(path.to_string())
+            .map(|asset| (asset.bytes, asset.mime_type))
+    }));
+
     // Clone the AppHandle so the server thread can emit a "backend-start-failed"
     // event if start_server() errors (e.g. port 9375 already in use). Without
     // this the failure is only eprintln'd to stderr, the Tauri window stays open
