@@ -141,7 +141,7 @@ export function SharedDashboard() {
   const [searchParams] = useSearchParams()
   const isSnapshotMode = searchParams.get('snapshot') === '1'
   const snapshotTheme = searchParams.get('theme')
-  const showSnapshotHeader = !isSnapshotMode || searchParams.get('header') !== '0'
+  const showSnapshotHeader = !isSnapshotMode || searchParams.get('header') === '1'
 
   const { t } = useTranslation('dashboardComponents')
   const [data, setData] = useState<SharedDashboardData | null>(null)

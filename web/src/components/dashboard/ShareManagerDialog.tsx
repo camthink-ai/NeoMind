@@ -49,8 +49,8 @@ interface ShareToken {
   snapshot_url?: string
 }
 
-type ResolutionPreset = 'auto' | '800x480' | '400x300' | '1200x825' | '1280x800'
-type SnapshotFitMode = 'auto' | 'full' | 'fit' | 'clip'
+type ResolutionPreset = '1280x800' | '800x480' | '400x300' | '1200x825' | 'auto'
+type SnapshotFitMode = 'clip' | 'fit' | 'full'
 type SnapshotFormat = 'png' | 'jpg'
 type SnapshotMaxKb = 'none' | '700' | '300'
 type SnapshotTheme = 'light' | 'dark'
@@ -66,23 +66,23 @@ interface SnapshotPrefs {
 }
 
 const DEFAULT_SNAPSHOT_PREFS: SnapshotPrefs = {
-  resolutionPreset: 'auto',
-  snapshotFit: 'auto',
+  resolutionPreset: '1280x800',
+  snapshotFit: 'clip',
   snapshotFormat: 'png',
-  snapshotMaxKb: 'none',
+  snapshotMaxKb: '700',
   snapshotTheme: 'light',
   snapshotRotate: '0',
 }
 
-const VALID_RESOLUTIONS = new Set<ResolutionPreset>(['auto', '800x480', '400x300', '1200x825', '1280x800'])
-const VALID_FITS = new Set<SnapshotFitMode>(['auto', 'full', 'fit', 'clip'])
+const VALID_RESOLUTIONS = new Set<ResolutionPreset>(['1280x800', '800x480', '400x300', '1200x825', 'auto'])
+const VALID_FITS = new Set<SnapshotFitMode>(['clip', 'fit', 'full'])
 const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg'])
 const VALID_MAX_KB = new Set<SnapshotMaxKb>(['none', '700', '300'])
 const VALID_THEMES = new Set<SnapshotTheme>(['light', 'dark'])
 const VALID_ROTATES = new Set<SnapshotRotate>(['0', '90', '180', '270'])
 
 function snapshotPrefsStorageKey(dashboardId: string | null): string {
-  return `neomind_dashboard_snapshot_prefs_${dashboardId || 'default'}`
+  return `neomind_dashboard_snapshot_prefs_v2_${dashboardId || 'default'}`
 }
 
 function loadSnapshotPrefs(dashboardId: string | null): SnapshotPrefs {
@@ -251,11 +251,9 @@ export function ShareManagerDialog({
       params.set('w', w)
       params.set('h', h)
     } else {
-      params.set('w', '1200')
+      params.set('w', '1280')
     }
-    if (snapshotFit !== 'auto') {
-      params.set('fit', snapshotFit)
-    }
+    params.set('fit', snapshotFit)
     params.set('format', snapshotFormat)
     if (snapshotMaxKb !== 'none') {
       params.set('max_kb', snapshotMaxKb)
@@ -327,11 +325,11 @@ export function ShareManagerDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="auto">{t('visualDashboard.share.snapshot.presetAuto')}</SelectItem>
+                    <SelectItem value="1280x800">{t('visualDashboard.share.snapshot.preset1280x800')}</SelectItem>
                     <SelectItem value="800x480">{t('visualDashboard.share.snapshot.preset800x480')}</SelectItem>
                     <SelectItem value="400x300">{t('visualDashboard.share.snapshot.preset400x300')}</SelectItem>
                     <SelectItem value="1200x825">{t('visualDashboard.share.snapshot.preset1200x825')}</SelectItem>
-                    <SelectItem value="1280x800">{t('visualDashboard.share.snapshot.preset1280x800')}</SelectItem>
+                    <SelectItem value="auto">{t('visualDashboard.share.snapshot.presetAuto')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -347,10 +345,9 @@ export function ShareManagerDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="auto">{t('visualDashboard.share.snapshot.fitAuto')}</SelectItem>
-                    <SelectItem value="full">{t('visualDashboard.share.snapshot.fitFull')}</SelectItem>
-                    <SelectItem value="fit">{t('visualDashboard.share.snapshot.fitContain')}</SelectItem>
                     <SelectItem value="clip">{t('visualDashboard.share.snapshot.fitClip')}</SelectItem>
+                    <SelectItem value="fit">{t('visualDashboard.share.snapshot.fitContain')}</SelectItem>
+                    <SelectItem value="full">{t('visualDashboard.share.snapshot.fitFull')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>

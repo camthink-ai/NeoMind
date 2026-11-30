@@ -1348,12 +1348,11 @@ pub enum DashboardCommand {
     /// Capture a live dashboard snapshot image (PNG/JPEG) or get a shareable snapshot URL.
     ///
     /// Captures the real Web dashboard via host-installed Chrome/Edge/Chromium
-    /// (100% CSS/widget fidelity; returns 503 if no browser is installed, or set
-    /// NEOMIND_CHROME_PATH).
-    /// Omit `--height` (or pass `--fit full`) for a full-length tall image; pass
-    /// `--width` and `--height` (e.g. `800` x `480`) with `--fit fit|clip` for fixed
-    /// embedded screens, and `--max-kb 700` to cap file size. Use `--share-url` to also
-    /// return a public live `snapshot_url` that a device can pull directly.
+    /// (100% CSS/widget fidelity, headerless by default, returns 503 if no browser
+    /// is installed or set NEOMIND_CHROME_PATH).
+    /// Defaults to a 1280x800 landscape viewport crop (`--fit clip`); pass `--fit full`
+    /// for a full-length tall image, or `--width`/`--height`/`--fit fit` + `--max-kb 700`
+    /// for fixed embedded screens. Use `--share-url` to return a public live `snapshot_url`.
     ///
     /// Example: `neomind dashboard snapshot dash-001`
     ///
@@ -1362,13 +1361,13 @@ pub enum DashboardCommand {
         /// Dashboard ID or name.
         #[arg(required = true)]
         id: String,
-        /// Width in pixels (200..=2400, default 1200).
+        /// Width in pixels (200..=2400, default 1280).
         #[arg(short = 'w', long)]
         width: Option<u32>,
-        /// Height in pixels (240..=2400; omit for full-length tall image).
+        /// Height in pixels (240..=2400; omit for 16:10 landscape height in clip mode or full height in full mode).
         #[arg(long)]
         height: Option<u32>,
-        /// Layout fit mode: auto, full (tall image), fit (scale whole board), clip (top viewport).
+        /// Layout fit mode: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip).
         #[arg(long, value_parser = ["auto", "full", "fit", "clip"])]
         fit: Option<String>,
         /// Output image format: png (default) or jpg/jpeg.
