@@ -36,6 +36,7 @@ import { dashboardCardBase } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { LoadingState, EmptyState } from '../shared'
+import { useShareMode } from '../ShareModeContext'
 import { ExecutionDetailDialog } from '@/pages/agents-components/ExecutionDetailDialog'
 import { ConclusionContent } from '@/pages/agents-components/ConclusionContent'
 import type { AiAgent, AgentExecution, DataCollected } from '@/types'
@@ -433,6 +434,8 @@ export function AgentMonitorWidget({
   editMode = false,
 }: AgentMonitorWidgetProps) {
   const { t } = useTranslation(['common', 'agents', 'dashboardComponents'])
+  const { isShared, allowInteractive } = useShareMode()
+  const canInteract = !isShared || allowInteractive
 
   // State
   const [agent, setAgent] = useState<AiAgent | null>(null)
@@ -501,7 +504,10 @@ export function AgentMonitorWidget({
 
   // Fetch user messages
   const loadUserMessages = useCallback(async () => {
-    if (!agentId) return
+    if (!agentId || !canInteract) {
+      setUserMessages([])
+      return
+    }
     try {
       const data = await api.getAgentUserMessages(agentId, { skipErrorToast: true })
       setUserMessages(data || [])
@@ -509,11 +515,11 @@ export function AgentMonitorWidget({
       console.error('Failed to load user messages:', error)
       setUserMessages([])
     }
-  }, [agentId])
+  }, [agentId, canInteract])
 
   // Send user message
   const handleSendMessage = useCallback(async () => {
-    if (!agentId || !newMessage.trim() || sendingMessage) return
+    if (!agentId || !canInteract || !newMessage.trim() || sendingMessage) return
     setSendingMessage(true)
     try {
       await api.addAgentUserMessage(agentId, newMessage.trim())
@@ -524,7 +530,7 @@ export function AgentMonitorWidget({
     } finally {
       setSendingMessage(false)
     }
-  }, [agentId, newMessage, sendingMessage, loadUserMessages])
+  }, [agentId, canInteract, newMessage, sendingMessage, loadUserMessages])
 
   // Initial load
   useEffect(() => {
@@ -540,10 +546,12 @@ export function AgentMonitorWidget({
     loadAgent().then(() => {
       if (!agentNotFoundRef.current) {
         loadExecutions()
-        loadUserMessages()
+        if (canInteract) {
+          loadUserMessages()
+        }
       }
     })
-  }, [agentId])
+  }, [agentId, canInteract])
 
   // Load execution details for flow nodes (all visible executions)
   // Uses batch API to avoid N+1 calls
@@ -569,9 +577,9 @@ export function AgentMonitorWidget({
       })
   }, [executions, agentId])
 
-  // WebSocket for real-time updates
+  // WebSocket for real-time updates (disabled on public share pages, which poll instead)
   useEvents({
-    enabled: !!agentId,
+    enabled: !!agentId && !isShared,
     eventTypes: [
       'AgentExecutionStarted',
       'AgentExecutionCompleted',
@@ -638,6 +646,20 @@ export function AgentMonitorWidget({
       }
     },
   })
+
+  // Shared dashboards have no WebSocket — poll agent state & executions every 30s
+  useEffect(() => {
+    if (!isShared || !agentId) return
+    const interval = setInterval(() => {
+      if (agentNotFoundRef.current) return
+      loadAgent()
+      loadExecutions()
+      if (allowInteractive) {
+        loadUserMessages()
+      }
+    }, 30_000)
+    return () => clearInterval(interval)
+  }, [isShared, allowInteractive, agentId, loadAgent, loadExecutions, loadUserMessages])
 
   // Calculate stats
   const executionCount = agent?.execution_count || executions.length || 0
@@ -895,7 +917,8 @@ export function AgentMonitorWidget({
           </ScrollArea>
         </div>
 
-        {/* Footer: User Input */}
+        {/* Footer: User Input (hidden on read-only shared dashboards) */}
+        {canInteract && (
         <div className="shrink-0 p-3 border-t border-border bg-muted-20">
           <div className="flex gap-2">
             <Textarea
@@ -925,6 +948,7 @@ export function AgentMonitorWidget({
             </Button>
           </div>
         </div>
+        )}
       </div>
 
       {/* Execution Detail Dialog — shared v2 dialog with structured_result, evidence & deliveries */}

@@ -18,6 +18,7 @@ import { LoadingState } from '@/components/shared/LoadingState'
 import { EmptyStateCompact } from '@/components/shared/EmptyState'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
+import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
 import { renderDashboardComponent } from '@/pages/dashboard-components/Renderers'
 import { fromDashboardDTO } from '@/store/persistence/types'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
@@ -233,7 +234,9 @@ export function SharedDashboard() {
       {/* Dashboard Content - reuse same rendering pipeline */}
       <div className="flex-1 overflow-auto p-4 pb-safe relative">
         {data.dashboard.components && data.dashboard.components.length > 0 ? (
-          <SharedDashboardContent dashboard={data.dashboard} />
+          <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
+            <SharedDashboardContent dashboard={data.dashboard} />
+          </ShareModeProvider>
         ) : (
           <EmptyStateCompact title={t('sharedDashboard.noComponents')} />
         )}

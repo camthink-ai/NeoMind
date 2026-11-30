@@ -119,4 +119,32 @@ describe('ExecutionDetailDialog (new execution fields)', () => {
     expect(screen.getByText('agents:execution.deliveryState.rejected')).toBeTruthy()
     expect(screen.getAllByText('Channel disabled').length).toBeGreaterThanOrEqual(1)
   })
+
+  it('renders cleanly when share proxy strips reasoning_steps and optional decision_process arrays', async () => {
+    const redactedExec = {
+      id: 'exec-shared-1',
+      agent_id: 'agent-1',
+      timestamp: '2026-11-30T08:00:00Z',
+      trigger_type: 'manual',
+      status: 'Completed',
+      duration_ms: 180,
+      decision_process: {
+        conclusion: 'Shared dashboard summary rendered safely.',
+      },
+    } as unknown as AgentExecutionDetail
+    mockGetExecution.mockResolvedValue(redactedExec)
+
+    render(
+      <ExecutionDetailDialog
+        open
+        onOpenChange={vi.fn()}
+        agentId="agent-1"
+        executionId="exec-shared-1"
+      />,
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Shared dashboard summary rendered safely.')).toBeTruthy()
+    })
+  })
 })

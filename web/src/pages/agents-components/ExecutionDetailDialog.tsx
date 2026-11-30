@@ -404,26 +404,34 @@ export function ExecutionDetailDialog({
             </FormSectionGroup>
           )}
 
-          {execution.decision_process && (
+          {execution.decision_process && (() => {
+            const dp = execution.decision_process
+            const situationAnalysis = typeof dp.situation_analysis === 'string' ? dp.situation_analysis.trim() : ''
+            const dataCollected = Array.isArray(dp.data_collected) ? dp.data_collected : []
+            const reasoningSteps = Array.isArray(dp.reasoning_steps) ? dp.reasoning_steps : []
+            const decisions = Array.isArray(dp.decisions) ? dp.decisions : []
+            const conclusion = typeof dp.conclusion === 'string' ? dp.conclusion.trim() : ''
+
+            return (
             <FormSectionGroup>
               {/* Situation Analysis */}
-              {execution.decision_process.situation_analysis.trim().length > 0 && (
+              {situationAnalysis.length > 0 && (
                 <FormSection
                   title={t('agents:execution.analysis', { defaultValue: 'Situation Analysis' })}
                   collapsible
                 >
-                  <p className="text-xs leading-relaxed break-words [overflow-wrap:anywhere]">{execution.decision_process.situation_analysis}</p>
+                  <p className="text-xs leading-relaxed break-words [overflow-wrap:anywhere]">{situationAnalysis}</p>
                 </FormSection>
               )}
 
               {/* Input Data */}
-              {execution.decision_process.data_collected.length > 0 && (
+              {dataCollected.length > 0 && (
                 <FormSection
-                  title={`${t('agents:execution.inputData', { defaultValue: 'Input Data' })} (${execution.decision_process.data_collected.length})`}
+                  title={`${t('agents:execution.inputData', { defaultValue: 'Input Data' })} (${dataCollected.length})`}
                   collapsible
                 >
                   <div className="space-y-2">
-                    {execution.decision_process.data_collected.map((data, idx) => {
+                    {dataCollected.map((data, idx) => {
                       const imageData = extractImageData(data)
                       const hasImage = imageData !== null
                       const dataPairs = getDataDisplayPairs(data)
@@ -489,13 +497,13 @@ export function ExecutionDetailDialog({
               )}
 
               {/* Reasoning Steps / Tool Calls */}
-              {execution.decision_process.reasoning_steps.length > 0 && (
+              {reasoningSteps.length > 0 && (
                 <FormSection
-                  title={`${t('agents:execution.reasoningSteps', { defaultValue: 'Reasoning Steps' })} (${execution.decision_process.reasoning_steps.length})`}
+                  title={`${t('agents:execution.reasoningSteps', { defaultValue: 'Reasoning Steps' })} (${reasoningSteps.length})`}
                   collapsible
                 >
                   <div className="space-y-2">
-                    {execution.decision_process.reasoning_steps.map((step, idx, arr) => (
+                    {reasoningSteps.map((step, idx, arr) => (
                       <div key={idx} className="flex gap-2">
                         <div className="flex flex-col items-center">
                           <div
@@ -558,13 +566,13 @@ export function ExecutionDetailDialog({
               )}
 
               {/* Decisions */}
-              {execution.decision_process.decisions.length > 0 && (
+              {decisions.length > 0 && (
                 <FormSection
                   title={t('agents:execution.decisions', { defaultValue: 'Decisions' })}
                   collapsible
                 >
                   <div className="space-y-1.5">
-                    {execution.decision_process.decisions.map((decision, idx) => (
+                    {decisions.map((decision, idx) => (
                       <div key={idx} className="p-2 bg-background rounded border min-w-0">
                         <div className="text-xs font-medium mb-1 break-words [overflow-wrap:anywhere]">{decision.description}</div>
                         <div className="flex items-center justify-between gap-2 min-w-0">
@@ -578,17 +586,17 @@ export function ExecutionDetailDialog({
               )}
 
               {/* Conclusion */}
-              {execution.decision_process.conclusion.trim().length > 0 &&
+              {conclusion.length > 0 &&
                 !(
                   (execution.status === 'Skipped' || execution.status.toLowerCase() === 'skipped') &&
-                  execution.decision_process.conclusion.trim().toLowerCase().startsWith('skipped:')
+                  conclusion.toLowerCase().startsWith('skipped:')
                 ) && (
                   <Card className="min-w-0 max-w-full overflow-hidden p-3 bg-muted border-border">
                     <div className="text-xs font-semibold text-primary mb-2">
                       {t('agents:execution.conclusionLabel', { defaultValue: 'Conclusion' })}
                     </div>
                     <div className="min-w-0 max-w-full overflow-x-auto [overflow-wrap:anywhere]">
-                      <MarkdownMessage content={execution.decision_process.conclusion} />
+                      <MarkdownMessage content={conclusion} />
                     </div>
                   </Card>
                 )}
@@ -596,7 +604,6 @@ export function ExecutionDetailDialog({
               {/* LLM Final Response */}
               {execution.result?.summary && (() => {
                 const summary = execution.result.summary.trim()
-                const conclusion = execution.decision_process?.conclusion?.trim() ?? ''
                 const isGeneric = summary === 'Completed tool execution rounds.'
                   || summary === 'LLM generation failed during tool execution.'
                 const normalize = (s: string) => s.replace(/\s+/g, ' ').trim()
@@ -654,7 +661,8 @@ export function ExecutionDetailDialog({
                   </FormSection>
                 )}
             </FormSectionGroup>
-          )}
+            )
+          })()}
         </div>
       )}
     </UnifiedFormDialog>

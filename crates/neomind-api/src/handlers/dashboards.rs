@@ -2129,9 +2129,11 @@ pub async fn share_proxy_handler(
 
     // 4b. Agent share-proxy scope isolation:
     //     - Block listing all agents (`agents`), tools/resource inventories, and private
-    //       subpaths (`memory`, `messages`, `conversation`, `available-resources`, `explain-last`).
+    //       subpaths (`memory`, `conversation`, `available-resources`, `explain-last`).
     //     - Only permit reading/invoking an `:id` explicitly referenced by a component on
     //       the shared dashboard, and redact private prompts from `GET agents/:id`.
+    //     - `agents/:id/messages` (GET/POST) is permitted only on interactive share links
+    //       for bound agents so AgentMonitorWidget hint input works when interactive is enabled.
     let mut redact_shared_agent_detail = false;
     let mut redact_shared_agent_execution = false;
     if path_str == "agents" || path_str.starts_with("agents/") {
@@ -2154,6 +2156,7 @@ pub async fn share_proxy_handler(
                 redact_shared_agent_execution = true;
                 Some(*id)
             }
+            ["agents", id, "messages"] if allow_interactive => Some(*id),
             _ => None,
         };
         let Some(target_agent_id) = allowed_agent_subpath else {
@@ -2367,7 +2370,10 @@ fn strip_sensitive_execution_fields(obj: &mut serde_json::Map<String, serde_json
         .get_mut("decision_process")
         .and_then(|d| d.as_object_mut())
     {
-        dp.remove("reasoning_steps");
+        dp.insert(
+            "reasoning_steps".to_string(),
+            serde_json::Value::Array(Vec::new()),
+        );
     }
 }
 
@@ -2885,6 +2891,7 @@ fn path_matches_pattern(path: &str, pattern: &str) -> bool {
 /// │ agents/:id/executions/details            │ POST   │ YES     │ both         │
 /// │ devices/:id/command/:command             │ POST   │ YES     │ interactive  │
 /// │ agents/:id/invoke (AI-analyst ask)       │ POST   │ YES     │ interactive  │
+/// │ agents/:id/messages (Monitor hint)       │ POST   │ YES     │ interactive  │
 /// │ extensions/:id/command                   │ POST   │ YES     │ interactive  │
 /// │ extensions/:id/invoke                    │ POST   │ YES     │ interactive  │
 /// │ * (all other)                            │ POST   │ NO      │ both         │
@@ -2910,15 +2917,16 @@ fn is_allowed_share_method(path: &str, method: &Method, allow_interactive: bool)
         return true;
     }
     // …plus interactive-mode actuations: device control buttons, extension
-    // commands/invocations, and running a bound agent via the AI-analyst ask
-    // box. Read-only extension widgets load data via GET /metrics or
-    // GET /data-sources, so arbitrary command execution is disabled on
-    // read-only share links.
+    // commands/invocations, sending user hints to a bound agent, and running a
+    // bound agent via the AI-analyst ask box. Read-only extension widgets load
+    // data via GET /metrics or GET /data-sources, so arbitrary command execution
+    // is disabled on read-only share links.
     if !allow_interactive {
         return false;
     }
     path_matches_pattern(path, "devices/:id/command/:command")
         || path_matches_pattern(path, "agents/:id/invoke")
+        || path_matches_pattern(path, "agents/:id/messages")
         || path_matches_pattern(path, "extensions/:id/command")
         || path_matches_pattern(path, "extensions/:id/invoke")
 }
@@ -2976,7 +2984,7 @@ mod tests {
             true
         ));
 
-        // AI-analyst ask box on shared boards: interactive only.
+        // AI-analyst ask box & AgentMonitorWidget hint input on shared boards: interactive only.
         assert!(!is_allowed_share_method(
             "agents/a1/invoke",
             &Method::POST,
@@ -2984,6 +2992,16 @@ mod tests {
         ));
         assert!(is_allowed_share_method(
             "agents/a1/invoke",
+            &Method::POST,
+            true
+        ));
+        assert!(!is_allowed_share_method(
+            "agents/a1/messages",
+            &Method::POST,
+            false
+        ));
+        assert!(is_allowed_share_method(
+            "agents/a1/messages",
             &Method::POST,
             true
         ));
@@ -2996,6 +3014,7 @@ mod tests {
             ("extensions/install", Method::POST),
             ("agents/a1", Method::DELETE),
             ("agents/a1", Method::PUT),
+            ("agents/a1/messages/m1", Method::DELETE),
             ("messages/ch-1", Method::PUT),
             ("messages/ch-1", Method::DELETE),
             ("devices/ne101-01", Method::DELETE),
@@ -3022,6 +3041,29 @@ mod tests {
             &Method::GET,
             true
         ));
+    }
+
+    #[test]
+    fn strip_sensitive_execution_fields_preserves_empty_reasoning_steps_array() {
+        let mut val = serde_json::json!({
+            "id": "exec-1",
+            "tool_calls": [{"name": "shell"}],
+            "evidence": {"raw": true},
+            "decision_process": {
+                "situation_analysis": "ok",
+                "reasoning_steps": [{"step_number": 1, "description": "secret"}],
+                "conclusion": "Done"
+            }
+        });
+        let obj = val.as_object_mut().unwrap();
+        super::strip_sensitive_execution_fields(obj);
+        assert!(obj.get("tool_calls").is_none());
+        assert!(obj.get("evidence").is_none());
+        assert_eq!(
+            obj["decision_process"]["reasoning_steps"],
+            serde_json::json!([])
+        );
+        assert_eq!(obj["decision_process"]["conclusion"], "Done");
     }
 
     #[test]
