@@ -3082,6 +3082,32 @@ pub struct AddUserMessageRequest {
     message_type: Option<String>,
 }
 
+/// Bound one operator note. The last 20 notes are replayed into EVERY later run of the
+/// agent (`## Operator Notes`, the tag rendered as `[tag]`), and the endpoint is also
+/// reachable by holders of an *interactive* share link — an unbounded body there is a
+/// prompt-flood lever, not just storage.
+fn validate_user_message(content: &str, message_type: Option<&str>) -> Result<(), String> {
+    const MAX_CONTENT_CHARS: usize = 4_000;
+    const MAX_TYPE_CHARS: usize = 32;
+    if content.trim().is_empty() {
+        return Err("Message content must not be empty".into());
+    }
+    let content_chars = content.chars().count();
+    if content_chars > MAX_CONTENT_CHARS {
+        return Err(format!(
+            "Message content is too long ({content_chars} chars; max {MAX_CONTENT_CHARS})"
+        ));
+    }
+    if let Some(tag) = message_type {
+        if tag.chars().count() > MAX_TYPE_CHARS || tag.chars().any(char::is_control) {
+            return Err(format!(
+                "message_type must be at most {MAX_TYPE_CHARS} characters and contain no control characters"
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// DTO for user message in responses.
 #[derive(Debug, serde::Serialize)]
 pub struct UserMessageDto {
@@ -3123,6 +3149,9 @@ pub async fn add_user_message(
     Path(id): Path<String>,
     Json(request): Json<AddUserMessageRequest>,
 ) -> HandlerResult<Value> {
+    if let Err(msg) = validate_user_message(&request.content, request.message_type.as_deref()) {
+        return Err(ErrorResponse::bad_request(msg));
+    }
     let store = &state.agents.agent_store;
 
     let message = store
@@ -3590,6 +3619,31 @@ pub async fn list_agent_tools(State(state): State<ServerState>) -> HandlerResult
 mod tests {
     use super::*;
     use neomind_ai_agent::model::{daily_brief_draft, ToolPolicy};
+
+    #[test]
+    fn user_message_bounds_content_and_tag() {
+        assert!(validate_user_message(
+            "Check pump-3 pressure before opening the valve",
+            Some("hint")
+        )
+        .is_ok());
+        assert!(validate_user_message("无标签也可以", None).is_ok());
+        assert!(validate_user_message(&"a".repeat(4_000), None).is_ok());
+
+        assert!(validate_user_message("   ", None).is_err(), "blank note");
+        assert!(
+            validate_user_message(&"字".repeat(4_001), None).is_err(),
+            "over the content cap (chars, not bytes)"
+        );
+        assert!(
+            validate_user_message("ok", Some(&"t".repeat(33))).is_err(),
+            "tag too long"
+        );
+        assert!(
+            validate_user_message("ok", Some("sys\ntem")).is_err(),
+            "control char in tag"
+        );
+    }
 
     #[test]
     fn daily_brief_plan_preview_has_zero_external_reads() {

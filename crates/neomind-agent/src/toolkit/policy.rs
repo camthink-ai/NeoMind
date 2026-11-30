@@ -50,6 +50,60 @@ pub fn deny_reason(command: &str) -> Option<String> {
     {
         return Some("destructive neomind CLI command".into());
     }
+    // 6. `neomind dashboard snapshot --out <path>`: an arbitrary-path file write that
+    //    the write ledger classifies as read-only. The agent gets the image through
+    //    the default output (`path` / `image_url`) and can `cp` it like any other file.
+    if let Some(reason) = snapshot_out_write(&lower) {
+        return Some(reason);
+    }
+    None
+}
+
+/// Detect `neomind dashboard snapshot … --out <path>` (also `-o` / `--out=<path>`),
+/// checking each `;` / `&&` / `||` / `|` segment of the command separately.
+fn snapshot_out_write(lower: &str) -> Option<String> {
+    // Global flags that take a separate value, so their value is not mistaken for the verb.
+    const GLOBAL_VALUE_FLAGS: &[&str] = &[
+        "--format",
+        "-f",
+        "--api-base",
+        "--api-url",
+        "--api-key",
+        "--profile",
+        "--data-dir",
+        "--timeout",
+    ];
+    // `&&` yields an empty middle segment, which simply never matches.
+    for segment in lower.split([';', '&', '|', '\n']) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(start) = tokens
+            .iter()
+            .position(|t| t.trim_matches(|c| c == '"' || c == '\'') == "neomind")
+        else {
+            continue;
+        };
+        // Skip global flags, then require the verb `dashboard snapshot` — so a
+        // dashboard *named* "snapshot" later in another verb never matches.
+        let mut i = start + 1;
+        while i < tokens.len() && tokens[i].starts_with('-') {
+            let flag = tokens[i].split('=').next().unwrap_or(tokens[i]);
+            i += 1;
+            if !tokens[i - 1].contains('=') && GLOBAL_VALUE_FLAGS.contains(&flag) {
+                i += 1;
+            }
+        }
+        if !(tokens.get(i) == Some(&"dashboard") && tokens.get(i + 1) == Some(&"snapshot")) {
+            continue;
+        }
+        if tokens[i + 2..]
+            .iter()
+            .any(|t| *t == "--out" || *t == "-o" || t.starts_with("--out="))
+        {
+            return Some(
+                "dashboard snapshot --out is not available to the agent — omit --out (the image is saved under the data images directory and returned as `path` / `image_url`); `cp` that path instead".into(),
+            );
+        }
+    }
     None
 }
 
@@ -169,6 +223,30 @@ mod tests {
         assert!(deny_reason("neomind agent delete --all").is_some());
         assert!(deny_reason("neomind device delete --all").is_some());
         assert!(deny_reason("neomind system reset").is_some());
+    }
+
+    #[test]
+    fn denies_dashboard_snapshot_out_for_the_agent() {
+        assert!(deny_reason("neomind dashboard snapshot dash-1 --out /tmp/board.png").is_some());
+        assert!(deny_reason("neomind dashboard snapshot dash-1 --out=/etc/cron.d/x").is_some());
+        assert!(deny_reason("neomind dashboard snapshot \"My Board\" -o board.png").is_some());
+        assert!(deny_reason("neomind --format json dashboard snapshot d1 --out a.png").is_some());
+        assert!(
+            deny_reason("neomind dashboard list && neomind dashboard snapshot d1 --out a.png")
+                .is_some()
+        );
+        assert!(
+            deny_reason("neomind dashboard snapshot d1 --out a.png; neomind dashboard list")
+                .is_some()
+        );
+
+        // The documented agent flow (default output → `path` / `image_url`) and the
+        // share-link flow stay available; other verbs are untouched.
+        assert!(deny_reason("neomind dashboard snapshot dash-1").is_none());
+        assert!(deny_reason("neomind dashboard snapshot dash-1 --fit full --share-url").is_none());
+        assert!(deny_reason("neomind dashboard snapshot dash-1 --width 800 --rotate 90").is_none());
+        assert!(deny_reason("neomind dashboard rename snapshot --name board").is_none());
+        assert!(deny_reason("neomind config export").is_none());
     }
 
     #[test]

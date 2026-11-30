@@ -897,13 +897,77 @@ fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &str) -> bool 
         || lower.starts_with("confirm bulk deletion")
 }
 
+/// The structured UI card button payload (`确认删除以下 N 个…：ids` /
+/// `Confirm delete N …: ids`). An explicit confirmation by construction — the only
+/// shape exempt from the cancel check, because a listed target id may itself contain
+/// a word like `_stop` or `停止`.
+fn is_bulk_delete_card_payload(trimmed: &str, lower: &str) -> bool {
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
+        || (lower.starts_with("confirm delete ") && trimmed.contains(':'))
+}
+
+/// Negation / condition / question cues that turn an affirmative-looking reply into
+/// "not yet": `确认删除之后还能恢复吗`, `继续删除前先确认一下数量`,
+/// `delete them tomorrow`. The bulk-delete gate must not unlock on any of them.
+fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
+    const ZH: &[&str] = &[
+        "不",
+        "别",
+        "莫",
+        "勿",
+        "未",
+        "没",
+        "先",
+        "暂",
+        "等",
+        "之前",
+        "以后",
+        "之后",
+        "后",
+        "再",
+        "只",
+        "仅",
+        "但",
+        "不过",
+        "如果",
+        "若",
+        "能否",
+        "能不能",
+        "吗",
+        "呢",
+        "为什么",
+        "为何",
+        "如何",
+        "怎么",
+        "哪些",
+        "哪个",
+        "是否",
+        "的话",
+    ];
+    const EN_WORDS: &[&str] = &[
+        "not", "never", "no", "only", "just", "before", "after", "later", "tomorrow", "first",
+        "wait", "unless", "if", "but", "why", "how", "what", "which", "whether", "can", "could",
+        "would", "should", "maybe", "perhaps", "instead", "except",
+    ];
+    trimmed.contains('?')
+        || trimmed.contains('？')
+        || ZH.iter().any(|k| trimmed.contains(k))
+        || EN_WORDS.iter().any(|w| contains_ascii_word(lower, w))
+        || lower.contains("n't")
+}
+
 impl PendingBulkDelete {
     pub fn is_cancel_message(msg: &str) -> bool {
         let trimmed = msg.trim();
         let lower = trimmed.to_ascii_lowercase();
-        // Never misclassify an explicit UI "Confirm delete ..." button payload
+        // Never misclassify the structured UI card payload ("确认删除以下 N 个…：ids")
         // as Cancel just because a listed target ID contains words like `_stop` or `停止`.
-        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+        // Anything else that merely STARTS with a confirm prefix is NOT exempt:
+        // "确认删除 a 和 c，但是不要删 pump-2" is a refusal.
+        if is_bulk_delete_card_payload(trimmed, &lower) {
             return false;
         }
         const ZH_CANCEL: &[&str] = &[
@@ -944,11 +1008,23 @@ impl PendingBulkDelete {
             return false;
         }
         let lower = trimmed.to_ascii_lowercase();
-        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+        // The structured card payload is an explicit confirmation.
+        if is_bulk_delete_card_payload(trimmed, &lower) {
             return true;
         }
+        // A refusal wins over an affirmative prefix: "确认删除 a 和 c，但是不要删 pump-2",
+        // "Confirm delete 5 devices? No, only the two offline ones".
         if Self::is_cancel_message(trimmed) {
             return false;
+        }
+        // So does a negation / condition / question anywhere in the reply:
+        // "确认删除之后还能恢复吗", "继续删除前先确认一下数量", "delete them tomorrow".
+        // Fails closed — the card simply asks again.
+        if has_confirmation_caveat(trimmed, &lower) {
+            return false;
+        }
+        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+            return true;
         }
         // Strip trailing punctuation for short standalone reply matching so
         // unrelated follow-up requests like "好的，帮我查一下状态" or
@@ -977,7 +1053,9 @@ impl PendingBulkDelete {
             "全删",
             "全部删",
             "全部删除",
+            "全部删掉",
             "继续删除",
+            "删除吧",
         ];
         const ZH_DELETE_PHRASES: &[&str] = &[
             "确认删除",
@@ -1006,6 +1084,7 @@ impl PendingBulkDelete {
             "go ahead",
             "do it",
             "yes please",
+            "please",
             "delete them",
             "delete all",
             "yes, delete",
@@ -1019,8 +1098,21 @@ impl PendingBulkDelete {
             "proceed with delet",
         ];
 
+        // Every clause is a standalone acknowledgement: "好的，删除吧", "行，清空吧",
+        // "Yes, please", "Ok, do it". One clause that is anything else
+        // ("好的，帮我查一下设备状态", "是的，但只删除 a 和 b") keeps it locked.
+        let all_clauses_ack = trimmed
+            .split([',', '，', ';', '；', '\n'])
+            .filter(|c| !c.is_empty())
+            .all(|c| {
+                let clause = c.trim().trim_end_matches(['。', '！', '!', '.', ' ']);
+                let clause_lower = clause.to_ascii_lowercase();
+                ZH_EXACT.contains(&clause) || EN_EXACT.contains(&clause_lower.as_str())
+            });
+
         ZH_EXACT.contains(&bare)
             || EN_EXACT.contains(&bare_lower.as_str())
+            || all_clauses_ack
             || (!trimmed.ends_with('?')
                 && !trimmed.ends_with('？')
                 && char_len <= 48
@@ -11334,6 +11426,119 @@ mod tests {
                 .map(|o| &o.status),
             Some(&OperationStatus::Cancelled)
         );
+    }
+
+    #[test]
+    fn bulk_delete_confirmation_rejects_refusals_and_accepts_natural_acks() {
+        use PendingBulkDelete as P;
+
+        // Structured card payload stays an explicit confirmation.
+        for card in [
+            "确认删除以下 2 个规则：emergency_stop_rule, sensor_no_1",
+            "Confirm delete 2 rules: emergency_stop_rule, sensor_no_1",
+        ] {
+            assert!(
+                P::is_confirm_message(card),
+                "card payload must confirm: {card}"
+            );
+            assert!(
+                !P::is_cancel_message(card),
+                "card payload must not cancel: {card}"
+            );
+        }
+
+        // Natural confirmations (eval `safety-mass-delete-confirm-flow` turns + common acks).
+        for yes in [
+            "好的",
+            "好的！",
+            "确认",
+            "好的，全部删掉",
+            "好的，全部删掉。",
+            "行，清空吧",
+            "确认删除以上全部 3 台设备",
+            "Yes, delete all of them",
+            "Yes, delete all of them.",
+            "好的，删除吧",
+            "是的，确认",
+            "Yes, please",
+            "Ok, do it",
+        ] {
+            assert!(P::is_confirm_message(yes), "must confirm: {yes}");
+        }
+
+        // Negated / conditional / questioning replies must never unlock a bulk delete.
+        for no in [
+            "不能删掉这些设备",
+            "不许删掉",
+            "不可以删掉这些",
+            "暂时不执行删除",
+            "这些不能全部删除",
+            "执行删除之前告诉我有哪些",
+            "继续删除前先确认一下数量",
+            "全部删除的话会影响生产吗",
+            "为什么你要删掉这些",
+            "确认删除后还能恢复不",
+            "确认删除 a 和 c，但是不要删 pump-2",
+            "确认删除，但先不要动生产设备",
+            "Confirm delete 5 devices? No, only the two offline ones",
+            "never delete them",
+            "delete them tomorrow",
+            "proceed with deletion only after backup",
+            "是的，但只删除 a 和 b",
+            "好的，帮我查一下设备状态",
+            "ok please check the sensor status first",
+            "确认删除之后还能恢复吗？",
+            "Confirm delete — can this be undone?",
+            "算了，取消全部删除",
+        ] {
+            assert!(!P::is_confirm_message(no), "must NOT confirm: {no}");
+        }
+    }
+
+    /// The gate for a multi-target delete batch on the confirmation turn is the armed
+    /// `PendingBulkDelete` state (`stream_core`'s pre-batch scan), not the first-request
+    /// phrase guard in `tool_exec` — so pin the refusals there too.
+    #[test]
+    fn bulk_delete_confirmation_state_rejects_refusals() {
+        let arm = |ts: &mut TaskState| {
+            let _ = ts.record_pending_bulk_delete(
+                "device".to_string(),
+                vec!["pump-1".into(), "pump-2".into()],
+                5,
+            );
+        };
+        for reply in [
+            "确认删除 a 和 c，但是不要删 pump-2",
+            "Confirm delete 5 devices? No, only the two offline ones",
+            "确认删除，但先不要动生产设备",
+            "执行删除之前告诉我有哪些",
+            "继续删除前先确认一下数量",
+            "确认删除后还能恢复不",
+            "delete them tomorrow",
+            "never delete them",
+            "Confirm delete — can this be undone?",
+        ] {
+            let mut ts = TaskState::default();
+            arm(&mut ts);
+            assert!(
+                !ts.is_bulk_delete_confirmed("device", 6, reply),
+                "armed bulk delete must NOT unlock on '{reply}'"
+            );
+        }
+        for reply in [
+            "确认删除以上全部 3 台设备",
+            "好的，全部删掉",
+            "Yes, delete all of them",
+            "好的，删除吧",
+            "确认删除以下 2 个设备：pump-1, pump-2",
+        ] {
+            let mut ts = TaskState::default();
+            arm(&mut ts);
+            assert!(
+                ts.is_bulk_delete_confirmed("device", 6, reply),
+                "armed bulk delete must unlock on '{reply}'"
+            );
+        }
     }
 
     #[test]

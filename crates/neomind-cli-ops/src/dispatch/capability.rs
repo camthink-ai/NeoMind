@@ -123,7 +123,9 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             DashboardCommand::List { .. }
             | DashboardCommand::Get { .. }
             | DashboardCommand::Snapshot {
-                share_url: false, ..
+                share_url: false,
+                out: None,
+                ..
             } => ProvenReadOnly,
             _ => Mutating,
         },
@@ -627,6 +629,8 @@ mod tests {
             "dashboard create --name d1",
             "dashboard delete dash-1",
             "dashboard snapshot dash-1 --share-url",
+            "dashboard snapshot dash-1 --out /tmp/board.png",
+            "dashboard snapshot dash-1 -o board.png",
             "rule delete rule-1",
             "rule enable rule-1",
             "rule disable rule-1",

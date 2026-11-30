@@ -28,9 +28,13 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
+    net::{Ipv4Addr, Ipv6Addr},
     path::{Path as FsPath, PathBuf},
     process::Stdio,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, LazyLock, Mutex, OnceLock,
+    },
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
@@ -42,16 +46,22 @@ use crate::{
         ServerState,
     },
     models::error::ErrorResponse,
+    rate_limit::{RateLimitConfig, RateLimitExceeded, RateLimiter},
 };
 
 const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(15);
 const SNAPSHOT_CACHE_MAX_ENTRIES: usize = 64;
 const SNAPSHOT_MAX_CONCURRENT_RENDERS: usize = 4;
-const EPHEMERAL_TOKEN_TTL: Duration = Duration::from_secs(30);
+/// The render token is minted in-process, never returned to a caller, and only has to
+/// outlive one render — which can now include waiting for a render slot.
+const EPHEMERAL_TOKEN_TTL: Duration = Duration::from_secs(90);
 const CDP_CAPTURE_TIMEOUT: Duration = Duration::from_secs(25);
 const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(6);
 const SPA_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DATA_READY_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a request may wait for one of the `SNAPSHOT_MAX_CONCURRENT_RENDERS` slots
+/// before it is told to retry. Bounded so a burst cannot queue requests without limit.
+const SNAPSHOT_QUEUE_WAIT: Duration = Duration::from_secs(20);
 
 const EK410_W: usize = 1600;
 const EK410_H: usize = 1200;
@@ -224,6 +234,72 @@ fn render_semaphore() -> &'static Semaphore {
     SEM.get_or_init(|| Semaphore::new(SNAPSHOT_MAX_CONCURRENT_RENDERS))
 }
 
+fn snapshot_render_limiter(max_per_minute: u32) -> RateLimiter {
+    RateLimiter::with_config(RateLimitConfig {
+        max_requests: max_per_minute,
+        per_duration: Duration::from_secs(60),
+        warn_interval: Duration::from_secs(5),
+    })
+}
+
+/// Per-key budget for renders that actually launch a browser (cache hits are free).
+/// Deliberately separate from the API-wide limiter: that one is sized for cheap JSON
+/// requests (thousands per minute), while every render here spawns headless Chrome.
+/// Public share links are keyed by token, the authenticated route by dashboard id.
+static SNAPSHOT_RENDER_LIMITER_PUBLIC: LazyLock<RateLimiter> =
+    LazyLock::new(|| snapshot_render_limiter(30));
+static SNAPSHOT_RENDER_LIMITER_AUTHENTICATED: LazyLock<RateLimiter> =
+    LazyLock::new(|| snapshot_render_limiter(60));
+static SNAPSHOT_RENDER_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn snapshot_render_limit_exceeded(
+    limiter: &RateLimiter,
+    key: &str,
+) -> Result<(), RateLimitExceeded> {
+    // Periodic cleanup every 1024 checks to bound memory under key churn.
+    if SNAPSHOT_RENDER_COUNTER
+        .fetch_add(1, Ordering::Relaxed)
+        .is_multiple_of(1024)
+    {
+        limiter.cleanup_old_entries();
+    }
+    limiter.check_rate_limit(key)
+}
+
+/// Serve a cached snapshot (honouring `If-None-Match`) when one is still fresh.
+fn cached_snapshot_response(cache_key: &str, req_headers: &HeaderMap) -> Option<Response> {
+    let now = Instant::now();
+    let hit = {
+        let mut guard = snapshot_cache().lock().unwrap_or_else(|e| e.into_inner());
+        guard.retain(|_, v| v.expires_at > now);
+        guard.get(cache_key).cloned()
+    };
+    let cached = hit?;
+    if etag_matches(req_headers, &cached.etag) {
+        return Some(build_not_modified_response(&cached.etag));
+    }
+    Some(build_image_response(
+        cached.bytes.as_ref().clone(),
+        cached.content_type,
+        cached.width,
+        cached.height,
+        &cached.etag,
+    ))
+}
+
+/// All render slots were taken for the whole `SNAPSHOT_QUEUE_WAIT`.
+fn build_busy_response() -> Response {
+    Response::builder()
+        .status(StatusCode::SERVICE_UNAVAILABLE)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::RETRY_AFTER, "2")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(
+            r#"{"success":false,"error":{"code":"SNAPSHOT_BUSY","message":"All snapshot renderers are busy — retry shortly","request_id":null}}"#,
+        ))
+        .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
+}
+
 fn ephemeral_tokens() -> &'static Mutex<HashMap<String, (ShareToken, Instant)>> {
     static TOKENS: OnceLock<Mutex<HashMap<String, (ShareToken, Instant)>>> = OnceLock::new();
     TOKENS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -293,7 +369,8 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
         (status = 304, description = "Not Modified (matching ETag)"),
         (status = 404, description = "Share link or dashboard not found"),
         (status = 410, description = "Share link expired"),
-        (status = 503, description = "Headless Chrome/Edge/Chromium not installed on host"),
+        (status = 429, description = "Render rate limit for this share link exceeded (cache hits are not counted)"),
+        (status = 503, description = "Headless Chrome/Edge/Chromium not installed on host, or all renderers busy"),
     )
 )]
 pub async fn get_shared_dashboard_snapshot_handler(
@@ -329,7 +406,15 @@ pub async fn get_shared_dashboard_snapshot_handler(
         }
     };
 
-    render_and_serve_dashboard_snapshot(&dashboard, &share.token, &query, &req_headers).await
+    render_and_serve_dashboard_snapshot(
+        &dashboard,
+        &share.token,
+        &query,
+        &req_headers,
+        &SNAPSHOT_RENDER_LIMITER_PUBLIC,
+        &format!("share:{}", share.token),
+    )
+    .await
 }
 
 /// Capture a live dashboard snapshot via host-installed Chrome/Edge/Chromium (authenticated — JWT or API key).
@@ -354,7 +439,8 @@ pub async fn get_shared_dashboard_snapshot_handler(
         (status = 200, description = "Captured dashboard PNG/JPEG image"),
         (status = 304, description = "Not Modified (matching ETag)"),
         (status = 404, description = "Dashboard not found"),
-        (status = 503, description = "Headless Chrome/Edge/Chromium not installed on host"),
+        (status = 429, description = "Render rate limit for this dashboard exceeded (cache hits are not counted)"),
+        (status = 503, description = "Headless Chrome/Edge/Chromium not installed on host, or all renderers busy"),
     )
 )]
 pub async fn get_dashboard_snapshot_handler(
@@ -369,14 +455,26 @@ pub async fn get_dashboard_snapshot_handler(
     };
 
     let guard = mint_ephemeral_snapshot_token(&dashboard.id);
-    render_and_serve_dashboard_snapshot(&dashboard, &guard.token, &query, &req_headers).await
+    render_and_serve_dashboard_snapshot(
+        &dashboard,
+        &guard.token,
+        &query,
+        &req_headers,
+        &SNAPSHOT_RENDER_LIMITER_AUTHENTICATED,
+        &format!("dash:{}", dashboard.id),
+    )
+    .await
 }
 
+/// `limiter`/`limit_key` bound how many *actual* renders this caller may start per
+/// minute; cache hits and requests answered from the cache never count.
 async fn render_and_serve_dashboard_snapshot(
     dashboard: &Dashboard,
     render_token: &str,
     query: &SnapshotQuery,
     req_headers: &HeaderMap,
+    limiter: &RateLimiter,
+    limit_key: &str,
 ) -> Response {
     let opts = resolve_snapshot_options(query);
     let cache_key = format!(
@@ -396,23 +494,8 @@ async fn render_and_serve_dashboard_snapshot(
 
     let bypass_cache = query.nocache.unwrap_or(false);
     if !bypass_cache {
-        let now = Instant::now();
-        let hit = {
-            let mut guard = snapshot_cache().lock().unwrap_or_else(|e| e.into_inner());
-            guard.retain(|_, v| v.expires_at > now);
-            guard.get(&cache_key).cloned()
-        };
-        if let Some(cached) = hit {
-            if etag_matches(req_headers, &cached.etag) {
-                return build_not_modified_response(&cached.etag);
-            }
-            return build_image_response(
-                cached.bytes.as_ref().clone(),
-                cached.content_type,
-                cached.width,
-                cached.height,
-                &cached.etag,
-            );
+        if let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
+            return cached;
         }
     }
 
@@ -425,12 +508,37 @@ async fn render_and_serve_dashboard_snapshot(
         .into_response();
     };
 
-    let _permit = match render_semaphore().acquire().await {
-        Ok(p) => p,
-        Err(_) => {
-            return ErrorResponse::internal("Snapshot renderer unavailable").into_response();
+    // Bounded wait for a render slot: an unbounded queue let a burst of uncached
+    // requests pile up behind the four concurrent browsers without limit.
+    let _permit =
+        match tokio::time::timeout(SNAPSHOT_QUEUE_WAIT, render_semaphore().acquire()).await {
+            Ok(Ok(p)) => p,
+            Ok(Err(_)) => {
+                return ErrorResponse::internal("Snapshot renderer unavailable").into_response();
+            }
+            Err(_elapsed) => return build_busy_response(),
+        };
+
+    // A request that waited for a slot may have been overtaken by an identical render
+    // (same cache key, e.g. every viewer of a popular image at cache expiry): serve
+    // that result instead of launching another browser for it.
+    if !bypass_cache {
+        if let Some(cached) = cached_snapshot_response(&cache_key, req_headers) {
+            return cached;
         }
-    };
+    }
+
+    if let Err(e) = snapshot_render_limit_exceeded(limiter, limit_key) {
+        if e.should_log() {
+            tracing::warn!(
+                category = "rate_limit",
+                key = %limit_key,
+                wait_seconds = e.wait_seconds,
+                "Dashboard snapshot render rate limit exceeded"
+            );
+        }
+        return e.into_response();
+    }
 
     let base_url = resolve_snapshot_base_url(req_headers).await;
     let target_url = format!(
@@ -444,7 +552,7 @@ async fn render_and_serve_dashboard_snapshot(
     let raw_png = match capture_page_png_via_cdp(&browser_path, &target_url, &opts, true).await {
         Ok(png) => png,
         Err(e) => {
-            tracing::warn!(error = %e, url = %target_url, "Dashboard CDP snapshot capture failed");
+            tracing::warn!(error = %e, "Dashboard CDP snapshot capture failed");
             return ErrorResponse::internal(format!("Snapshot capture failed: {}", e))
                 .into_response();
         }
@@ -782,9 +890,206 @@ impl Drop for BrowserProcessGuard {
 type CdpWs =
     tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
 
+/// `scheme://host[:port]`, as far as this module needs to read it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct Origin {
+    https: bool,
+    /// Lowercase, IPv6 brackets stripped.
+    host: String,
+    /// With the scheme default applied.
+    port: u16,
+}
+
+/// WHATWG "IPv4 number" spellings a browser accepts where `Ipv4Addr::from_str` does not:
+/// `127.1`, `0177.0.0.1`, `0x7f.1` and `2130706433` all reach 127.0.0.1.
+fn parse_ipv4_number(host: &str) -> Option<Ipv4Addr> {
+    let mut parts: Vec<&str> = host.split('.').collect();
+    if parts.last() == Some(&"") {
+        parts.pop();
+    }
+    if !(1..=4).contains(&parts.len()) {
+        return None;
+    }
+    let parse_number = |s: &str| -> Option<u64> {
+        if s.is_empty() {
+            return None;
+        }
+        let (radix, digits) =
+            if let Some(hex) = s.strip_prefix("0x").or_else(|| s.strip_prefix("0X")) {
+                (16, hex)
+            } else if s.len() > 1 && s.starts_with('0') {
+                (8, &s[1..])
+            } else {
+                (10, s)
+            };
+        if digits.is_empty() {
+            return Some(0);
+        }
+        u64::from_str_radix(digits, radix).ok()
+    };
+    let numbers: Vec<u64> = parts
+        .iter()
+        .map(|p| parse_number(p))
+        .collect::<Option<_>>()?;
+    // Every part but the last must fit in 8 bits; the last covers the remaining bytes.
+    for n in &numbers[..numbers.len() - 1] {
+        if *n > 0xff {
+            return None;
+        }
+    }
+    let last_bits = 8 * (5 - numbers.len() as u32);
+    let last = *numbers.last()?;
+    if last >= (1u64 << last_bits) {
+        return None;
+    }
+    let mut value = last;
+    for (i, n) in numbers[..numbers.len() - 1].iter().enumerate() {
+        value += n << (8 * (3 - i) as u32);
+    }
+    Some(Ipv4Addr::from((value & 0xffff_ffff) as u32))
+}
+
+/// Minimal URL origin reader. Returns `None` for anything that is not a plain
+/// `http:` / `https:` URL (`data:`, `blob:`, `about:`, malformed input).
+fn parse_url_origin(url: &str) -> Option<Origin> {
+    let (scheme, rest) = url.split_once("://")?;
+    let https = match scheme.to_ascii_lowercase().as_str() {
+        "http" => false,
+        "https" => true,
+        _ => return None,
+    };
+    let authority = rest.split(['/', '?', '#']).next()?;
+    let authority = authority.rsplit('@').next()?;
+    let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
+        let (host, after) = bracketed.split_once(']')?;
+        let port = match after.strip_prefix(':') {
+            Some(p) => Some(p.parse::<u16>().ok()?),
+            None => None,
+        };
+        (host, port)
+    } else {
+        match authority.rsplit_once(':') {
+            Some((host, port)) => (host, Some(port.parse::<u16>().ok()?)),
+            None => (authority, None),
+        }
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some(Origin {
+        https,
+        host: host.to_ascii_lowercase(),
+        port: port.unwrap_or(if https { 443 } else { 80 }),
+    })
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum HostClass {
+    Loopback,
+    /// Link-local (incl. cloud metadata 169.254.169.254) and metadata host names.
+    LinkLocalOrMetadata,
+    Other,
+}
+
+fn classify_ipv4(v4: Ipv4Addr) -> HostClass {
+    if v4.is_loopback() {
+        HostClass::Loopback
+    } else if v4.is_link_local() || v4 == Ipv4Addr::new(100, 100, 100, 200) {
+        HostClass::LinkLocalOrMetadata
+    } else {
+        HostClass::Other
+    }
+}
+
+fn classify_host(host: &str) -> HostClass {
+    // `localhost.` is `localhost`; an IPv6 zone id (`fe80::1%25eth0`) does not change the address.
+    let host = host.trim_end_matches('.');
+    let host = host.split('%').next().unwrap_or(host);
+    if host == "localhost" || host.ends_with(".localhost") || host == "0.0.0.0" {
+        return HostClass::Loopback;
+    }
+    if let Some(v4) = host
+        .parse::<Ipv4Addr>()
+        .ok()
+        .or_else(|| parse_ipv4_number(host))
+    {
+        return classify_ipv4(v4);
+    }
+    if let Ok(v6) = host.parse::<Ipv6Addr>() {
+        if let Some(v4) = v6.to_ipv4_mapped() {
+            return classify_ipv4(v4);
+        }
+        if v6.is_loopback() {
+            return HostClass::Loopback;
+        }
+        let octets = v6.octets();
+        if octets[0] == 0xfe && (0x80..=0xbf).contains(&octets[1]) {
+            return HostClass::LinkLocalOrMetadata; // fe80::/10
+        }
+        return HostClass::Other;
+    }
+    if matches!(
+        host,
+        "metadata.google.internal" | "metadata" | "instance-data"
+    ) {
+        return HostClass::LinkLocalOrMetadata;
+    }
+    HostClass::Other
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SnapshotRequestVerdict {
+    Allow,
+    Block,
+}
+
+/// What the headless browser may fetch while a snapshot renders.
+///
+/// The browser runs on the HOST, so a widget URL (`webDisplay` iframe, `imageDisplay`
+/// src, map tiles) is requested from the server's own network position: a dashboard
+/// editor could point one at `http://169.254.169.254/` (cloud credentials) or at a
+/// localhost admin port and read the result off the returned image. Those are blocked.
+/// The page's own origin, the API's own loopback port and every public / LAN host stay
+/// allowed — LAN cameras and CDN tiles are ordinary dashboard content. Host literals
+/// only: a name that resolves to loopback is not resolved here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SnapshotEgress {
+    page_origin: Origin,
+    api_port: u16,
+}
+
+impl SnapshotEgress {
+    fn verdict(&self, url: &str) -> SnapshotRequestVerdict {
+        // Browsers ignore tab / CR / LF anywhere in a URL; read it the same way.
+        let cleaned: String = url
+            .trim()
+            .chars()
+            .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
+            .collect();
+        let Some(origin) = parse_url_origin(&cleaned) else {
+            return SnapshotRequestVerdict::Allow;
+        };
+        if origin == self.page_origin {
+            return SnapshotRequestVerdict::Allow;
+        }
+        match classify_host(&origin.host) {
+            HostClass::Other => SnapshotRequestVerdict::Allow,
+            HostClass::Loopback => {
+                if origin.port == self.api_port || origin.port == self.page_origin.port {
+                    SnapshotRequestVerdict::Allow
+                } else {
+                    SnapshotRequestVerdict::Block
+                }
+            }
+            HostClass::LinkLocalOrMetadata => SnapshotRequestVerdict::Block,
+        }
+    }
+}
+
 async fn cdp_call(
     ws: &mut CdpWs,
     next_id: &mut u64,
+    egress: &SnapshotEgress,
     method: &str,
     params: serde_json::Value,
 ) -> Result<serde_json::Value, String> {
@@ -805,6 +1110,38 @@ async fn cdp_call(
                 let Ok(v) = serde_json::from_str::<serde_json::Value>(&txt) else {
                     continue;
                 };
+                // `Fetch.enable` holds every outgoing request for a verdict. Answer it
+                // here, then keep waiting for this call's own response — every wait in
+                // the capture goes through this loop, so nothing stays paused.
+                if v.get("method").and_then(|m| m.as_str()) == Some("Fetch.requestPaused") {
+                    let paused = v.get("params").cloned().unwrap_or_default();
+                    let (command, mut cmd) = match egress.verdict(
+                        paused
+                            .pointer("/request/url")
+                            .and_then(|u| u.as_str())
+                            .unwrap_or(""),
+                    ) {
+                        SnapshotRequestVerdict::Allow => {
+                            ("Fetch.continueRequest", serde_json::json!({}))
+                        }
+                        SnapshotRequestVerdict::Block => (
+                            "Fetch.failRequest",
+                            serde_json::json!({ "errorReason": "BlockedByClient" }),
+                        ),
+                    };
+                    cmd["requestId"] = paused
+                        .get("requestId")
+                        .cloned()
+                        .unwrap_or(serde_json::Value::Null);
+                    let reply = serde_json::json!({
+                        "id": *next_id,
+                        "method": command,
+                        "params": cmd,
+                    });
+                    *next_id += 1;
+                    let _ = ws.send(WsMessage::Text(reply.to_string())).await;
+                    continue;
+                }
                 if v.get("id").and_then(|id| id.as_u64()) != Some(call_id) {
                     continue;
                 }
@@ -953,11 +1290,34 @@ pub async fn capture_page_png_via_cdp(
             .await
             .map_err(|e| format!("Failed to connect CDP WebSocket: {}", e))?;
 
+        // The page's own origin (and the API's loopback port) is what the browser may
+        // reach locally; everything else follows `SnapshotEgress`.
+        let egress = SnapshotEgress {
+            page_origin: parse_url_origin(url).unwrap_or(Origin {
+                https: false,
+                host: String::new(),
+                port: 0,
+            }),
+            api_port: crate::server::http_bind_port(),
+        };
+
         let mut next_id = 1u64;
-        cdp_call(&mut ws, &mut next_id, "Page.enable", serde_json::json!({})).await?;
+        cdp_call(&mut ws, &mut next_id, &egress, "Page.enable", serde_json::json!({})).await?;
+        // Hold every outgoing request for `egress.verdict`. This is a security control:
+        // if the domain cannot be enabled the capture fails rather than running unfiltered.
         cdp_call(
             &mut ws,
             &mut next_id,
+            &egress,
+            "Fetch.enable",
+            serde_json::json!({ "patterns": [{ "urlPattern": "*" }] }),
+        )
+        .await
+        .map_err(|e| format!("Snapshot egress filter unavailable: {e}"))?;
+        cdp_call(
+            &mut ws,
+            &mut next_id,
+            &egress,
             "Emulation.setDeviceMetricsOverride",
             serde_json::json!({
                 "width": opts.width,
@@ -971,6 +1331,7 @@ pub async fn capture_page_png_via_cdp(
         cdp_call(
             &mut ws,
             &mut next_id,
+            &egress,
             "Page.navigate",
             serde_json::json!({ "url": url }),
         )
@@ -983,6 +1344,7 @@ pub async fn capture_page_png_via_cdp(
                     let diag = cdp_call(
                         &mut ws,
                         &mut next_id,
+                        &egress,
                         "Runtime.evaluate",
                         serde_json::json!({
                             "expression": r#"JSON.stringify({url:location.href,readyState:document.readyState,hasRoot:Boolean(document.getElementById('root')),hasSnapshotRoot:Boolean(document.querySelector('[data-snapshot-root]')),text:(document.body&&document.body.innerText||'').trim().slice(0,160)})"#,
@@ -1001,6 +1363,7 @@ pub async fn capture_page_png_via_cdp(
                 let eval_res = cdp_call(
                     &mut ws,
                     &mut next_id,
+                    &egress,
                     "Runtime.evaluate",
                     serde_json::json!({
                         "expression": r#"(() => {
@@ -1049,6 +1412,7 @@ pub async fn capture_page_png_via_cdp(
                 let eval_res = cdp_call(
                     &mut ws,
                     &mut next_id,
+                    &egress,
                     "Runtime.evaluate",
                     serde_json::json!({
                         "expression": "document.readyState",
@@ -1067,6 +1431,7 @@ pub async fn capture_page_png_via_cdp(
         let height_eval = cdp_call(
             &mut ws,
             &mut next_id,
+            &egress,
             "Runtime.evaluate",
             serde_json::json!({
                 "expression": "Math.ceil(Math.max(document.documentElement ? document.documentElement.scrollHeight : 0, document.body ? document.body.scrollHeight : 0, (document.querySelector('[data-snapshot-root]') && document.querySelector('[data-snapshot-root]').scrollHeight) || 0))",
@@ -1093,6 +1458,7 @@ pub async fn capture_page_png_via_cdp(
             cdp_call(
                 &mut ws,
                 &mut next_id,
+                &egress,
                 "Emulation.setDeviceMetricsOverride",
                 serde_json::json!({
                     "width": opts.width,
@@ -1108,6 +1474,7 @@ pub async fn capture_page_png_via_cdp(
         let shot = cdp_call(
             &mut ws,
             &mut next_id,
+            &egress,
             "Page.captureScreenshot",
             serde_json::json!({
                 "format": "png",
@@ -1135,7 +1502,19 @@ pub async fn capture_page_png_via_cdp(
 
     guard.shutdown().await;
 
-    capture_res.map_err(|_| "Timed out capturing dashboard snapshot via Chrome/Edge".to_string())?
+    settle_capture_result(capture_res)
+}
+
+/// Only a lapsed `CDP_CAPTURE_TIMEOUT` reads as "timed out". A failed spawn, a page
+/// that never became ready and CDP errors used to be collapsed into that same text,
+/// hiding the actionable message from both the client and the log.
+fn settle_capture_result(
+    capture_res: Result<Result<Vec<u8>, String>, tokio::time::error::Elapsed>,
+) -> Result<Vec<u8>, String> {
+    match capture_res {
+        Ok(inner) => inner,
+        Err(_elapsed) => Err("Timed out capturing dashboard snapshot via Chrome/Edge".to_string()),
+    }
 }
 
 fn normalize_ek410_rgb(rgb: RgbImage) -> RgbImage {
@@ -1710,6 +2089,125 @@ mod tests {
         let decoded_png = image::load_from_memory(&png_bytes).unwrap();
         assert_eq!(decoded_png.color(), image::ColorType::Rgb8);
         assert_eq!((pw, ph), (decoded_png.width(), decoded_png.height()));
+    }
+
+    #[test]
+    fn snapshot_egress_blocks_loopback_and_metadata_but_keeps_dashboard_content() {
+        let egress = SnapshotEgress {
+            page_origin: parse_url_origin("http://127.0.0.1:9375/share/tok?snapshot=1").unwrap(),
+            api_port: 9375,
+        };
+        use SnapshotRequestVerdict::{Allow, Block};
+
+        // The page's own assets and proxy calls, plus the same origin spelled with
+        // another loopback name.
+        for url in [
+            "http://127.0.0.1:9375/assets/index-BXk.js",
+            "http://127.0.0.1:9375/api/share/tok/proxy/devices/current-batch",
+            "http://localhost:9375/api/images/cam-01/image/latest.jpg",
+            "http://[::1]:9375/api/health",
+        ] {
+            assert_eq!(egress.verdict(url), Allow, "must allow {url}");
+        }
+        // Ordinary dashboard content: LAN camera, CDN tiles, fonts, non-network schemes.
+        for url in [
+            "http://192.168.31.50/snapshot.jpg",
+            "https://tile.openstreetmap.org/12/3400/1633.png",
+            "https://fonts.googleapis.com/css2?family=Noto+Sans+SC",
+            "http://neomind.local:9375/api/health",
+            "data:image/png;base64,iVBORw0KGgo=",
+            "blob:http://127.0.0.1:9375/8c5f",
+            "about:blank",
+        ] {
+            assert_eq!(egress.verdict(url), Allow, "must allow {url}");
+        }
+        // Loopback on any OTHER port (LLM server, MQTT, local admin UIs) and metadata.
+        for url in [
+            "http://127.0.0.1:29375/props",
+            "http://localhost:1883/",
+            "http://[::1]:8080/admin",
+            "http://0.0.0.0:8080/",
+            "http://169.254.169.254/latest/meta-data/",
+            "http://[fe80::1]/",
+            "http://100.100.100.200/latest/meta-data/",
+            "http://metadata.google.internal/computeMetadata/v1/",
+        ] {
+            assert_eq!(egress.verdict(url), Block, "must block {url}");
+        }
+    }
+
+    #[test]
+    fn snapshot_egress_is_not_fooled_by_alternate_loopback_spellings() {
+        let egress = SnapshotEgress {
+            page_origin: parse_url_origin("http://127.0.0.1:9375/share/tok").unwrap(),
+            api_port: 9375,
+        };
+        for url in [
+            "http://2130706433:8080/",         // decimal 127.0.0.1
+            "http://127.1:8080/",              // short form
+            "http://0177.0.0.1:8080/",         // octal
+            "http://0x7f.1:8080/",             // hex
+            "http://LOCALHOST.:8080/",         // case + FQDN dot
+            "http://user@127.0.0.1:8080/",     // userinfo
+            "http://127.0.0.1\t:8080/",        // tab, which a browser strips
+            "http://[::ffff:127.0.0.1]:8080/", // IPv4-mapped IPv6
+            "http://[fe80::1%25eth0]:8080/",   // zoned link-local
+            "http://2852039166/",              // decimal 169.254.169.254
+        ] {
+            assert_eq!(
+                egress.verdict(url),
+                SnapshotRequestVerdict::Block,
+                "must block {url}"
+            );
+        }
+    }
+
+    #[test]
+    fn snapshot_render_limit_counts_only_actual_renders_per_key() {
+        let limiter = snapshot_render_limiter(2);
+        let refused = |key: &str| snapshot_render_limit_exceeded(&limiter, key).is_err();
+        assert!(!refused("share:a") && !refused("share:a"));
+        assert!(
+            refused("share:a"),
+            "third render in the window must be refused"
+        );
+        assert!(!refused("share:b"), "the budget is per key");
+    }
+
+    #[tokio::test]
+    async fn capture_errors_keep_their_message_only_timeout_reads_as_timeout() {
+        assert_eq!(
+            settle_capture_result(Ok(Ok(vec![1, 2, 3]))).unwrap(),
+            vec![1, 2, 3]
+        );
+        assert_eq!(
+            settle_capture_result(Ok(Err("Frontend UI is not served".into()))).unwrap_err(),
+            "Frontend UI is not served"
+        );
+        // `Elapsed` has no public constructor — get a real one from a future that
+        // never completes.
+        let elapsed = tokio::time::timeout(
+            Duration::from_millis(5),
+            std::future::pending::<Result<Vec<u8>, String>>(),
+        )
+        .await
+        .expect_err("a pending future must time out");
+        assert_eq!(
+            settle_capture_result(Err(elapsed)).unwrap_err(),
+            "Timed out capturing dashboard snapshot via Chrome/Edge"
+        );
+    }
+
+    #[test]
+    fn busy_response_is_503_with_retry_after() {
+        let resp = build_busy_response();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some("2")
+        );
     }
 
     #[test]

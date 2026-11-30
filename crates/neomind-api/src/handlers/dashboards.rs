@@ -17,6 +17,7 @@ use super::{
 };
 use crate::automation::types::{AutomationMetadata, TransformAutomation};
 use crate::models::ErrorResponse;
+use crate::rate_limit::{RateLimitConfig, RateLimitExceeded, RateLimiter};
 use neomind_core::event::NeoMindEvent;
 use neomind_storage::dashboards::{
     default_templates, Dashboard as StoredDashboard, DashboardComponent as StoredComponent,
@@ -2194,6 +2195,20 @@ pub async fn share_proxy_handler(
             )
             .into_response();
         }
+        // Operator notes are replayed into every later run of this agent; an anonymous
+        // holder of an interactive link must not be able to flood them.
+        if method == Method::POST && path_matches_pattern(path_str, "agents/:id/messages") {
+            if let Err(e) = share_message_limit_exceeded(&share.token) {
+                if e.should_log() {
+                    tracing::warn!(
+                        category = "rate_limit",
+                        wait_seconds = e.wait_seconds,
+                        "Share-link agent note rate limit exceeded"
+                    );
+                }
+                return e.into_response();
+            }
+        }
     }
 
     // 5. Build and verify the parsed loopback URL before attaching internal auth.
@@ -2937,6 +2952,29 @@ fn is_allowed_share_method(path: &str, method: &Method, allow_interactive: bool)
         || path_matches_pattern(path, "agents/:id/messages")
         || path_matches_pattern(path, "extensions/:id/command")
         || path_matches_pattern(path, "extensions/:id/invoke")
+}
+
+/// Operator notes posted through an INTERACTIVE share link — anonymous and
+/// unauthenticated — are limited to 10 per minute per link: they are replayed into
+/// every later run of the bound agent, so a flood is a prompt-flood.
+static SHARE_MESSAGE_LIMITER: std::sync::LazyLock<RateLimiter> = std::sync::LazyLock::new(|| {
+    RateLimiter::with_config(RateLimitConfig {
+        max_requests: 10,
+        per_duration: std::time::Duration::from_secs(60),
+        warn_interval: std::time::Duration::from_secs(5),
+    })
+});
+static SHARE_MESSAGE_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn share_message_limit_exceeded(token: &str) -> Result<(), RateLimitExceeded> {
+    // Periodic cleanup every 1024 checks to bound memory under token churn.
+    if SHARE_MESSAGE_COUNTER
+        .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        .is_multiple_of(1024)
+    {
+        SHARE_MESSAGE_LIMITER.cleanup_old_entries();
+    }
+    SHARE_MESSAGE_LIMITER.check_rate_limit(&format!("share-msg:{token}"))
 }
 
 #[cfg(test)]

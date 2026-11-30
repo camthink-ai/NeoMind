@@ -1839,6 +1839,16 @@ pub async fn invoke_agent_with_options(
     invoke_agent_with_payload(client, id, input, None, dry_run).await
 }
 
+/// `POST /agents/{id}/invoke` answers HTTP 409 only when the run was NOT accepted
+/// (`AgentError::Busy`, raised before any side effect) — the one case in which
+/// re-sending the same invoke is safe. Any other error may come from a run that
+/// already started, so a loose substring such as "busy" (an LLM backend error can
+/// contain it) must not trigger a retry: that re-executed tool side effects.
+fn is_invoke_not_accepted(msg: &str) -> bool {
+    // `ApiClient::post_timeout` formats non-2xx as `API error (<status>): <message>`.
+    msg.starts_with("API error (409")
+}
+
 pub async fn invoke_agent_with_payload(
     client: &ApiClient,
     id: &str,
@@ -1873,11 +1883,7 @@ pub async fn invoke_agent_with_payload(
         match client.post_timeout(&invoke_path, &body, 70).await {
             Ok(d) => break d,
             Err(e) => {
-                let msg = e.to_string();
-                let is_busy = msg.contains("(409")
-                    || msg.contains("409 Conflict")
-                    || msg.to_ascii_lowercase().contains("busy");
-                if is_busy && attempts < 12 {
+                if is_invoke_not_accepted(&e.to_string()) && attempts < 12 {
                     attempts += 1;
                     tokio::time::sleep(std::time::Duration::from_secs(3)).await;
                     continue;
@@ -2192,6 +2198,27 @@ pub async fn send_message(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invoke_retry_only_on_real_409() {
+        let conflict = format!(
+            "API error ({}): agent is busy",
+            reqwest::StatusCode::CONFLICT
+        );
+        assert!(is_invoke_not_accepted(&conflict));
+
+        // A run that WAS accepted and then failed with "busy" in its error text must
+        // not be retried — its tool side effects already happened.
+        assert!(!is_invoke_not_accepted(
+            "API error (500 Internal Server Error): LLM error: LLM backend 'x' busy: permit wait timed out"
+        ));
+        assert!(!is_invoke_not_accepted(
+            "API error (400 Bad Request): agent is busy-ish"
+        ));
+        assert!(!is_invoke_not_accepted(
+            "http_timeout: POST /agents/a/invoke"
+        ));
+    }
 
     /// The field name is the whole point — a wrong one is dropped in silence,
     /// because `AddUserMessageRequest` has no `deny_unknown_fields` to catch it.

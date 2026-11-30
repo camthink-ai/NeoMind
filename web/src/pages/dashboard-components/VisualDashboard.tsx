@@ -77,9 +77,17 @@ import {
 import {
   buildFullSnapshotUrl,
   loadSnapshotPrefs,
-  pickActiveShareToken,
+  pickReadOnlyShareToken,
   type ShareTokenSummary,
 } from '@/lib/dashboardSnapshotUrl'
+
+/** The user declined the "create a share link" confirmation — not a copy failure. */
+class CopyImageUrlCancelled extends Error {
+  constructor() {
+    super('copy image url cancelled')
+    this.name = 'CopyImageUrlCancelled'
+  }
+}
 
 // Renderers extracted to Renderers.tsx
 import { renderDashboardComponent, ComponentWrapper } from './Renderers'
@@ -296,7 +304,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         if (!cancelled) {
           activeShareRef.current = {
             dashboardId: dashId,
-            share: pickActiveShareToken(tokens || []),
+            share: pickReadOnlyShareToken(tokens || []),
           }
         }
       })
@@ -380,7 +388,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     try {
       const cached =
         activeShareRef.current?.dashboardId === dashId ? activeShareRef.current.share : null
-      const cachedActive = cached ? pickActiveShareToken([cached]) : null
+      const cachedActive = cached ? pickReadOnlyShareToken([cached]) : null
 
       if (cachedActive) {
         const url = buildFullSnapshotUrl(origin, cachedActive, prefs)
@@ -397,8 +405,21 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           skipGlobalError: true,
           skipErrorToast: true,
         })
-        let active = pickActiveShareToken(tokens || [])
+        // Read-only links only: an interactive token can actuate devices and invoke
+        // agents through the share proxy, and this URL gets pasted elsewhere.
+        let active = pickReadOnlyShareToken(tokens || [])
         if (!active) {
+          // A share link is public and never expires unless asked to — never mint one
+          // as a silent side effect of "Copy". The clipboard write is started inside
+          // the click gesture below, so awaiting a dialog here does not lose it.
+          const confirmed = await confirm({
+            title: t('visualDashboard.screenshot.createLinkTitle'),
+            description: t('visualDashboard.screenshot.createLinkDesc'),
+            confirmText: t('visualDashboard.share.createLink'),
+          })
+          if (!confirmed) {
+            throw new CopyImageUrlCancelled()
+          }
           active = await fetchAPI<ShareTokenSummary>(`/dashboards/${dashId}/share`, {
             method: 'POST',
             body: JSON.stringify({
@@ -421,6 +442,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         description: url,
       })
     } catch (error) {
+      if (error instanceof CopyImageUrlCancelled) return
       toast({
         title: t('visualDashboard.screenshot.copyImageUrlFailed'),
         description: error instanceof Error ? error.message : undefined,
@@ -1262,7 +1284,9 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           onCopyImageUrl={() => { void handleCopyImageUrl() }}
           onScreenshotSendToAi={() => { void handleScreenshot('ai') }}
           screenshotBusy={screenshotBusy}
-          canSendToAi={user?.role !== 'viewer'}
+          // The AI panel (`GlobalChatFab`) is desktop-only: on mobile the pending
+          // attachment would never be consumed and replay into a later conversation.
+          canSendToAi={user?.role !== 'viewer' && !isMobile}
           hasComponents={(currentDashboard?.components?.length ?? 0) > 0}
           onToggleFullscreen={toggleFullscreen}
           componentLibraryOpen={componentLibraryOpen}

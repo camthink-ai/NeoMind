@@ -32,9 +32,25 @@ pub fn register_frontend_asset_resolver(resolver: FrontendAssetResolver) {
     let _ = CUSTOM_ASSET_RESOLVER.set(resolver);
 }
 
+/// Reject a (percent-decoded) request path that could escape the asset root before it
+/// reaches a filesystem-backed resolver: the Tauri dev resolver `fs::read`s whatever it
+/// is given and keeps `..` components, so `/..%2F..%2FCargo.toml` must never get that far.
+/// Rejects backslashes, control bytes, and `.` / `..` segments; returns the path with
+/// its leading slashes removed.
+fn sanitize_asset_path(raw_path: &str) -> Option<&str> {
+    let trimmed = raw_path.trim_start_matches('/');
+    if trimmed.chars().any(|c| c == '\\' || c.is_control()) {
+        return None;
+    }
+    if trimmed.split('/').any(|seg| seg == "." || seg == "..") {
+        return None;
+    }
+    Some(trimmed)
+}
+
 #[cfg(not(feature = "static"))]
 fn resolve_custom_asset(raw_path: &str) -> Option<(Vec<u8>, String)> {
-    let trimmed = raw_path.trim_start_matches('/');
+    let trimmed = sanitize_asset_path(raw_path)?;
     if trimmed.starts_with("api/") || trimmed.starts_with("ws") {
         return None;
     }
@@ -152,7 +168,12 @@ fn get_asset_path(path: &str) -> String {
 /// - For SPA routes, falls back to index.html
 #[cfg(feature = "static")]
 pub async fn serve_asset(Path(path): Path<String>) -> impl IntoResponse {
-    let asset_path = get_asset_path(&path);
+    // Embedded assets are a keyed lookup, so traversal cannot read outside them —
+    // but reject the shape outright so both builds treat it identically.
+    let Some(safe_path) = sanitize_asset_path(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
+    let asset_path = get_asset_path(safe_path);
 
     Assets::get(&asset_path)
         .map(|file| {
@@ -205,7 +226,10 @@ pub async fn serve_asset(Path(path): Path<String>) -> impl IntoResponse {
 /// Serve an embedded static file (fallback when static feature is disabled).
 #[cfg(not(feature = "static"))]
 pub async fn serve_asset(Path(path): Path<String>) -> impl IntoResponse {
-    let trimmed = path.trim_start_matches('/');
+    // `path` is percent-decoded by axum: `/..%2F..%2Fx` arrives here as `/../../x`.
+    let Some(trimmed) = sanitize_asset_path(&path) else {
+        return StatusCode::NOT_FOUND.into_response();
+    };
 
     // For API routes, return 404 (they should be handled elsewhere)
     if trimmed.starts_with("api/") || trimmed.starts_with("ws") {
@@ -399,6 +423,35 @@ mod tests {
     fn test_list_embedded_assets() {
         // Should return a vector without panicking
         let _ = list_embedded_assets();
+    }
+
+    // `Path<String>` hands us the percent-DECODED path, so these are the shapes a
+    // `/..%2F..%2FCargo.toml` request actually reaches the resolver with.
+    #[test]
+    fn sanitize_asset_path_rejects_traversal_and_keeps_normal_paths() {
+        assert_eq!(sanitize_asset_path("/"), Some(""));
+        assert_eq!(sanitize_asset_path("index.html"), Some("index.html"));
+        assert_eq!(
+            sanitize_asset_path("/assets/index-BXkLRotI.js"),
+            Some("assets/index-BXkLRotI.js")
+        );
+        assert_eq!(
+            sanitize_asset_path("//assets/app.css"),
+            Some("assets/app.css")
+        );
+
+        // Dot segments, in any position.
+        assert_eq!(sanitize_asset_path("/../../Cargo.toml"), None);
+        assert_eq!(sanitize_asset_path("../../../../../../../etc/hosts"), None);
+        assert_eq!(sanitize_asset_path("assets/../../secrets.redb"), None);
+        assert_eq!(sanitize_asset_path("./index.html"), None);
+        assert_eq!(sanitize_asset_path("assets/./app.js"), None);
+
+        // Backslashes and control bytes.
+        assert_eq!(sanitize_asset_path("..\\..\\Cargo.toml"), None);
+        assert_eq!(sanitize_asset_path("assets\\app.js"), None);
+        assert_eq!(sanitize_asset_path("a\u{0}b.js"), None);
+        assert_eq!(sanitize_asset_path("a\nb.js"), None);
     }
 
     #[cfg(feature = "static")]

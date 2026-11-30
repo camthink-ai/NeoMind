@@ -151,11 +151,20 @@ export function buildFullSnapshotUrl(
   return `${cleanOrigin}${basePath}?${buildSnapshotQueryString(prefs)}`
 }
 
-export function pickActiveShareToken<T extends ShareTokenSummary>(
+/**
+ * The unexpired READ-ONLY link a snapshot image URL may be built from.
+ *
+ * Never falls back to an interactive link: an interactive token can actuate devices
+ * and invoke agents through the share proxy, so it must not travel inside an image URL
+ * that gets pasted into chats, status pages and third-party services. Returns `null`
+ * when only interactive (or only expired) links exist.
+ */
+export function pickReadOnlyShareToken<T extends ShareTokenSummary>(
   tokens: T[],
   nowMs: number = Date.now(),
 ): T | null {
-  const active = tokens.filter((t) => !t.expires_at || t.expires_at * 1000 > nowMs)
-  if (active.length === 0) return null
-  return active.find((t) => !t.permissions.allow_interactive) ?? active[0]
+  const active = tokens.filter(
+    (t) => !t.permissions.allow_interactive && (!t.expires_at || t.expires_at * 1000 > nowMs),
+  )
+  return active[0] ?? null
 }

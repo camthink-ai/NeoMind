@@ -6,7 +6,7 @@ import {
   buildFullSnapshotUrl,
   buildSnapshotQueryString,
   loadSnapshotPrefs,
-  pickActiveShareToken,
+  pickReadOnlyShareToken,
   snapshotPrefsStorageKey,
   type ShareTokenSummary,
 } from '../dashboardSnapshotUrl'
@@ -81,7 +81,7 @@ describe('dashboardSnapshotUrl', () => {
     )
   })
 
-  it('skips expired tokens and prefers read-only share links over interactive ones', () => {
+  it('skips expired tokens and never builds an image URL from an interactive link', () => {
     const nowMs = 1_796_000_000_000
     const tokens: ShareTokenSummary[] = [
       {
@@ -101,9 +101,12 @@ describe('dashboardSnapshotUrl', () => {
       },
     ]
 
-    expect(pickActiveShareToken(tokens, nowMs)?.token).toBe('ds_readonly')
-    expect(pickActiveShareToken(tokens.slice(0, 2), nowMs)?.token).toBe('ds_interactive')
-    expect(pickActiveShareToken(tokens.slice(0, 1), nowMs)).toBeNull()
+    expect(pickReadOnlyShareToken(tokens, nowMs)?.token).toBe('ds_readonly')
+    // An interactive token can actuate devices through the share proxy — it must
+    // never be pasted into an image URL, even when it is the only live link.
+    expect(pickReadOnlyShareToken(tokens.slice(0, 2), nowMs)).toBeNull()
+    expect(pickReadOnlyShareToken(tokens.slice(0, 1), nowMs)).toBeNull()
+    expect(pickReadOnlyShareToken([tokens[2], tokens[1]], nowMs)?.token).toBe('ds_readonly')
   })
 })
 

@@ -32,6 +32,14 @@ const BUNDLES = import.meta.glob('../locales/*/*.json', {
 }) as Record<string, Record<string, unknown>>
 
 function bundleOf(locale: string, ns: string): Record<string, unknown> | undefined {
+  // `visualDashboard.*` keys are a top-level object INSIDE `dashboard-components.json`
+  // (those components are scoped to `useTranslation('dashboardComponents')`), so the
+  // lookup must go to that nested object — not to a non-existent `visualDashboard.json`.
+  if (ns === 'visualDashboard') {
+    return BUNDLES[`../locales/${locale}/dashboard-components.json`]?.visualDashboard as
+      | Record<string, unknown>
+      | undefined
+  }
   return BUNDLES[`../locales/${locale}/${ns}.json`]
 }
 
@@ -268,7 +276,11 @@ describe('translation keys referenced from source', () => {
     // gridView and auth:signIn* added to both locales — ratchet down.
     // 245 -> 242 (Extensions UI polish): extensions:market.readme added and
     // metric stats switched to existing extensions:latest/min/max/avg keys — ratchet down.
-    const FROZEN = 242
+    // 242 -> 239 (1.4.2 review): `visualDashboard.*` keys now resolve in their real
+    // home (the nested object in dashboard-components.json) instead of a non-existent
+    // visualDashboard.json — screenshot.aiPrompt, selectPlaceholder, metricIndex and
+    // deviceIndex were translated all along; ratchet down.
+    const FROZEN = 239
     const soft = [...referenced.values()].filter(
       (r) => r.bare.length === 0 && resolve(bundleOf('en', r.ns) ?? {}, r.key) === undefined,
     )
