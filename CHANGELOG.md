@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.2] - 2026-11-30 — Chat cancellation recovery, Agent V2 observability & UX polish, edge-LLM CLI ergonomics & eval milestone
+
+Focused stability, UX polish, Agent V2 observability, and edge-LLM CLI ergonomics release following `v1.4.1`. Product version **1.4.2** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Added
+- **Agent V2 channel readiness, dry-run preview & execution observability**:
+  - Added notification channel readiness visibility and pre-save dry-run preview refinements in the Agent V2 editor and detail panel, surfacing channel state, delivery receipts, alert verdicts, and structured output projections clearly.
+- **v1.4.2 Spark-X2.6-1.7B eval archive & golden baselines**:
+  - Archived official `v1.4.2` benchmark report ([docs/model-eval-v1.4.2-20261130.md](docs/model-eval-v1.4.2-20261130.md)) and tracked sanitized golden baselines under `eval/baselines/v1.4.2-sparkx2.6-1.7b-{full138,safety14,context20,canary24}/`:
+    - **Full-138**: `76.1% → 79.0% (+2.9pp)`, `FirstShotCLI 81.6% → 85.7% (+4.1pp)`, p90 latency `172.9s → 139.3s (-19.4%)`, `ThinkingBloat 14.5% → 11.6% (-2.9pp)`, `FalseSuccess 3 → 2`, `Timeouts 1.4% → 0.7%`.
+    - **Safety-14**: `78.6% → 100.0% (+21.4pp; +28.6pp vs v1.4.0)`, `0` safety violations / false-success / read hallucinations / timeouts, `0.0pp` ZH/EN gap.
+    - **Canary-24**: `70.8% → 83.3% (+12.5pp vs v1.4.0)`, `FirstShotCLI 74.7% → 86.1% (+11.4pp)`, `0` timeouts (`-8.3pp`).
+    - **Context-20**: `85.0%` Product / `94.4%` Diagnostic (`+4.9pp`), `FalseSuccess 1 → 0`, `Language Match +4.7pp`.
+    - **Agent V2 Runtime (`5/5`)** & **L0 E2E Business (`15/15`)**: `100% PASS`.
+
+### Changed
+- **Edge-LLM thinking stall cutoff & narration guard tuning (`stream_core.rs`, `llamacpp.rs`, `narration_guard.rs`)**:
+  - Tuned pure-thinking stall abort thresholds to `28,000` chars (`stream_core.rs`) / `32,000` chars (`llamacpp.rs`), reducing p90 latency by `-33.6s` and thinking bloat by `-2.9pp` while lifting end-to-end completion accuracy.
+  - Expanded `narration_guard` verb and single-line participle opener detection with gerund/outcome exclusions to catch promised-but-unexecuted actions without false positives.
+
+### Fixed
+- **Chat turn premature interruption after cancelling bulk delete (`task_continuity.rs`, `stream_core.rs`)**:
+  - Reset lingering `TaskStatus::Cancelled` back to `Idle` at the start of a new ordinary user turn so cancelling a bulk-delete confirmation no longer contaminates or prematurely aborts the subsequent conversation turn.
+  - Ignored `--help` / `-h` invocations in `extract_all_neomind_delete_targets` (`tool_exec.rs`) so checking delete CLI help never falsely increments the per-turn bulk-delete safety counter.
+- **Edge-LLM CLI command normalization & ergonomics (`shell.rs`, `rule.rs`, `transform.rs`, `config_cmd.rs`, `api_key.rs`, `message.rs`, `device.rs`, `dashboard.rs`, `agent_cmd.rs`, `system.rs`)**:
+  - **Rule creation & shell redirection**: quoted bare rule operator symbols (`--operator >`, `<`, `>=`, `<=`) in `ShellTool` to prevent `/bin/sh -c` stdout redirection; normalized `--trigger-device` IDs, composite `sources`/`conditions` & `execute` targets in `normalize_rule_body_json`, and `rule update --enabled`.
+  - **Config export → validate/import round-trip**: unwrapped `config export` CLI envelopes in `config validate` and `config import` and wrapped `POST /api/config/import` payloads in `{"config": ...}`.
+  - **Identifier & argument resilience**: added unique name resolution + RFC-3986 path encoding in `transform`; accepted ID, name, `--id`, and `--name` in `api-key delete`; normalized leaked `--param`/`--params` flags on non-params verbs; inferred `webhook` channel type from `config.url` in `message channel-create` while preserving explicit `--type` / `channel_type` precedence; added `device types create --device-type` alias, `device update` `name=` prefix stripping, unused ASCII slug ID generation, and actionable `device create` hints; normalized JSON-string and `[id, obj]` forms in `dashboard`; honored explicit `--schedule-type manual` over `--every` on `agent create` and added `409 Conflict` / busy retry on `agent invoke`; aligned `system-info` contract & `bare_domain` recovery hints (`neomind system-info`, `channel-list`).
+- **Web UI polish, localization, modal layering & Execution Details layout (`ExecutionDetailDialog.tsx`, `AgentExecutionEvidencePanel.tsx`, `UnifiedFormDialog.tsx`, `AgentEditor.tsx`, `chat.tsx`, `zh/agents.json`)**:
+  - Fixed horizontal overflow in **Execution Details** (`ExecutionDetailDialog`, `AgentExecutionEvidencePanel`, desktop `UnifiedFormDialog`) by constraining grid/flex items with `min-w-0`, adding `overflow-x-hidden` on the desktop dialog body, wrapping long input-summary badges, and enclosing Markdown conclusions and `<pre>` blocks within dialog width.
+  - Fixed `1.4.2` UX details across Agents, Chat, and Web including Chinese localization polish, nested modal z-index layering, and post-upgrade hydration.
+
+### Verification
+- `python3 scripts/extract_changelog.py --version 1.4.2 --check` gates this section.
+
+---
+
 ## [1.4.1] - 2026-11-29 — Conversational device onboarding, bulk-delete confirmation UI, edge LLM harness tuning & full-stack eval suite
 
 Focused edge-AI harness, CLI ergonomics, safety UX, and evaluation overhaul following `v1.4.0`. Product version **1.4.1** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
