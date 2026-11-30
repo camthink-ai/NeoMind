@@ -214,6 +214,8 @@ export function SharedDashboard() {
     }
   }, [isSnapshotMode, loading, data, contentReady])
 
+  const handleContentReady = useCallback(() => setContentReady(true), [])
+
   const handleDownloadScreenshot = useCallback(async () => {
     const target = captureRef.current
     if (!target || screenshotBusy || !data?.dashboard) return
@@ -234,6 +236,9 @@ export function SharedDashboard() {
   }, [data?.dashboard, screenshotBusy, t])
 
   useEffect(() => {
+    setContentReady(false)
+    setSnapshotReady(false)
+
     if (!token) {
       setError(t('sharedDashboard.noShareToken'))
       setLoading(false)
@@ -323,6 +328,7 @@ export function SharedDashboard() {
     >
       {isSnapshotMode && (
         <style>{`
+          html, body, #root { height: auto !important; min-height: 100% !important; overflow: visible !important; }
           *, *::before, *::after { animation: none !important; transition: none !important; }
           ${isEinkMode ? `.snapshot-eink { background: #ffffff !important; color: #000000 !important; }` : ''}
         `}</style>
@@ -375,7 +381,11 @@ export function SharedDashboard() {
         {data.dashboard.components && data.dashboard.components.length > 0 ? (
           <div ref={captureRef} className="w-full">
             <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
-              <SharedDashboardContent dashboard={data.dashboard} onReady={() => setContentReady(true)} />
+              <SharedDashboardContent
+                dashboard={data.dashboard}
+                isSnapshotMode={isSnapshotMode}
+                onReady={handleContentReady}
+              />
             </ShareModeProvider>
           </div>
         ) : (
@@ -392,11 +402,14 @@ export function SharedDashboard() {
 
 interface SharedDashboardContentProps {
   dashboard: Dashboard
+  isSnapshotMode?: boolean
   onReady?: () => void
 }
 
-function SharedDashboardContent({ dashboard, onReady }: SharedDashboardContentProps) {
+function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: SharedDashboardContentProps) {
   const [ready, setReady] = useState(false)
+  const onReadyRef = useRef(onReady)
+  onReadyRef.current = onReady
 
   // Get store actions for fetching device data
   const fetchDevices = useStore(s => s.fetchDevices)
@@ -407,38 +420,46 @@ function SharedDashboardContent({ dashboard, onReady }: SharedDashboardContentPr
   useEffect(() => {
     let mounted = true
 
+    const withTimeout = <T,>(promise: Promise<T>, ms: number): Promise<T | undefined> =>
+      isSnapshotMode
+        ? Promise.race([promise, new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), ms))])
+        : promise
+
     const loadData = async () => {
       // Phase 1: fetch registries and base data in parallel
-      await Promise.allSettled([
-        fetchAPI<{ components: FrontendComponentMeta[] }>('/frontend-components', { skipAuth: true })
-          .then(res => {
-            if (mounted && res.components?.length) {
-              communityRegistry.syncFromApi(res.components)
-            }
-          })
-          .catch(e => console.warn('[SharedDashboard] Community components:', e)),
-
-        fetchAPI<{ components: any[] }>('/extensions/dashboard-components', { skipAuth: true })
-          .then(res => {
-            if (mounted && res.components?.length) {
-              for (const comp of res.components) {
-                dynamicRegistry.register(comp.extension_id || 'unknown', comp.extension_name || '', comp)
+      await withTimeout(
+        Promise.allSettled([
+          fetchAPI<{ components: FrontendComponentMeta[] }>('/frontend-components', { skipAuth: true })
+            .then(res => {
+              if (mounted && res.components?.length) {
+                communityRegistry.syncFromApi(res.components)
               }
-            }
-          })
-          .catch(e => console.warn('[SharedDashboard] Extension components:', e)),
+            })
+            .catch(e => console.warn('[SharedDashboard] Community components:', e)),
 
-        // Devices + device types (must complete before current-batch fetch)
-        fetchDevices().catch(e => console.warn('[SharedDashboard] Devices:', e)),
-        fetchDeviceTypes().catch(e => console.warn('[SharedDashboard] Device types:', e)),
-      ])
+          fetchAPI<{ components: any[] }>('/extensions/dashboard-components', { skipAuth: true })
+            .then(res => {
+              if (mounted && res.components?.length) {
+                for (const comp of res.components) {
+                  dynamicRegistry.register(comp.extension_id || 'unknown', comp.extension_name || '', comp)
+                }
+              }
+            })
+            .catch(e => console.warn('[SharedDashboard] Extension components:', e)),
+
+          // Devices + device types (must complete before current-batch fetch)
+          fetchDevices().catch(e => console.warn('[SharedDashboard] Devices:', e)),
+          fetchDeviceTypes().catch(e => console.warn('[SharedDashboard] Device types:', e)),
+        ]),
+        5000,
+      )
 
       // Phase 2: fetch current values for all bound devices
       if (mounted) {
         try {
           const devices = useStore.getState().devices
           if (devices.length > 0) {
-            await fetchDevicesCurrentBatch(devices.map(d => d.id))
+            await withTimeout(fetchDevicesCurrentBatch(devices.map(d => d.id)), 3000)
           }
         } catch (e) {
           console.warn('[SharedDashboard] Device current values:', e)
@@ -447,13 +468,13 @@ function SharedDashboardContent({ dashboard, onReady }: SharedDashboardContentPr
 
       if (mounted) {
         setReady(true)
-        onReady?.()
+        onReadyRef.current?.()
       }
     }
 
     loadData()
     return () => { mounted = false }
-  }, [fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch, onReady])
+  }, [fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch, isSnapshotMode])
 
   // Polling: refresh device current values every 30s for real-time updates
   // (shared dashboard has no WebSocket, so we poll instead)

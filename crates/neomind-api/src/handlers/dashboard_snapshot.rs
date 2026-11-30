@@ -45,9 +45,9 @@ const SNAPSHOT_CACHE_TTL: Duration = Duration::from_secs(15);
 const SNAPSHOT_CACHE_MAX_ENTRIES: usize = 64;
 const SNAPSHOT_MAX_CONCURRENT_RENDERS: usize = 4;
 const EPHEMERAL_TOKEN_TTL: Duration = Duration::from_secs(30);
-const CDP_CAPTURE_TIMEOUT: Duration = Duration::from_secs(20);
+const CDP_CAPTURE_TIMEOUT: Duration = Duration::from_secs(25);
 const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(6);
-const SPA_READY_TIMEOUT: Duration = Duration::from_secs(12);
+const SPA_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DATA_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Deserialize)]
@@ -983,7 +983,23 @@ pub async fn capture_page_png_via_cdp(
         if wait_for_snapshot_ready {
             loop {
                 if started.elapsed() > SPA_READY_TIMEOUT {
-                    return Err("Timed out waiting for dashboard snapshot page to become ready".to_string());
+                    let diag = cdp_call(
+                        &mut ws,
+                        &mut next_id,
+                        "Runtime.evaluate",
+                        serde_json::json!({
+                            "expression": r#"JSON.stringify({url:location.href,readyState:document.readyState,hasRoot:Boolean(document.getElementById('root')),hasSnapshotRoot:Boolean(document.querySelector('[data-snapshot-root]')),text:(document.body&&document.body.innerText||'').trim().slice(0,160)})"#,
+                            "returnByValue": true,
+                        }),
+                    )
+                    .await
+                    .ok()
+                    .and_then(|v| v.pointer("/result/value").and_then(|s| s.as_str()).map(str::to_string))
+                    .unwrap_or_else(|| "no DOM info".to_string());
+                    return Err(format!(
+                        "Timed out waiting for dashboard snapshot page to become ready ({})",
+                        diag
+                    ));
                 }
                 let eval_res = cdp_call(
                     &mut ws,
