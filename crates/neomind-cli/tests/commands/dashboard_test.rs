@@ -99,7 +99,7 @@ fn test_dashboard_snapshot_help() {
     cmd.assert()
         .success()
         .stdout(predicate::str::contains(
-            "Render a live dashboard snapshot image",
+            "Capture a live dashboard snapshot image",
         ))
         .stdout(predicate::str::contains("--width"))
         .stdout(predicate::str::contains("--height"))

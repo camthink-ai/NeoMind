@@ -162,7 +162,7 @@
       "revokeConfirm": "撤销",
       "snapshot": {
         "title": "实时快照图片 URL（墨水屏 / AI 拉取）",
-        "hint": "服务端纯 Rust 实时渲染 PNG/JPEG（内置 ETag 省电缓存），可直接发给墨水屏设备或 AI。",
+        "hint": "通过宿主机 Chrome/Edge 实时截取真实 Web 页面（100% 还原样式与组件，内置 ETag 缓存）；宿主机未安装浏览器时不可用。",
         "resolution": "分辨率",
         "presetAuto": "自适应 (1200w)",
         "preset800x480": "800×480 (7.5寸墨水屏)",

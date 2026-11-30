@@ -9,7 +9,7 @@
 
 import { useEffect, useState, useMemo, useRef, useCallback, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
-import { useParams } from 'react-router-dom'
+import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
 import { fetchAPI } from '@/lib/api'
@@ -138,13 +138,81 @@ function installShareProxy(token: string): () => void {
 
 export function SharedDashboard() {
   const { token } = useParams<{ token: string }>()
+  const [searchParams] = useSearchParams()
+  const isSnapshotMode = searchParams.get('snapshot') === '1'
+  const snapshotTheme = searchParams.get('theme')
+  const showSnapshotHeader = !isSnapshotMode || searchParams.get('header') !== '0'
+  const isEinkMode = isSnapshotMode && searchParams.get('eink') === '1'
+
   const { t } = useTranslation('dashboardComponents')
   const [data, setData] = useState<SharedDashboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const [contentReady, setContentReady] = useState(false)
+  const [snapshotReady, setSnapshotReady] = useState(false)
   const proxyCleanupRef = useRef<(() => void) | null>(null)
   const captureRef = useRef<HTMLDivElement>(null)
   const [screenshotBusy, setScreenshotBusy] = useState(false)
+
+  // Force requested theme in headless Chrome snapshot mode
+  useEffect(() => {
+    if (!isSnapshotMode) return
+    const root = document.documentElement
+    const prevDark = root.classList.contains('dark')
+    const prevScheme = root.style.colorScheme
+    const useDark = !isEinkMode && snapshotTheme === 'dark'
+    root.classList.toggle('dark', useDark)
+    root.style.colorScheme = useDark ? 'dark' : 'light'
+    return () => {
+      root.classList.toggle('dark', prevDark)
+      root.style.colorScheme = prevScheme
+    }
+  }, [isSnapshotMode, snapshotTheme, isEinkMode])
+
+  // Signal data-snapshot-ready once components, fonts, images, and charts settle
+  useEffect(() => {
+    if (!isSnapshotMode || loading || !data) return
+    const hasComponents = (data.dashboard.components?.length ?? 0) > 0
+    if (hasComponents && !contentReady) return
+
+    let cancelled = false
+    const waitAndMarkReady = async () => {
+      try {
+        if (typeof document !== 'undefined' && 'fonts' in document) {
+          await Promise.race([
+            (document as any).fonts.ready,
+            new Promise((r) => setTimeout(r, 1500)),
+          ])
+        }
+        const rootEl = captureRef.current
+        if (rootEl) {
+          const imgs = Array.from(rootEl.querySelectorAll('img')).filter((img) => !img.complete)
+          if (imgs.length > 0) {
+            await Promise.race([
+              Promise.all(
+                imgs.map(
+                  (img) =>
+                    new Promise<void>((resolve) => {
+                      img.addEventListener('load', () => resolve(), { once: true })
+                      img.addEventListener('error', () => resolve(), { once: true })
+                    }),
+                ),
+              ),
+              new Promise((r) => setTimeout(r, 2500)),
+            ])
+          }
+        }
+        await new Promise((r) => setTimeout(r, hasComponents ? 600 : 100))
+      } finally {
+        if (!cancelled) setSnapshotReady(true)
+      }
+    }
+
+    void waitAndMarkReady()
+    return () => {
+      cancelled = true
+    }
+  }, [isSnapshotMode, loading, data, contentReady])
 
   const handleDownloadScreenshot = useCallback(async () => {
     const target = captureRef.current
@@ -225,7 +293,11 @@ export function SharedDashboard() {
   // Error state
   if (error || !data) {
     return (
-      <div className="h-screen flex items-center justify-center bg-background">
+      <div
+        className="h-screen flex items-center justify-center bg-background"
+        data-snapshot-root={isSnapshotMode ? 'true' : undefined}
+        data-snapshot-error={isSnapshotMode ? 'true' : undefined}
+      >
         <div className="flex flex-col items-center gap-3 text-center max-w-md px-4">
           <AlertTriangle className="h-10 w-10 text-warning" />
           <h2 className="text-lg font-semibold">{error || t('sharedDashboard.dashboardNotFound')}</h2>
@@ -240,50 +312,70 @@ export function SharedDashboard() {
   const isInteractive = data.permissions.allow_interactive
 
   return (
-    <div className="flex h-screen flex-col bg-background">
+    <div
+      className={
+        isSnapshotMode
+          ? `flex min-h-screen flex-col bg-background${isEinkMode ? ' snapshot-eink' : ''}`
+          : 'flex h-screen flex-col bg-background'
+      }
+      data-snapshot-root={isSnapshotMode ? 'true' : undefined}
+      data-snapshot-ready={isSnapshotMode && snapshotReady ? 'true' : undefined}
+    >
+      {isSnapshotMode && (
+        <style>{`
+          *, *::before, *::after { animation: none !important; transition: none !important; }
+          ${isEinkMode ? `.snapshot-eink { background: #ffffff !important; color: #000000 !important; }` : ''}
+        `}</style>
+      )}
       {/* Header */}
-      <header className="shrink-0 flex items-center justify-between px-4 py-2.5 safe-top bg-background z-10">
-        <div className="flex items-center gap-2">
-          <h1 className="text-sm font-semibold">{data.dashboard.name}</h1>
-          <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${textNano} font-medium bg-muted text-muted-foreground`}>
-            {isInteractive ? (
-              <><Zap className="h-3 w-3" /> {t('sharedDashboard.interactive')}</>
-            ) : (
-              <><Eye className="h-3 w-3" /> {t('sharedDashboard.readOnly')}</>
+      {showSnapshotHeader && (
+        <header className="shrink-0 flex items-center justify-between px-4 py-2.5 safe-top bg-background z-10">
+          <div className="flex items-center gap-2">
+            <h1 className="text-sm font-semibold">{data.dashboard.name}</h1>
+            {!isSnapshotMode && (
+              <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded ${textNano} font-medium bg-muted text-muted-foreground`}>
+                {isInteractive ? (
+                  <><Zap className="h-3 w-3" /> {t('sharedDashboard.interactive')}</>
+                ) : (
+                  <><Eye className="h-3 w-3" /> {t('sharedDashboard.readOnly')}</>
+                )}
+              </span>
             )}
-          </span>
-        </div>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8"
-            onClick={() => { void handleDownloadScreenshot() }}
-            disabled={!data.dashboard.components?.length || screenshotBusy}
-            title={
-              screenshotBusy
-                ? t('visualDashboard.screenshot.capturing')
-                : t('visualDashboard.screenshot.downloadPng')
-            }
-            aria-label={t('visualDashboard.screenshot.downloadPng')}
-          >
-            {screenshotBusy ? (
-              <Loader2 className="h-4 w-4 animate-spin" />
-            ) : (
-              <Camera className="h-4 w-4" />
-            )}
-          </Button>
-          <ThemeToggle />
-          <span className="text-xs text-muted-foreground">{t('sharedDashboard.poweredBy')}</span>
-        </div>
-      </header>
+          </div>
+          {!isSnapshotMode && (
+            <div className="flex items-center gap-1">
+              <Button
+                variant="ghost"
+                size="icon"
+                className="h-8 w-8"
+                onClick={() => { void handleDownloadScreenshot() }}
+                disabled={!data.dashboard.components?.length || screenshotBusy}
+                title={
+                  screenshotBusy
+                    ? t('visualDashboard.screenshot.capturing')
+                    : t('visualDashboard.screenshot.downloadPng')
+                }
+                aria-label={t('visualDashboard.screenshot.downloadPng')}
+              >
+                {screenshotBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Camera className="h-4 w-4" />
+                )}
+              </Button>
+              <ThemeToggle />
+              <span className="text-xs text-muted-foreground">{t('sharedDashboard.poweredBy')}</span>
+            </div>
+          )}
+        </header>
+      )}
 
       {/* Dashboard Content - reuse same rendering pipeline */}
-      <div className="flex-1 overflow-auto p-4 pb-safe relative">
+      <div className={isSnapshotMode ? 'flex-1 overflow-visible p-4 relative' : 'flex-1 overflow-auto p-4 pb-safe relative'}>
         {data.dashboard.components && data.dashboard.components.length > 0 ? (
           <div ref={captureRef} className="w-full">
             <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
-              <SharedDashboardContent dashboard={data.dashboard} />
+              <SharedDashboardContent dashboard={data.dashboard} onReady={() => setContentReady(true)} />
             </ShareModeProvider>
           </div>
         ) : (
@@ -300,9 +392,10 @@ export function SharedDashboard() {
 
 interface SharedDashboardContentProps {
   dashboard: Dashboard
+  onReady?: () => void
 }
 
-function SharedDashboardContent({ dashboard }: SharedDashboardContentProps) {
+function SharedDashboardContent({ dashboard, onReady }: SharedDashboardContentProps) {
   const [ready, setReady] = useState(false)
 
   // Get store actions for fetching device data
@@ -352,12 +445,15 @@ function SharedDashboardContent({ dashboard }: SharedDashboardContentProps) {
         }
       }
 
-      if (mounted) setReady(true)
+      if (mounted) {
+        setReady(true)
+        onReady?.()
+      }
     }
 
     loadData()
     return () => { mounted = false }
-  }, [fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch])
+  }, [fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch, onReady])
 
   // Polling: refresh device current values every 30s for real-time updates
   // (shared dashboard has no WebSocket, so we poll instead)

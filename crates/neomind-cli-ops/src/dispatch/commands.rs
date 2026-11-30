@@ -1345,9 +1345,11 @@ pub enum DashboardCommand {
         #[arg(short, long)]
         expires: Option<String>,
     },
-    /// Render a live dashboard snapshot image (PNG/JPEG) or get a shareable snapshot URL.
+    /// Capture a live dashboard snapshot image (PNG/JPEG) or get a shareable snapshot URL.
     ///
-    /// Renders the dashboard natively on the server (no browser required).
+    /// Captures the real Web dashboard via host-installed Chrome/Edge/Chromium
+    /// (100% CSS/widget fidelity; returns 503 if no browser is installed, or set
+    /// NEOMIND_CHROME_PATH).
     /// Omit `--height` (or pass `--fit full`) for a full-length tall image; pass
     /// `--width` and `--height` (e.g. `800` x `480`) with `--fit fit|clip` for fixed
     /// E-ink displays. Use `--share-url` to also return a public live `snapshot_url`

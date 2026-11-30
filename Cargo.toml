@@ -84,8 +84,6 @@ lettre = { version = "0.11", default-features = false, features = ["smtp-transpo
 
 # Image processing (decode headers for dimensions + image_edit tool formats)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }
-# Pure-Rust SVG rasterizer for headless dashboard snapshots (zero browser engine)
-resvg = "0.45"
 
 # Storage
 redb = "2.1"

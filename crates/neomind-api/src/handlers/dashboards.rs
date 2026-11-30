@@ -2003,6 +2003,10 @@ pub(crate) fn validate_share_token(
     state: &ServerState,
     token: &str,
 ) -> Result<StoredShareToken, ErrorResponse> {
+    if token.starts_with("_snap_") {
+        return crate::handlers::dashboard_snapshot::lookup_ephemeral_snapshot_token(token)
+            .ok_or_else(|| ErrorResponse::not_found("Share link not found"));
+    }
     state
         .dashboard_store
         .load_share_token(token)

@@ -187,7 +187,7 @@
       "revokeConfirm": "Revoke",
       "snapshot": {
         "title": "Snapshot Image URL (E-ink / AI)",
-        "hint": "Live server-rendered PNG/JPEG URL with ETag caching — ready for E-ink pull or AI.",
+        "hint": "Live PNG/JPEG captured via host Chrome/Edge (100% Web CSS & widgets, ETag cached) — requires Chrome/Edge on the host.",
         "resolution": "Resolution",
         "presetAuto": "Auto (1200w)",
         "preset800x480": "800×480 (E-ink 7.5\")",

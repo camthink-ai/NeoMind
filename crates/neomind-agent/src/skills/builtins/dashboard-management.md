@@ -533,7 +533,7 @@ neomind dashboard share <ID> --public=true --expires never
 
 ## Dashboard Snapshot & E-ink Delivery
 
-Use `neomind dashboard snapshot <ID>` to render a live server-side PNG/JPEG (no browser engine needed):
+Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web dashboard via host-installed Chrome/Edge/Chromium (100% Web CSS & extension widgets; returns `503 HEADLESS_BROWSER_UNAVAILABLE` if no browser is installed on the host, or set `NEOMIND_CHROME_PATH`):
 
 - **Full-length inspection / inline markdown image** (omit `--height` → `--fit full`, renders every row without crushing cards):
   ```bash
