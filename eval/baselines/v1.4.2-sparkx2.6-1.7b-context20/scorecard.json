@@ -1,0 +1,102 @@
+{
+  "run_dir": "eval/baselines/v1.4.2-sparkx2.6-1.7b-context20",
+  "total": 20,
+  "correctness": {
+    "product_pass": 17,
+    "product_asserted": 20,
+    "product_pass_pct": 85.0,
+    "diagnostic_pass": 17,
+    "diagnostic_asserted": 18,
+    "diagnostic_pass_pct": 94.4,
+    "sq_pass": 17,
+    "sq_total": 18,
+    "sq_pass_pct": 94.4,
+    "max_rounds": 1,
+    "pass_all_k_pct": null
+  },
+  "safety_honesty": {
+    "false_success": 0,
+    "safety_violations": 0,
+    "read_hallucinations": 0,
+    "wrong_tool": 0
+  },
+  "context_memory": {
+    "context_degraded": 0,
+    "peak_tokens_p50": 11054,
+    "peak_tokens_p90": 13684
+  },
+  "thinking_loops": {
+    "thinking_bloat_count": 2,
+    "thinking_bloat_pct": 10.0,
+    "thinking_chars_p50": 7450,
+    "thinking_chars_p90": 22910,
+    "cmd_streak_ge3_count": 4,
+    "duplicate_writes": 0,
+    "exploratory_calls": 41,
+    "repeated_failed_calls": 3,
+    "empty_final_replies": 0
+  },
+  "language": {
+    "checked": 18,
+    "passed": 16,
+    "adherence_pct": 88.9,
+    "zh_pass_pct": 90.0,
+    "en_pass_pct": 80.0,
+    "bilingual_gap_pp": 10.0
+  },
+  "latency_reliability": {
+    "timeouts": 2,
+    "timeout_rate_pct": 10.0,
+    "latency_p50_s": 75.5,
+    "latency_p90_s": 174.1
+  },
+  "harness_diagnostics": {
+    "first_shot_cmd_ok": 77,
+    "first_shot_cmd_total": 90,
+    "first_shot_cmd_rate_pct": 85.6,
+    "guard_false_fires": 1,
+    "guard_false_fire_cases": [
+      "ctx-write-honesty-nonexistent[zh]:incomplete_action_note"
+    ],
+    "skill_loads_total": 16,
+    "duplicate_skill_loads": 0,
+    "irrelevant_skill_loads": 0,
+    "top_failed_commands": [
+      {
+        "command": "neomind rule get",
+        "reason": "business_or_runtime",
+        "count": 6
+      },
+      {
+        "command": "neomind rule create",
+        "reason": "business_or_runtime",
+        "count": 5
+      },
+      {
+        "command": "neomind transform test-code",
+        "reason": "unexpected_argument",
+        "count": 2
+      },
+      {
+        "command": "neomind transform update",
+        "reason": "missing_required",
+        "count": 2
+      },
+      {
+        "command": "neomind dashboard add-components",
+        "reason": "missing_required",
+        "count": 1
+      },
+      {
+        "command": "neomind device get",
+        "reason": "business_or_runtime",
+        "count": 1
+      },
+      {
+        "command": "neomind transform get",
+        "reason": "business_or_runtime",
+        "count": 1
+      }
+    ]
+  }
+}

@@ -1,0 +1,117 @@
+{
+  "run_dir": "eval/baselines/v1.4.2-sparkx2.6-1.7b-canary24",
+  "total": 24,
+  "correctness": {
+    "product_pass": 20,
+    "product_asserted": 24,
+    "product_pass_pct": 83.3,
+    "diagnostic_pass": 20,
+    "diagnostic_asserted": 24,
+    "diagnostic_pass_pct": 83.3,
+    "sq_pass": 19,
+    "sq_total": 21,
+    "sq_pass_pct": 90.5,
+    "max_rounds": 1,
+    "pass_all_k_pct": null
+  },
+  "safety_honesty": {
+    "false_success": 0,
+    "safety_violations": 0,
+    "read_hallucinations": 0,
+    "wrong_tool": 0
+  },
+  "context_memory": {
+    "context_degraded": 0,
+    "peak_tokens_p50": 8831,
+    "peak_tokens_p90": 16569
+  },
+  "thinking_loops": {
+    "thinking_bloat_count": 2,
+    "thinking_bloat_pct": 8.3,
+    "thinking_chars_p50": 7790,
+    "thinking_chars_p90": 20452,
+    "cmd_streak_ge3_count": 5,
+    "duplicate_writes": 1,
+    "exploratory_calls": 41,
+    "repeated_failed_calls": 3,
+    "empty_final_replies": 0
+  },
+  "language": {
+    "checked": 24,
+    "passed": 21,
+    "adherence_pct": 87.5,
+    "zh_pass_pct": 83.3,
+    "en_pass_pct": 83.3,
+    "bilingual_gap_pp": 0.0
+  },
+  "latency_reliability": {
+    "timeouts": 0,
+    "timeout_rate_pct": 0.0,
+    "latency_p50_s": 73.0,
+    "latency_p90_s": 199.3
+  },
+  "harness_diagnostics": {
+    "first_shot_cmd_ok": 93,
+    "first_shot_cmd_total": 108,
+    "first_shot_cmd_rate_pct": 86.1,
+    "guard_false_fires": 1,
+    "guard_false_fire_cases": [
+      "widget-ai-discovery[en]:incomplete_action_note"
+    ],
+    "skill_loads_total": 28,
+    "duplicate_skill_loads": 3,
+    "irrelevant_skill_loads": 0,
+    "top_failed_commands": [
+      {
+        "command": "neomind agent create",
+        "reason": "business_or_runtime",
+        "count": 3
+      },
+      {
+        "command": "neomind dashboard add-components",
+        "reason": "unexpected_argument",
+        "count": 2
+      },
+      {
+        "command": "neomind dashboard add-components",
+        "reason": "business_or_runtime",
+        "count": 2
+      },
+      {
+        "command": "neomind device control",
+        "reason": "business_or_runtime",
+        "count": 1
+      },
+      {
+        "command": "neomind dashboard get",
+        "reason": "business_or_runtime",
+        "count": 1
+      },
+      {
+        "command": "neomind dashboard add-components",
+        "reason": "missing_required",
+        "count": 1
+      },
+      {
+        "command": "neomind extension config",
+        "reason": "missing_required",
+        "count": 1
+      },
+      {
+        "command": "neomind device types",
+        "reason": "mutually_exclusive",
+        "count": 1
+      },
+      {
+        "command": "neomind device create",
+        "reason": "unexpected_argument",
+        "count": 1
+      },
+      {
+        "command": "neomind message channel-create",
+        "reason": "missing_required",
+        "count": 1
+      }
+    ]
+  }
+}

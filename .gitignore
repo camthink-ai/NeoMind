@@ -175,6 +175,10 @@ eval/baselines/*
 !eval/baselines/v1.4.1-sparkx2.6-1.7b-full138/
 !eval/baselines/v1.4.1-sparkx2.6-1.7b-safety14/
 !eval/baselines/v1.4.1-sparkx2.6-1.7b-context20/
+!eval/baselines/v1.4.2-sparkx2.6-1.7b-full138/
+!eval/baselines/v1.4.2-sparkx2.6-1.7b-safety14/
+!eval/baselines/v1.4.2-sparkx2.6-1.7b-context20/
+!eval/baselines/v1.4.2-sparkx2.6-1.7b-canary24/
 
 # Mobile-audit / scratch output written by web/scripts/mobile-audit.mjs
 work/
