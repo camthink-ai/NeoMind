@@ -50,6 +50,26 @@ const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(6);
 const SPA_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DATA_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
+fn deserialize_flexible_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let raw = Option::<String>::deserialize(deserializer)?;
+    match raw
+        .as_deref()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .as_deref()
+    {
+        None | Some("") => Ok(None),
+        Some("true") | Some("1") | Some("yes") | Some("on") => Ok(Some(true)),
+        Some("false") | Some("0") | Some("no") | Some("off") => Ok(Some(false)),
+        Some(other) => Err(serde::de::Error::custom(format!(
+            "invalid boolean query value '{}': expected true/false or 1/0",
+            other
+        ))),
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct SnapshotQuery {
     /// Target width in pixels (default 1200, clamped 200..=2400)
@@ -65,14 +85,17 @@ pub struct SnapshotQuery {
     /// Theme: "light" (default) or "dark"
     pub theme: Option<String>,
     /// High-contrast E-ink layout mode (default false)
+    #[serde(default, deserialize_with = "deserialize_flexible_opt_bool")]
     pub eink: Option<bool>,
     /// Dithering palette: "full" (default), "bw", "gray4", "bwr", "bwry", "6c"
     pub palette: Option<String>,
     /// Output rotation degrees: 0 (default), 90, 180, 270
     pub rotate: Option<u16>,
     /// Show top dashboard title bar (default true)
+    #[serde(default, deserialize_with = "deserialize_flexible_opt_bool")]
     pub header: Option<bool>,
     /// Bypass 15s server cache (default false)
+    #[serde(default, deserialize_with = "deserialize_flexible_opt_bool")]
     pub nocache: Option<bool>,
 }
 
@@ -1418,6 +1441,34 @@ mod tests {
         assert!(extract_loopback_origin("http://192.168.1.5:5173").is_none());
         assert!(extract_loopback_origin("http://localhost@evil.com:5173").is_none());
         assert!(extract_loopback_origin("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn snapshot_query_accepts_numeric_and_text_booleans() {
+        let uri1: axum::http::Uri = "/snapshot?w=800&h=480&eink=1&header=0&nocache=1"
+            .parse()
+            .unwrap();
+        let q1 = Query::<SnapshotQuery>::try_from_uri(&uri1).unwrap().0;
+        assert_eq!(q1.eink, Some(true));
+        assert_eq!(q1.header, Some(false));
+        assert_eq!(q1.nocache, Some(true));
+
+        let uri2: axum::http::Uri = "/snapshot?eink=false&header=true&nocache=0"
+            .parse()
+            .unwrap();
+        let q2 = Query::<SnapshotQuery>::try_from_uri(&uri2).unwrap().0;
+        assert_eq!(q2.eink, Some(false));
+        assert_eq!(q2.header, Some(true));
+        assert_eq!(q2.nocache, Some(false));
+
+        let uri3: axum::http::Uri = "/snapshot?w=1200".parse().unwrap();
+        let q3 = Query::<SnapshotQuery>::try_from_uri(&uri3).unwrap().0;
+        assert_eq!(q3.eink, None);
+        assert_eq!(q3.header, None);
+        assert_eq!(q3.nocache, None);
+
+        let uri_bad: axum::http::Uri = "/snapshot?eink=invalid".parse().unwrap();
+        assert!(Query::<SnapshotQuery>::try_from_uri(&uri_bad).is_err());
     }
 
     #[tokio::test]
