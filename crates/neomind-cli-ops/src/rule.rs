@@ -646,10 +646,10 @@ pub fn normalize_rule_body_json(mut val: serde_json::Value) -> serde_json::Value
                     .or_else(|| act_obj.remove("device"))
                     .and_then(|v| v.as_str().map(|s| s.trim().to_string()))
                     .filter(|s| !s.is_empty());
-                if !act_obj
+                if act_obj
                     .get("target")
                     .and_then(|v| v.as_str())
-                    .is_some_and(|s| !s.trim().is_empty())
+                    .is_none_or(|s| s.trim().is_empty())
                 {
                     let candidate = dev_alias.or_else(|| {
                         if is_device_target {
