@@ -16,8 +16,12 @@ fn test_dashboard_help() {
         .stdout(predicate::str::contains("get"))
         .stdout(predicate::str::contains("create"))
         .stdout(predicate::str::contains("update"))
+        .stdout(predicate::str::contains("add-components"))
+        .stdout(predicate::str::contains("update-component"))
+        .stdout(predicate::str::contains("remove-components"))
         .stdout(predicate::str::contains("delete"))
-        .stdout(predicate::str::contains("share"));
+        .stdout(predicate::str::contains("share"))
+        .stdout(predicate::str::contains("snapshot"));
 }
 
 /// Test dashboard list help.
@@ -84,4 +88,29 @@ fn test_dashboard_share_help() {
     cmd.assert()
         .success()
         .stdout(predicate::str::contains("Share dashboard"));
+}
+
+/// Test dashboard snapshot help.
+#[test]
+fn test_dashboard_snapshot_help() {
+    let mut cmd = Command::cargo_bin("neomind").unwrap();
+    cmd.arg("dashboard").arg("snapshot").arg("--help");
+
+    cmd.assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Render a live dashboard snapshot image",
+        ))
+        .stdout(predicate::str::contains("--width"))
+        .stdout(predicate::str::contains("--height"))
+        .stdout(predicate::str::contains("--fit"))
+        .stdout(predicate::str::contains("--image-format"))
+        .stdout(predicate::str::contains("--theme"))
+        .stdout(predicate::str::contains("--eink"))
+        .stdout(predicate::str::contains("--palette"))
+        .stdout(predicate::str::contains("--rotate"))
+        .stdout(predicate::str::contains("--out"))
+        .stdout(predicate::str::contains("--share-url"))
+        .stdout(predicate::str::contains("--format"))
+        .stdout(predicate::str::contains("--json"));
 }

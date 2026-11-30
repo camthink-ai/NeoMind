@@ -868,7 +868,7 @@ fn extract_from_shell_command(cmd: &str, result: &str) -> Option<ShellAttachment
             return None
         }
         "get" | "latest" | "metrics" | "history" | "telemetry" | "latest-execution"
-        | "executions" | "explain" | "memory" | "conversation" | "status" => {
+        | "executions" | "explain" | "memory" | "conversation" | "status" | "snapshot" => {
             ChatAttachmentAction::Queried
         }
         "create" | "add" => ChatAttachmentAction::Created,

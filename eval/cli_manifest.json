@@ -166,7 +166,9 @@
     "--data-dir",
     "--format",
     "--help",
+    "--id",
     "--json",
+    "--name",
     "--verbose"
    ],
    "help": [],
@@ -345,6 +347,22 @@
     "--json",
     "--public",
     "--verbose"
+   ],
+   "snapshot": [
+    "--eink",
+    "--fit",
+    "--format",
+    "--height",
+    "--help",
+    "--image-format",
+    "--json",
+    "--out",
+    "--palette",
+    "--rotate",
+    "--share-url",
+    "--theme",
+    "--verbose",
+    "--width"
    ],
    "update": [
     "--components",
@@ -947,6 +965,7 @@
    "update": [
     "--body",
     "--cooldown",
+    "--enabled",
     "--format",
     "--help",
     "--id",

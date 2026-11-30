@@ -120,7 +120,11 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
         },
         Command::Device { device_cmd } => classify_device(device_cmd),
         Command::Dashboard { dashboard_cmd } => match dashboard_cmd {
-            DashboardCommand::List { .. } | DashboardCommand::Get { .. } => ProvenReadOnly,
+            DashboardCommand::List { .. }
+            | DashboardCommand::Get { .. }
+            | DashboardCommand::Snapshot {
+                share_url: false, ..
+            } => ProvenReadOnly,
             _ => Mutating,
         },
         Command::Rule { rule_cmd } => match rule_cmd {
@@ -550,6 +554,7 @@ mod tests {
             "device drafts get draft-1",
             "dashboard list",
             "dashboard get dash-1",
+            "dashboard snapshot dash-1",
             "rule list",
             "rule get rule-1",
             "rule history rule-1",
@@ -621,6 +626,7 @@ mod tests {
             "device write-metric dev-1 --metric temp --value 25",
             "dashboard create --name d1",
             "dashboard delete dash-1",
+            "dashboard snapshot dash-1 --share-url",
             "rule delete rule-1",
             "rule enable rule-1",
             "rule disable rule-1",

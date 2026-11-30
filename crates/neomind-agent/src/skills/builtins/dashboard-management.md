@@ -542,7 +542,7 @@ Use `neomind dashboard snapshot <ID>` to render a live server-side PNG/JPEG (no 
   ```
 - **E-ink / fixed-screen URL delivery** (`--share-url` ensures a read-only share token and returns a public `snapshot_url` you can send to the device via `neomind device control`):
   ```bash
-  neomind dashboard snapshot <ID> --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --rotate 0 --share-url
+  neomind dashboard snapshot <ID> --width 800 --height 480 --fit fit --image-format jpg --eink --palette bwr --rotate 0 --share-url
   ```
 - **Layout fit & width handling**:
   - `--fit full` (default when `--height` omitted): tall full-length image containing all rows.

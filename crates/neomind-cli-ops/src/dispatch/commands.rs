@@ -1353,9 +1353,9 @@ pub enum DashboardCommand {
     /// E-ink displays. Use `--share-url` to also return a public live `snapshot_url`
     /// that an E-ink device can pull directly.
     ///
-    /// Examples:
-    ///   `neomind dashboard snapshot dash-001`
-    ///   `neomind dashboard snapshot dash-001 --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --share-url`
+    /// Example: `neomind dashboard snapshot dash-001`
+    ///
+    /// Example: `neomind dashboard snapshot dash-001 --width 800 --height 480 --fit fit --image-format jpg --eink --palette bwr --share-url`
     Snapshot {
         /// Dashboard ID or name.
         #[arg(required = true)]
@@ -1367,19 +1367,19 @@ pub enum DashboardCommand {
         #[arg(long)]
         height: Option<u32>,
         /// Layout fit mode: auto, full (tall image), fit (scale whole board), clip (top viewport).
-        #[arg(long)]
+        #[arg(long, value_parser = ["auto", "full", "fit", "clip"])]
         fit: Option<String>,
-        /// Output format: png (default) or jpg.
-        #[arg(long)]
-        format: Option<String>,
+        /// Output image format: png (default) or jpg/jpeg.
+        #[arg(long = "image-format", value_parser = ["png", "jpg", "jpeg"])]
+        image_format: Option<String>,
         /// Theme: light (default) or dark.
-        #[arg(long)]
+        #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
         /// High-contrast E-ink layout mode.
         #[arg(long, default_value_t = false)]
         eink: bool,
         /// E-ink dithering palette: full, bw, gray4, bwr, bwry, 6c.
-        #[arg(long)]
+        #[arg(long, value_parser = ["full", "bw", "gray4", "bwr", "bwry", "6c"])]
         palette: Option<String>,
         /// Clockwise rotation degrees: 0, 90, 180, 270.
         #[arg(long)]
@@ -3593,11 +3593,36 @@ mod unify_enable_disable_tests {
 
     #[test]
     fn dashboard_snapshot_parses_all_flags() {
-        let cmd = parse(
-            "dashboard snapshot dash-001 --width 800 --height 480 --fit fit --format jpg --eink --palette bwr --rotate 90 --share-url --out /tmp/d.jpg",
-        );
-        let Command::Dashboard { dashboard_cmd } = cmd else {
-            panic!("expected Dashboard, got {cmd:?}");
+        let parsed = Args::try_parse_from([
+            "neomind",
+            "dashboard",
+            "snapshot",
+            "dash-001",
+            "--format",
+            "json",
+            "--width",
+            "800",
+            "--height",
+            "480",
+            "--fit",
+            "fit",
+            "--image-format",
+            "jpg",
+            "--theme",
+            "dark",
+            "--eink",
+            "--palette",
+            "bwr",
+            "--rotate",
+            "90",
+            "--share-url",
+            "--out",
+            "/tmp/d.jpg",
+        ])
+        .unwrap();
+        assert_eq!(parsed.format.as_deref(), Some("json"));
+        let Command::Dashboard { dashboard_cmd } = parsed.command else {
+            panic!("expected Dashboard, got {:?}", parsed.command);
         };
         match dashboard_cmd {
             super::DashboardCommand::Snapshot {
@@ -3605,7 +3630,7 @@ mod unify_enable_disable_tests {
                 width,
                 height,
                 fit,
-                format,
+                image_format,
                 theme,
                 eink,
                 palette,
@@ -3617,8 +3642,8 @@ mod unify_enable_disable_tests {
                 assert_eq!(width, Some(800));
                 assert_eq!(height, Some(480));
                 assert_eq!(fit.as_deref(), Some("fit"));
-                assert_eq!(format.as_deref(), Some("jpg"));
-                assert_eq!(theme, None);
+                assert_eq!(image_format.as_deref(), Some("jpg"));
+                assert_eq!(theme.as_deref(), Some("dark"));
                 assert!(eink);
                 assert_eq!(palette.as_deref(), Some("bwr"));
                 assert_eq!(rotate, Some(90));
