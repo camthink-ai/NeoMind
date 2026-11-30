@@ -100,7 +100,7 @@ export function AgentExecutionEvidencePanel({
 
   return (
     <div
-      className={cn('space-y-2.5', className)}
+      className={cn('space-y-2.5 min-w-0', className)}
       data-evidence="agent-execution"
       data-inputs={ev.inputsPresence}
       data-output={ev.outputPresence}
@@ -152,9 +152,9 @@ export function AgentExecutionEvidencePanel({
         </div>
       </div>
 
-      <div className={cn('grid gap-2.5', compact && 'sm:grid-cols-2')}>
+      <div className={cn('grid min-w-0 gap-2.5', compact && 'sm:grid-cols-2')}>
         {/* Inputs */}
-        <section data-section="inputs" className="rounded-lg border border-border bg-card p-3">
+        <section data-section="inputs" className="min-w-0 rounded-lg border border-border bg-card p-3">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <p className={cn(textMini, 'font-medium text-muted-foreground')}>
               {t('agents:evidence.inputs')}
@@ -196,7 +196,7 @@ export function AgentExecutionEvidencePanel({
         </section>
 
         {/* Actions */}
-        <section data-section="actions" className="rounded-lg border border-border bg-card p-3">
+        <section data-section="actions" className="min-w-0 rounded-lg border border-border bg-card p-3">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <p className={cn(textMini, 'font-medium text-muted-foreground')}>
               {t('agents:evidence.actions')}
@@ -247,7 +247,7 @@ export function AgentExecutionEvidencePanel({
 
       {/* Output (omitted when parent Timeline renders Conclusion/Summary) */}
       {!hideOutput && (
-        <section data-section="output" className="rounded-lg border border-border bg-card p-3">
+        <section data-section="output" className="min-w-0 rounded-lg border border-border bg-card p-3">
           <div className="mb-1.5 flex items-center justify-between gap-2">
             <p className={cn(textMini, 'font-medium text-muted-foreground')}>
               {t('agents:evidence.output')}
@@ -279,9 +279,9 @@ export function AgentExecutionEvidencePanel({
 
       {/* Stop reason (explicit when known) */}
       {ev.stopReasonPresence === 'known' && ev.stopReason && (
-        <p className={cn(textNano, 'text-muted-foreground')}>
+        <p className={cn(textNano, 'text-muted-foreground break-words')}>
           {t('agents:evidence.stopReason')}:{' '}
-          <span className="font-mono">{ev.stopReason}</span>
+          <span className="font-mono break-all">{ev.stopReason}</span>
         </p>
       )}
     </div>

@@ -245,7 +245,7 @@ export function ExecutionDetailDialog({
           {t('agents:executionNotFound', { defaultValue: 'Execution not found' })}
         </div>
       ) : (
-        <div className="space-y-4">
+        <div className="min-w-0 max-w-full space-y-4">
           {/* Status Bar */}
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-muted-20 px-3.5 py-2.5">
             <div className="flex flex-wrap items-center gap-2">
@@ -306,23 +306,23 @@ export function ExecutionDetailDialog({
                 </Badge>
               )}
               {execution.input_summary.sources && execution.input_summary.sources.length > 0 && (
-                <Badge variant="outline" className="h-5 px-1.5 font-mono text-xs text-muted-foreground">
+                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 font-mono text-xs text-muted-foreground">
                   {execution.input_summary.sources.slice(0, 4).join(', ')}
                   {execution.input_summary.sources.length > 4 ? ` +${execution.input_summary.sources.length - 4}` : ''}
                 </Badge>
               )}
               {execution.input_summary.missing_keys && execution.input_summary.missing_keys.length > 0 && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning border-warning">
+                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs text-warning border-warning">
                   {t('agents:execution.missingKeys', { keys: execution.input_summary.missing_keys.join(', ') })}
                 </Badge>
               )}
               {execution.input_summary.vision_path && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs">
+                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-all px-1.5 py-0.5 text-xs">
                   {t('agents:execution.visionPrefix')}: {execution.input_summary.vision_path}
                 </Badge>
               )}
               {execution.input_summary.skip_reason && (
-                <Badge variant="outline" className="h-5 px-1.5 text-xs text-warning">
+                <Badge variant="outline" className="h-auto min-h-5 max-w-full whitespace-normal break-words px-1.5 py-0.5 text-xs text-warning">
                   {t('agents:execution.skipPrefix')}: {execution.input_summary.skip_reason}
                 </Badge>
               )}
@@ -412,7 +412,7 @@ export function ExecutionDetailDialog({
                   title={t('agents:execution.analysis', { defaultValue: 'Situation Analysis' })}
                   collapsible
                 >
-                  <p className="text-xs leading-relaxed">{execution.decision_process.situation_analysis}</p>
+                  <p className="text-xs leading-relaxed break-words [overflow-wrap:anywhere]">{execution.decision_process.situation_analysis}</p>
                 </FormSection>
               )}
 
@@ -514,7 +514,7 @@ export function ExecutionDetailDialog({
                           )}
                         </div>
                         <div className="flex-1 min-w-0">
-                          <div className="text-xs font-medium">{step.description}</div>
+                          <div className="text-xs font-medium break-words [overflow-wrap:anywhere]">{step.description}</div>
                           <div className="flex items-center gap-2 mt-1">
                             <Badge
                               variant={step.step_type === 'error' ? 'destructive' : 'outline'}
@@ -538,12 +538,12 @@ export function ExecutionDetailDialog({
                               </summary>
                               <div className="mt-1.5 space-y-1.5">
                                 {step.input && (
-                                  <pre className="max-h-28 overflow-auto whitespace-pre-wrap break-all rounded bg-card p-1.5 font-mono text-[11px] text-muted-foreground">
+                                  <pre className="max-h-28 max-w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap break-all rounded bg-card p-1.5 font-mono text-[11px] text-muted-foreground">
                                     {step.input}
                                   </pre>
                                 )}
                                 {step.output && (
-                                  <pre className="max-h-32 overflow-auto whitespace-pre-wrap break-words rounded bg-card p-1.5 font-mono text-[11px] text-foreground">
+                                  <pre className="max-h-32 max-w-full overflow-y-auto overflow-x-hidden whitespace-pre-wrap [overflow-wrap:anywhere] rounded bg-card p-1.5 font-mono text-[11px] text-foreground">
                                     {step.output}
                                   </pre>
                                 )}
@@ -565,10 +565,10 @@ export function ExecutionDetailDialog({
                 >
                   <div className="space-y-1.5">
                     {execution.decision_process.decisions.map((decision, idx) => (
-                      <div key={idx} className="p-2 bg-background rounded border">
-                        <div className="text-xs font-medium mb-1">{decision.description}</div>
-                        <div className="flex items-center justify-between">
-                          <span className={cn(textNano, "mr-2 min-w-0 flex-1 truncate text-muted-foreground")}>{decision.rationale}</span>
+                      <div key={idx} className="p-2 bg-background rounded border min-w-0">
+                        <div className="text-xs font-medium mb-1 break-words [overflow-wrap:anywhere]">{decision.description}</div>
+                        <div className="flex items-center justify-between gap-2 min-w-0">
+                          <span className={cn(textNano, "min-w-0 flex-1 truncate text-muted-foreground")}>{decision.rationale}</span>
                           <Badge variant="secondary" className={cn(badgeSize.micro, "h-4 px-1 shrink-0")}>{decision.action}</Badge>
                         </div>
                       </div>
@@ -583,11 +583,13 @@ export function ExecutionDetailDialog({
                   (execution.status === 'Skipped' || execution.status.toLowerCase() === 'skipped') &&
                   execution.decision_process.conclusion.trim().toLowerCase().startsWith('skipped:')
                 ) && (
-                  <Card className="p-3 bg-muted border-border">
+                  <Card className="min-w-0 max-w-full overflow-hidden p-3 bg-muted border-border">
                     <div className="text-xs font-semibold text-primary mb-2">
                       {t('agents:execution.conclusionLabel', { defaultValue: 'Conclusion' })}
                     </div>
-                    <MarkdownMessage content={execution.decision_process.conclusion} />
+                    <div className="min-w-0 max-w-full overflow-x-auto [overflow-wrap:anywhere]">
+                      <MarkdownMessage content={execution.decision_process.conclusion} />
+                    </div>
                   </Card>
                 )}
 
@@ -607,7 +609,7 @@ export function ExecutionDetailDialog({
                     title={t('agents:memory.llmResponse', 'LLM Response')}
                     collapsible
                   >
-                    <pre className="text-xs whitespace-pre-wrap font-mono bg-muted-50 p-3 rounded-lg border max-h-60 overflow-auto break-words leading-relaxed">
+                    <pre className="max-w-full text-xs whitespace-pre-wrap font-mono bg-muted-50 p-3 rounded-lg border max-h-60 overflow-y-auto overflow-x-hidden [overflow-wrap:anywhere] leading-relaxed">
                       {summary}
                     </pre>
                   </FormSection>

@@ -391,7 +391,7 @@ export function UnifiedFormDialog({
           {/* Content */}
           <div
             ref={contentRef}
-            className={cn("flex-1 overflow-y-auto px-6 py-4", contentClassName)}
+            className={cn("flex-1 min-w-0 overflow-y-auto overflow-x-hidden px-6 py-4", contentClassName)}
           >
             {loading ? (
               <div className="flex items-center justify-center py-8">
