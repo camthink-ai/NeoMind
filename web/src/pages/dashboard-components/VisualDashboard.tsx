@@ -65,14 +65,21 @@ import type { ComponentSizeConstraints, DashboardComponent, DataSource, DataSour
 import type { Device } from '@/types'
 import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
-import { api } from '@/lib/api'
+import { api, fetchAPI } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
+import { copyToClipboard } from '@/lib/clipboard'
+import { useServerUrl } from '@/lib/server-url'
 import {
   buildScreenshotFilename,
   captureDashboardElement,
-  copyDataUrlToClipboard,
   downloadDataUrl,
 } from '@/lib/dashboardScreenshot'
+import {
+  buildFullSnapshotUrl,
+  loadSnapshotPrefs,
+  pickActiveShareToken,
+  type ShareTokenSummary,
+} from '@/lib/dashboardSnapshotUrl'
 
 // Renderers extracted to Renderers.tsx
 import { renderDashboardComponent, ComponentWrapper } from './Renderers'
@@ -130,6 +137,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   const devicesRef = useRef<Device[]>([])
   const dashboardCaptureRef = useRef<HTMLDivElement>(null)
   const [screenshotBusy, setScreenshotBusy] = useState(false)
+  const serverUrl = useServerUrl()
 
   // Action selectors — single subscription for all actions (stable references)
   const {
@@ -302,7 +310,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     setIsFullscreen(prev => !prev)
   }, [])
 
-  const handleScreenshot = useCallback(async (mode: 'download' | 'copy' | 'ai') => {
+  const handleScreenshot = useCallback(async (mode: 'download' | 'ai') => {
     const target = dashboardCaptureRef.current
     if (!target || screenshotBusy) return
     setScreenshotBusy(true)
@@ -316,14 +324,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       if (mode === 'download') {
         downloadDataUrl(dataUrl, filename)
         toast({ title: t('visualDashboard.screenshot.downloadSuccess') })
-      } else if (mode === 'copy') {
-        const copied = await copyDataUrlToClipboard(dataUrl)
-        if (copied) {
-          toast({ title: t('visualDashboard.screenshot.copySuccess') })
-        } else {
-          downloadDataUrl(dataUrl, filename)
-          toast({ title: t('visualDashboard.screenshot.copyFallbackDownload') })
-        }
       } else {
         useStore.getState().openChatPanelWithAttachment({
           images: [{ data: dataUrl, mimeType: 'image/png' }],
@@ -344,6 +344,45 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       setScreenshotBusy(false)
     }
   }, [currentDashboard?.id, currentDashboard?.name, screenshotBusy, t])
+
+  const handleCopyImageUrl = useCallback(async () => {
+    const dashId = currentDashboard?.id
+    if (!dashId || screenshotBusy) return
+    setScreenshotBusy(true)
+    try {
+      const tokens = await fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
+        skipGlobalError: true,
+        skipErrorToast: true,
+      })
+      let active = pickActiveShareToken(tokens || [])
+      if (!active) {
+        active = await fetchAPI<ShareTokenSummary>(`/dashboards/${dashId}/share`, {
+          method: 'POST',
+          body: JSON.stringify({
+            permissions: { allow_interactive: false },
+            expires_in_hours: null,
+          }),
+          skipGlobalError: true,
+          skipErrorToast: true,
+        })
+      }
+      const origin = (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
+      const url = buildFullSnapshotUrl(origin, active, loadSnapshotPrefs(dashId))
+      await copyToClipboard(url)
+      toast({
+        title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
+        description: url,
+      })
+    } catch (error) {
+      toast({
+        title: t('visualDashboard.screenshot.copyImageUrlFailed'),
+        description: error instanceof Error ? error.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setScreenshotBusy(false)
+    }
+  }, [currentDashboard?.id, screenshotBusy, serverUrl, t])
 
   // Dashboard list handlers
   const handleDashboardSwitch = useCallback((id: string) => {
@@ -1173,7 +1212,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           setMobileEditBarOpen={setMobileEditBarOpen}
           onOpenShare={() => setShareDialogOpen(true)}
           onScreenshotDownload={() => { void handleScreenshot('download') }}
-          onScreenshotCopy={() => { void handleScreenshot('copy') }}
+          onCopyImageUrl={() => { void handleCopyImageUrl() }}
           onScreenshotSendToAi={() => { void handleScreenshot('ai') }}
           screenshotBusy={screenshotBusy}
           canSendToAi={user?.role !== 'viewer'}

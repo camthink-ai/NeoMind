@@ -75,9 +75,9 @@ where
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct SnapshotQuery {
-    /// Target width in pixels (default 1280, clamped 200..=2400)
+    /// Target width in pixels (default 1920, clamped 200..=3840)
     pub w: Option<u32>,
-    /// Target height in pixels (240..=2400; omit for 16:10 landscape height in clip mode or full height in full mode)
+    /// Target height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)
     pub h: Option<u32>,
     /// Layout fit mode: "clip" (default, landscape top viewport), "fit" (scale whole board), "full" (tall image), "auto" (alias for clip)
     pub fit: Option<String>,
@@ -262,8 +262,8 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
     tag = "shares",
     params(
         ("token" = String, Path, description = "Share token"),
-        ("w" = Option<u32>, Query, description = "Width in pixels (200..=2400, default 1280)"),
-        ("h" = Option<u32>, Query, description = "Height in pixels (240..=2400; omit for 16:10 landscape height in clip mode or full height in full mode)"),
+        ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
+        ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
         ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
@@ -324,8 +324,8 @@ pub async fn get_shared_dashboard_snapshot_handler(
     tag = "dashboards",
     params(
         ("id" = String, Path, description = "Dashboard ID or name"),
-        ("w" = Option<u32>, Query, description = "Width in pixels (200..=2400, default 1280)"),
-        ("h" = Option<u32>, Query, description = "Height in pixels (240..=2400; omit for 16:10 landscape height in clip mode or full height in full mode)"),
+        ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
+        ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
         ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
@@ -524,8 +524,8 @@ fn build_image_response(
 }
 
 pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOptions {
-    let width = query.w.unwrap_or(1280).clamp(200, 2400);
-    let target_height = query.h.map(|h| h.clamp(240, 2400));
+    let width = query.w.unwrap_or(1920).clamp(200, 3840);
+    let target_height = query.h.map(|h| h.clamp(240, 3840));
     let fit = SnapshotFit::from_param(query.fit.as_deref());
     let show_header = query.header.unwrap_or(false);
     let rotate = match query.rotate.unwrap_or(0) {
@@ -847,7 +847,7 @@ async fn find_page_ws_url(port: u16) -> Result<String, String> {
 
 fn effective_clip_height(opts: &ResolvedSnapshotOptions) -> u32 {
     opts.target_height
-        .unwrap_or_else(|| ((opts.width as f32 * 10.0 / 16.0).round() as u32).clamp(240, 2400))
+        .unwrap_or_else(|| ((opts.width as f32 * 9.0 / 16.0).round() as u32).clamp(240, 3840))
 }
 
 /// Launch a short-lived headless Chrome/Edge process, open `url`, wait for rendering, and capture PNG.
@@ -1024,7 +1024,7 @@ pub async fn capture_page_png_via_cdp(
             }
         }
 
-        let max_allowed_h = (6_400_000 / opts.width.max(1)).clamp(240, 4800);
+        let max_allowed_h = (16_000_000 / opts.width.max(1)).clamp(240, 6000);
         let height_eval = cdp_call(
             &mut ws,
             &mut next_id,
@@ -1254,7 +1254,7 @@ mod tests {
             nocache: None,
         });
         assert_eq!(opts.width, 200);
-        assert_eq!(opts.target_height, Some(2400));
+        assert_eq!(opts.target_height, Some(3840));
         assert_eq!(opts.fit, SnapshotFit::Clip);
         assert_eq!(opts.format, SnapshotFormat::Jpeg);
         assert_eq!(opts.quality, 30);
@@ -1275,7 +1275,7 @@ mod tests {
             header: None,
             nocache: None,
         });
-        assert_eq!(default_opts.width, 1280);
+        assert_eq!(default_opts.width, 1920);
         assert_eq!(default_opts.target_height, None);
         assert_eq!(default_opts.fit, SnapshotFit::Clip);
         assert_eq!(default_opts.format, SnapshotFormat::Png);
@@ -1284,7 +1284,35 @@ mod tests {
         assert_eq!(default_opts.theme, SnapshotTheme::Light);
         assert_eq!(default_opts.rotate, 0);
         assert!(!default_opts.show_header);
-        assert_eq!(effective_clip_height(&default_opts), 800);
+        assert_eq!(effective_clip_height(&default_opts), 1080);
+
+        let qhd_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(2560),
+            h: None,
+            fit: None,
+            format: None,
+            quality: None,
+            max_kb: None,
+            theme: None,
+            rotate: None,
+            header: None,
+            nocache: None,
+        });
+        assert_eq!(effective_clip_height(&qhd_opts), 1440);
+
+        let uhd_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(3840),
+            h: None,
+            fit: None,
+            format: None,
+            quality: None,
+            max_kb: None,
+            theme: None,
+            rotate: None,
+            header: None,
+            nocache: None,
+        });
+        assert_eq!(effective_clip_height(&uhd_opts), 2160);
     }
 
     #[test]
@@ -1363,7 +1391,7 @@ mod tests {
             post_process_snapshot_image(&raw_tall, &clip_opts).expect("clip post-process");
         assert_eq!((cw, ch), (800, 480));
 
-        // Explicit fit=clip with h omitted must crop using 16:10 landscape ratio
+        // Explicit fit=clip with h omitted must crop using 16:9 widescreen ratio
         let raw_1200 = encode_synthetic_png(1200, 1800);
         let auto_clip_opts = resolve_snapshot_options(&SnapshotQuery {
             w: Some(1200),
@@ -1379,10 +1407,10 @@ mod tests {
         });
         let (_, acw, ach, _) =
             post_process_snapshot_image(&raw_1200, &auto_clip_opts).expect("auto clip");
-        assert_eq!((acw, ach), (1200, 750));
+        assert_eq!((acw, ach), (1200, 675));
 
-        // Bare defaults (w/h/fit all omitted) crop to 1280x800 landscape viewport
-        let raw_1280 = encode_synthetic_png(1280, 1800);
+        // Bare defaults (w/h/fit all omitted) crop to 1920x1080 Full HD landscape viewport
+        let raw_1920 = encode_synthetic_png(1920, 2400);
         let default_clip_opts = resolve_snapshot_options(&SnapshotQuery {
             w: None,
             h: None,
@@ -1396,8 +1424,8 @@ mod tests {
             nocache: None,
         });
         let (_, dcw, dch, _) =
-            post_process_snapshot_image(&raw_1280, &default_clip_opts).expect("default clip");
-        assert_eq!((dcw, dch), (1280, 800));
+            post_process_snapshot_image(&raw_1920, &default_clip_opts).expect("default clip");
+        assert_eq!((dcw, dch), (1920, 1080));
     }
 
     #[test]

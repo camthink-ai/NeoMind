@@ -35,94 +35,27 @@ import {
 import { textNano, textMini } from '@/design-system/tokens/typography'
 import { copyToClipboard } from '@/lib/clipboard'
 import { useServerUrl } from '@/lib/server-url'
+import {
+  buildFullSnapshotUrl,
+  loadSnapshotPrefs,
+  saveSnapshotPrefs,
+  type ResolutionPreset,
+  type ShareTokenSummary,
+  type SnapshotFitMode,
+  type SnapshotFormat,
+  type SnapshotMaxKb,
+  type SnapshotPrefs,
+  type SnapshotRotate,
+  type SnapshotTheme,
+} from '@/lib/dashboardSnapshotUrl'
 
 // ============================================================================
 // Types
 // ============================================================================
 
-interface ShareToken {
-  token: string
-  permissions: { allow_interactive: boolean }
+interface ShareToken extends ShareTokenSummary {
   created_at: number
-  expires_at: number | null
   share_url: string
-  snapshot_url?: string
-}
-
-type ResolutionPreset = '1280x800' | '800x480' | '400x300' | '1200x825' | 'auto'
-type SnapshotFitMode = 'clip' | 'fit' | 'full'
-type SnapshotFormat = 'png' | 'jpg'
-type SnapshotMaxKb = 'none' | '700' | '300'
-type SnapshotTheme = 'light' | 'dark'
-type SnapshotRotate = '0' | '90' | '180' | '270'
-
-interface SnapshotPrefs {
-  resolutionPreset: ResolutionPreset
-  snapshotFit: SnapshotFitMode
-  snapshotFormat: SnapshotFormat
-  snapshotMaxKb: SnapshotMaxKb
-  snapshotTheme: SnapshotTheme
-  snapshotRotate: SnapshotRotate
-}
-
-const DEFAULT_SNAPSHOT_PREFS: SnapshotPrefs = {
-  resolutionPreset: '1280x800',
-  snapshotFit: 'clip',
-  snapshotFormat: 'png',
-  snapshotMaxKb: '700',
-  snapshotTheme: 'light',
-  snapshotRotate: '0',
-}
-
-const VALID_RESOLUTIONS = new Set<ResolutionPreset>(['1280x800', '800x480', '400x300', '1200x825', 'auto'])
-const VALID_FITS = new Set<SnapshotFitMode>(['clip', 'fit', 'full'])
-const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg'])
-const VALID_MAX_KB = new Set<SnapshotMaxKb>(['none', '700', '300'])
-const VALID_THEMES = new Set<SnapshotTheme>(['light', 'dark'])
-const VALID_ROTATES = new Set<SnapshotRotate>(['0', '90', '180', '270'])
-
-function snapshotPrefsStorageKey(dashboardId: string | null): string {
-  return `neomind_dashboard_snapshot_prefs_v2_${dashboardId || 'default'}`
-}
-
-function loadSnapshotPrefs(dashboardId: string | null): SnapshotPrefs {
-  if (typeof window === 'undefined') return DEFAULT_SNAPSHOT_PREFS
-  try {
-    const raw = window.localStorage.getItem(snapshotPrefsStorageKey(dashboardId))
-    if (!raw) return DEFAULT_SNAPSHOT_PREFS
-    const parsed = JSON.parse(raw) as Partial<SnapshotPrefs>
-    return {
-      resolutionPreset: parsed.resolutionPreset && VALID_RESOLUTIONS.has(parsed.resolutionPreset)
-        ? parsed.resolutionPreset
-        : DEFAULT_SNAPSHOT_PREFS.resolutionPreset,
-      snapshotFit: parsed.snapshotFit && VALID_FITS.has(parsed.snapshotFit)
-        ? parsed.snapshotFit
-        : DEFAULT_SNAPSHOT_PREFS.snapshotFit,
-      snapshotFormat: parsed.snapshotFormat && VALID_FORMATS.has(parsed.snapshotFormat)
-        ? parsed.snapshotFormat
-        : DEFAULT_SNAPSHOT_PREFS.snapshotFormat,
-      snapshotMaxKb: parsed.snapshotMaxKb && VALID_MAX_KB.has(parsed.snapshotMaxKb)
-        ? parsed.snapshotMaxKb
-        : DEFAULT_SNAPSHOT_PREFS.snapshotMaxKb,
-      snapshotTheme: parsed.snapshotTheme && VALID_THEMES.has(parsed.snapshotTheme)
-        ? parsed.snapshotTheme
-        : DEFAULT_SNAPSHOT_PREFS.snapshotTheme,
-      snapshotRotate: parsed.snapshotRotate && VALID_ROTATES.has(parsed.snapshotRotate)
-        ? parsed.snapshotRotate
-        : DEFAULT_SNAPSHOT_PREFS.snapshotRotate,
-    }
-  } catch {
-    return DEFAULT_SNAPSHOT_PREFS
-  }
-}
-
-function saveSnapshotPrefs(dashboardId: string | null, prefs: SnapshotPrefs): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(snapshotPrefsStorageKey(dashboardId), JSON.stringify(prefs))
-  } catch {
-    // ignore storage quota errors
-  }
 }
 
 interface ShareManagerDialogProps {
@@ -244,35 +177,9 @@ export function ShareManagerDialog({
     }
   }, [resolvedOrigin, notifySuccess, notifyError, t])
 
-  const snapshotQueryString = useMemo(() => {
-    const params = new URLSearchParams()
-    if (resolutionPreset !== 'auto') {
-      const [w, h] = resolutionPreset.split('x')
-      params.set('w', w)
-      params.set('h', h)
-    } else {
-      params.set('w', '1280')
-    }
-    params.set('fit', snapshotFit)
-    params.set('format', snapshotFormat)
-    if (snapshotMaxKb !== 'none') {
-      params.set('max_kb', snapshotMaxKb)
-    }
-    if (snapshotTheme !== 'light') {
-      params.set('theme', snapshotTheme)
-    }
-    if (snapshotRotate !== '0') {
-      params.set('rotate', snapshotRotate)
-    }
-    return params.toString()
-  }, [resolutionPreset, snapshotFit, snapshotFormat, snapshotMaxKb, snapshotTheme, snapshotRotate])
-
   const buildSnapshotUrl = useCallback(
-    (st: ShareToken) => {
-      const basePath = st.snapshot_url || `/api/share/${st.token}/snapshot`
-      return `${resolvedOrigin}${basePath}?${snapshotQueryString}`
-    },
-    [resolvedOrigin, snapshotQueryString],
+    (st: ShareToken) => buildFullSnapshotUrl(resolvedOrigin, st, snapshotPrefs),
+    [resolvedOrigin, snapshotPrefs],
   )
 
   const handleCopySnapshotUrl = useCallback(
@@ -325,10 +232,12 @@ export function ShareManagerDialog({
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
+                    <SelectItem value="1920x1080">{t('visualDashboard.share.snapshot.preset1920x1080')}</SelectItem>
+                    <SelectItem value="2560x1440">{t('visualDashboard.share.snapshot.preset2560x1440')}</SelectItem>
+                    <SelectItem value="1440x900">{t('visualDashboard.share.snapshot.preset1440x900')}</SelectItem>
                     <SelectItem value="1280x800">{t('visualDashboard.share.snapshot.preset1280x800')}</SelectItem>
                     <SelectItem value="800x480">{t('visualDashboard.share.snapshot.preset800x480')}</SelectItem>
                     <SelectItem value="400x300">{t('visualDashboard.share.snapshot.preset400x300')}</SelectItem>
-                    <SelectItem value="1200x825">{t('visualDashboard.share.snapshot.preset1200x825')}</SelectItem>
                     <SelectItem value="auto">{t('visualDashboard.share.snapshot.presetAuto')}</SelectItem>
                   </SelectContent>
                 </Select>

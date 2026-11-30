@@ -535,7 +535,7 @@ neomind dashboard share <ID> --public=true --expires never
 
 Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web dashboard via host-installed Chrome/Edge/Chromium (100% Web CSS & extension widgets; returns `503 HEADLESS_BROWSER_UNAVAILABLE` if no browser is installed on the host, or set `NEOMIND_CHROME_PATH`):
 
-- **Landscape viewport vs. full-length inspection** (defaults to headerless `1280×800` `--fit clip`; pass `--fit full` to render every row without cropping):
+- **Landscape viewport vs. full-length inspection** (defaults to headerless `1920×1080` `16:9` `--fit clip`, up to 4K `3840`; pass `--fit full` to render every row without cropping):
   ```bash
   neomind dashboard snapshot <ID> --fit full
   # Returns `path` and `image_url` (e.g. /api/images/dashboard-....png) that you can embed as ![Dashboard](/api/images/...)
@@ -545,7 +545,7 @@ Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web
   neomind dashboard snapshot <ID> --width 800 --height 480 --fit fit --image-format jpg --max-kb 700 --rotate 0 --share-url
   ```
 - **Layout fit & size handling**:
-  - `--fit clip` (default): crops the top landscape viewport (`16:10`, `1280×800` by default) with no top title bar unless `header=1`.
+  - `--fit clip` (default): crops the top landscape viewport (`16:9`, `1920×1080` by default) with no top title bar unless `header=1`.
   - `--fit fit`: uniformly scales the full board into exact `W×H` (or `--fit full` for a tall uncropped image).
   - Narrow widths (`--width < 640`, e.g. `400×300`) automatically reflow 12-column desktop widgets into 1–2 readable columns with zero overlap.
   - Outputs compact 24-bit RGB PNG or JPEG (`--quality 30..=100`, `--max-kb 50..=4096`) and supports HTTP `ETag` / `304 Not Modified`.

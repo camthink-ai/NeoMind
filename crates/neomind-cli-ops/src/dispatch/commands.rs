@@ -1350,9 +1350,9 @@ pub enum DashboardCommand {
     /// Captures the real Web dashboard via host-installed Chrome/Edge/Chromium
     /// (100% CSS/widget fidelity, headerless by default, returns 503 if no browser
     /// is installed or set NEOMIND_CHROME_PATH).
-    /// Defaults to a 1280x800 landscape viewport crop (`--fit clip`); pass `--fit full`
-    /// for a full-length tall image, or `--width`/`--height`/`--fit fit` + `--max-kb 700`
-    /// for fixed embedded screens. Use `--share-url` to return a public live `snapshot_url`.
+    /// Defaults to a 1920x1080 landscape viewport crop (`--fit clip`, up to 4K `3840`);
+    /// pass `--fit full` for a full-length tall image, or `--width`/`--height`/`--fit fit`
+    /// + `--max-kb 700` for fixed embedded screens. Use `--share-url` to return a public live `snapshot_url`.
     ///
     /// Example: `neomind dashboard snapshot dash-001`
     ///
@@ -1361,10 +1361,10 @@ pub enum DashboardCommand {
         /// Dashboard ID or name.
         #[arg(required = true)]
         id: String,
-        /// Width in pixels (200..=2400, default 1280).
+        /// Width in pixels (200..=3840, default 1920).
         #[arg(short = 'w', long)]
         width: Option<u32>,
-        /// Height in pixels (240..=2400; omit for 16:10 landscape height in clip mode or full height in full mode).
+        /// Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode).
         #[arg(long)]
         height: Option<u32>,
         /// Layout fit mode: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip).

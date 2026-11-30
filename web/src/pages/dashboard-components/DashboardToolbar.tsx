@@ -7,7 +7,7 @@
  * Pure presentational component — receives data and callbacks as props.
  */
 
-import { Check, Settings2, Plus, Share2, Maximize, Camera, Download, Copy, Sparkles, Loader2 } from 'lucide-react'
+import { Check, Settings2, Plus, Share2, Maximize, Camera, Download, Link2, Sparkles, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
@@ -59,7 +59,7 @@ export interface DashboardToolbarProps {
 
   // Screenshot
   onScreenshotDownload?: () => void
-  onScreenshotCopy?: () => void
+  onCopyImageUrl?: () => void
   onScreenshotSendToAi?: () => void
   screenshotBusy?: boolean
   canSendToAi?: boolean
@@ -112,7 +112,7 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
     setMobileEditBarOpen,
     onOpenShare,
     onScreenshotDownload,
-    onScreenshotCopy,
+    onCopyImageUrl,
     onScreenshotSendToAi,
     screenshotBusy = false,
     canSendToAi = true,
@@ -237,7 +237,7 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
             <TooltipContent side="bottom">{t('visualDashboard.share.title')}</TooltipContent>
           </Tooltip>
 
-          {(onScreenshotDownload || onScreenshotCopy || onScreenshotSendToAi) && (
+          {(onScreenshotDownload || onCopyImageUrl || onScreenshotSendToAi) && (
             <DropdownMenu>
               <Tooltip>
                 <TooltipTrigger asChild>
@@ -270,10 +270,10 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
                     <span>{t('visualDashboard.screenshot.downloadPng')}</span>
                   </DropdownMenuItem>
                 )}
-                {onScreenshotCopy && (
-                  <DropdownMenuItem onClick={onScreenshotCopy} disabled={screenshotBusy}>
-                    <Copy className="mr-2 h-4 w-4" />
-                    <span>{t('visualDashboard.screenshot.copyImage')}</span>
+                {onCopyImageUrl && (
+                  <DropdownMenuItem onClick={onCopyImageUrl} disabled={screenshotBusy}>
+                    <Link2 className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.screenshot.copyImageUrl')}</span>
                   </DropdownMenuItem>
                 )}
                 {canSendToAi && onScreenshotSendToAi && (

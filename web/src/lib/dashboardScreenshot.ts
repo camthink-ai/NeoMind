@@ -2,7 +2,7 @@
  * Dashboard Screenshot Utilities
  *
  * Client-side DOM-to-PNG capture (lazy-loaded `modern-screenshot`),
- * filename sanitization, browser download, and clipboard image copy.
+ * filename sanitization, and browser download.
  */
 
 export interface CaptureDashboardOptions {
@@ -122,34 +122,5 @@ export function downloadDataUrl(dataUrl: string, filename: string): void {
     link.click()
   } finally {
     document.body.removeChild(link)
-  }
-}
-
-function dataUrlToPngBlob(dataUrl: string): Blob {
-  const commaIdx = dataUrl.indexOf(',')
-  const base64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl
-  const binary = atob(base64)
-  const bytes = new Uint8Array(binary.length)
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i)
-  }
-  return new Blob([bytes], { type: 'image/png' })
-}
-
-export async function copyDataUrlToClipboard(dataUrl: string): Promise<boolean> {
-  if (
-    typeof navigator === 'undefined' ||
-    !navigator.clipboard ||
-    typeof navigator.clipboard.write !== 'function' ||
-    typeof ClipboardItem === 'undefined'
-  ) {
-    return false
-  }
-  try {
-    const blob = dataUrlToPngBlob(dataUrl)
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })])
-    return true
-  } catch {
-    return false
   }
 }

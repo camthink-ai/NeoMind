@@ -734,7 +734,8 @@ impl ServerState {
         let dashboard_store_h = tokio::task::spawn_blocking(|| {
             match DashboardStore::open(neomind_core::paths::store_path("dashboards.redb")) {
                 Ok(store) => store,
-                Err(_e) => {
+                Err(e) => {
+                    tracing::warn!(category = "storage", error = %e, "Failed to open dashboard store, falling back to in-memory");
                     DashboardStore::memory().unwrap_or_else(|e| {
                         tracing::error!(category = "storage", error = %e, "Failed to create in-memory dashboard store");
                         std::process::exit(1);
