@@ -274,6 +274,10 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             get(dashboards::get_shared_dashboard_handler),
         )
         .route(
+            "/api/share/:token/snapshot",
+            get(crate::handlers::dashboard_snapshot::get_shared_dashboard_snapshot_handler),
+        )
+        .route(
             "/api/share/:token/proxy/*path",
             any(dashboards::share_proxy_handler),
         )

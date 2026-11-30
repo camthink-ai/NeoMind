@@ -137,6 +137,7 @@ flate2 = "1"
 
 # Image processing (decode headers for dimensions)
 image = { workspace = true }
+resvg = { workspace = true }
 
 # Static file embedding (optional, requires 'static' feature)
 rust-embed = { version = "8", optional = true }

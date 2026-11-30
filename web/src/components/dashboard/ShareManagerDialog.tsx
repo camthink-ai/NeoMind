@@ -6,7 +6,7 @@
  * "New Link" opens a secondary UnifiedFormDialog (z-[110]).
  */
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { fetchAPI } from '@/lib/api'
 import { cn } from '@/lib/utils'
@@ -29,6 +29,8 @@ import {
   Clock,
   Plus,
   Link2,
+  Image as ImageIcon,
+  ExternalLink,
 } from 'lucide-react'
 import { textNano, textMini } from '@/design-system/tokens/typography'
 import { copyToClipboard } from '@/lib/clipboard'
@@ -43,7 +45,13 @@ interface ShareToken {
   created_at: number
   expires_at: number | null
   share_url: string
+  snapshot_url?: string
 }
+
+type ResolutionPreset = 'auto' | '800x480' | '400x300' | '1200x825' | '1280x800'
+type SnapshotFormat = 'png' | 'jpg'
+type SnapshotPalette = 'full' | 'bw' | 'gray4' | 'bwr' | 'bwry' | '6c'
+type SnapshotRotate = '0' | '90' | '180' | '270'
 
 interface ShareManagerDialogProps {
   open: boolean
@@ -69,6 +77,10 @@ export function ShareManagerDialog({
   const [loading, setLoading] = useState(false)
   const [permissionInteractive, setPermissionInteractive] = useState(false)
   const [expiresHours, setExpiresHours] = useState<number | ''>('')
+  const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>('auto')
+  const [snapshotFormat, setSnapshotFormat] = useState<SnapshotFormat>('png')
+  const [snapshotPalette, setSnapshotPalette] = useState<SnapshotPalette>('full')
+  const [snapshotRotate, setSnapshotRotate] = useState<SnapshotRotate>('0')
 
   // Fetch share tokens
   const fetchTokens = useCallback(async () => {
@@ -136,6 +148,47 @@ export function ShareManagerDialog({
     }
   }, [notifySuccess, notifyError, t])
 
+  const snapshotQueryString = useMemo(() => {
+    const params = new URLSearchParams()
+    if (resolutionPreset !== 'auto') {
+      const [w, h] = resolutionPreset.split('x')
+      params.set('w', w)
+      params.set('h', h)
+    } else {
+      params.set('w', '1200')
+    }
+    params.set('format', snapshotFormat)
+    if (snapshotPalette !== 'full') {
+      params.set('eink', '1')
+      params.set('palette', snapshotPalette)
+    }
+    if (snapshotRotate !== '0') {
+      params.set('rotate', snapshotRotate)
+    }
+    return params.toString()
+  }, [resolutionPreset, snapshotFormat, snapshotPalette, snapshotRotate])
+
+  const buildSnapshotUrl = useCallback(
+    (st: ShareToken) => {
+      const basePath = st.snapshot_url || `/api/share/${st.token}/snapshot`
+      return `${window.location.origin}${basePath}?${snapshotQueryString}`
+    },
+    [snapshotQueryString],
+  )
+
+  const handleCopySnapshotUrl = useCallback(
+    async (st: ShareToken) => {
+      const url = buildSnapshotUrl(st)
+      try {
+        await copyToClipboard(url)
+        notifySuccess(t('visualDashboard.share.snapshot.imageUrlCopied'))
+      } catch {
+        notifyError(t('visualDashboard.share.copyFailed'))
+      }
+    },
+    [buildSnapshotUrl, notifySuccess, notifyError, t],
+  )
+
   return (
     <FullScreenDialog open={open} onOpenChange={onOpenChange}>
       <FullScreenDialogHeader
@@ -146,62 +199,190 @@ export function ShareManagerDialog({
         onClose={() => onOpenChange(false)}
       />
       <FullScreenDialogMain className="p-4 md:p-6 lg:p-8">
-        <div className="max-w-xl mx-auto">
+        <div className="max-w-xl mx-auto space-y-4">
+          {/* Snapshot Image URL parameter builder (E-ink / AI) */}
+          <div className="rounded-xl border border-border bg-muted-20 p-3.5 space-y-3">
+            <div className="flex items-start gap-2.5">
+              <ImageIcon className="h-4 w-4 text-primary shrink-0 mt-0.5" />
+              <div className="min-w-0">
+                <div className="text-xs font-medium text-foreground">
+                  {t('visualDashboard.share.snapshot.title')}
+                </div>
+                <p className={cn(textNano, 'text-muted-foreground mt-0.5')}>
+                  {t('visualDashboard.share.snapshot.hint')}
+                </p>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.resolution')}
+                </Label>
+                <Select
+                  value={resolutionPreset}
+                  onValueChange={(v) => setResolutionPreset(v as ResolutionPreset)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="auto">{t('visualDashboard.share.snapshot.presetAuto')}</SelectItem>
+                    <SelectItem value="800x480">{t('visualDashboard.share.snapshot.preset800x480')}</SelectItem>
+                    <SelectItem value="400x300">{t('visualDashboard.share.snapshot.preset400x300')}</SelectItem>
+                    <SelectItem value="1200x825">{t('visualDashboard.share.snapshot.preset1200x825')}</SelectItem>
+                    <SelectItem value="1280x800">{t('visualDashboard.share.snapshot.preset1280x800')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.format')}
+                </Label>
+                <Select
+                  value={snapshotFormat}
+                  onValueChange={(v) => setSnapshotFormat(v as SnapshotFormat)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="png">PNG</SelectItem>
+                    <SelectItem value="jpg">JPEG</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.palette')}
+                </Label>
+                <Select
+                  value={snapshotPalette}
+                  onValueChange={(v) => setSnapshotPalette(v as SnapshotPalette)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="full">{t('visualDashboard.share.snapshot.paletteFull')}</SelectItem>
+                    <SelectItem value="bw">{t('visualDashboard.share.snapshot.paletteBw')}</SelectItem>
+                    <SelectItem value="gray4">{t('visualDashboard.share.snapshot.paletteGray4')}</SelectItem>
+                    <SelectItem value="bwr">{t('visualDashboard.share.snapshot.paletteBwr')}</SelectItem>
+                    <SelectItem value="bwry">{t('visualDashboard.share.snapshot.paletteBwry')}</SelectItem>
+                    <SelectItem value="6c">{t('visualDashboard.share.snapshot.palette6c')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.rotate')}
+                </Label>
+                <Select
+                  value={snapshotRotate}
+                  onValueChange={(v) => setSnapshotRotate(v as SnapshotRotate)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="0">0°</SelectItem>
+                    <SelectItem value="90">90°</SelectItem>
+                    <SelectItem value="180">180°</SelectItem>
+                    <SelectItem value="270">270°</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+          </div>
+
           <div className="space-y-2">
             {tokens.map((st) => {
               const isExpired = st.expires_at ? st.expires_at * 1000 < Date.now() : false
               const expiresLabel = st.expires_at
                 ? new Date(st.expires_at * 1000).toLocaleDateString()
                 : t('visualDashboard.share.expires.never')
+              const snapshotUrl = buildSnapshotUrl(st)
 
               return (
                 <div
                   key={st.token}
-                  className="flex items-center gap-3 p-3.5 rounded-xl border border-border hover:bg-muted-30 transition-colors"
+                  className="rounded-xl border border-border p-3.5 space-y-2.5 hover:bg-muted-20 transition-colors"
                 >
-                  <div className="shrink-0 w-9 h-9 rounded-lg bg-muted-30 flex items-center justify-center">
-                    <Link2 className="h-4 w-4 text-muted-foreground" />
-                  </div>
-                  <div className="flex-1 min-w-0 space-y-1">
-                    <div className="flex items-center gap-2">
-                      <Badge
-                        variant={st.permissions.allow_interactive ? 'default' : 'secondary'}
-                        className={`${textNano} px-1.5 py-0`}
+                  <div className="flex items-center gap-3">
+                    <div className="shrink-0 w-9 h-9 rounded-lg bg-muted-30 flex items-center justify-center">
+                      <Link2 className="h-4 w-4 text-muted-foreground" />
+                    </div>
+                    <div className="flex-1 min-w-0 space-y-1">
+                      <div className="flex items-center gap-2">
+                        <Badge
+                          variant={st.permissions.allow_interactive ? 'default' : 'secondary'}
+                          className={`${textNano} px-1.5 py-0`}
+                        >
+                          {st.permissions.allow_interactive
+                            ? t('visualDashboard.share.permission.interactive')
+                            : t('visualDashboard.share.permission.readOnly')}
+                        </Badge>
+                        <span className={cn(
+                          `${textMini} flex items-center gap-0.5`,
+                          isExpired ? "text-error" : "text-muted-foreground"
+                        )}>
+                          <Clock className="h-3 w-3" />
+                          {expiresLabel}
+                        </span>
+                      </div>
+                      <div className="font-mono text-xs text-muted-foreground break-all select-all">
+                        {window.location.origin}/share/{st.token}
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 sm:h-8 sm:w-8"
+                        onClick={() => handleCopy(st.token)}
+                        aria-label="Copy link"
                       >
-                        {st.permissions.allow_interactive
-                          ? t('visualDashboard.share.permission.interactive')
-                          : t('visualDashboard.share.permission.readOnly')}
-                      </Badge>
-                      <span className={cn(
-                        `${textMini} flex items-center gap-0.5`,
-                        isExpired ? "text-error" : "text-muted-foreground"
-                      )}>
-                        <Clock className="h-3 w-3" />
-                        {expiresLabel}
-                      </span>
-                    </div>
-                    <div className="font-mono text-xs text-muted-foreground break-all select-all">
-                      {window.location.origin}/share/{st.token}
+                        <Copy className="h-3.5 w-3.5" />
+                      </Button>
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        className="h-8 w-8 text-error sm:h-8 sm:w-8"
+                        onClick={() => handleRevoke(st.token)}
+                        aria-label={t('visualDashboard.share.revokeConfirm')}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                      </Button>
                     </div>
                   </div>
-                  <div className="flex items-center gap-0.5 shrink-0">
+
+                  {/* Snapshot Image URL row */}
+                  <div className="flex items-center gap-2 rounded-lg border border-border bg-card px-2.5 py-1.5">
+                    <ImageIcon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                    <span className={cn(textNano, 'text-muted-foreground shrink-0 font-medium')}>
+                      {t('visualDashboard.share.snapshot.imageUrlLabel')}
+                    </span>
+                    <span className="flex-1 min-w-0 font-mono text-[11px] text-foreground truncate select-all">
+                      {snapshotUrl}
+                    </span>
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 sm:h-8 sm:w-8"
-                      onClick={() => handleCopy(st.token)}
-                      aria-label="Copy link"
+                      className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                      onClick={() => handleCopySnapshotUrl(st)}
+                      title={t('visualDashboard.share.snapshot.copyImageUrl')}
+                      aria-label={t('visualDashboard.share.snapshot.copyImageUrl')}
                     >
-                      <Copy className="h-3.5 w-3.5" />
+                      <Copy className="h-3 w-3" />
                     </Button>
                     <Button
                       variant="ghost"
                       size="icon"
-                      className="h-8 w-8 text-error sm:h-8 sm:w-8"
-                      onClick={() => handleRevoke(st.token)}
-                      aria-label={t('visualDashboard.share.revokeConfirm')}
+                      className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                      onClick={() => window.open(snapshotUrl, '_blank', 'noopener,noreferrer')}
+                      title={t('visualDashboard.share.snapshot.previewImage')}
+                      aria-label={t('visualDashboard.share.snapshot.previewImage')}
                     >
-                      <Trash2 className="h-3.5 w-3.5" />
+                      <ExternalLink className="h-3 w-3" />
                     </Button>
                   </div>
                 </div>

@@ -1839,6 +1839,7 @@ pub struct ShareTokenResponse {
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub share_url: String,
+    pub snapshot_url: String,
 }
 
 /// Shared dashboard response (public)
@@ -1911,6 +1912,7 @@ pub async fn create_share_handler(
         created_at: now,
         expires_at,
         share_url: format!("/share/{}", token_str),
+        snapshot_url: format!("/api/share/{}/snapshot", token_str),
     })
 }
 
@@ -1941,6 +1943,7 @@ pub async fn list_shares_handler(
         .into_iter()
         .map(|t| ShareTokenResponse {
             share_url: format!("/share/{}", t.token),
+            snapshot_url: format!("/api/share/{}/snapshot", t.token),
             token: t.token,
             dashboard_id: t.dashboard_id,
             permissions: SharePermissions {
@@ -1996,7 +1999,7 @@ pub async fn revoke_share_handler(
 }
 
 /// Validate a share token: load it, check it exists
-fn validate_share_token(
+pub(crate) fn validate_share_token(
     state: &ServerState,
     token: &str,
 ) -> Result<StoredShareToken, ErrorResponse> {

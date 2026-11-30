@@ -280,6 +280,11 @@ pub static ROUTES: &[RouteDoc] = &[
         auth: "public",
     },
     RouteDoc {
+        method: "GET",
+        path: "/api/share/:token/snapshot",
+        auth: "public",
+    },
+    RouteDoc {
         method: "ANY",
         path: "/api/share/:token/proxy/*path",
         auth: "public",

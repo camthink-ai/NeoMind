@@ -11,6 +11,7 @@ pub mod chat_attachments;
 pub mod chat_refs;
 pub mod common;
 pub mod config;
+pub mod dashboard_snapshot;
 pub mod dashboards;
 pub mod data;
 pub mod data_push;
