@@ -703,6 +703,7 @@ pub struct SnapshotArgs {
     pub theme: Option<String>,
     pub eink: bool,
     pub palette: Option<String>,
+    pub dither: Option<String>,
     pub rotate: Option<u16>,
     pub out: Option<String>,
     pub share_url: bool,
@@ -745,6 +746,14 @@ fn build_snapshot_query(args: &SnapshotArgs) -> String {
         .filter(|s| !s.is_empty())
     {
         pairs.push(("palette", palette.to_string()));
+    }
+    if let Some(dither) = args
+        .dither
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        pairs.push(("dither", dither.to_string()));
     }
     if let Some(rotate) = args.rotate {
         pairs.push(("rotate", rotate.to_string()));

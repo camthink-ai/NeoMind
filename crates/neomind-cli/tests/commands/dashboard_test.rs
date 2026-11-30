@@ -108,6 +108,7 @@ fn test_dashboard_snapshot_help() {
         .stdout(predicate::str::contains("--theme"))
         .stdout(predicate::str::contains("--eink"))
         .stdout(predicate::str::contains("--palette"))
+        .stdout(predicate::str::contains("--dither"))
         .stdout(predicate::str::contains("--rotate"))
         .stdout(predicate::str::contains("--out"))
         .stdout(predicate::str::contains("--share-url"))

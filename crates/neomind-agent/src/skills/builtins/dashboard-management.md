@@ -548,7 +548,7 @@ Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web
   - `--fit full` (default when `--height` omitted): tall full-length image containing all rows.
   - `--fit fit` (default when `--height` given): uniformly scales the full board into exact `W×H` (or pass `--fit clip` to crop only the top viewport).
   - Narrow widths (`--width < 640`, e.g. `400×300`) automatically reflow 12-column desktop widgets into 1–2 readable columns with zero overlap.
-  - Palettes: `full`, `bw`, `gray4`, `bwr`, `bwry`, `6c`. Supports HTTP `ETag` / `304 Not Modified`.
+  - Palettes: `full`, `bw`, `gray4`, `bwr`, `bwry`, `6c`. Optional `--dither atkinson|floyd|none` (`atkinson` default for crisp E-ink UI). Supports HTTP `ETag` / `304 Not Modified`.
 
 ## Common Errors & Solutions
 

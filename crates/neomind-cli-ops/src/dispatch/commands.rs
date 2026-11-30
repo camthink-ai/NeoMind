@@ -1383,6 +1383,9 @@ pub enum DashboardCommand {
         /// E-ink dithering palette: full, bw, gray4, bwr, bwry, 6c.
         #[arg(long, value_parser = ["full", "bw", "gray4", "bwr", "bwry", "6c"])]
         palette: Option<String>,
+        /// E-ink dithering algorithm: atkinson (default, crisp UI), floyd (best for photos), none.
+        #[arg(long, value_parser = ["atkinson", "floyd", "none"])]
+        dither: Option<String>,
         /// Clockwise rotation degrees: 0, 90, 180, 270.
         #[arg(long)]
         rotate: Option<u16>,
@@ -3615,6 +3618,8 @@ mod unify_enable_disable_tests {
             "--eink",
             "--palette",
             "bwr",
+            "--dither",
+            "atkinson",
             "--rotate",
             "90",
             "--share-url",
@@ -3636,6 +3641,7 @@ mod unify_enable_disable_tests {
                 theme,
                 eink,
                 palette,
+                dither,
                 rotate,
                 out,
                 share_url,
@@ -3648,6 +3654,7 @@ mod unify_enable_disable_tests {
                 assert_eq!(theme.as_deref(), Some("dark"));
                 assert!(eink);
                 assert_eq!(palette.as_deref(), Some("bwr"));
+                assert_eq!(dither.as_deref(), Some("atkinson"));
                 assert_eq!(rotate, Some(90));
                 assert_eq!(out.as_deref(), Some("/tmp/d.jpg"));
                 assert!(share_url);

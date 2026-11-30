@@ -349,6 +349,7 @@
     "--verbose"
    ],
    "snapshot": [
+    "--dither",
     "--eink",
     "--fit",
     "--format",

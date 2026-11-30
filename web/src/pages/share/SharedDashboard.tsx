@@ -337,7 +337,32 @@ export function SharedDashboard() {
         <style>{`
           html, body, #root { height: auto !important; min-height: 0 !important; overflow: visible !important; }
           *, *::before, *::after { animation: none !important; transition: none !important; }
-          ${isEinkMode ? `.snapshot-eink { background: #ffffff !important; color: #000000 !important; }` : ''}
+          ${isEinkMode ? `
+          .snapshot-eink {
+            --background: 0 0% 100%;
+            --foreground: 0 0% 0%;
+            --card: 0 0% 100%;
+            --card-foreground: 0 0% 0%;
+            --popover: 0 0% 100%;
+            --popover-foreground: 0 0% 0%;
+            --secondary: 0 0% 97%;
+            --secondary-foreground: 0 0% 0%;
+            --muted: 0 0% 98%;
+            --muted-foreground: 0 0% 18%;
+            --border: 0 0% 15%;
+            --input: 0 0% 15%;
+            background: #ffffff !important;
+            color: #000000 !important;
+          }
+          .snapshot-eink * {
+            box-shadow: none !important;
+            text-shadow: none !important;
+            backdrop-filter: none !important;
+          }
+          .snapshot-eink [class*="border-"] {
+            border-color: #1f2937 !important;
+          }
+          ` : ''}
         `}</style>
       )}
       {/* Header */}

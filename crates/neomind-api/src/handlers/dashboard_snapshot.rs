@@ -89,6 +89,8 @@ pub struct SnapshotQuery {
     pub eink: Option<bool>,
     /// Dithering palette: "full" (default), "bw", "gray4", "bwr", "bwry", "6c"
     pub palette: Option<String>,
+    /// E-ink dithering algorithm: "atkinson" (default), "floyd", "none"
+    pub dither: Option<String>,
     /// Output rotation degrees: 0 (default), 90, 180, 270
     pub rotate: Option<u16>,
     /// Show top dashboard title bar (default true)
@@ -203,6 +205,31 @@ impl EinkPalette {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EinkDither {
+    Atkinson,
+    FloydSteinberg,
+    None,
+}
+
+impl EinkDither {
+    pub fn from_param(s: Option<&str>) -> Self {
+        match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
+            Some("floyd") | Some("floyd-steinberg") | Some("fs") => Self::FloydSteinberg,
+            Some("none") | Some("threshold") | Some("nearest") => Self::None,
+            _ => Self::Atkinson,
+        }
+    }
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Atkinson => "atkinson",
+            Self::FloydSteinberg => "floyd",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SnapshotFit {
     Full,
     Fit,
@@ -244,6 +271,7 @@ pub struct ResolvedSnapshotOptions {
     pub theme: SnapshotTheme,
     pub eink: bool,
     pub palette: EinkPalette,
+    pub dither: EinkDither,
     pub rotate: u16,
     pub show_header: bool,
 }
@@ -329,6 +357,7 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
         ("eink" = Option<bool>, Query, description = "High-contrast E-ink layout mode"),
         ("palette" = Option<String>, Query, description = "E-ink palette: full, bw, gray4, bwr, bwry, 6c"),
+        ("dither" = Option<String>, Query, description = "E-ink dithering algorithm: atkinson (default, crisp UI), floyd (serpentine Floyd-Steinberg, best for photos), none (sharp threshold)"),
         ("rotate" = Option<u16>, Query, description = "Clockwise rotation degrees: 0, 90, 180, 270"),
         ("header" = Option<bool>, Query, description = "Show top title bar"),
         ("nocache" = Option<bool>, Query, description = "Bypass 15s cache")
@@ -392,6 +421,7 @@ pub async fn get_shared_dashboard_snapshot_handler(
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
         ("eink" = Option<bool>, Query, description = "High-contrast E-ink layout mode"),
         ("palette" = Option<String>, Query, description = "E-ink palette: full, bw, gray4, bwr, bwry, 6c"),
+        ("dither" = Option<String>, Query, description = "E-ink dithering algorithm: atkinson (default, crisp UI), floyd (serpentine Floyd-Steinberg, best for photos), none (sharp threshold)"),
         ("rotate" = Option<u16>, Query, description = "Clockwise rotation degrees: 0, 90, 180, 270"),
         ("header" = Option<bool>, Query, description = "Show top title bar"),
         ("nocache" = Option<bool>, Query, description = "Bypass 15s cache")
@@ -426,7 +456,7 @@ async fn render_and_serve_dashboard_snapshot(
 ) -> Response {
     let opts = resolve_snapshot_options(query);
     let cache_key = format!(
-        "{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}:{}",
         dashboard.id,
         dashboard.updated_at,
         opts.width,
@@ -437,6 +467,7 @@ async fn render_and_serve_dashboard_snapshot(
         opts.theme.as_str(),
         opts.eink,
         opts.palette.as_str(),
+        opts.dither.as_str(),
         opts.rotate,
         opts.show_header
     );
@@ -615,6 +646,7 @@ pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOption
         },
         eink,
         palette,
+        dither: EinkDither::from_param(query.dither.as_deref()),
         rotate,
         show_header,
     }
@@ -1192,7 +1224,7 @@ pub fn post_process_snapshot_image(
                 .min(opts.width as f32 / img.width().max(1) as f32);
             let scaled_w = ((img.width() as f32 * scale).round() as u32).clamp(1, opts.width);
             let scaled_h = ((img.height() as f32 * scale).round() as u32).clamp(1, target_h);
-            let scaled = imageops::resize(&img, scaled_w, scaled_h, FilterType::Triangle);
+            let scaled = imageops::resize(&img, scaled_w, scaled_h, FilterType::Lanczos3);
             let bg_px = *img.get_pixel(0, 0);
             let mut canvas = RgbaImage::from_pixel(opts.width, target_h, bg_px);
             let offset_x = ((opts.width.saturating_sub(scaled_w)) / 2) as i64;
@@ -1219,7 +1251,7 @@ pub fn post_process_snapshot_image(
     };
 
     if opts.palette != EinkPalette::Full {
-        apply_palette_dither(&mut img, opts.palette);
+        apply_palette_dither(&mut img, opts.palette, opts.dither);
     }
 
     let out_w = img.width();
@@ -1252,64 +1284,194 @@ pub fn post_process_snapshot_image(
     Ok((encoded, out_w, out_h, etag))
 }
 
-/// Floyd-Steinberg error-diffusion dithering into the chosen E-ink palette.
-pub fn apply_palette_dither(img: &mut RgbaImage, palette: EinkPalette) {
+/// Dither an RGBA image into the chosen E-ink palette using serpentine Atkinson (default),
+/// serpentine damped Floyd-Steinberg, or direct threshold (`none`).
+pub fn apply_palette_dither(img: &mut RgbaImage, palette: EinkPalette, dither: EinkDither) {
     let colors = palette.colors();
-    if colors.is_empty() {
-        return;
-    }
-    let w = img.width() as usize;
-    let h = img.height() as usize;
-    if w == 0 || h == 0 {
+    if colors.is_empty() || img.width() == 0 || img.height() == 0 {
         return;
     }
 
+    match palette {
+        EinkPalette::Full => {}
+        EinkPalette::Bw | EinkPalette::Gray4 => dither_monochrome(img, palette, dither),
+        EinkPalette::Bwr | EinkPalette::Bwry | EinkPalette::SixColor => {
+            dither_multicolor(img, colors, dither)
+        }
+    }
+}
+
+fn dither_monochrome(img: &mut RgbaImage, palette: EinkPalette, dither: EinkDither) {
+    let w = img.width() as usize;
+    let h = img.height() as usize;
+    let mut lum: Vec<f32> = img
+        .pixels()
+        .map(|p| 0.2126 * p[0] as f32 + 0.7152 * p[1] as f32 + 0.0722 * p[2] as f32)
+        .collect();
+
+    let gray_levels: &[u8] = if palette == EinkPalette::Gray4 {
+        &[0, 85, 170, 255]
+    } else {
+        &[0, 255]
+    };
+
+    for y in 0..h {
+        let left_to_right = y % 2 == 0;
+        let dir: isize = if left_to_right { 1 } else { -1 };
+        for step in 0..w {
+            let x = if left_to_right { step } else { w - 1 - step };
+            let idx = y * w + x;
+            let old = lum[idx];
+
+            // Snap clean highlights & shadows directly without error diffusion
+            // so card backgrounds stay spotless white and crisp text stays solid black.
+            let (new_v, err) = if old >= 242.0 {
+                (255u8, 0.0f32)
+            } else if old <= 18.0 {
+                (0u8, 0.0f32)
+            } else {
+                let mut best = gray_levels[0];
+                let mut best_d = f32::MAX;
+                for &lvl in gray_levels {
+                    let d = (old - lvl as f32).abs();
+                    if d < best_d {
+                        best_d = d;
+                        best = lvl;
+                    }
+                }
+                (best, old - best as f32)
+            };
+
+            lum[idx] = new_v as f32;
+            img.put_pixel(x as u32, y as u32, Rgba([new_v, new_v, new_v, 255]));
+
+            if err == 0.0 || dither == EinkDither::None {
+                continue;
+            }
+
+            let xi = x as isize;
+            let yi = y as isize;
+            let mut distribute = |dx: isize, dy: isize, weight: f32, err_val: f32| {
+                let nx = xi + dx * dir;
+                let ny = yi + dy;
+                if nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h {
+                    let ni = (ny as usize) * w + (nx as usize);
+                    lum[ni] = (lum[ni] + err_val * weight).clamp(0.0, 255.0);
+                }
+            };
+
+            match dither {
+                EinkDither::Atkinson => {
+                    let step_err = err.clamp(-128.0, 128.0) / 8.0;
+                    distribute(1, 0, 1.0, step_err);
+                    distribute(2, 0, 1.0, step_err);
+                    distribute(-1, 1, 1.0, step_err);
+                    distribute(0, 1, 1.0, step_err);
+                    distribute(1, 1, 1.0, step_err);
+                    distribute(0, 2, 1.0, step_err);
+                }
+                EinkDither::FloydSteinberg => {
+                    let clamped = err.clamp(-112.0, 112.0);
+                    distribute(1, 0, 7.0 / 16.0, clamped);
+                    distribute(-1, 1, 3.0 / 16.0, clamped);
+                    distribute(0, 1, 5.0 / 16.0, clamped);
+                    distribute(1, 1, 1.0 / 16.0, clamped);
+                }
+                EinkDither::None => {}
+            }
+        }
+    }
+}
+
+fn dither_multicolor(img: &mut RgbaImage, colors: &[[u8; 3]], dither: EinkDither) {
+    let w = img.width() as usize;
+    let h = img.height() as usize;
     let mut buf: Vec<[f32; 3]> = img
         .pixels()
         .map(|p| [p[0] as f32, p[1] as f32, p[2] as f32])
         .collect();
 
     for y in 0..h {
-        for x in 0..w {
+        let left_to_right = y % 2 == 0;
+        let dir: isize = if left_to_right { 1 } else { -1 };
+        for step in 0..w {
+            let x = if left_to_right { step } else { w - 1 - step };
             let idx = y * w + x;
             let old = buf[idx];
-            let new = nearest_palette_color(old, colors);
+            let max_ch = old[0].max(old[1]).max(old[2]);
+            let min_ch = old[0].min(old[1]).min(old[2]);
+
+            // Snap low-chroma highlights/shadows with zero error spill so UI backgrounds
+            // remain snow-white and blue/green UI accents don't seed red/yellow noise halos.
+            let (new, err) = if min_ch >= 235.0 && (max_ch - min_ch) <= 20.0 {
+                ([255, 255, 255], [0.0f32; 3])
+            } else if max_ch <= 24.0 {
+                ([0, 0, 0], [0.0f32; 3])
+            } else {
+                let picked = nearest_palette_color(old, colors);
+                let e = [
+                    (old[0] - picked[0] as f32).clamp(-96.0, 96.0),
+                    (old[1] - picked[1] as f32).clamp(-96.0, 96.0),
+                    (old[2] - picked[2] as f32).clamp(-96.0, 96.0),
+                ];
+                (picked, e)
+            };
+
             buf[idx] = [new[0] as f32, new[1] as f32, new[2] as f32];
             img.put_pixel(x as u32, y as u32, Rgba([new[0], new[1], new[2], 255]));
 
-            let err = [
-                old[0] - new[0] as f32,
-                old[1] - new[1] as f32,
-                old[2] - new[2] as f32,
-            ];
-
-            let distribute = |nx: isize, ny: isize, weight: f32, b: &mut Vec<[f32; 3]>| {
-                if nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h {
-                    let ni = (ny as usize) * w + (nx as usize);
-                    b[ni][0] = (b[ni][0] + err[0] * weight).clamp(0.0, 255.0);
-                    b[ni][1] = (b[ni][1] + err[1] * weight).clamp(0.0, 255.0);
-                    b[ni][2] = (b[ni][2] + err[2] * weight).clamp(0.0, 255.0);
-                }
-            };
+            if dither == EinkDither::None || (err[0] == 0.0 && err[1] == 0.0 && err[2] == 0.0) {
+                continue;
+            }
 
             let xi = x as isize;
             let yi = y as isize;
-            distribute(xi + 1, yi, 7.0 / 16.0, &mut buf);
-            distribute(xi - 1, yi + 1, 3.0 / 16.0, &mut buf);
-            distribute(xi, yi + 1, 5.0 / 16.0, &mut buf);
-            distribute(xi + 1, yi + 1, 1.0 / 16.0, &mut buf);
+            let mut distribute = |dx: isize, dy: isize, factor: f32| {
+                let nx = xi + dx * dir;
+                let ny = yi + dy;
+                if nx >= 0 && (nx as usize) < w && ny >= 0 && (ny as usize) < h {
+                    let ni = (ny as usize) * w + (nx as usize);
+                    buf[ni][0] = (buf[ni][0] + err[0] * factor).clamp(0.0, 255.0);
+                    buf[ni][1] = (buf[ni][1] + err[1] * factor).clamp(0.0, 255.0);
+                    buf[ni][2] = (buf[ni][2] + err[2] * factor).clamp(0.0, 255.0);
+                }
+            };
+
+            match dither {
+                EinkDither::Atkinson => {
+                    let factor = 1.0 / 8.0;
+                    distribute(1, 0, factor);
+                    distribute(2, 0, factor);
+                    distribute(-1, 1, factor);
+                    distribute(0, 1, factor);
+                    distribute(1, 1, factor);
+                    distribute(0, 2, factor);
+                }
+                EinkDither::FloydSteinberg => {
+                    // Mild 0.85 damping curbs sparse-palette chromatic overshoot
+                    distribute(1, 0, 0.85 * 7.0 / 16.0);
+                    distribute(-1, 1, 0.85 * 3.0 / 16.0);
+                    distribute(0, 1, 0.85 * 5.0 / 16.0);
+                    distribute(1, 1, 0.85 * 1.0 / 16.0);
+                }
+                EinkDither::None => {}
+            }
         }
     }
 }
 
+/// Redmean perceptual color distance (significantly more accurate for BWR/BWRY/6-color E-ink).
 fn nearest_palette_color(px: [f32; 3], palette: &[[u8; 3]]) -> [u8; 3] {
     let mut best = palette[0];
     let mut best_dist = f32::MAX;
     for &c in palette {
+        let r_mean = (px[0] + c[0] as f32) * 0.5;
         let dr = px[0] - c[0] as f32;
         let dg = px[1] - c[1] as f32;
         let db = px[2] - c[2] as f32;
-        let dist = dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114;
+        let dist = (2.0 + r_mean / 256.0) * dr * dr
+            + 4.0 * dg * dg
+            + (2.0 + (255.0 - r_mean) / 256.0) * db * db;
         if dist < best_dist {
             best_dist = dist;
             best = c;
@@ -1342,6 +1504,7 @@ mod tests {
             theme: Some("dark".to_string()),
             eink: Some(true),
             palette: None,
+            dither: None,
             rotate: Some(45),
             header: None,
             nocache: None,
@@ -1351,9 +1514,10 @@ mod tests {
         assert_eq!(opts.fit, SnapshotFit::Fit);
         assert_eq!(opts.format, SnapshotFormat::Jpeg);
         assert_eq!(opts.quality, 30);
-        // E-ink forces light theme and defaults to bw palette
+        // E-ink forces light theme and defaults to bw palette + atkinson dither
         assert_eq!(opts.theme, SnapshotTheme::Light);
         assert_eq!(opts.palette, EinkPalette::Bw);
+        assert_eq!(opts.dither, EinkDither::Atkinson);
         assert_eq!(opts.rotate, 0);
         assert!(opts.show_header);
     }
@@ -1388,6 +1552,7 @@ mod tests {
             theme: None,
             eink: None,
             palette: None,
+            dither: None,
             rotate: None,
             header: None,
             nocache: None,
@@ -1406,6 +1571,7 @@ mod tests {
             theme: None,
             eink: None,
             palette: None,
+            dither: None,
             rotate: Some(90),
             header: None,
             nocache: None,
@@ -1425,6 +1591,7 @@ mod tests {
             theme: None,
             eink: None,
             palette: None,
+            dither: None,
             rotate: None,
             header: None,
             nocache: None,
@@ -1444,6 +1611,7 @@ mod tests {
             theme: None,
             eink: None,
             palette: None,
+            dither: None,
             rotate: None,
             header: None,
             nocache: None,
@@ -1454,19 +1622,36 @@ mod tests {
     }
 
     #[test]
-    fn floyd_steinberg_quantizes_strictly_to_bwr_palette() {
-        let mut img = RgbaImage::from_fn(24, 16, |x, y| {
-            Rgba([((x * 11) % 255) as u8, ((y * 16) % 255) as u8, 120, 255])
-        });
-        apply_palette_dither(&mut img, EinkPalette::Bwr);
-        let allowed = EinkPalette::Bwr.colors();
-        for p in img.pixels() {
-            let rgb = [p[0], p[1], p[2]];
-            assert!(
-                allowed.contains(&rgb),
-                "unexpected quantized color: {:?}",
-                rgb
-            );
+    fn dithering_quantizes_strictly_and_keeps_highlights_clean() {
+        for dither in [
+            EinkDither::Atkinson,
+            EinkDither::FloydSteinberg,
+            EinkDither::None,
+        ] {
+            for palette in [EinkPalette::Bw, EinkPalette::Gray4, EinkPalette::Bwr] {
+                let mut img = RgbaImage::from_fn(24, 16, |x, y| {
+                    Rgba([((x * 11) % 255) as u8, ((y * 16) % 255) as u8, 120, 255])
+                });
+                apply_palette_dither(&mut img, palette, dither);
+                let allowed = palette.colors();
+                for p in img.pixels() {
+                    let rgb = [p[0], p[1], p[2]];
+                    assert!(
+                        allowed.contains(&rgb),
+                        "unexpected quantized color {:?} for {:?}/{:?}",
+                        rgb,
+                        palette,
+                        dither
+                    );
+                }
+            }
+        }
+
+        // Near-white UI background (#f8fafc) must stay 100% pure white with zero stray black dots
+        let mut bg = RgbaImage::from_pixel(32, 32, Rgba([248, 250, 252, 255]));
+        apply_palette_dither(&mut bg, EinkPalette::Bw, EinkDither::Atkinson);
+        for p in bg.pixels() {
+            assert_eq!([p[0], p[1], p[2]], [255, 255, 255]);
         }
     }
 
@@ -1538,6 +1723,7 @@ mod tests {
             theme: None,
             eink: None,
             palette: None,
+            dither: None,
             rotate: None,
             header: Some(true),
             nocache: None,
