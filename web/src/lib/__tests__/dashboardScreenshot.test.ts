@@ -1,4 +1,5 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { copyPromiseToClipboard, copyToClipboard } from '../clipboard'
 import { buildScreenshotFilename } from '../dashboardScreenshot'
 import {
   DEFAULT_SNAPSHOT_PREFS,
@@ -79,5 +80,84 @@ describe('dashboardSnapshotUrl', () => {
     expect(pickActiveShareToken(tokens, nowMs)?.token).toBe('ds_readonly')
     expect(pickActiveShareToken(tokens.slice(0, 2), nowMs)?.token).toBe('ds_interactive')
     expect(pickActiveShareToken(tokens.slice(0, 1), nowMs)).toBeNull()
+  })
+})
+
+describe('clipboard', () => {
+  const originalClipboard = navigator.clipboard
+  const originalIsSecure = window.isSecureContext
+  const originalClipboardItem = globalThis.ClipboardItem
+  const originalExecCommand = document.execCommand
+
+  afterEach(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      value: originalClipboard,
+      configurable: true,
+    })
+    Object.defineProperty(window, 'isSecureContext', {
+      value: originalIsSecure,
+      configurable: true,
+    })
+    if (originalClipboardItem !== undefined) {
+      globalThis.ClipboardItem = originalClipboardItem
+    } else {
+      // @ts-expect-error cleanup test stub
+      delete globalThis.ClipboardItem
+    }
+    document.execCommand = originalExecCommand
+    vi.restoreAllMocks()
+  })
+
+  it('falls back to execCommand when clipboard.writeText throws NotAllowedError', async () => {
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    Object.defineProperty(navigator, 'clipboard', {
+      value: {
+        writeText: vi.fn().mockRejectedValue(new DOMException('NotAllowedError')),
+      },
+      configurable: true,
+    })
+    const execSpy = vi.fn().mockReturnValue(true)
+    document.execCommand = execSpy
+
+    await copyToClipboard('http://127.0.0.1:9375/api/share/ds_1/snapshot')
+    expect(execSpy).toHaveBeenCalledWith('copy')
+  })
+
+  it('calls clipboard.write synchronously with Promise-backed ClipboardItem before text resolves', async () => {
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    const write = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { write },
+      configurable: true,
+    })
+    const FakeClipboardItem = vi.fn().mockImplementation((items) => ({ items }))
+    globalThis.ClipboardItem = FakeClipboardItem as unknown as typeof ClipboardItem
+
+    let resolveText!: (value: string) => void
+    const pendingText = new Promise<string>((res) => {
+      resolveText = res
+    })
+
+    const copyPromise = copyPromiseToClipboard(pendingText)
+    // Must invoke navigator.clipboard.write immediately before awaiting network resolution
+    expect(FakeClipboardItem).toHaveBeenCalledTimes(1)
+    expect(write).toHaveBeenCalledTimes(1)
+
+    resolveText('http://127.0.0.1:9375/api/share/ds_1/snapshot')
+    await copyPromise
+  })
+
+  it('falls back to copyToClipboard when ClipboardItem is unavailable', async () => {
+    Object.defineProperty(window, 'isSecureContext', { value: true, configurable: true })
+    // @ts-expect-error simulate missing ClipboardItem
+    delete globalThis.ClipboardItem
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    await copyPromiseToClipboard(Promise.resolve('http://127.0.0.1:9375/api/share/ds_1/snapshot'))
+    expect(writeText).toHaveBeenCalledWith('http://127.0.0.1:9375/api/share/ds_1/snapshot')
   })
 })

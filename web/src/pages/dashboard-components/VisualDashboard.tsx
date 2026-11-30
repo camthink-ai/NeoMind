@@ -67,7 +67,7 @@ import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { api, fetchAPI } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
-import { copyToClipboard } from '@/lib/clipboard'
+import { copyPromiseToClipboard, copyToClipboard } from '@/lib/clipboard'
 import { useServerUrl } from '@/lib/server-url'
 import {
   buildScreenshotFilename,
@@ -282,6 +282,31 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
 
   // Share dialog state
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
+  const activeShareRef = useRef<{ dashboardId: string; share: ShareTokenSummary | null } | null>(null)
+
+  useEffect(() => {
+    const dashId = currentDashboard?.id
+    if (!dashId || shareDialogOpen) return
+    let cancelled = false
+    void fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
+      skipGlobalError: true,
+      skipErrorToast: true,
+    })
+      .then((tokens) => {
+        if (!cancelled) {
+          activeShareRef.current = {
+            dashboardId: dashId,
+            share: pickActiveShareToken(tokens || []),
+          }
+        }
+      })
+      .catch(() => {
+        // Ignore prefetch failures; handleCopyImageUrl handles live fallback/errors.
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [currentDashboard?.id, shareDialogOpen])
 
   // Mobile sidebar drawer state (desktop sidebar is always open)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -349,26 +374,48 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     const dashId = currentDashboard?.id
     if (!dashId || screenshotBusy) return
     setScreenshotBusy(true)
+    const origin = (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
+    const prefs = loadSnapshotPrefs(dashId)
+
     try {
-      const tokens = await fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
-        skipGlobalError: true,
-        skipErrorToast: true,
-      })
-      let active = pickActiveShareToken(tokens || [])
-      if (!active) {
-        active = await fetchAPI<ShareTokenSummary>(`/dashboards/${dashId}/share`, {
-          method: 'POST',
-          body: JSON.stringify({
-            permissions: { allow_interactive: false },
-            expires_in_hours: null,
-          }),
+      const cached =
+        activeShareRef.current?.dashboardId === dashId ? activeShareRef.current.share : null
+      const cachedActive = cached ? pickActiveShareToken([cached]) : null
+
+      if (cachedActive) {
+        const url = buildFullSnapshotUrl(origin, cachedActive, prefs)
+        await copyToClipboard(url)
+        toast({
+          title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
+          description: url,
+        })
+        return
+      }
+
+      const resolveUrlPromise = (async () => {
+        const tokens = await fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
           skipGlobalError: true,
           skipErrorToast: true,
         })
-      }
-      const origin = (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
-      const url = buildFullSnapshotUrl(origin, active, loadSnapshotPrefs(dashId))
-      await copyToClipboard(url)
+        let active = pickActiveShareToken(tokens || [])
+        if (!active) {
+          active = await fetchAPI<ShareTokenSummary>(`/dashboards/${dashId}/share`, {
+            method: 'POST',
+            body: JSON.stringify({
+              permissions: { allow_interactive: false },
+              expires_in_hours: null,
+            }),
+            skipGlobalError: true,
+            skipErrorToast: true,
+          })
+        }
+        activeShareRef.current = { dashboardId: dashId, share: active }
+        return buildFullSnapshotUrl(origin, active, prefs)
+      })()
+
+      // Initiate clipboard write synchronously within the click gesture so Safari / WKWebView allows it.
+      await copyPromiseToClipboard(resolveUrlPromise)
+      const url = await resolveUrlPromise
       toast({
         title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
         description: url,
