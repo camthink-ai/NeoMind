@@ -1174,7 +1174,10 @@ pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
         [42, 122, 68],   // 0x6 green
     ];
     const K_INK_CODE: [u8; 6] = [0x0, 0x1, 0x2, 0x3, 0x5, 0x6];
-    const NEUTRAL_SPREAD: i32 = 8;
+    // Matches EK410 firmware `img_dither.c`: cream / light grey-blue fills (channels up to 31 apart)
+    // are greys (black/white only), and a grey at least this light is plain paper with no error.
+    const NEUTRAL_SPREAD: i32 = 32;
+    const GREY_WHITE_FROM: i32 = 205;
     const SOFT_CAP: i32 = 210;
 
     let normalized;
@@ -1242,14 +1245,17 @@ pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
 
             let s_hi = sr.max(sg).max(sb);
             let s_lo = sr.min(sg).min(sb);
-            let (code, prgb) = if s_hi - s_lo < NEUTRAL_SPREAD {
-                let idx = nearest_ink(r, g, b, 2);
-                let ref_rgb = if idx == 1 { white_prep } else { ink_prep[0] };
-                (K_INK_CODE[idx], ref_rgb)
-            } else {
-                let idx = nearest_ink(r, g, b, 6);
-                (K_INK_CODE[idx], ink_prep[idx])
-            };
+            let (code, prgb) =
+                if s_hi - s_lo < NEUTRAL_SPREAD && (sr + sg + sb) / 3 >= GREY_WHITE_FROM {
+                    (0x1u8, [r, g, b].map(|v| v as u8))
+                } else if s_hi - s_lo < NEUTRAL_SPREAD {
+                    let idx = nearest_ink(r, g, b, 2);
+                    let ref_rgb = if idx == 1 { white_prep } else { ink_prep[0] };
+                    (K_INK_CODE[idx], ref_rgb)
+                } else {
+                    let idx = nearest_ink(r, g, b, 6);
+                    (K_INK_CODE[idx], ink_prep[idx])
+                };
 
             codes[y * EK410_W + x] = code;
 
@@ -1857,6 +1863,17 @@ mod tests {
                 "solid {:?} did not fill cleanly with 0x{:02X}",
                 rgb_px,
                 expected_byte
+            );
+        }
+
+        // 1b. Cream / light grey-blue fills (channel spread 10..31, light) are clean paper.
+        for px in [[245, 235, 215], [225, 232, 245], [235, 235, 235]] {
+            let f =
+                encode_ek410_native_frame(&image::RgbImage::from_pixel(1600, 1200, image::Rgb(px)));
+            assert!(
+                f.iter().all(|&b| b == 0x11),
+                "light fill {:?} must be plain white",
+                px
             );
         }
 
