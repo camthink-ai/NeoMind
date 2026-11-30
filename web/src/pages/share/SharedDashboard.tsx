@@ -7,13 +7,20 @@
  * extension UMD bundle fetch calls alike.
  */
 
-import { useEffect, useState, useMemo, useRef, Component } from 'react'
+import { useEffect, useState, useMemo, useRef, useCallback, Component } from 'react'
 import type { ReactNode, ErrorInfo } from 'react'
 import { useParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
 import { fetchAPI } from '@/lib/api'
-import { AlertTriangle, Eye, Zap, EyeOff } from 'lucide-react'
+import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2 } from 'lucide-react'
+import { Button } from '@/components/ui/button'
+import { toast } from '@/components/ui/use-toast'
+import {
+  buildScreenshotFilename,
+  captureDashboardElement,
+  downloadDataUrl,
+} from '@/lib/dashboardScreenshot'
 import { LoadingState } from '@/components/shared/LoadingState'
 import { EmptyStateCompact } from '@/components/shared/EmptyState'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
@@ -136,6 +143,27 @@ export function SharedDashboard() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const proxyCleanupRef = useRef<(() => void) | null>(null)
+  const captureRef = useRef<HTMLDivElement>(null)
+  const [screenshotBusy, setScreenshotBusy] = useState(false)
+
+  const handleDownloadScreenshot = useCallback(async () => {
+    const target = captureRef.current
+    if (!target || screenshotBusy || !data?.dashboard) return
+    setScreenshotBusy(true)
+    try {
+      const dataUrl = await captureDashboardElement(target)
+      downloadDataUrl(dataUrl, buildScreenshotFilename(data.dashboard.name))
+      toast({ title: t('visualDashboard.screenshot.downloadSuccess') })
+    } catch (err) {
+      toast({
+        title: t('visualDashboard.screenshot.failed'),
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setScreenshotBusy(false)
+    }
+  }, [data?.dashboard, screenshotBusy, t])
 
   useEffect(() => {
     if (!token) {
@@ -226,6 +254,25 @@ export function SharedDashboard() {
           </span>
         </div>
         <div className="flex items-center gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            className="h-8 w-8"
+            onClick={() => { void handleDownloadScreenshot() }}
+            disabled={!data.dashboard.components?.length || screenshotBusy}
+            title={
+              screenshotBusy
+                ? t('visualDashboard.screenshot.capturing')
+                : t('visualDashboard.screenshot.downloadPng')
+            }
+            aria-label={t('visualDashboard.screenshot.downloadPng')}
+          >
+            {screenshotBusy ? (
+              <Loader2 className="h-4 w-4 animate-spin" />
+            ) : (
+              <Camera className="h-4 w-4" />
+            )}
+          </Button>
           <ThemeToggle />
           <span className="text-xs text-muted-foreground">{t('sharedDashboard.poweredBy')}</span>
         </div>
@@ -234,9 +281,11 @@ export function SharedDashboard() {
       {/* Dashboard Content - reuse same rendering pipeline */}
       <div className="flex-1 overflow-auto p-4 pb-safe relative">
         {data.dashboard.components && data.dashboard.components.length > 0 ? (
-          <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
-            <SharedDashboardContent dashboard={data.dashboard} />
-          </ShareModeProvider>
+          <div ref={captureRef} className="w-full">
+            <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
+              <SharedDashboardContent dashboard={data.dashboard} />
+            </ShareModeProvider>
+          </div>
         ) : (
           <EmptyStateCompact title={t('sharedDashboard.noComponents')} />
         )}

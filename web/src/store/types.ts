@@ -14,6 +14,8 @@ import type {
   DeviceCurrentStateResponse,
   CommandHistoryResponse,
   ChatSession,
+  ChatImage,
+  ChatReference,
   UserInfo,
 } from '@/types'
 
@@ -131,6 +133,12 @@ export type PageName =
   | 'events'
   | 'agents'
 
+export interface PendingChatAttachment {
+  images?: ChatImage[]
+  prompt?: string
+  references?: ChatReference[]
+}
+
 export interface UIState {
   wsConnected: boolean
   /**
@@ -147,6 +155,8 @@ export interface UIState {
    * open/close state; it subscribes to this counter and opens on change.
    */
   chatPanelRequest: number
+  /** Pending attachment queued when opening the chat panel from another view. */
+  pendingChatAttachment: PendingChatAttachment | null
 }
 
 // ============================================================================

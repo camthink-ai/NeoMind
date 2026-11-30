@@ -7,10 +7,16 @@
  * Pure presentational component — receives data and callbacks as props.
  */
 
-import { Check, Settings2, Plus, Share2, Maximize } from 'lucide-react'
+import { Check, Settings2, Plus, Share2, Maximize, Camera, Download, Copy, Sparkles, Loader2 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import {
   Tooltip,
   TooltipContent,
@@ -50,6 +56,14 @@ export interface DashboardToolbarProps {
 
   // Share
   onOpenShare: () => void
+
+  // Screenshot
+  onScreenshotDownload?: () => void
+  onScreenshotCopy?: () => void
+  onScreenshotSendToAi?: () => void
+  screenshotBusy?: boolean
+  canSendToAi?: boolean
+  hasComponents?: boolean
 
   // Fullscreen
   onToggleFullscreen: () => void
@@ -97,6 +111,12 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
     setMobileSelectedId,
     setMobileEditBarOpen,
     onOpenShare,
+    onScreenshotDownload,
+    onScreenshotCopy,
+    onScreenshotSendToAi,
+    screenshotBusy = false,
+    canSendToAi = true,
+    hasComponents = true,
     onToggleFullscreen,
     componentLibraryOpen,
     setComponentLibraryOpen,
@@ -216,6 +236,55 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
             </TooltipTrigger>
             <TooltipContent side="bottom">{t('visualDashboard.share.title')}</TooltipContent>
           </Tooltip>
+
+          {(onScreenshotDownload || onScreenshotCopy || onScreenshotSendToAi) && (
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                      disabled={!hasComponents || screenshotBusy}
+                      aria-label={t('visualDashboard.screenshot.title')}
+                    >
+                      {screenshotBusy ? (
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                      ) : (
+                        <Camera className="h-4 w-4" />
+                      )}
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {screenshotBusy
+                    ? t('visualDashboard.screenshot.capturing')
+                    : t('visualDashboard.screenshot.title')}
+                </TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                {onScreenshotDownload && (
+                  <DropdownMenuItem onClick={onScreenshotDownload} disabled={screenshotBusy}>
+                    <Download className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.screenshot.downloadPng')}</span>
+                  </DropdownMenuItem>
+                )}
+                {onScreenshotCopy && (
+                  <DropdownMenuItem onClick={onScreenshotCopy} disabled={screenshotBusy}>
+                    <Copy className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.screenshot.copyImage')}</span>
+                  </DropdownMenuItem>
+                )}
+                {canSendToAi && onScreenshotSendToAi && (
+                  <DropdownMenuItem onClick={onScreenshotSendToAi} disabled={screenshotBusy}>
+                    <Sparkles className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.screenshot.sendToAi')}</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           <ComponentLibrarySidebar
             open={componentLibraryOpen}

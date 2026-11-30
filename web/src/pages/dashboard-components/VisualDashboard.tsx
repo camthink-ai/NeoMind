@@ -67,6 +67,12 @@ import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { api } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
+import {
+  buildScreenshotFilename,
+  captureDashboardElement,
+  copyDataUrlToClipboard,
+  downloadDataUrl,
+} from '@/lib/dashboardScreenshot'
 
 // Renderers extracted to Renderers.tsx
 import { renderDashboardComponent, ComponentWrapper } from './Renderers'
@@ -119,8 +125,11 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   // Subscribe to devices LENGTH only — avoids re-rendering every 3s on batch polling
   // (component data comes from useDataSource, not this prop)
   const devicesLength = useStore((s) => s.devices.length)
+  const user = useStore((s) => s.user)
   // Read devices directly from store when needed (not reactive)
   const devicesRef = useRef<Device[]>([])
+  const dashboardCaptureRef = useRef<HTMLDivElement>(null)
+  const [screenshotBusy, setScreenshotBusy] = useState(false)
 
   // Action selectors — single subscription for all actions (stable references)
   const {
@@ -292,6 +301,49 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   const toggleFullscreen = useCallback(() => {
     setIsFullscreen(prev => !prev)
   }, [])
+
+  const handleScreenshot = useCallback(async (mode: 'download' | 'copy' | 'ai') => {
+    const target = dashboardCaptureRef.current
+    if (!target || screenshotBusy) return
+    setScreenshotBusy(true)
+    try {
+      const dataUrl = await captureDashboardElement(target, {
+        maxWidth: mode === 'ai' ? 1600 : undefined,
+      })
+      const dashName = currentDashboard?.name || t('visualDashboard.title')
+      const filename = buildScreenshotFilename(dashName)
+
+      if (mode === 'download') {
+        downloadDataUrl(dataUrl, filename)
+        toast({ title: t('visualDashboard.screenshot.downloadSuccess') })
+      } else if (mode === 'copy') {
+        const copied = await copyDataUrlToClipboard(dataUrl)
+        if (copied) {
+          toast({ title: t('visualDashboard.screenshot.copySuccess') })
+        } else {
+          downloadDataUrl(dataUrl, filename)
+          toast({ title: t('visualDashboard.screenshot.copyFallbackDownload') })
+        }
+      } else {
+        useStore.getState().openChatPanelWithAttachment({
+          images: [{ data: dataUrl, mimeType: 'image/png' }],
+          prompt: t('visualDashboard.screenshot.aiPrompt', { name: dashName }),
+          references: currentDashboard?.id
+            ? [{ type: 'dashboard', id: currentDashboard.id, label: dashName }]
+            : undefined,
+        })
+        toast({ title: t('visualDashboard.screenshot.sentToAi') })
+      }
+    } catch (error) {
+      toast({
+        title: t('visualDashboard.screenshot.failed'),
+        description: error instanceof Error ? error.message : undefined,
+        variant: 'destructive',
+      })
+    } finally {
+      setScreenshotBusy(false)
+    }
+  }, [currentDashboard?.id, currentDashboard?.name, screenshotBusy, t])
 
   // Dashboard list handlers
   const handleDashboardSwitch = useCallback((id: string) => {
@@ -1120,6 +1172,12 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           setMobileSelectedId={setMobileSelectedId}
           setMobileEditBarOpen={setMobileEditBarOpen}
           onOpenShare={() => setShareDialogOpen(true)}
+          onScreenshotDownload={() => { void handleScreenshot('download') }}
+          onScreenshotCopy={() => { void handleScreenshot('copy') }}
+          onScreenshotSendToAi={() => { void handleScreenshot('ai') }}
+          screenshotBusy={screenshotBusy}
+          canSendToAi={user?.role !== 'viewer'}
+          hasComponents={(currentDashboard?.components?.length ?? 0) > 0}
           onToggleFullscreen={toggleFullscreen}
           componentLibraryOpen={componentLibraryOpen}
           setComponentLibraryOpen={setComponentLibraryOpen}
@@ -1180,16 +1238,21 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
               )}
             </div>
           ) : (
-            <DashboardGrid
-              components={gridComponents}
-              editMode={editMode}
-              onLayoutChange={handleLayoutChange}
-              selectedId={mobileSelectedId}
-            />
+            <div ref={dashboardCaptureRef} className="w-full">
+              <DashboardGrid
+                components={gridComponents}
+                editMode={editMode}
+                onLayoutChange={handleLayoutChange}
+                selectedId={mobileSelectedId}
+              />
+            </div>
           )}
           {/* Lightweight edit affordance — toolbar Edit is tooltip-only on touch */}
           {isMobile && editMode && !mobileSelectedId && (currentDashboard.components?.length ?? 0) > 0 && (
-            <div className="pointer-events-none absolute inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] z-30 flex justify-center px-4">
+            <div
+              data-screenshot-ignore="true"
+              className="pointer-events-none absolute inset-x-0 bottom-[calc(5.5rem+env(safe-area-inset-bottom,0px))] z-30 flex justify-center px-4"
+            >
               <div className="rounded-full border border-border bg-bg-95 px-3 py-1.5 text-mini text-muted-foreground shadow-sm backdrop-blur-md">
                 {t('visualDashboard.tapToEditHint')}
               </div>

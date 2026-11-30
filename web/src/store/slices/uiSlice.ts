@@ -6,7 +6,7 @@
  */
 
 import type { StateCreator } from 'zustand'
-import type { UIState } from '../types'
+import type { PendingChatAttachment, UIState } from '../types'
 
 export interface UISlice extends UIState {
   // Actions
@@ -15,6 +15,10 @@ export interface UISlice extends UIState {
   bumpDataVersion: (domain: string) => void
   /** Open the global chat side panel (counter-based request — see UIState). */
   openChatPanel: () => void
+  /** Queue an attachment/prompt/references and open the global chat side panel. */
+  openChatPanelWithAttachment: (attachment: PendingChatAttachment) => void
+  /** Consume and clear any queued attachment for the global chat side panel. */
+  consumePendingChatAttachment: () => PendingChatAttachment | null
 }
 
 export const createUISlice: StateCreator<
@@ -22,10 +26,11 @@ export const createUISlice: StateCreator<
   [],
   [],
   UISlice
-> = (set) => ({
+> = (set, get) => ({
   wsConnected: false,
   dataVersions: {},
   chatPanelRequest: 0,
+  pendingChatAttachment: null,
 
   setWsConnected: (connected: boolean) => {
     set({ wsConnected: connected })
@@ -39,5 +44,20 @@ export const createUISlice: StateCreator<
 
   openChatPanel: () => {
     set((state) => ({ chatPanelRequest: state.chatPanelRequest + 1 }))
+  },
+
+  openChatPanelWithAttachment: (attachment: PendingChatAttachment) => {
+    set((state) => ({
+      pendingChatAttachment: attachment,
+      chatPanelRequest: state.chatPanelRequest + 1,
+    }))
+  },
+
+  consumePendingChatAttachment: () => {
+    const current = get().pendingChatAttachment
+    if (current) {
+      set({ pendingChatAttachment: null })
+    }
+    return current
   },
 })

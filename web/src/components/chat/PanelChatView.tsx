@@ -93,6 +93,8 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   const { loadBackends } = useStore(selectChatActions)
   const activeBackendId = useStore((s) => s.activeBackendId)
   const activateBackend = useStore((s) => s.activateBackend)
+  const pendingChatAttachment = useStore((s) => s.pendingChatAttachment)
+  const consumePendingChatAttachment = useStore((s) => s.consumePendingChatAttachment)
   const [panelWizardOpen, setPanelWizardOpen] = useState(false)
   const user = useStore((s) => s.user)
 
@@ -563,6 +565,37 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     }
     return () => { initCancelled = true }
   }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Consume attachments/prompts queued when opening the panel from another view
+  // (e.g., Dashboard toolbar "Send to AI" screenshot). Runs after page-init so
+  // session draft restore cannot overwrite the newly attached screenshot.
+  useEffect(() => {
+    if (!pendingChatAttachment) return
+    const draft = consumePendingChatAttachment()
+    if (!draft) return
+
+    if (draft.images && draft.images.length > 0) {
+      setAttachedImages((prev) => [...prev, ...draft.images!])
+    }
+    if (draft.references && draft.references.length > 0) {
+      setPanelReferences((prev) => {
+        const existingKeys = new Set(prev.map((r) => `${r.type}:${r.id}`))
+        const additions = draft.references!.filter(
+          (r) => !existingKeys.has(`${r.type}:${r.id}`),
+        )
+        return additions.length > 0 ? [...prev, ...additions] : prev
+      })
+    }
+    if (draft.prompt && panelComposerRef.current.input.trim() === '') {
+      setInput(draft.prompt)
+    }
+
+    requestAnimationFrame(() => {
+      const pm = editorHostRef.current?.querySelector<HTMLElement>('.ProseMirror')
+      if (pm) pm.focus()
+      else inputRef.current?.focus()
+    })
+  }, [pendingChatAttachment, consumePendingChatAttachment])
 
   // New conversation handler — resets the CURRENT page's bucket
   const handleNewConversation = useCallback(async () => {
