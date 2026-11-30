@@ -34,6 +34,7 @@ import {
 } from 'lucide-react'
 import { textNano, textMini } from '@/design-system/tokens/typography'
 import { copyToClipboard } from '@/lib/clipboard'
+import { useServerUrl } from '@/lib/server-url'
 
 // ============================================================================
 // Types
@@ -54,6 +55,69 @@ type SnapshotFormat = 'png' | 'jpg'
 type SnapshotPalette = 'full' | 'bw' | 'gray4' | 'bwr' | 'bwry' | '6c'
 type SnapshotRotate = '0' | '90' | '180' | '270'
 
+interface SnapshotPrefs {
+  resolutionPreset: ResolutionPreset
+  snapshotFit: SnapshotFitMode
+  snapshotFormat: SnapshotFormat
+  snapshotPalette: SnapshotPalette
+  snapshotRotate: SnapshotRotate
+}
+
+const DEFAULT_SNAPSHOT_PREFS: SnapshotPrefs = {
+  resolutionPreset: 'auto',
+  snapshotFit: 'auto',
+  snapshotFormat: 'png',
+  snapshotPalette: 'full',
+  snapshotRotate: '0',
+}
+
+const VALID_RESOLUTIONS = new Set<ResolutionPreset>(['auto', '800x480', '400x300', '1200x825', '1280x800'])
+const VALID_FITS = new Set<SnapshotFitMode>(['auto', 'full', 'fit', 'clip'])
+const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg'])
+const VALID_PALETTES = new Set<SnapshotPalette>(['full', 'bw', 'gray4', 'bwr', 'bwry', '6c'])
+const VALID_ROTATES = new Set<SnapshotRotate>(['0', '90', '180', '270'])
+
+function snapshotPrefsStorageKey(dashboardId: string | null): string {
+  return `neomind_dashboard_snapshot_prefs_${dashboardId || 'default'}`
+}
+
+function loadSnapshotPrefs(dashboardId: string | null): SnapshotPrefs {
+  if (typeof window === 'undefined') return DEFAULT_SNAPSHOT_PREFS
+  try {
+    const raw = window.localStorage.getItem(snapshotPrefsStorageKey(dashboardId))
+    if (!raw) return DEFAULT_SNAPSHOT_PREFS
+    const parsed = JSON.parse(raw) as Partial<SnapshotPrefs>
+    return {
+      resolutionPreset: parsed.resolutionPreset && VALID_RESOLUTIONS.has(parsed.resolutionPreset)
+        ? parsed.resolutionPreset
+        : DEFAULT_SNAPSHOT_PREFS.resolutionPreset,
+      snapshotFit: parsed.snapshotFit && VALID_FITS.has(parsed.snapshotFit)
+        ? parsed.snapshotFit
+        : DEFAULT_SNAPSHOT_PREFS.snapshotFit,
+      snapshotFormat: parsed.snapshotFormat && VALID_FORMATS.has(parsed.snapshotFormat)
+        ? parsed.snapshotFormat
+        : DEFAULT_SNAPSHOT_PREFS.snapshotFormat,
+      snapshotPalette: parsed.snapshotPalette && VALID_PALETTES.has(parsed.snapshotPalette)
+        ? parsed.snapshotPalette
+        : DEFAULT_SNAPSHOT_PREFS.snapshotPalette,
+      snapshotRotate: parsed.snapshotRotate && VALID_ROTATES.has(parsed.snapshotRotate)
+        ? parsed.snapshotRotate
+        : DEFAULT_SNAPSHOT_PREFS.snapshotRotate,
+    }
+  } catch {
+    return DEFAULT_SNAPSHOT_PREFS
+  }
+}
+
+function saveSnapshotPrefs(dashboardId: string | null, prefs: SnapshotPrefs): void {
+  if (typeof window === 'undefined') return
+  try {
+    window.localStorage.setItem(snapshotPrefsStorageKey(dashboardId), JSON.stringify(prefs))
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 interface ShareManagerDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
@@ -72,17 +136,30 @@ export function ShareManagerDialog({
   dashboardName,
 }: ShareManagerDialogProps) {
   const { t } = useTranslation('dashboardComponents')
+  const serverUrl = useServerUrl()
+  const resolvedOrigin = useMemo(
+    () => (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, ''),
+    [serverUrl],
+  )
 
   const [tokens, setTokens] = useState<ShareToken[]>([])
   const [createOpen, setCreateOpen] = useState(false)
   const [loading, setLoading] = useState(false)
   const [permissionInteractive, setPermissionInteractive] = useState(false)
   const [expiresHours, setExpiresHours] = useState<number | ''>('')
-  const [resolutionPreset, setResolutionPreset] = useState<ResolutionPreset>('auto')
-  const [snapshotFit, setSnapshotFit] = useState<SnapshotFitMode>('auto')
-  const [snapshotFormat, setSnapshotFormat] = useState<SnapshotFormat>('png')
-  const [snapshotPalette, setSnapshotPalette] = useState<SnapshotPalette>('full')
-  const [snapshotRotate, setSnapshotRotate] = useState<SnapshotRotate>('0')
+  const [snapshotPrefs, setSnapshotPrefs] = useState<SnapshotPrefs>(() => loadSnapshotPrefs(dashboardId))
+  const { resolutionPreset, snapshotFit, snapshotFormat, snapshotPalette, snapshotRotate } = snapshotPrefs
+
+  const updateSnapshotPref = useCallback(
+    <K extends keyof SnapshotPrefs>(key: K, value: SnapshotPrefs[K]) => {
+      setSnapshotPrefs((prev) => {
+        const next = { ...prev, [key]: value }
+        saveSnapshotPrefs(dashboardId, next)
+        return next
+      })
+    },
+    [dashboardId],
+  )
 
   // Fetch share tokens
   const fetchTokens = useCallback(async () => {
@@ -98,10 +175,13 @@ export function ShareManagerDialog({
     }
   }, [dashboardId])
 
-  // Load tokens when dialog opens
+  // Load tokens & restore snapshot URL builder prefs when dialog opens or dashboard switches
   useEffect(() => {
-    if (open) fetchTokens()
-  }, [open, fetchTokens])
+    if (open) {
+      fetchTokens()
+      setSnapshotPrefs(loadSnapshotPrefs(dashboardId))
+    }
+  }, [open, dashboardId, fetchTokens])
 
   // Create share link
   const handleCreate = useCallback(async () => {
@@ -141,14 +221,14 @@ export function ShareManagerDialog({
 
   // Copy share link
   const handleCopy = useCallback(async (token: string) => {
-    const url = `${window.location.origin}/share/${token}`
+    const url = `${resolvedOrigin}/share/${token}`
     try {
       await copyToClipboard(url)
       notifySuccess(t('visualDashboard.share.linkCopied'))
     } catch {
       notifyError(t('visualDashboard.share.copyFailed'))
     }
-  }, [notifySuccess, notifyError, t])
+  }, [resolvedOrigin, notifySuccess, notifyError, t])
 
   const snapshotQueryString = useMemo(() => {
     const params = new URLSearchParams()
@@ -176,9 +256,9 @@ export function ShareManagerDialog({
   const buildSnapshotUrl = useCallback(
     (st: ShareToken) => {
       const basePath = st.snapshot_url || `/api/share/${st.token}/snapshot`
-      return `${window.location.origin}${basePath}?${snapshotQueryString}`
+      return `${resolvedOrigin}${basePath}?${snapshotQueryString}`
     },
-    [snapshotQueryString],
+    [resolvedOrigin, snapshotQueryString],
   )
 
   const handleCopySnapshotUrl = useCallback(
@@ -225,7 +305,7 @@ export function ShareManagerDialog({
                 </Label>
                 <Select
                   value={resolutionPreset}
-                  onValueChange={(v) => setResolutionPreset(v as ResolutionPreset)}
+                  onValueChange={(v) => updateSnapshotPref('resolutionPreset', v as ResolutionPreset)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -245,7 +325,7 @@ export function ShareManagerDialog({
                 </Label>
                 <Select
                   value={snapshotFit}
-                  onValueChange={(v) => setSnapshotFit(v as SnapshotFitMode)}
+                  onValueChange={(v) => updateSnapshotPref('snapshotFit', v as SnapshotFitMode)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -264,7 +344,7 @@ export function ShareManagerDialog({
                 </Label>
                 <Select
                   value={snapshotFormat}
-                  onValueChange={(v) => setSnapshotFormat(v as SnapshotFormat)}
+                  onValueChange={(v) => updateSnapshotPref('snapshotFormat', v as SnapshotFormat)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -281,7 +361,7 @@ export function ShareManagerDialog({
                 </Label>
                 <Select
                   value={snapshotPalette}
-                  onValueChange={(v) => setSnapshotPalette(v as SnapshotPalette)}
+                  onValueChange={(v) => updateSnapshotPref('snapshotPalette', v as SnapshotPalette)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -302,7 +382,7 @@ export function ShareManagerDialog({
                 </Label>
                 <Select
                   value={snapshotRotate}
-                  onValueChange={(v) => setSnapshotRotate(v as SnapshotRotate)}
+                  onValueChange={(v) => updateSnapshotPref('snapshotRotate', v as SnapshotRotate)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />

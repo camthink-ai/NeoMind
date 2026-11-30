@@ -1933,9 +1933,10 @@ pub async fn list_shares_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<Vec<ShareTokenResponse>> {
+    let resolved = resolve_dashboard(&state, &id)?;
     let tokens = state
         .dashboard_store
-        .list_share_tokens(&id)
+        .list_share_tokens(&resolved.id)
         .map_err(|e| ErrorResponse::internal(format!("Failed to list share tokens: {}", e)))?;
 
     let now = chrono::Utc::now().timestamp();

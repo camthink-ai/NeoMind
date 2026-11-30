@@ -186,7 +186,13 @@ export function SharedDashboard() {
         }
         const rootEl = captureRef.current
         if (rootEl) {
-          const imgs = Array.from(rootEl.querySelectorAll('img')).filter((img) => !img.complete)
+          const allImgs = Array.from(rootEl.querySelectorAll('img'))
+          for (const img of allImgs) {
+            if (img.loading === 'lazy') {
+              img.loading = 'eager'
+            }
+          }
+          const imgs = allImgs.filter((img) => !img.complete)
           if (imgs.length > 0) {
             await Promise.race([
               Promise.all(
@@ -256,13 +262,14 @@ export function SharedDashboard() {
           skipErrorToast: true,
         })
         if (mounted) {
+          // Install global fetch proxy BEFORE mounting SharedDashboardContent so no
+          // child effect can ever issue an un-proxied /api/... request.
+          proxyCleanupRef.current = installShareProxy(token)
           setData({
             dashboard: convertShareResponse(result),
             permissions: result.permissions,
             expires_at: result.expires_at,
           })
-          // Install global fetch proxy AFTER dashboard data is loaded
-          proxyCleanupRef.current = installShareProxy(token)
         }
       } catch (e) {
         if (mounted) {
@@ -320,7 +327,7 @@ export function SharedDashboard() {
     <div
       className={
         isSnapshotMode
-          ? `flex min-h-screen flex-col bg-background${isEinkMode ? ' snapshot-eink' : ''}`
+          ? `flex flex-col bg-background${isEinkMode ? ' snapshot-eink' : ''}`
           : 'flex h-screen flex-col bg-background'
       }
       data-snapshot-root={isSnapshotMode ? 'true' : undefined}
@@ -328,7 +335,7 @@ export function SharedDashboard() {
     >
       {isSnapshotMode && (
         <style>{`
-          html, body, #root { height: auto !important; min-height: 100% !important; overflow: visible !important; }
+          html, body, #root { height: auto !important; min-height: 0 !important; overflow: visible !important; }
           *, *::before, *::after { animation: none !important; transition: none !important; }
           ${isEinkMode ? `.snapshot-eink { background: #ffffff !important; color: #000000 !important; }` : ''}
         `}</style>

@@ -769,7 +769,7 @@ fn sanitize_slug(raw: &str) -> String {
         .collect();
     let trimmed = slug.trim_matches('-');
     if trimmed.is_empty() {
-        "dashboard".to_string()
+        "board".to_string()
     } else {
         trimmed.chars().take(32).collect()
     }
@@ -1053,5 +1053,12 @@ mod tests {
         assert_eq!(arr2.len(), 1);
         assert_eq!(arr2[0]["id"], "markdown-display-1");
         assert_eq!(arr2[0]["type"], "markdown-display");
+    }
+
+    #[test]
+    fn sanitize_slug_falls_back_to_board_for_non_ascii_names() {
+        assert_eq!(sanitize_slug("冷库监控"), "board");
+        assert_eq!(sanitize_slug("   "), "board");
+        assert_eq!(sanitize_slug("Cold Room #1"), "Cold-Room--1");
     }
 }

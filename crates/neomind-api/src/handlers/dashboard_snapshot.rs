@@ -426,8 +426,9 @@ async fn render_and_serve_dashboard_snapshot(
 ) -> Response {
     let opts = resolve_snapshot_options(query);
     let cache_key = format!(
-        "{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}",
+        "{}:{}:{}:{:?}:{}:{}:{}:{}:{}:{}:{}:{}",
         dashboard.id,
+        dashboard.updated_at,
         opts.width,
         opts.target_height,
         opts.fit.as_str(),
@@ -918,6 +919,11 @@ async fn find_page_ws_url(port: u16) -> Result<String, String> {
         .ok_or_else(|| "No Chrome page target exposed on DevTools endpoint".to_string())
 }
 
+fn effective_clip_height(opts: &ResolvedSnapshotOptions) -> u32 {
+    opts.target_height
+        .unwrap_or_else(|| ((opts.width as f32 * 2.0 / 3.0).round() as u32).clamp(240, 2400))
+}
+
 /// Launch a short-lived headless Chrome/Edge process, open `url`, wait for rendering, and capture PNG.
 pub async fn capture_page_png_via_cdp(
     browser_path: &FsPath,
@@ -930,7 +936,10 @@ pub async fn capture_page_png_via_cdp(
     std::fs::create_dir_all(&user_data_dir)
         .map_err(|e| format!("Failed to create browser temp dir: {}", e))?;
 
-    let initial_h = opts.target_height.unwrap_or(900);
+    let initial_h = match opts.fit {
+        SnapshotFit::Clip => effective_clip_height(opts),
+        _ => opts.target_height.unwrap_or(900),
+    };
     let mut cmd = tokio::process::Command::new(browser_path);
     cmd.arg("--headless=new")
         .arg("--remote-debugging-port=0")
@@ -1108,10 +1117,28 @@ pub async fn capture_page_png_via_cdp(
             .clamp(240, max_allowed_h);
 
         let capture_h = match (opts.fit, opts.target_height) {
+            (SnapshotFit::Clip, _) => effective_clip_height(opts),
             (SnapshotFit::Full, _) | (_, None) => measured_h,
             (SnapshotFit::Fit, Some(target_h)) => measured_h.max(target_h),
-            (SnapshotFit::Clip, Some(target_h)) => target_h,
         };
+
+        // Expand viewport before screenshot when capturing full tall boards so Chrome
+        // lays out and loads below-the-fold lazy images & chart containers cleanly.
+        if capture_h > initial_h {
+            cdp_call(
+                &mut ws,
+                &mut next_id,
+                "Emulation.setDeviceMetricsOverride",
+                serde_json::json!({
+                    "width": opts.width,
+                    "height": capture_h,
+                    "deviceScaleFactor": 1,
+                    "mobile": opts.width < 768,
+                }),
+            )
+            .await?;
+            tokio::time::sleep(Duration::from_millis(250)).await;
+        }
 
         let shot = cdp_call(
             &mut ws,
@@ -1155,6 +1182,10 @@ pub fn post_process_snapshot_image(
         .map_err(|e| format!("Failed to decode captured PNG: {}", e))?
         .to_rgba8();
 
+    if img.width() == 0 || img.height() == 0 {
+        return Err("Captured snapshot image is empty".to_string());
+    }
+
     match (opts.fit, opts.target_height) {
         (SnapshotFit::Fit, Some(target_h)) if img.height() > target_h => {
             let scale = (target_h as f32 / img.height().max(1) as f32)
@@ -1169,12 +1200,13 @@ pub fn post_process_snapshot_image(
             imageops::overlay(&mut canvas, &scaled, offset_x, offset_y);
             img = canvas;
         }
-        (SnapshotFit::Clip, Some(target_h))
-            if img.height() > target_h || img.width() > opts.width =>
-        {
-            let crop_w = opts.width.min(img.width());
-            let crop_h = target_h.min(img.height());
-            img = imageops::crop_imm(&img, 0, 0, crop_w, crop_h).to_image();
+        (SnapshotFit::Clip, _) => {
+            let clip_h = effective_clip_height(opts);
+            if img.height() > clip_h || img.width() > opts.width {
+                let crop_w = opts.width.min(img.width());
+                let crop_h = clip_h.min(img.height());
+                img = imageops::crop_imm(&img, 0, 0, crop_w, crop_h).to_image();
+            }
         }
         _ => {}
     }
@@ -1400,6 +1432,25 @@ mod tests {
         let (_, cw, ch, _) =
             post_process_snapshot_image(&raw_tall, &clip_opts).expect("clip post-process");
         assert_eq!((cw, ch), (800, 480));
+
+        // Explicit fit=clip with h omitted (Auto preset) must still crop using 3:2 viewport
+        let raw_1200 = encode_synthetic_png(1200, 1800);
+        let auto_clip_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(1200),
+            h: None,
+            fit: Some("clip".to_string()),
+            format: Some("png".to_string()),
+            quality: None,
+            theme: None,
+            eink: None,
+            palette: None,
+            rotate: None,
+            header: None,
+            nocache: None,
+        });
+        let (_, acw, ach, _) =
+            post_process_snapshot_image(&raw_1200, &auto_clip_opts).expect("auto clip");
+        assert_eq!((acw, ach), (1200, 800));
     }
 
     #[test]

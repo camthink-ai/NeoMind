@@ -15,7 +15,12 @@ use axum::{
 };
 #[cfg(not(feature = "static"))]
 use std::path::PathBuf;
+#[cfg(not(feature = "static"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
+
+#[cfg(not(feature = "static"))]
+static SERVING_STATIC_DIR: AtomicBool = AtomicBool::new(false);
 
 /// In-process frontend asset resolver hook (e.g. Tauri embedded `asset_resolver()`).
 pub type FrontendAssetResolver = Arc<dyn Fn(&str) -> Option<(Vec<u8>, String)> + Send + Sync>;
@@ -85,7 +90,7 @@ pub fn has_frontend_assets() -> bool {
     }
     #[cfg(not(feature = "static"))]
     {
-        resolve_web_dir().is_some()
+        SERVING_STATIC_DIR.load(Ordering::Relaxed)
             || CUSTOM_ASSET_RESOLVER
                 .get()
                 .is_some_and(|r| r("index.html").is_some())
@@ -363,12 +368,14 @@ where
 {
     if let Some(web_dir) = resolve_web_dir() {
         use tower_http::services::{ServeDir, ServeFile};
+        SERVING_STATIC_DIR.store(true, Ordering::Relaxed);
         tracing::info!("Serving frontend static files from: {}", web_dir.display());
         let index_path = web_dir.join("index.html");
         // ServeDir handles static files; Cache-Control is set by the per-path
         // middleware in router.rs (cache_headers_layer) applied to the fallback.
         router.fallback_service(ServeDir::new(&web_dir).fallback(ServeFile::new(index_path)))
     } else {
+        SERVING_STATIC_DIR.store(false, Ordering::Relaxed);
         tracing::info!("No frontend web directory found, using custom resolver or API-only mode");
         let static_routes = Router::new()
             .route("/*path", get(serve_asset))
