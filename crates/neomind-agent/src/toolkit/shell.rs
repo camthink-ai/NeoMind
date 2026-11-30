@@ -2033,6 +2033,48 @@ pub(crate) fn normalize_leaked_shell_params_flags(argv: Vec<String>) -> Vec<Stri
         return cleaned;
     }
 
+    if domain == "dashboard" && action == "snapshot" {
+        let is_img_fmt = |val: &str| {
+            matches!(
+                val.trim().to_ascii_lowercase().as_str(),
+                "png"
+                    | "jpg"
+                    | "jpeg"
+                    | "ek410-frame"
+                    | "ek410_frame"
+                    | "ek410"
+                    | "ek410-raw"
+                    | "ek410_raw"
+                    | "raw4bpp"
+            )
+        };
+        let mut normalized = Vec::with_capacity(argv.len());
+        let mut idx = 0;
+        while idx < argv.len() {
+            let t = argv[idx].as_str();
+            if t == "--format" && idx + 1 < argv.len() && is_img_fmt(&argv[idx + 1]) {
+                normalized.push("--image-format".to_string());
+                normalized.push(argv[idx + 1].clone());
+                idx += 2;
+                continue;
+            }
+            if let Some(val) = t.strip_prefix("--format=") {
+                if is_img_fmt(val) {
+                    normalized.push(format!("--image-format={val}"));
+                    idx += 1;
+                    continue;
+                }
+            }
+            normalized.push(argv[idx].clone());
+            idx += 1;
+        }
+        return normalize_trailing_empty_params(normalized);
+    }
+
+    normalize_trailing_empty_params(argv)
+}
+
+fn normalize_trailing_empty_params(argv: Vec<String>) -> Vec<String> {
     let mut cleaned = Vec::with_capacity(argv.len());
     let mut idx = 0;
     while idx < argv.len() {
@@ -5971,7 +6013,48 @@ mod p0_2_envelope_help_session_tests {
                 "url=http://127.0.0.1:9999"
             ]
         );
-        // 3) JSON-payload commands keep `--params <JSON>` untouched so clap emits
+        // 3) `dashboard snapshot` rewrites image-format `--format png|jpg|ek410-frame|ek410` while keeping `--format json|text`.
+        assert_eq!(
+            norm("neomind dashboard snapshot dash-1 --format ek410-frame --share-url"),
+            vec![
+                "neomind",
+                "dashboard",
+                "snapshot",
+                "dash-1",
+                "--image-format",
+                "ek410-frame",
+                "--share-url"
+            ]
+        );
+        assert_eq!(
+            norm("neomind dashboard snapshot dash-1 --format ek410 --share-url"),
+            vec![
+                "neomind",
+                "dashboard",
+                "snapshot",
+                "dash-1",
+                "--image-format",
+                "ek410",
+                "--share-url"
+            ]
+        );
+        assert_eq!(
+            norm("neomind dashboard snapshot dash-1 --format=jpg --format json"),
+            vec![
+                "neomind",
+                "dashboard",
+                "snapshot",
+                "dash-1",
+                "--image-format=jpg",
+                "--format",
+                "json"
+            ]
+        );
+        assert_eq!(
+            norm("neomind dashboard list --format json"),
+            vec!["neomind", "dashboard", "list", "--format", "json"]
+        );
+        // 4) JSON-payload commands keep `--params <JSON>` untouched so clap emits
         //    the structured `misplaced_primary_json_flag_tip` guidance.
         assert_eq!(
             norm("neomind dashboard add-components dash-1 --params '[{\"type\":\"text\"}]'"),

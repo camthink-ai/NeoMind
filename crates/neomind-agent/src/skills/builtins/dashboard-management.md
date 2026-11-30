@@ -540,9 +540,9 @@ Use `neomind dashboard snapshot <ID>` to capture a live PNG/JPEG of the real Web
   neomind dashboard snapshot <ID> --fit full
   # Returns `path` and `image_url` (e.g. /api/images/dashboard-....png) that you can embed as ![Dashboard](/api/images/...)
   ```
-- **EK410 7.09" Spectra 6 crisp 1600×1200 delivery** (`--image-format ek410` outputs an exact 960,000-byte native 4bpp frame with `Content-Length: 960000` so EK410 `display_url`/`wakeUrl` streams it straight to the panel with zero 2MB PSRAM downsampling blur):
+- **EK410 7.09" Spectra 6 crisp 1600×1200 delivery** (`--image-format ek410-frame` outputs an exact 960,000-byte native 4bpp frame with `Content-Length: 960000` so EK410 `display_url`/`wakeUrl` streams it straight to the panel with zero 2MB PSRAM downsampling blur):
   ```bash
-  neomind dashboard snapshot <ID> --image-format ek410 --share-url
+  neomind dashboard snapshot <ID> --image-format ek410-frame --share-url
   ```
 - **Embedded / fixed-screen URL delivery** (`--share-url` ensures a read-only share token and returns a public `snapshot_url` you can send to the device via `neomind device control`; for standard JPEG/PNG devices pass `--max-kb 700` to cap file size):
   ```bash

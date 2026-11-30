@@ -176,6 +176,7 @@
         "fitContain": "整屏缩放 (fit)",
         "fitClip": "首屏裁剪 (clip)",
         "format": "格式",
+        "formatEk410Frame": "EK410 墨水屏原生帧 (960 KB)",
         "maxSize": "体积上限",
         "maxSizeNone": "不限制",
         "maxSize700": "≤ 700 KB",

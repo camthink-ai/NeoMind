@@ -89,7 +89,7 @@ pub struct SnapshotQuery {
     pub h: Option<u32>,
     /// Layout fit mode: "clip" (default, landscape top viewport), "fit" (scale whole board), "full" (tall image), "auto" (alias for clip)
     pub fit: Option<String>,
-    /// Output format: "png" (default), "jpg" / "jpeg", or "ek410" (960,000-byte native 1600x1200 Spectra 6 4bpp frame)
+    /// Output format: "png" (default), "jpg" / "jpeg", or "ek410-frame" (aliases: "ek410", "ek410-raw"; 960,000-byte native 1600x1200 Spectra 6 4bpp frame)
     pub format: Option<String>,
     /// JPEG quality 30..=100 (default 85)
     pub quality: Option<u8>,
@@ -118,7 +118,8 @@ impl SnapshotFormat {
     fn from_param(s: Option<&str>) -> Self {
         match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             Some("jpg") | Some("jpeg") => Self::Jpeg,
-            Some("ek410") | Some("ek410_raw") | Some("raw4bpp") => Self::Ek410,
+            Some("ek410-frame") | Some("ek410_frame") | Some("ek410") | Some("ek410-raw")
+            | Some("ek410_raw") | Some("raw4bpp") => Self::Ek410,
             _ => Self::Png,
         }
     }
@@ -137,7 +138,7 @@ impl SnapshotFormat {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpg",
-            Self::Ek410 => "ek410",
+            Self::Ek410 => "ek410-frame",
         }
     }
 }
@@ -279,7 +280,7 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
         ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
         ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
-        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410 (960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
+        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410-frame (aliases: ek410, ek410-raw; 960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
         ("max_kb" = Option<u32>, Query, description = "Optional maximum output file size in KB (50..=4096, e.g. 700 for embedded displays)"),
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
@@ -341,7 +342,7 @@ pub async fn get_shared_dashboard_snapshot_handler(
         ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
         ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
-        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410 (960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
+        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410-frame (aliases: ek410, ek410-raw; 960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
         ("max_kb" = Option<u32>, Query, description = "Optional maximum output file size in KB (50..=4096, e.g. 700 for embedded displays)"),
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
@@ -1799,7 +1800,7 @@ mod tests {
             w: Some(800),
             h: Some(480),
             fit: Some("full".to_string()),
-            format: Some("ek410".to_string()),
+            format: Some("ek410-frame".to_string()),
             quality: None,
             max_kb: Some(300),
             theme: None,
@@ -1808,10 +1809,18 @@ mod tests {
             nocache: None,
         });
         assert_eq!(base_opts.format, SnapshotFormat::Ek410);
+        assert_eq!(base_opts.format.as_str(), "ek410-frame");
         assert_eq!(base_opts.width, 1600);
         assert_eq!(base_opts.target_height, Some(1200));
         assert_eq!(base_opts.fit, SnapshotFit::Fit);
         assert_eq!(base_opts.max_kb, None);
+
+        for alias in ["ek410", "ek410-raw", "ek410_raw"] {
+            assert_eq!(
+                SnapshotFormat::from_param(Some(alias)),
+                SnapshotFormat::Ek410
+            );
+        }
 
         let rot_opts = resolve_snapshot_options(&SnapshotQuery {
             w: None,

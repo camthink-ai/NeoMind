@@ -5,7 +5,9 @@ import {
   DEFAULT_SNAPSHOT_PREFS,
   buildFullSnapshotUrl,
   buildSnapshotQueryString,
+  loadSnapshotPrefs,
   pickActiveShareToken,
+  snapshotPrefsStorageKey,
   type ShareTokenSummary,
 } from '../dashboardSnapshotUrl'
 
@@ -49,12 +51,23 @@ describe('dashboardSnapshotUrl', () => {
       buildSnapshotQueryString({
         resolutionPreset: '1920x1080',
         snapshotFit: 'full',
-        snapshotFormat: 'ek410',
+        snapshotFormat: 'ek410-frame',
         snapshotMaxKb: '700',
         snapshotTheme: 'light',
         snapshotRotate: '0',
       }),
-    ).toBe('fit=fit&format=ek410')
+    ).toBe('fit=fit&format=ek410-frame')
+  })
+
+  it('migrates legacy persisted ek410 and ek410-raw preferences to ek410-frame', () => {
+    const key = snapshotPrefsStorageKey('dash_legacy')
+    window.localStorage.setItem(key, JSON.stringify({ snapshotFormat: 'ek410' }))
+    expect(loadSnapshotPrefs('dash_legacy').snapshotFormat).toBe('ek410-frame')
+
+    window.localStorage.setItem(key, JSON.stringify({ snapshotFormat: 'ek410-raw' }))
+    expect(loadSnapshotPrefs('dash_legacy').snapshotFormat).toBe('ek410-frame')
+
+    window.localStorage.removeItem(key)
   })
 
   it('constructs full snapshot URL from server origin and token', () => {

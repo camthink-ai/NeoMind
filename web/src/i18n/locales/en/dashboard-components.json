@@ -201,6 +201,7 @@
         "fitContain": "Fit (Scale)",
         "fitClip": "Clip (Top)",
         "format": "Format",
+        "formatEk410Frame": "EK410 Native Frame (960 KB)",
         "maxSize": "Size Limit",
         "maxSizeNone": "No limit",
         "maxSize700": "≤ 700 KB",

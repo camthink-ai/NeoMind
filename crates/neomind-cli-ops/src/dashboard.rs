@@ -770,6 +770,24 @@ fn sanitize_slug(raw: &str) -> String {
     }
 }
 
+async fn resolve_device_reachable_origin(client: &ApiClient) -> String {
+    let origin = client.origin_url();
+    if crate::api_client::is_loopback_base_url(&origin) {
+        if let Ok(info) = client.get("/system/network-info").await {
+            if let Some(lan_url) = info
+                .get("server_url")
+                .or_else(|| info.pointer("/data/server_url"))
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().trim_end_matches('/'))
+                .filter(|s| !s.is_empty() && !crate::api_client::is_loopback_base_url(s))
+            {
+                return lan_url.to_string();
+            }
+        }
+    }
+    origin
+}
+
 /// Render a live dashboard snapshot to disk (and optionally return a public `snapshot_url`).
 pub async fn snapshot_dashboard(
     client: &ApiClient,
@@ -794,7 +812,12 @@ pub async fn snapshot_dashboard(
         .is_some_and(|ct| ct.contains("ek410"))
         || matches!(
             fmt_lower.as_deref(),
-            Some("ek410") | Some("ek410_raw") | Some("raw4bpp")
+            Some("ek410-frame")
+                | Some("ek410_frame")
+                | Some("ek410")
+                | Some("ek410-raw")
+                | Some("ek410_raw")
+                | Some("raw4bpp")
         );
     let is_jpg = !is_ek410
         && (content_type
@@ -816,6 +839,12 @@ pub async fn snapshot_dashboard(
         }
         std::fs::write(&p, &bytes)?;
         (p.to_string_lossy().to_string(), None)
+    } else if is_ek410 {
+        let ts = chrono::Utc::now().timestamp_millis();
+        let filename = format!("dashboard-{}-ek410-frame-{}.{}", sanitize_slug(id), ts, ext);
+        let p = std::env::temp_dir().join(&filename);
+        std::fs::write(&p, &bytes)?;
+        (p.to_string_lossy().to_string(), None)
     } else {
         let ts = chrono::Utc::now().timestamp_millis();
         let filename = format!("dashboard-{}-{}.{}", sanitize_slug(id), ts, ext);
@@ -827,7 +856,7 @@ pub async fn snapshot_dashboard(
             if std::fs::write(&p, &bytes).is_ok() {
                 (
                     p.to_string_lossy().to_string(),
-                    (!is_ek410).then(|| format!("/api/images/{}", filename)),
+                    Some(format!("/api/images/{}", filename)),
                 )
             } else {
                 let p = std::env::temp_dir().join(&filename);
@@ -887,7 +916,7 @@ pub async fn snapshot_dashboard(
         };
 
         if let Some(tok) = token {
-            let origin = client.origin_url();
+            let origin = resolve_device_reachable_origin(client).await;
             share_url_full = Some(format!("{}/share/{}", origin, tok));
             snapshot_url_full = Some(if qs.is_empty() {
                 format!("{}/api/share/{}/snapshot", origin, tok)
@@ -1067,5 +1096,39 @@ mod tests {
         assert_eq!(sanitize_slug("冷库监控"), "board");
         assert_eq!(sanitize_slug("   "), "board");
         assert_eq!(sanitize_slug("Cold Room #1"), "Cold-Room--1");
+    }
+
+    #[tokio::test]
+    async fn resolve_device_reachable_origin_upgrades_loopback_to_lan_ip() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut socket, _)) = listener.accept().await {
+                let mut buf = [0u8; 1024];
+                let _ = socket.read(&mut buf).await;
+                let body = r#"{"success":true,"data":{"server_url":"http://192.168.31.25:9375/"}}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let loopback_client =
+            ApiClient::with_base_url(&format!("http://127.0.0.1:{}/api", addr.port()));
+        assert_eq!(
+            resolve_device_reachable_origin(&loopback_client).await,
+            "http://192.168.31.25:9375"
+        );
+
+        let lan_client = ApiClient::with_base_url("http://10.0.0.5:9375/api");
+        assert_eq!(
+            resolve_device_reachable_origin(&lan_client).await,
+            "http://10.0.0.5:9375"
+        );
     }
 }
