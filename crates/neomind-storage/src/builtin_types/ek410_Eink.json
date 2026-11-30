@@ -1,7 +1,7 @@
 {
   "device_type": "ek410_Eink",
   "name": "CamThink EK410 E-Ink Display",
-  "description": "CamThink EK410 — 7.09\" six-color Spectra e-ink (logical landscape 1600×1200), ESP32-C61. MQTT topics: device/ek410_Eink/{deviceId}/uplink|downlink. Uplink is flat JSON; metric names = top-level keys. type=telemetry|status|cmd_ack share the same uplink — cmd_ack fields (last_cmd/cmd_status/detail) are listed as metrics so NeoMind can store them. Downlink: {cmd, params}. Best image: SoftAP Image upload or platform raw 4bpp 960000 B. Telemetry every 30 s; offline timeout 180 s.",
+  "description": "CamThink EK410 — 7.09\" six-color Spectra e-ink (logical landscape 1600×1200), ESP32-C61. MQTT topics: device/ek410_Eink/{deviceId}/uplink|downlink. Uplink is flat JSON; metric names = top-level keys. type=telemetry|status|cmd_ack share the same uplink — cmd_ack fields (last_cmd/cmd_status/detail) are listed as metrics so NeoMind can store them. Downlink: {cmd, params}. Best image: SoftAP Image upload or raw 4bpp 960000 B (NeoMind dashboard snapshot format=ek410-frame). Telemetry every 30 s; offline timeout 180 s.",
   "categories": [
     "MQTT",
     "Display",
@@ -449,7 +449,7 @@
     {
       "name": "display_url",
       "display_name": "Display Image / Frame from URL",
-      "description": "Device HTTP-GETs the URL and full-refreshes. Preferred for quality: raw native 4bpp exactly 960000 bytes (platform/SoftAP pre-dither). Also accepts JPEG/PNG (on-device decode+dither, quality below SoftAP; max ~768 KB). WebP not supported — convert on host. URL must be reachable from the device LAN/WAN (not localhost). On failure the panel shows reason + SoftAP/raw guidance.",
+      "description": "Device HTTP-GETs the URL and full-refreshes. Preferred for quality: raw native 4bpp exactly 960000 bytes (platform/SoftAP pre-dither). Also accepts JPEG/PNG (on-device decode+dither, quality below SoftAP; max ~768 KB). WebP not supported — convert on host. NeoMind dashboard: `neomind dashboard snapshot <ID> --image-format ek410-frame --share-url` returns a ready snapshot_url (exact 960000 B, no decode/dither on device). Response must carry Content-Length: 960000 (no chunked). URL must be reachable from the device LAN/WAN (not localhost) and < 512 chars. On failure the panel shows reason + SoftAP/raw guidance.",
       "payload_template": "{\"cmd\": \"display_url\", \"params\": {\"url\": ${url}}}",
       "parameters": [
         {
@@ -457,7 +457,7 @@
           "display_name": "Image / Frame URL",
           "data_type": "String",
           "required": true,
-          "help_text": "http(s)://… .jpg|.png (≤~300KB recommended) or raw .bin (exactly 960000 B 4bpp). Prefer SoftAP Image upload or platform raw for best quality."
+          "help_text": "http(s)://… .jpg|.png (≤~300KB recommended) or raw 960000 B 4bpp frame (e.g. NeoMind dashboard snapshot_url with ?format=ek410-frame). Prefer SoftAP Image upload or platform raw for best quality."
         }
       ],
       "samples": [
@@ -470,7 +470,7 @@
         {
           "cmd": "display_url",
           "params": {
-            "url": "https://example.com/photo.jpg"
+            "url": "http://192.168.1.10:9375/api/share/ds_xxx/snapshot?format=ek410-frame"
           }
         }
       ]
