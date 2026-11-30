@@ -142,7 +142,6 @@ export function SharedDashboard() {
   const isSnapshotMode = searchParams.get('snapshot') === '1'
   const snapshotTheme = searchParams.get('theme')
   const showSnapshotHeader = !isSnapshotMode || searchParams.get('header') !== '0'
-  const isEinkMode = isSnapshotMode && searchParams.get('eink') === '1'
 
   const { t } = useTranslation('dashboardComponents')
   const [data, setData] = useState<SharedDashboardData | null>(null)
@@ -160,14 +159,14 @@ export function SharedDashboard() {
     const root = document.documentElement
     const prevDark = root.classList.contains('dark')
     const prevScheme = root.style.colorScheme
-    const useDark = !isEinkMode && snapshotTheme === 'dark'
+    const useDark = snapshotTheme === 'dark'
     root.classList.toggle('dark', useDark)
     root.style.colorScheme = useDark ? 'dark' : 'light'
     return () => {
       root.classList.toggle('dark', prevDark)
       root.style.colorScheme = prevScheme
     }
-  }, [isSnapshotMode, snapshotTheme, isEinkMode])
+  }, [isSnapshotMode, snapshotTheme])
 
   // Signal data-snapshot-ready once components, fonts, images, and charts settle
   useEffect(() => {
@@ -327,7 +326,7 @@ export function SharedDashboard() {
     <div
       className={
         isSnapshotMode
-          ? `flex flex-col bg-background${isEinkMode ? ' snapshot-eink' : ''}`
+          ? 'flex flex-col bg-background'
           : 'flex h-screen flex-col bg-background'
       }
       data-snapshot-root={isSnapshotMode ? 'true' : undefined}
@@ -337,32 +336,6 @@ export function SharedDashboard() {
         <style>{`
           html, body, #root { height: auto !important; min-height: 0 !important; overflow: visible !important; }
           *, *::before, *::after { animation: none !important; transition: none !important; }
-          ${isEinkMode ? `
-          .snapshot-eink {
-            --background: 0 0% 100%;
-            --foreground: 0 0% 0%;
-            --card: 0 0% 100%;
-            --card-foreground: 0 0% 0%;
-            --popover: 0 0% 100%;
-            --popover-foreground: 0 0% 0%;
-            --secondary: 0 0% 97%;
-            --secondary-foreground: 0 0% 0%;
-            --muted: 0 0% 98%;
-            --muted-foreground: 0 0% 18%;
-            --border: 0 0% 15%;
-            --input: 0 0% 15%;
-            background: #ffffff !important;
-            color: #000000 !important;
-          }
-          .snapshot-eink * {
-            box-shadow: none !important;
-            text-shadow: none !important;
-            backdrop-filter: none !important;
-          }
-          .snapshot-eink [class*="border-"] {
-            border-color: #1f2937 !important;
-          }
-          ` : ''}
         `}</style>
       )}
       {/* Header */}

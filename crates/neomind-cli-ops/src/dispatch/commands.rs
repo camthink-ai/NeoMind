@@ -1352,12 +1352,12 @@ pub enum DashboardCommand {
     /// NEOMIND_CHROME_PATH).
     /// Omit `--height` (or pass `--fit full`) for a full-length tall image; pass
     /// `--width` and `--height` (e.g. `800` x `480`) with `--fit fit|clip` for fixed
-    /// E-ink displays. Use `--share-url` to also return a public live `snapshot_url`
-    /// that an E-ink device can pull directly.
+    /// embedded screens, and `--max-kb 700` to cap file size. Use `--share-url` to also
+    /// return a public live `snapshot_url` that a device can pull directly.
     ///
     /// Example: `neomind dashboard snapshot dash-001`
     ///
-    /// Example: `neomind dashboard snapshot dash-001 --width 800 --height 480 --fit fit --image-format jpg --eink --palette bwr --share-url`
+    /// Example: `neomind dashboard snapshot dash-001 --width 800 --height 480 --fit fit --image-format jpg --max-kb 700 --share-url`
     Snapshot {
         /// Dashboard ID or name.
         #[arg(required = true)]
@@ -1374,25 +1374,22 @@ pub enum DashboardCommand {
         /// Output image format: png (default) or jpg/jpeg.
         #[arg(long = "image-format", value_parser = ["png", "jpg", "jpeg"])]
         image_format: Option<String>,
+        /// JPEG quality (30..=100, default 85).
+        #[arg(long)]
+        quality: Option<u8>,
+        /// Maximum output size in KB (50..=4096, e.g. 700 for embedded/E-ink screens).
+        #[arg(long = "max-kb")]
+        max_kb: Option<u32>,
         /// Theme: light (default) or dark.
         #[arg(long, value_parser = ["light", "dark"])]
         theme: Option<String>,
-        /// High-contrast E-ink layout mode.
-        #[arg(long, default_value_t = false)]
-        eink: bool,
-        /// E-ink dithering palette: full, bw, gray4, bwr, bwry, 6c.
-        #[arg(long, value_parser = ["full", "bw", "gray4", "bwr", "bwry", "6c"])]
-        palette: Option<String>,
-        /// E-ink dithering algorithm: atkinson (default, crisp UI), floyd (best for photos), none.
-        #[arg(long, value_parser = ["atkinson", "floyd", "none"])]
-        dither: Option<String>,
         /// Clockwise rotation degrees: 0, 90, 180, 270.
         #[arg(long)]
         rotate: Option<u16>,
         /// Output file path (defaults to `<data_dir>/images/dashboard-<id>-<ts>.<ext>`).
         #[arg(short = 'o', long)]
         out: Option<String>,
-        /// Also ensure a read-only share link and return a public live `snapshot_url` for E-ink devices.
+        /// Also ensure a read-only share link and return a public live `snapshot_url` for devices.
         #[arg(long, default_value_t = false)]
         share_url: bool,
     },
@@ -3613,13 +3610,12 @@ mod unify_enable_disable_tests {
             "fit",
             "--image-format",
             "jpg",
+            "--quality",
+            "80",
+            "--max-kb",
+            "700",
             "--theme",
             "dark",
-            "--eink",
-            "--palette",
-            "bwr",
-            "--dither",
-            "atkinson",
             "--rotate",
             "90",
             "--share-url",
@@ -3638,10 +3634,9 @@ mod unify_enable_disable_tests {
                 height,
                 fit,
                 image_format,
+                quality,
+                max_kb,
                 theme,
-                eink,
-                palette,
-                dither,
                 rotate,
                 out,
                 share_url,
@@ -3651,10 +3646,9 @@ mod unify_enable_disable_tests {
                 assert_eq!(height, Some(480));
                 assert_eq!(fit.as_deref(), Some("fit"));
                 assert_eq!(image_format.as_deref(), Some("jpg"));
+                assert_eq!(quality, Some(80));
+                assert_eq!(max_kb, Some(700));
                 assert_eq!(theme.as_deref(), Some("dark"));
-                assert!(eink);
-                assert_eq!(palette.as_deref(), Some("bwr"));
-                assert_eq!(dither.as_deref(), Some("atkinson"));
                 assert_eq!(rotate, Some(90));
                 assert_eq!(out.as_deref(), Some("/tmp/d.jpg"));
                 assert!(share_url);

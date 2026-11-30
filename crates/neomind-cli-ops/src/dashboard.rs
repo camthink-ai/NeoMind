@@ -700,10 +700,9 @@ pub struct SnapshotArgs {
     pub height: Option<u32>,
     pub fit: Option<String>,
     pub format: Option<String>,
+    pub quality: Option<u8>,
+    pub max_kb: Option<u32>,
     pub theme: Option<String>,
-    pub eink: bool,
-    pub palette: Option<String>,
-    pub dither: Option<String>,
     pub rotate: Option<u16>,
     pub out: Option<String>,
     pub share_url: bool,
@@ -728,6 +727,12 @@ fn build_snapshot_query(args: &SnapshotArgs) -> String {
     {
         pairs.push(("format", fmt.to_string()));
     }
+    if let Some(quality) = args.quality {
+        pairs.push(("quality", quality.to_string()));
+    }
+    if let Some(max_kb) = args.max_kb {
+        pairs.push(("max_kb", max_kb.to_string()));
+    }
     if let Some(theme) = args
         .theme
         .as_deref()
@@ -735,25 +740,6 @@ fn build_snapshot_query(args: &SnapshotArgs) -> String {
         .filter(|s| !s.is_empty())
     {
         pairs.push(("theme", theme.to_string()));
-    }
-    if args.eink {
-        pairs.push(("eink", "1".to_string()));
-    }
-    if let Some(palette) = args
-        .palette
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        pairs.push(("palette", palette.to_string()));
-    }
-    if let Some(dither) = args
-        .dither
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
-        pairs.push(("dither", dither.to_string()));
     }
     if let Some(rotate) = args.rotate {
         pairs.push(("rotate", rotate.to_string()));

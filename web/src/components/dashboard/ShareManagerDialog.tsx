@@ -52,14 +52,16 @@ interface ShareToken {
 type ResolutionPreset = 'auto' | '800x480' | '400x300' | '1200x825' | '1280x800'
 type SnapshotFitMode = 'auto' | 'full' | 'fit' | 'clip'
 type SnapshotFormat = 'png' | 'jpg'
-type SnapshotPalette = 'full' | 'bw' | 'gray4' | 'bwr' | 'bwry' | '6c'
+type SnapshotMaxKb = 'none' | '700' | '300'
+type SnapshotTheme = 'light' | 'dark'
 type SnapshotRotate = '0' | '90' | '180' | '270'
 
 interface SnapshotPrefs {
   resolutionPreset: ResolutionPreset
   snapshotFit: SnapshotFitMode
   snapshotFormat: SnapshotFormat
-  snapshotPalette: SnapshotPalette
+  snapshotMaxKb: SnapshotMaxKb
+  snapshotTheme: SnapshotTheme
   snapshotRotate: SnapshotRotate
 }
 
@@ -67,14 +69,16 @@ const DEFAULT_SNAPSHOT_PREFS: SnapshotPrefs = {
   resolutionPreset: 'auto',
   snapshotFit: 'auto',
   snapshotFormat: 'png',
-  snapshotPalette: 'full',
+  snapshotMaxKb: 'none',
+  snapshotTheme: 'light',
   snapshotRotate: '0',
 }
 
 const VALID_RESOLUTIONS = new Set<ResolutionPreset>(['auto', '800x480', '400x300', '1200x825', '1280x800'])
 const VALID_FITS = new Set<SnapshotFitMode>(['auto', 'full', 'fit', 'clip'])
 const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg'])
-const VALID_PALETTES = new Set<SnapshotPalette>(['full', 'bw', 'gray4', 'bwr', 'bwry', '6c'])
+const VALID_MAX_KB = new Set<SnapshotMaxKb>(['none', '700', '300'])
+const VALID_THEMES = new Set<SnapshotTheme>(['light', 'dark'])
 const VALID_ROTATES = new Set<SnapshotRotate>(['0', '90', '180', '270'])
 
 function snapshotPrefsStorageKey(dashboardId: string | null): string {
@@ -97,9 +101,12 @@ function loadSnapshotPrefs(dashboardId: string | null): SnapshotPrefs {
       snapshotFormat: parsed.snapshotFormat && VALID_FORMATS.has(parsed.snapshotFormat)
         ? parsed.snapshotFormat
         : DEFAULT_SNAPSHOT_PREFS.snapshotFormat,
-      snapshotPalette: parsed.snapshotPalette && VALID_PALETTES.has(parsed.snapshotPalette)
-        ? parsed.snapshotPalette
-        : DEFAULT_SNAPSHOT_PREFS.snapshotPalette,
+      snapshotMaxKb: parsed.snapshotMaxKb && VALID_MAX_KB.has(parsed.snapshotMaxKb)
+        ? parsed.snapshotMaxKb
+        : DEFAULT_SNAPSHOT_PREFS.snapshotMaxKb,
+      snapshotTheme: parsed.snapshotTheme && VALID_THEMES.has(parsed.snapshotTheme)
+        ? parsed.snapshotTheme
+        : DEFAULT_SNAPSHOT_PREFS.snapshotTheme,
       snapshotRotate: parsed.snapshotRotate && VALID_ROTATES.has(parsed.snapshotRotate)
         ? parsed.snapshotRotate
         : DEFAULT_SNAPSHOT_PREFS.snapshotRotate,
@@ -148,7 +155,14 @@ export function ShareManagerDialog({
   const [permissionInteractive, setPermissionInteractive] = useState(false)
   const [expiresHours, setExpiresHours] = useState<number | ''>('')
   const [snapshotPrefs, setSnapshotPrefs] = useState<SnapshotPrefs>(() => loadSnapshotPrefs(dashboardId))
-  const { resolutionPreset, snapshotFit, snapshotFormat, snapshotPalette, snapshotRotate } = snapshotPrefs
+  const {
+    resolutionPreset,
+    snapshotFit,
+    snapshotFormat,
+    snapshotMaxKb,
+    snapshotTheme,
+    snapshotRotate,
+  } = snapshotPrefs
 
   const updateSnapshotPref = useCallback(
     <K extends keyof SnapshotPrefs>(key: K, value: SnapshotPrefs[K]) => {
@@ -243,15 +257,17 @@ export function ShareManagerDialog({
       params.set('fit', snapshotFit)
     }
     params.set('format', snapshotFormat)
-    if (snapshotPalette !== 'full') {
-      params.set('eink', '1')
-      params.set('palette', snapshotPalette)
+    if (snapshotMaxKb !== 'none') {
+      params.set('max_kb', snapshotMaxKb)
+    }
+    if (snapshotTheme !== 'light') {
+      params.set('theme', snapshotTheme)
     }
     if (snapshotRotate !== '0') {
       params.set('rotate', snapshotRotate)
     }
     return params.toString()
-  }, [resolutionPreset, snapshotFit, snapshotFormat, snapshotPalette, snapshotRotate])
+  }, [resolutionPreset, snapshotFit, snapshotFormat, snapshotMaxKb, snapshotTheme, snapshotRotate])
 
   const buildSnapshotUrl = useCallback(
     (st: ShareToken) => {
@@ -285,7 +301,7 @@ export function ShareManagerDialog({
       />
       <FullScreenDialogMain className="p-4 md:p-6 lg:p-8">
         <div className="max-w-xl mx-auto space-y-4">
-          {/* Snapshot Image URL parameter builder (E-ink / AI) */}
+          {/* Snapshot Image URL parameter builder (Device / AI) */}
           <div className="rounded-xl border border-border bg-muted-20 p-3.5 space-y-3">
             <div className="flex items-start gap-2.5">
               <ImageIcon className="h-4 w-4 text-primary shrink-0 mt-0.5" />
@@ -298,7 +314,7 @@ export function ShareManagerDialog({
                 </p>
               </div>
             </div>
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2">
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               <div className="space-y-1">
                 <Label className={cn(textNano, 'text-muted-foreground')}>
                   {t('visualDashboard.share.snapshot.resolution')}
@@ -357,22 +373,36 @@ export function ShareManagerDialog({
               </div>
               <div className="space-y-1">
                 <Label className={cn(textNano, 'text-muted-foreground')}>
-                  {t('visualDashboard.share.snapshot.palette')}
+                  {t('visualDashboard.share.snapshot.maxSize')}
                 </Label>
                 <Select
-                  value={snapshotPalette}
-                  onValueChange={(v) => updateSnapshotPref('snapshotPalette', v as SnapshotPalette)}
+                  value={snapshotMaxKb}
+                  onValueChange={(v) => updateSnapshotPref('snapshotMaxKb', v as SnapshotMaxKb)}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    <SelectItem value="full">{t('visualDashboard.share.snapshot.paletteFull')}</SelectItem>
-                    <SelectItem value="bw">{t('visualDashboard.share.snapshot.paletteBw')}</SelectItem>
-                    <SelectItem value="gray4">{t('visualDashboard.share.snapshot.paletteGray4')}</SelectItem>
-                    <SelectItem value="bwr">{t('visualDashboard.share.snapshot.paletteBwr')}</SelectItem>
-                    <SelectItem value="bwry">{t('visualDashboard.share.snapshot.paletteBwry')}</SelectItem>
-                    <SelectItem value="6c">{t('visualDashboard.share.snapshot.palette6c')}</SelectItem>
+                    <SelectItem value="none">{t('visualDashboard.share.snapshot.maxSizeNone')}</SelectItem>
+                    <SelectItem value="700">{t('visualDashboard.share.snapshot.maxSize700')}</SelectItem>
+                    <SelectItem value="300">{t('visualDashboard.share.snapshot.maxSize300')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="space-y-1">
+                <Label className={cn(textNano, 'text-muted-foreground')}>
+                  {t('visualDashboard.share.snapshot.theme')}
+                </Label>
+                <Select
+                  value={snapshotTheme}
+                  onValueChange={(v) => updateSnapshotPref('snapshotTheme', v as SnapshotTheme)}
+                >
+                  <SelectTrigger className="h-8 text-xs">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="light">{t('visualDashboard.share.snapshot.themeLight')}</SelectItem>
+                    <SelectItem value="dark">{t('visualDashboard.share.snapshot.themeDark')}</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -434,7 +464,7 @@ export function ShareManagerDialog({
                         </span>
                       </div>
                       <div className="font-mono text-xs text-muted-foreground break-all select-all">
-                        {window.location.origin}/share/{st.token}
+                        {resolvedOrigin}/share/{st.token}
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">

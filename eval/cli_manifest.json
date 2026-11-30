@@ -349,16 +349,15 @@
     "--verbose"
    ],
    "snapshot": [
-    "--dither",
-    "--eink",
     "--fit",
     "--format",
     "--height",
     "--help",
     "--image-format",
     "--json",
+    "--max-kb",
     "--out",
-    "--palette",
+    "--quality",
     "--rotate",
     "--share-url",
     "--theme",
