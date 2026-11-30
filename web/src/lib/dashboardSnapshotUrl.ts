@@ -14,7 +14,7 @@ export type ResolutionPreset =
   | '400x300'
   | 'auto'
 export type SnapshotFitMode = 'clip' | 'fit' | 'full'
-export type SnapshotFormat = 'png' | 'jpg'
+export type SnapshotFormat = 'png' | 'jpg' | 'ek410'
 export type SnapshotMaxKb = 'none' | '700' | '300'
 export type SnapshotTheme = 'light' | 'dark'
 export type SnapshotRotate = '0' | '90' | '180' | '270'
@@ -54,7 +54,7 @@ const VALID_RESOLUTIONS = new Set<ResolutionPreset>([
   'auto',
 ])
 const VALID_FITS = new Set<SnapshotFitMode>(['clip', 'fit', 'full'])
-const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg'])
+const VALID_FORMATS = new Set<SnapshotFormat>(['png', 'jpg', 'ek410'])
 const VALID_MAX_KB = new Set<SnapshotMaxKb>(['none', '700', '300'])
 const VALID_THEMES = new Set<SnapshotTheme>(['light', 'dark'])
 const VALID_ROTATES = new Set<SnapshotRotate>(['0', '90', '180', '270'])
@@ -105,6 +105,17 @@ export function saveSnapshotPrefs(dashboardId: string | null, prefs: SnapshotPre
 
 export function buildSnapshotQueryString(prefs: SnapshotPrefs): string {
   const params = new URLSearchParams()
+  if (prefs.snapshotFormat === 'ek410') {
+    params.set('fit', prefs.snapshotFit === 'full' ? 'fit' : prefs.snapshotFit)
+    params.set('format', 'ek410')
+    if (prefs.snapshotTheme !== 'light') {
+      params.set('theme', prefs.snapshotTheme)
+    }
+    if (prefs.snapshotRotate !== '0') {
+      params.set('rotate', prefs.snapshotRotate)
+    }
+    return params.toString()
+  }
   if (prefs.resolutionPreset !== 'auto') {
     const [w, h] = prefs.resolutionPreset.split('x')
     params.set('w', w)

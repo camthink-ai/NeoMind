@@ -785,17 +785,29 @@ pub async fn snapshot_dashboard(
     };
 
     let (bytes, content_type, snap_w, snap_h) = client.get_bytes(&endpoint).await?;
-    let is_jpg = content_type
+    let fmt_lower = args
+        .format
         .as_deref()
-        .is_some_and(|ct| ct.contains("jpeg") || ct.contains("jpg"))
+        .map(|s| s.trim().to_ascii_lowercase());
+    let is_ek410 = content_type
+        .as_deref()
+        .is_some_and(|ct| ct.contains("ek410"))
         || matches!(
-            args.format
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
-            Some("jpg") | Some("jpeg")
+            fmt_lower.as_deref(),
+            Some("ek410") | Some("ek410_raw") | Some("raw4bpp")
         );
-    let ext = if is_jpg { "jpg" } else { "png" };
+    let is_jpg = !is_ek410
+        && (content_type
+            .as_deref()
+            .is_some_and(|ct| ct.contains("jpeg") || ct.contains("jpg"))
+            || matches!(fmt_lower.as_deref(), Some("jpg") | Some("jpeg")));
+    let ext = if is_ek410 {
+        "bin"
+    } else if is_jpg {
+        "jpg"
+    } else {
+        "png"
+    };
 
     let (saved_path, image_url) = if let Some(out_path) = args.out.as_deref() {
         let p = std::path::PathBuf::from(out_path);
@@ -815,7 +827,7 @@ pub async fn snapshot_dashboard(
             if std::fs::write(&p, &bytes).is_ok() {
                 (
                     p.to_string_lossy().to_string(),
-                    Some(format!("/api/images/{}", filename)),
+                    (!is_ek410).then(|| format!("/api/images/{}", filename)),
                 )
             } else {
                 let p = std::env::temp_dir().join(&filename);

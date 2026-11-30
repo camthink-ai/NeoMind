@@ -53,6 +53,14 @@ const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(6);
 const SPA_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DATA_READY_TIMEOUT: Duration = Duration::from_secs(5);
 
+const EK410_W: usize = 1600;
+const EK410_H: usize = 1200;
+const EK410_NATIVE_W: usize = 1200;
+const EK410_NATIVE_H: usize = 1600;
+const EK410_CS_PX: usize = 600;
+const EK410_LINE_BYTES: usize = 300;
+const EK410_FRAME_BYTES: usize = 960_000;
+
 fn deserialize_flexible_opt_bool<'de, D>(deserializer: D) -> Result<Option<bool>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -81,7 +89,7 @@ pub struct SnapshotQuery {
     pub h: Option<u32>,
     /// Layout fit mode: "clip" (default, landscape top viewport), "fit" (scale whole board), "full" (tall image), "auto" (alias for clip)
     pub fit: Option<String>,
-    /// Output format: "png" (default) or "jpg" / "jpeg"
+    /// Output format: "png" (default), "jpg" / "jpeg", or "ek410" (960,000-byte native 1600x1200 Spectra 6 4bpp frame)
     pub format: Option<String>,
     /// JPEG quality 30..=100 (default 85)
     pub quality: Option<u8>,
@@ -103,12 +111,14 @@ pub struct SnapshotQuery {
 pub enum SnapshotFormat {
     Png,
     Jpeg,
+    Ek410,
 }
 
 impl SnapshotFormat {
     fn from_param(s: Option<&str>) -> Self {
         match s.map(|v| v.trim().to_ascii_lowercase()).as_deref() {
             Some("jpg") | Some("jpeg") => Self::Jpeg,
+            Some("ek410") | Some("ek410_raw") | Some("raw4bpp") => Self::Ek410,
             _ => Self::Png,
         }
     }
@@ -117,6 +127,9 @@ impl SnapshotFormat {
         match self {
             Self::Png => "image/png",
             Self::Jpeg => "image/jpeg",
+            // Uses `image/*` prefix so tower-http's default compression predicate leaves
+            // the exact 960,000-byte Content-Length intact for EK410 hardware fetches.
+            Self::Ek410 => "image/x-ek410-raw",
         }
     }
 
@@ -124,6 +137,7 @@ impl SnapshotFormat {
         match self {
             Self::Png => "png",
             Self::Jpeg => "jpg",
+            Self::Ek410 => "ek410",
         }
     }
 }
@@ -265,7 +279,7 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
         ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
         ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
-        ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
+        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410 (960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
         ("max_kb" = Option<u32>, Query, description = "Optional maximum output file size in KB (50..=4096, e.g. 700 for embedded displays)"),
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
@@ -327,7 +341,7 @@ pub async fn get_shared_dashboard_snapshot_handler(
         ("w" = Option<u32>, Query, description = "Width in pixels (200..=3840, default 1920)"),
         ("h" = Option<u32>, Query, description = "Height in pixels (240..=3840; omit for 16:9 landscape height in clip mode or full height in full mode)"),
         ("fit" = Option<String>, Query, description = "Layout fit: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip)"),
-        ("format" = Option<String>, Query, description = "Image format: png (default) or jpg"),
+        ("format" = Option<String>, Query, description = "Image format: png (default), jpg, or ek410 (960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl)"),
         ("quality" = Option<u8>, Query, description = "JPEG quality 30..=100 (default 85)"),
         ("max_kb" = Option<u32>, Query, description = "Optional maximum output file size in KB (50..=4096, e.g. 700 for embedded displays)"),
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
@@ -512,34 +526,58 @@ fn build_image_response(
     height: u32,
     etag: &str,
 ) -> Response {
-    Response::builder()
+    let mut builder = Response::builder()
         .status(StatusCode::OK)
         .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, bytes.len().to_string())
         .header("X-Snapshot-Width", width.to_string())
         .header("X-Snapshot-Height", height.to_string())
         .header(header::ETAG, etag)
-        .header(header::CACHE_CONTROL, "public, max-age=15")
+        .header(header::CACHE_CONTROL, "public, max-age=15");
+    if content_type == SnapshotFormat::Ek410.content_type() {
+        builder = builder.header("X-EK410-Frame", "native-4bpp-960000");
+    }
+    builder
         .body(Body::from(bytes))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOptions {
-    let width = query.w.unwrap_or(1920).clamp(200, 3840);
-    let target_height = query.h.map(|h| h.clamp(240, 3840));
-    let fit = SnapshotFit::from_param(query.fit.as_deref());
+    let format = SnapshotFormat::from_param(query.format.as_deref());
     let show_header = query.header.unwrap_or(false);
     let rotate = match query.rotate.unwrap_or(0) {
         90 | 180 | 270 => query.rotate.unwrap_or(0),
         _ => 0,
     };
 
+    let (width, target_height, fit, max_kb) = if format == SnapshotFormat::Ek410 {
+        let (w, h) = if rotate == 90 || rotate == 270 {
+            (EK410_H as u32, EK410_W as u32)
+        } else {
+            (EK410_W as u32, EK410_H as u32)
+        };
+        let requested_fit = SnapshotFit::from_param(query.fit.as_deref());
+        let coerced_fit = match requested_fit {
+            SnapshotFit::Full => SnapshotFit::Fit,
+            other => other,
+        };
+        (w, Some(h), coerced_fit, None)
+    } else {
+        (
+            query.w.unwrap_or(1920).clamp(200, 3840),
+            query.h.map(|h| h.clamp(240, 3840)),
+            SnapshotFit::from_param(query.fit.as_deref()),
+            query.max_kb.map(|kb| kb.clamp(50, 4096)),
+        )
+    };
+
     ResolvedSnapshotOptions {
         width,
         target_height,
         fit,
-        format: SnapshotFormat::from_param(query.format.as_deref()),
+        format,
         quality: query.quality.unwrap_or(85).clamp(30, 100),
-        max_kb: query.max_kb.map(|kb| kb.clamp(50, 4096)),
+        max_kb,
         theme: SnapshotTheme::from_param(query.theme.as_deref()),
         rotate,
         show_header,
@@ -1099,11 +1137,180 @@ pub async fn capture_page_png_via_cdp(
     capture_res.map_err(|_| "Timed out capturing dashboard snapshot via Chrome/Edge".to_string())?
 }
 
+fn normalize_ek410_rgb(rgb: RgbImage) -> RgbImage {
+    let target_w = EK410_W as u32;
+    let target_h = EK410_H as u32;
+    if rgb.width() == target_w && rgb.height() == target_h {
+        return rgb;
+    }
+    let bg_px = *rgb.get_pixel(0, 0);
+    let (scaled_w, scaled_h, resized) = if rgb.width() <= target_w && rgb.height() <= target_h {
+        (rgb.width(), rgb.height(), rgb)
+    } else {
+        let scale = (target_h as f32 / rgb.height().max(1) as f32)
+            .min(target_w as f32 / rgb.width().max(1) as f32);
+        let sw = ((rgb.width() as f32 * scale).round() as u32).clamp(1, target_w);
+        let sh = ((rgb.height() as f32 * scale).round() as u32).clamp(1, target_h);
+        (sw, sh, imageops::resize(&rgb, sw, sh, FilterType::Lanczos3))
+    };
+    let mut canvas = image::RgbImage::from_pixel(target_w, target_h, bg_px);
+    let offset_x = ((target_w.saturating_sub(scaled_w)) / 2) as i64;
+    let offset_y = ((target_h.saturating_sub(scaled_h)) / 2) as i64;
+    imageops::overlay(&mut canvas, &resized, offset_x, offset_y);
+    canvas
+}
+
+/// Encode a `1600x1200` RGB8 image into EK410's native 960,000-byte dual-IC 4bpp Spectra 6 frame
+/// matching `EK410/main/img_dither.c` + `EK410/tools/frame_convert.py` (prep curve, 6-ink anchors,
+/// neutral-grey guard, serpentine Floyd-Steinberg, and CS0+CS1 native packing).
+pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
+    const K_INK_RGB: [[u8; 3]; 6] = [
+        [22, 22, 22],    // 0x0 black
+        [248, 248, 242], // 0x1 white
+        [228, 198, 42],  // 0x2 yellow
+        [188, 42, 40],   // 0x3 red
+        [42, 72, 158],   // 0x5 blue
+        [42, 122, 68],   // 0x6 green
+    ];
+    const K_INK_CODE: [u8; 6] = [0x0, 0x1, 0x2, 0x3, 0x5, 0x6];
+    const NEUTRAL_SPREAD: i32 = 8;
+    const SOFT_CAP: i32 = 210;
+
+    let normalized;
+    let src = if rgb.width() as usize == EK410_W && rgb.height() as usize == EK410_H {
+        rgb
+    } else {
+        normalized = normalize_ek410_rgb(rgb.clone());
+        &normalized
+    };
+
+    let mut prep = [0u8; 256];
+    for (c, slot) in prep.iter_mut().enumerate() {
+        let mut x = (c as f32 / 255.0).powf(0.92);
+        x = (x - 0.5) * 1.12 + 0.5;
+        *slot = (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor().min(255.0) as u8;
+    }
+
+    let mut ink_prep = [[0u8; 3]; 6];
+    for (i, anchor) in K_INK_RGB.iter().enumerate() {
+        ink_prep[i] = [
+            prep[anchor[0] as usize],
+            prep[anchor[1] as usize],
+            prep[anchor[2] as usize],
+        ];
+    }
+    let white_prep = [prep[248]; 3];
+
+    let nearest_ink = |r: i32, g: i32, b: i32, n_inks: usize| -> usize {
+        let mut best_dist = i32::MAX;
+        let mut best_idx = 1usize;
+        for (i, ref_rgb) in ink_prep.iter().enumerate().take(n_inks) {
+            let rm2 = r + ref_rgb[0] as i32;
+            let dr = r - ref_rgb[0] as i32;
+            let dg = g - ref_rgb[1] as i32;
+            let db = b - ref_rgb[2] as i32;
+            let dist = (1024 + rm2) * dr * dr + 2048 * dg * dg + (1534 - rm2) * db * db;
+            if dist < best_dist {
+                best_dist = dist;
+                best_idx = i;
+            }
+        }
+        best_idx
+    };
+
+    let mut err_cur = vec![[0i16; 3]; EK410_W];
+    let mut err_nxt = vec![[0i16; 3]; EK410_W];
+    let mut codes = vec![0x1u8; EK410_W * EK410_H];
+
+    for y in 0..EK410_H {
+        let ltr = (y & 1) == 0;
+        let dir: isize = if ltr { 1 } else { -1 };
+        err_nxt.fill([0; 3]);
+
+        for step in 0..EK410_W {
+            let x = if ltr { step } else { EK410_W - 1 - step };
+            let px = src.get_pixel(x as u32, y as u32);
+            let sr = prep[px[0] as usize] as i32;
+            let sg = prep[px[1] as usize] as i32;
+            let sb = prep[px[2] as usize] as i32;
+
+            let e = err_cur[x];
+            let r = (sr + e[0] as i32).clamp(0, 255);
+            let g = (sg + e[1] as i32).clamp(0, 255);
+            let b = (sb + e[2] as i32).clamp(0, 255);
+
+            let s_hi = sr.max(sg).max(sb);
+            let s_lo = sr.min(sg).min(sb);
+            let (code, prgb) = if s_hi - s_lo < NEUTRAL_SPREAD {
+                let idx = nearest_ink(r, g, b, 2);
+                let ref_rgb = if idx == 1 { white_prep } else { ink_prep[0] };
+                (K_INK_CODE[idx], ref_rgb)
+            } else {
+                let idx = nearest_ink(r, g, b, 6);
+                (K_INK_CODE[idx], ink_prep[idx])
+            };
+
+            codes[y * EK410_W + x] = code;
+
+            let er = (r - prgb[0] as i32).clamp(-SOFT_CAP, SOFT_CAP);
+            let eg = (g - prgb[1] as i32).clamp(-SOFT_CAP, SOFT_CAP);
+            let eb = (b - prgb[2] as i32).clamp(-SOFT_CAP, SOFT_CAP);
+
+            let nx = x as isize + dir;
+            if nx >= 0 && (nx as usize) < EK410_W {
+                let q = &mut err_cur[nx as usize];
+                q[0] = q[0].saturating_add(((er * 7) / 16) as i16);
+                q[1] = q[1].saturating_add(((eg * 7) / 16) as i16);
+                q[2] = q[2].saturating_add(((eb * 7) / 16) as i16);
+            }
+            if y + 1 < EK410_H {
+                let bx = x as isize - dir;
+                if bx >= 0 && (bx as usize) < EK410_W {
+                    let q = &mut err_nxt[bx as usize];
+                    q[0] = q[0].saturating_add(((er * 3) / 16) as i16);
+                    q[1] = q[1].saturating_add(((eg * 3) / 16) as i16);
+                    q[2] = q[2].saturating_add(((eb * 3) / 16) as i16);
+                }
+                {
+                    let q = &mut err_nxt[x];
+                    q[0] = q[0].saturating_add(((er * 5) / 16) as i16);
+                    q[1] = q[1].saturating_add(((eg * 5) / 16) as i16);
+                    q[2] = q[2].saturating_add(((eb * 5) / 16) as i16);
+                }
+                if nx >= 0 && (nx as usize) < EK410_W {
+                    let q = &mut err_nxt[nx as usize];
+                    q[0] = q[0].saturating_add((er / 16) as i16);
+                    q[1] = q[1].saturating_add((eg / 16) as i16);
+                    q[2] = q[2].saturating_add((eb / 16) as i16);
+                }
+            }
+        }
+
+        std::mem::swap(&mut err_cur, &mut err_nxt);
+    }
+
+    let mut out = Vec::with_capacity(EK410_FRAME_BYTES);
+    for cs in 0..2usize {
+        for ny in 0..EK410_NATIVE_H {
+            for b in 0..EK410_LINE_BYTES {
+                let nx = cs * EK410_CS_PX + b * 2;
+                let hi = codes[(EK410_NATIVE_W - 1 - nx) * EK410_W + ny];
+                let lo = codes[(EK410_NATIVE_W - 1 - (nx + 1)) * EK410_W + ny];
+                out.push(((hi & 0x0F) << 4) | (lo & 0x0F));
+            }
+        }
+    }
+    out
+}
+
 fn encode_snapshot_rgb(
     rgb: &RgbImage,
     format: SnapshotFormat,
     quality: u8,
 ) -> Result<Vec<u8>, String> {
+    if format == SnapshotFormat::Ek410 {
+        return Ok(encode_ek410_native_frame(rgb));
+    }
     let mut encoded = Vec::new();
     match format {
         SnapshotFormat::Png => {
@@ -1132,11 +1339,12 @@ fn encode_snapshot_rgb(
                 )
                 .map_err(|e| format!("JPEG encode failed: {}", e))?;
         }
+        SnapshotFormat::Ek410 => unreachable!(),
     }
     Ok(encoded)
 }
 
-/// Apply `fit`/`clip`, rotation, compact 24-bit RGB PNG / JPEG encoding, and optional `max_kb` cap.
+/// Apply `fit`/`clip`, rotation, compact 24-bit RGB PNG / JPEG or EK410 native frame encoding, and optional `max_kb` cap.
 pub fn post_process_snapshot_image(
     raw_png_bytes: &[u8],
     opts: &ResolvedSnapshotOptions,
@@ -1182,6 +1390,9 @@ pub fn post_process_snapshot_image(
     };
 
     let mut rgb = DynamicImage::ImageRgba8(img).to_rgb8();
+    if opts.format == SnapshotFormat::Ek410 {
+        rgb = normalize_ek410_rgb(rgb);
+    }
     let mut active_quality = opts.quality;
     let mut encoded = encode_snapshot_rgb(&rgb, opts.format, active_quality)?;
 
@@ -1579,6 +1790,158 @@ mod tests {
             px[0] < 30 && px[1] < 40 && px[2] < 60,
             "expected CSS dark slate pixel, got {:?}",
             px
+        );
+    }
+
+    #[test]
+    fn ek410_native_frame_exact_960000_bytes_and_layout() {
+        let base_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: Some(800),
+            h: Some(480),
+            fit: Some("full".to_string()),
+            format: Some("ek410".to_string()),
+            quality: None,
+            max_kb: Some(300),
+            theme: None,
+            rotate: None,
+            header: None,
+            nocache: None,
+        });
+        assert_eq!(base_opts.format, SnapshotFormat::Ek410);
+        assert_eq!(base_opts.width, 1600);
+        assert_eq!(base_opts.target_height, Some(1200));
+        assert_eq!(base_opts.fit, SnapshotFit::Fit);
+        assert_eq!(base_opts.max_kb, None);
+
+        let rot_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: None,
+            h: None,
+            fit: None,
+            format: Some("ek410_raw".to_string()),
+            quality: None,
+            max_kb: None,
+            theme: None,
+            rotate: Some(90),
+            header: None,
+            nocache: None,
+        });
+        assert_eq!(rot_opts.width, 1200);
+        assert_eq!(rot_opts.target_height, Some(1600));
+
+        // 1. Solid ink colors produce exact packed nibbles and 960,000-byte frames.
+        for (rgb_px, expected_byte) in [
+            ([0, 0, 0], 0x00u8),
+            ([255, 255, 255], 0x11),
+            ([240, 210, 30], 0x22),
+            ([200, 30, 30], 0x33),
+            ([30, 60, 170], 0x55),
+            ([30, 130, 60], 0x66),
+        ] {
+            let frame = encode_ek410_native_frame(&image::RgbImage::from_pixel(
+                1600,
+                1200,
+                image::Rgb(rgb_px),
+            ));
+            assert_eq!(frame.len(), EK410_FRAME_BYTES);
+            assert!(
+                frame.iter().all(|&b| b == expected_byte),
+                "solid {:?} did not fill cleanly with 0x{:02X}",
+                rgb_px,
+                expected_byte
+            );
+        }
+
+        // 2. Neutral mid-grey must emit ONLY black (0x0) and white (0x1) nibbles (no color speckle).
+        let grey_frame = encode_ek410_native_frame(&image::RgbImage::from_pixel(
+            1600,
+            1200,
+            image::Rgb([128, 128, 128]),
+        ));
+        assert_eq!(grey_frame.len(), EK410_FRAME_BYTES);
+        assert!(grey_frame
+            .iter()
+            .all(|&b| matches!(b >> 4, 0x0 | 0x1) && matches!(b & 0x0F, 0x0 | 0x1)));
+
+        // 3. Exact dual-IC coordinate mapping (matching EK410/tools/frame_convert.py):
+        // White background with 3 colored corner markers.
+        let mut marker_img = image::RgbImage::from_pixel(1600, 1200, image::Rgb([255, 255, 255]));
+        marker_img.put_pixel(0, 1199, image::Rgb([200, 30, 30])); // red (0x3) -> byte 0 high nibble
+        marker_img.put_pixel(0, 599, image::Rgb([30, 60, 170])); // blue (0x5) -> byte 480_000 high nibble
+        marker_img.put_pixel(1599, 0, image::Rgb([30, 130, 60])); // green (0x6) -> byte 959_999 low nibble
+        let mut raw_png = Vec::new();
+        PngEncoder::new(&mut raw_png)
+            .write_image(
+                marker_img.as_raw(),
+                1600,
+                1200,
+                image::ExtendedColorType::Rgb8,
+            )
+            .unwrap();
+        let clip_opts = resolve_snapshot_options(&SnapshotQuery {
+            w: None,
+            h: None,
+            fit: Some("clip".to_string()),
+            format: Some("ek410".to_string()),
+            quality: None,
+            max_kb: None,
+            theme: None,
+            rotate: None,
+            header: None,
+            nocache: None,
+        });
+        let (frame, out_w, out_h, _) =
+            post_process_snapshot_image(&raw_png, &clip_opts).expect("ek410 clip");
+        assert_eq!((out_w, out_h), (1600, 1200));
+        assert_eq!(frame.len(), 960_000);
+        assert_ne!(&frame[..4], &[0x89, b'P', b'N', b'G']);
+        assert_eq!(frame[0] >> 4, 0x3);
+        assert_eq!(frame[480_000] >> 4, 0x5);
+        assert_eq!(frame[959_999] & 0x0F, 0x6);
+        assert!(frame.iter().all(|&b| {
+            matches!(b >> 4, 0x0 | 0x1 | 0x2 | 0x3 | 0x5 | 0x6)
+                && matches!(b & 0x0F, 0x0 | 0x1 | 0x2 | 0x3 | 0x5 | 0x6)
+        }));
+    }
+
+    #[tokio::test]
+    async fn ek410_response_keeps_exact_content_length_through_compression_layer() {
+        use axum::{body::Body, http::Request, routing::get, Router};
+        use tower::ServiceExt;
+
+        let app = Router::new()
+            .route(
+                "/snap",
+                get(|| async {
+                    build_image_response(
+                        vec![0x11; EK410_FRAME_BYTES],
+                        SnapshotFormat::Ek410.content_type(),
+                        1600,
+                        1200,
+                        "\"ek410-test\"",
+                    )
+                }),
+            )
+            .layer(tower_http::compression::CompressionLayer::new().br(true));
+
+        let req = Request::builder()
+            .uri("/snap")
+            .header(header::ACCEPT_ENCODING, "gzip, br")
+            .body(Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok()),
+            Some("960000")
+        );
+        assert!(resp.headers().get(header::CONTENT_ENCODING).is_none());
+        assert_eq!(
+            resp.headers()
+                .get("X-EK410-Frame")
+                .and_then(|v| v.to_str().ok()),
+            Some("native-4bpp-960000")
         );
     }
 }

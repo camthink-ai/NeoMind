@@ -44,6 +44,17 @@ describe('dashboardSnapshotUrl', () => {
         snapshotRotate: '90',
       }),
     ).toBe('w=2560&h=1440&fit=fit&format=jpg&max_kb=700&theme=dark&rotate=90')
+
+    expect(
+      buildSnapshotQueryString({
+        resolutionPreset: '1920x1080',
+        snapshotFit: 'full',
+        snapshotFormat: 'ek410',
+        snapshotMaxKb: '700',
+        snapshotTheme: 'light',
+        snapshotRotate: '0',
+      }),
+    ).toBe('fit=fit&format=ek410')
   })
 
   it('constructs full snapshot URL from server origin and token', () => {

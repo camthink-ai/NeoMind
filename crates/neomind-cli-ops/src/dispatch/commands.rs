@@ -1370,8 +1370,8 @@ pub enum DashboardCommand {
         /// Layout fit mode: clip (default, landscape top viewport), fit (scale whole board), full (tall image), auto (alias for clip).
         #[arg(long, value_parser = ["auto", "full", "fit", "clip"])]
         fit: Option<String>,
-        /// Output image format: png (default) or jpg/jpeg.
-        #[arg(long = "image-format", value_parser = ["png", "jpg", "jpeg"])]
+        /// Output image format: png (default), jpg/jpeg, or ek410 (960,000-byte native 1600x1200 Spectra 6 4bpp frame for EK410 display_url/wakeUrl).
+        #[arg(long = "image-format", value_parser = ["png", "jpg", "jpeg", "ek410"])]
         image_format: Option<String>,
         /// JPEG quality (30..=100, default 85).
         #[arg(long)]

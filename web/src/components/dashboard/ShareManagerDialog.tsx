@@ -227,6 +227,7 @@ export function ShareManagerDialog({
                 <Select
                   value={resolutionPreset}
                   onValueChange={(v) => updateSnapshotPref('resolutionPreset', v as ResolutionPreset)}
+                  disabled={snapshotFormat === 'ek410'}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
@@ -274,6 +275,7 @@ export function ShareManagerDialog({
                   <SelectContent>
                     <SelectItem value="png">PNG</SelectItem>
                     <SelectItem value="jpg">JPEG</SelectItem>
+                    <SelectItem value="ek410">EK410 Raw (960 KB)</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
@@ -284,6 +286,7 @@ export function ShareManagerDialog({
                 <Select
                   value={snapshotMaxKb}
                   onValueChange={(v) => updateSnapshotPref('snapshotMaxKb', v as SnapshotMaxKb)}
+                  disabled={snapshotFormat === 'ek410'}
                 >
                   <SelectTrigger className="h-8 text-xs">
                     <SelectValue />
