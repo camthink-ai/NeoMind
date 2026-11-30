@@ -56,7 +56,9 @@ const SNAPSHOT_MAX_CONCURRENT_RENDERS: usize = 4;
 /// outlive one render — which can now include waiting for a render slot.
 const EPHEMERAL_TOKEN_TTL: Duration = Duration::from_secs(90);
 const CDP_CAPTURE_TIMEOUT: Duration = Duration::from_secs(25);
-const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(6);
+/// Cold headless Chrome under a busy `cargo test` runner can take longer than a
+/// quiet desktop; keep this above the worst observed GitHub Actions start.
+const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(15);
 const SPA_READY_TIMEOUT: Duration = Duration::from_secs(15);
 const DATA_READY_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a request may wait for one of the `SNAPSHOT_MAX_CONCURRENT_RENDERS` slots
@@ -849,10 +851,23 @@ pub fn find_headless_browser() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
+fn env_flag_truthy(name: &str) -> bool {
+    std::env::var(name).is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"))
+}
+
+/// Headless Chrome on GitHub Actions / small-/dev/shm hosts often never writes
+/// `DevToolsActivePort` unless the sandbox is relaxed (same flags Playwright uses).
+#[cfg(target_os = "linux")]
 fn should_disable_chrome_sandbox() -> bool {
-    if std::env::var("NEOMIND_CHROME_NO_SANDBOX")
-        .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE"))
-    {
+    if env_flag_truthy("NEOMIND_CHROME_NO_SANDBOX") {
+        return true;
+    }
+    // Generic CI markers — GITHUB_ACTIONS is set on every Actions job; CI is the
+    // broader convention. Prefer an explicit opt-out via NEOMIND_CHROME_SANDBOX=1.
+    if env_flag_truthy("NEOMIND_CHROME_SANDBOX") {
+        return false;
+    }
+    if std::env::var_os("GITHUB_ACTIONS").is_some() || env_flag_truthy("CI") {
         return true;
     }
     if let Ok(status) = std::fs::read_to_string("/proc/self/status") {
@@ -1174,10 +1189,19 @@ async fn cdp_call(
     }
 }
 
-async fn wait_for_devtools_port(user_data_dir: &FsPath) -> Result<u16, String> {
+async fn wait_for_devtools_port(
+    user_data_dir: &FsPath,
+    child: &mut tokio::process::Child,
+) -> Result<u16, String> {
     let port_file = user_data_dir.join("DevToolsActivePort");
     let deadline = Instant::now() + DEVTOOLS_PORT_TIMEOUT;
     while Instant::now() < deadline {
+        // Fail fast if Chrome crashed instead of waiting out the full timeout.
+        if let Ok(Some(status)) = child.try_wait() {
+            return Err(format!(
+                "Chrome exited before DevTools became ready (status: {status})"
+            ));
+        }
         if let Ok(raw) = tokio::fs::read_to_string(&port_file).await {
             if let Some(first_line) = raw.lines().next() {
                 if let Ok(port) = first_line.trim().parse::<u16>() {
@@ -1259,9 +1283,14 @@ pub async fn capture_page_png_via_cdp(
         .arg("--force-device-scale-factor=1")
         .arg(format!("--window-size={},{}", opts.width, initial_h));
 
+    // Always disable /dev/shm on Linux — CI runners (and many containers) ship a
+    // tiny tmpfs there and Chrome then hangs before writing DevToolsActivePort.
     #[cfg(target_os = "linux")]
-    if should_disable_chrome_sandbox() {
-        cmd.arg("--no-sandbox").arg("--disable-dev-shm-usage");
+    {
+        cmd.arg("--disable-dev-shm-usage");
+        if should_disable_chrome_sandbox() {
+            cmd.arg("--no-sandbox");
+        }
     }
 
     cmd.arg("about:blank")
@@ -1272,13 +1301,13 @@ pub async fn capture_page_png_via_cdp(
     let child = cmd
         .spawn()
         .map_err(|e| format!("Failed to spawn browser {}: {}", browser_path.display(), e))?;
-    let guard = BrowserProcessGuard {
+    let mut guard = BrowserProcessGuard {
         child,
         user_data_dir: user_data_dir.clone(),
     };
 
     let capture_res = tokio::time::timeout(CDP_CAPTURE_TIMEOUT, async {
-        let port = wait_for_devtools_port(&user_data_dir).await?;
+        let port = wait_for_devtools_port(&user_data_dir, &mut guard.child).await?;
         let ws_url = find_page_ws_url(port).await?;
 
         let ws_cfg = WebSocketConfig {

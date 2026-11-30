@@ -34,6 +34,7 @@ Focused stability, UX polish, Agent V2 observability, and edge-LLM CLI ergonomic
   - Expanded `narration_guard` verb and single-line participle opener detection with gerund/outcome exclusions to catch promised-but-unexecuted actions without false positives.
 
 ### Fixed
+- **Headless Chrome snapshot on CI never wrote DevToolsActivePort (`dashboard_snapshot.rs`, `ci.yml`)**: Linux CDP launch always passes `--disable-dev-shm-usage`, and CI / root / `NEOMIND_CHROME_NO_SANDBOX` also get `--no-sandbox`; `Rust workspace tests (full)` is pinned to `ubuntu-24.04` with the frontend job so `cdp_captures_real_html_when_host_browser_installed` no longer times out on floating `ubuntu-latest` (26.04).
 - **Chat turn premature interruption after cancelling bulk delete (`task_continuity.rs`, `stream_core.rs`)**:
   - Reset lingering `TaskStatus::Cancelled` back to `Idle` at the start of a new ordinary user turn so cancelling a bulk-delete confirmation no longer contaminates or prematurely aborts the subsequent conversation turn.
   - Ignored `--help` / `-h` invocations in `extract_all_neomind_delete_targets` (`tool_exec.rs`) so checking delete CLI help never falsely increments the per-turn bulk-delete safety counter.

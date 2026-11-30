@@ -194,7 +194,9 @@ jobs:
 
   rust-tests:
     name: Rust workspace tests (full)
-    runs-on: ubuntu-latest
+    # Pin with frontend: ubuntu-latest is 26.04; keep the quality-gate matrix on
+    # 24.04 so headless Chrome / CDP behavior matches the Playwright-pinned image.
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
 
