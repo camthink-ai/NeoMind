@@ -1344,7 +1344,11 @@ impl ServerState {
         }
 
         let system_metrics_retention = neomind_storage::SettingsStore::open_default()
-            .map(|s| s.get_retention_config().system_metrics_retention)
+            .map(|s| {
+                s.get_retention_config()
+                    .to_retention_policy()
+                    .system_metrics_retention_hours
+            })
             .unwrap_or(Some(336));
         let system_metrics = Arc::new(
             crate::server::system_metrics::SystemMetricsService::new(
@@ -2595,6 +2599,7 @@ impl ServerState {
                         || device_id.starts_with("transform:")
                         || device_id.starts_with("device:")
                         || device_id.starts_with("extension:")
+                        || device_id.starts_with("system:")
                         || metric.starts_with("transform.")
                     {
                         continue;

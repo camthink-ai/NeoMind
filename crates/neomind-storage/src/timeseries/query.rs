@@ -781,46 +781,53 @@ impl TimeSeriesStore {
     /// Get all metrics for a device.
     pub async fn list_metrics(&self, source_id: &str) -> Result<Vec<String>, Error> {
         let mut metrics = std::collections::HashSet::new();
-        let mut found_in_fast_path = false;
-        // Fast path: extract from metrics_info DashMap (populated on every flush).
-        // This avoids a range scan over all data points for the device.
-        if !self.metrics_info.is_empty() {
-            let prefix = format!("{}:", source_id);
+        let prefix = format!("{}:", source_id);
+
+        if self.index_rebuilt.load(Ordering::Acquire) {
+            // Fast path: full post-boot index has been rebuilt, so metrics_info has every
+            // historical metric plus every flushed metric since boot.
             for entry in self.metrics_info.iter() {
                 if let Some(metric) = entry.key().strip_prefix(&prefix) {
                     metrics.insert(metric.to_string());
-                    found_in_fast_path = true;
                 }
             }
-        }
-
-        if !found_in_fast_path {
-            // Cold-start fallback: range scan from database.
-            // (No metrics_initialized guard: the first call after server restart
-            // with existing data must always reach this scan. We cache the result
-            // in the fast path for subsequent calls.)
-            let read_txn = self.db.begin_read()?;
-
-            match read_txn.open_table(TIMESERIES_TABLE) {
-                Ok(table) => {
-                    for result in table.range((source_id, "", i64::MIN)..)? {
-                        let (key, _value) = result?;
-                        let (sid, metric, _) = key.value();
-                        if sid != source_id {
-                            break;
+        } else {
+            // Before full index rebuild finishes, perform a bounded per-source range scan on
+            // the blocking pool AND union any matching metrics already flushed into metrics_info.
+            let db = Arc::clone(&self.db);
+            let sid_owned = source_id.to_string();
+            let disk_metrics = tokio::task::spawn_blocking(move || -> Result<Vec<String>, Error> {
+                let read_txn = db.begin_read()?;
+                let mut found = Vec::new();
+                match read_txn.open_table(TIMESERIES_TABLE) {
+                    Ok(table) => {
+                        for result in table.range((sid_owned.as_str(), "", i64::MIN)..)? {
+                            let (key, _value) = result?;
+                            let (sid, metric, _) = key.value();
+                            if sid != sid_owned {
+                                break;
+                            }
+                            found.push(metric.to_string());
                         }
-                        metrics.insert(metric.to_string());
                     }
-                    // Mark as initialized so future calls use the fast path
-                    self.metrics_initialized.store(true, Ordering::Release);
+                    Err(redb::TableError::TableDoesNotExist(_)) => {
+                        tracing::debug!(
+                            "list_metrics: table 'timeseries' does not exist yet for source_id={}",
+                            sid_owned
+                        );
+                    }
+                    Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
                 }
-                Err(redb::TableError::TableDoesNotExist(_)) => {
-                    tracing::debug!(
-                        "list_metrics: table 'timeseries' does not exist yet for source_id={}",
-                        source_id
-                    );
+                Ok(found)
+            })
+            .await
+            .map_err(|e| Error::Storage(format!("list_metrics join error: {}", e)))??;
+
+            metrics.extend(disk_metrics);
+            for entry in self.metrics_info.iter() {
+                if let Some(metric) = entry.key().strip_prefix(&prefix) {
+                    metrics.insert(metric.to_string());
                 }
-                Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
             }
         }
 
@@ -862,10 +869,9 @@ impl TimeSeriesStore {
     pub async fn list_all_metrics_grouped(
         &self,
     ) -> Result<std::collections::HashMap<String, std::collections::HashSet<String>>, Error> {
-        // Fast path: use metrics_info DashMap (populated on every write) instead of
-        // full table scan. This turns an O(N) operation (N = total data points) into
-        // O(M) where M = distinct (source_id, metric) pairs — typically 100-1000x fewer.
-        if !self.metrics_info.is_empty() {
+        // Fast path: only trust metrics_info as complete AFTER a full cold-start table
+        // scan has populated all historical keys from redb (`index_rebuilt`).
+        if self.index_rebuilt.load(Ordering::Acquire) {
             let mut grouped: std::collections::HashMap<String, std::collections::HashSet<String>> =
                 std::collections::HashMap::new();
 
@@ -893,17 +899,12 @@ impl TimeSeriesStore {
             return Ok(grouped);
         }
 
-        // Cold-start fallback: metrics_info is empty (first call after process start).
-        // Rebuild from database, then populate metrics_info for future fast-path calls.
+        // Cold-start fallback: full index not yet rebuilt since process start.
+        // Scan redb once to populate metrics_info with all pre-restart metrics.
         tracing::info!(
             "list_all_metrics_grouped: cold start, rebuilding metrics index from database"
         );
 
-        // [fake-async fix] a FULL-TABLE iteration on the cold path — the
-        // worst offender of the lot (first call after restart walks every
-        // key inline on a tokio worker). The scan + grouping run on the
-        // blocking pool; the DashMap population is sync and rides along,
-        // only the result crosses back.
         let db = Arc::clone(&self.db);
         let (mut grouped, metric_last_ts): (
             std::collections::HashMap<String, std::collections::HashSet<String>>,
@@ -920,9 +921,6 @@ impl TimeSeriesStore {
 
             let mut grouped: std::collections::HashMap<String, std::collections::HashSet<String>> =
                 std::collections::HashMap::new();
-            // Fold per-(source:metric) max timestamp; the DashMap
-            // population happens back on the async side (a &DashMap
-            // borrow cannot escape into 'static blocking work).
             let mut metric_last_ts: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
 
@@ -945,7 +943,8 @@ impl TimeSeriesStore {
         .await
         .map_err(|e| Error::Storage(format!("list_all_metrics_grouped join error: {}", e)))??;
 
-        // Populate metrics_info for the fast path (unknown counts → 0).
+        // Populate metrics_info for the fast path (unknown counts → 0), preserving any
+        // fresher writes that occurred concurrently while scanning.
         for (metric_key, last_update) in metric_last_ts {
             self.metrics_info
                 .entry(metric_key)
@@ -959,14 +958,31 @@ impl TimeSeriesStore {
                     point_count: 0,
                 });
         }
+        // Also merge any metrics flushed concurrently during the scan into `grouped`.
+        for entry in self.metrics_info.iter() {
+            let key = entry.key();
+            let colon_positions: Vec<usize> = key
+                .char_indices()
+                .filter_map(|(i, c)| if c == ':' { Some(i) } else { None })
+                .collect();
+            if colon_positions.len() >= 2 {
+                let second_colon = colon_positions[1];
+                let source_id = &key[..second_colon];
+                let metric = &key[second_colon + 1..];
+                grouped
+                    .entry(source_id.to_string())
+                    .or_default()
+                    .insert(metric.to_string());
+            }
+        }
 
         tracing::info!(
             "list_all_metrics_grouped: rebuilt index with {} source groups",
             grouped.len()
         );
 
-        // Mark metrics as initialized so list_metrics() can use the fast path
         self.metrics_initialized.store(true, Ordering::Release);
+        self.index_rebuilt.store(true, Ordering::Release);
 
         self.merge_pending_grouped(&mut grouped);
         Ok(grouped)

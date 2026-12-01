@@ -1345,3 +1345,98 @@ async fn list_metrics_returns_buffered_writes_before_flush() {
     assert!(cam_metrics.contains("image"));
     assert!(cam_metrics.contains("crowd_risk"));
 }
+
+#[tokio::test]
+async fn restart_partial_flush_preserves_older_metrics_in_list_and_grouped() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("ts.redb");
+
+    // Process 1: persist two device metrics and flush to redb, then shut down.
+    {
+        let store = TimeSeriesStore::with_config(&path, TimeSeriesConfig::default()).unwrap();
+        store
+            .write(
+                "device:cam-1",
+                "image",
+                DataPoint {
+                    timestamp: 1_700_000_000,
+                    value: serde_json::json!("frame.jpg"),
+                    quality: None,
+                    metadata: None,
+                },
+            )
+            .await
+            .unwrap();
+        store
+            .write(
+                "device:cam-1",
+                "person_count",
+                DataPoint {
+                    timestamp: 1_700_000_001,
+                    value: serde_json::json!(2),
+                    quality: None,
+                    metadata: None,
+                },
+            )
+            .await
+            .unwrap();
+        store.flush().unwrap();
+        store.write_buffer.abort();
+        if let Some(h) = store.write_buffer.flush_task.lock().take() {
+            h.abort();
+            let _ = h.await;
+        }
+        let mut singleton = TIMESERIES_STORE_SINGLETON.lock();
+        if singleton.as_ref().is_some_and(|s| s.path == store.path) {
+            *singleton = None;
+        }
+        drop(singleton);
+        drop(store);
+    }
+
+    // Process 2 (reopen after restart): write and flush ONLY system:host:cpu_usage and
+    // ONE metric on device:cam-1 (`image`), leaving `person_count` only on disk.
+    let store = TimeSeriesStore::with_config(&path, TimeSeriesConfig::default()).unwrap();
+    store
+        .write(
+            "system:host",
+            "cpu_usage",
+            DataPoint {
+                timestamp: 1_700_000_100,
+                value: serde_json::json!(25.0),
+                quality: None,
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+    store
+        .write(
+            "device:cam-1",
+            "image",
+            DataPoint {
+                timestamp: 1_700_000_101,
+                value: serde_json::json!("frame2.jpg"),
+                quality: None,
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    // list_metrics must NOT drop historical `person_count` just because `image` is in metrics_info.
+    let cam_list = store.list_metrics("device:cam-1").await.unwrap();
+    assert_eq!(
+        cam_list,
+        vec!["image".to_string(), "person_count".to_string()]
+    );
+
+    // list_all_metrics_grouped must NOT skip full scan just because post-boot flushes populated metrics_info.
+    let grouped = store.list_all_metrics_grouped().await.unwrap();
+    let cam_group = grouped.get("device:cam-1").expect("device:cam-1 group");
+    assert!(cam_group.contains("image"));
+    assert!(cam_group.contains("person_count"));
+    let host_group = grouped.get("system:host").expect("system:host group");
+    assert!(host_group.contains("cpu_usage"));
+}

@@ -54,8 +54,11 @@ fn unbound_component_ids(components: &[serde_json::Value]) -> Vec<String> {
             let has_ds = c
                 .get("data_source")
                 .or_else(|| c.get("dataSource"))
-                .is_some_and(|v| {
-                    !v.is_null() && v.as_object().map(|o| !o.is_empty()).unwrap_or(true)
+                .is_some_and(|v| match v {
+                    serde_json::Value::Null => false,
+                    serde_json::Value::Object(o) => !o.is_empty(),
+                    serde_json::Value::Array(a) => !a.is_empty(),
+                    _ => true,
                 });
             if has_ds {
                 return None;
@@ -114,6 +117,12 @@ fn parse_expires_in_hours(raw: &str) -> Result<Option<i64>> {
 /// `agent_id`, `extension_id`) map cleanly to the canonical fields expected by
 /// the dashboard renderer (`sourceId`/`id`, `field`/`metricId`, `agentId`, …).
 fn normalize_data_source(ds: &mut serde_json::Value) {
+    if let Some(arr) = ds.as_array_mut() {
+        for item in arr.iter_mut() {
+            normalize_data_source(item);
+        }
+        return;
+    }
     let Some(obj) = ds.as_object_mut() else {
         return;
     };

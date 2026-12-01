@@ -33,6 +33,7 @@ use super::*;
         ("end" = Option<i64>, Query, description = "Unix-seconds range end"),
         ("limit" = Option<usize>, Query, description = "Max points"),
         ("hours" = Option<i64>, Query, description = "Lookback window in hours (alternative to start/end)"),
+        ("bucketed" = Option<bool>, Query, description = "Server-side time-bucket downsampling"),
     ),
     responses(
         (status = 200, description = "Time-range points for an extension metric"),

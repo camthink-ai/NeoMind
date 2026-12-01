@@ -1457,8 +1457,10 @@ pub async fn update_agent(
     if let Some(em) = execution_mode {
         body["execution_mode"] = json!(em);
     }
+    let mut explicit_publish_from_schema: Option<bool> = None;
     if let Some(schema_json) = output_schema {
         let (fields, explicit_publish) = parse_output_schema_arg(schema_json)?;
+        explicit_publish_from_schema = explicit_publish;
         // V2 AgentSpecPatch expects `output: { fields, publish }`.
         body["output"] = json!({
             "fields": fields,
@@ -1638,6 +1640,13 @@ pub async fn update_agent(
                     patch["tool_policy"] = json!("unrestricted");
                 }
             }
+        } else if execution_mode == Some("structured") {
+            if notify_on_is_judgment(notify) {
+                patch["tool_policy"] =
+                    json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } });
+            } else {
+                patch["tool_policy"] = json!("disabled");
+            }
         }
     }
     // Compile legacy resource binding flags into V2 InputContract when explicit
@@ -1784,16 +1793,18 @@ pub async fn update_agent(
         patch["trigger"] = trigger;
     }
     if let Some(mut out_obj) = body.get("output").cloned() {
-        let publish = if let Some(em) = body.get("execution_mode").and_then(|v| v.as_str()) {
-            em == "structured"
-        } else {
-            existing_agent_snapshot
-                .as_ref()
-                .and_then(|a| a.get("output"))
-                .and_then(|o| o.get("publish"))
-                .and_then(|v| v.as_bool())
-                .unwrap_or(false)
-        };
+        let publish = explicit_publish_from_schema.unwrap_or_else(|| {
+            if let Some(em) = body.get("execution_mode").and_then(|v| v.as_str()) {
+                em == "structured"
+            } else {
+                existing_agent_snapshot
+                    .as_ref()
+                    .and_then(|a| a.get("output"))
+                    .and_then(|o| o.get("publish"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+            }
+        });
         out_obj["publish"] = json!(publish);
         patch["output"] = out_obj;
     } else if let Some(em) = body.get("execution_mode").and_then(|v| v.as_str()) {

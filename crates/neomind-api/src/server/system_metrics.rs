@@ -679,7 +679,7 @@ impl SystemMetricsService {
                     &val,
                     timestamp,
                     Some(1.0),
-                    Some(("system:host", metric)),
+                    Some(("system", "host")),
                 )
                 .await;
         }
@@ -692,7 +692,7 @@ impl SystemMetricsService {
                     &val,
                     timestamp,
                     Some(1.0),
-                    Some(("system:neomind", metric)),
+                    Some(("system", "neomind")),
                 )
                 .await;
         }

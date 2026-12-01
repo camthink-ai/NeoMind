@@ -1108,3 +1108,73 @@ async fn agent_create_structured_defaults_tool_policy_disabled_and_keeps_write_t
         json!("scene_status")
     );
 }
+
+#[tokio::test]
+async fn agent_update_preserves_explicit_publish_in_output_schema() {
+    let (client, stop, thread) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "agents": [{ "id": "agt_upd", "name": "Updated" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": {
+                    "id": "agt_upd",
+                    "output": { "fields": [], "publish": false }
+                }
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agt_upd", "name": "Updated" }
+            }))),
+        ),
+    ]);
+
+    let schema = r#"{"publish":true,"fields":[{"name":"status","description":"Status"}]}"#;
+    let resp = agent_cmd::update_agent(
+        &client,
+        "agt_upd",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some(schema),
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("update_agent");
+    assert!(resp.success);
+
+    let reqs = finish(stop, thread);
+    let put_req = reqs
+        .iter()
+        .find(|r| r.line.starts_with("PUT /api/agents/"))
+        .expect("PUT /api/agents request");
+    let body: Value =
+        serde_json::from_str(put_req.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["output"]["publish"], json!(true));
+    assert_eq!(body["output"]["fields"][0]["name"], json!("status"));
+}

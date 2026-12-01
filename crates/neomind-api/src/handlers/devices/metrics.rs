@@ -217,9 +217,13 @@ pub async fn write_metric_handler(
     Json(req): Json<WriteMetricRequest>,
 ) -> HandlerResult<serde_json::Value> {
     let metric_name = req.metric.trim();
-    if metric_name.is_empty() || metric_name == "_raw" || metric_name.chars().count() > 128 {
+    if metric_name.is_empty()
+        || metric_name == "_raw"
+        || metric_name.chars().count() > 128
+        || metric_name.chars().any(|c| c.is_control())
+    {
         return Err(ErrorResponse::bad_request(
-            "Invalid metric name: must be 1..=128 characters and cannot be '_raw'",
+            "Invalid metric name: must be 1..=128 non-control characters and cannot be '_raw'",
         ));
     }
 
@@ -235,12 +239,23 @@ pub async fn write_metric_handler(
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let timestamp_secs = timestamp_ms / 1000;
     let source_id = format!("device:{}", device_id);
-    let source_tag = req
+    let source_tag = match req
         .source
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(str::to_string);
+    {
+        Some(s) => {
+            let lower = s.to_ascii_lowercase();
+            if lower != "ai" && lower != "virtual" {
+                return Err(ErrorResponse::bad_request(
+                    "Invalid source: must be 'ai' or 'virtual'",
+                ));
+            }
+            Some(lower)
+        }
+        None => None,
+    };
     let is_virtual_write = req.is_virtual == Some(true)
         || source_tag
             .as_deref()

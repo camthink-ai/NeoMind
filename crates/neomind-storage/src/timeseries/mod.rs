@@ -683,8 +683,11 @@ pub struct TimeSeriesStore {
     path: String,
     /// Write-behind buffer for batching single-point writes.
     write_buffer: WriteBuffer,
-    /// Whether metrics_info has been populated at least once (prevents cold-start full scan).
+    /// Whether metrics_info has been populated at least once.
     metrics_initialized: AtomicBool,
+    /// Whether `metrics_info` holds a complete post-boot scan of `TIMESERIES_TABLE`.
+    /// Must only be set by full-table scans (`list_all_metrics_grouped`), NEVER by incremental writes.
+    index_rebuilt: AtomicBool,
     /// Guards concurrent apply_retention() invocations.
     ///
     /// Both the hourly background task and the PUT /settings/retention HTTP
@@ -806,6 +809,7 @@ impl TimeSeriesStore {
             path: path_str.clone(),
             write_buffer: WriteBuffer::new(config.write_buffer_size),
             metrics_initialized: AtomicBool::new(false),
+            index_rebuilt: AtomicBool::new(false),
             retention_in_progress: AtomicBool::new(false),
         });
 

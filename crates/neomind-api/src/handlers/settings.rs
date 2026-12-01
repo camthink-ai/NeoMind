@@ -366,15 +366,16 @@ pub async fn update_retention_config(
         .save_retention_config(&config)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save retention config: {}", e)))?;
 
+    let effective_policy = config.to_retention_policy();
     state
         .system_metrics
-        .set_persistence_enabled(config.system_metrics_retention != Some(0));
+        .set_persistence_enabled(effective_policy.system_metrics_retention_hours != Some(0));
 
     if let Ok(ts_store) =
         neomind_storage::TimeSeriesStore::open(neomind_core::paths::store_path("telemetry.redb"))
     {
         ts_store
-            .set_retention_policy(config.to_retention_policy())
+            .set_retention_policy(effective_policy)
             .await;
     }
 

@@ -247,6 +247,7 @@ fn data_source_for(source_type: &str, source_id: &str, metric: &str) -> Option<D
         "extension" => Some(DataSourceId::extension(source_id, metric)),
         "transform" => Some(DataSourceId::transform(source_id, metric)),
         "ai" => Some(DataSourceId::ai(source_id, metric)),
+        "system" => Some(DataSourceId::system(source_id, metric)),
         _ => None,
     }
 }
@@ -358,6 +359,10 @@ mod tests {
         assert_eq!(
             data_source_for("ai", "agt_1", "risk").map(|d| d.storage_key()),
             Some("ai:agt_1:risk".to_string())
+        );
+        assert_eq!(
+            data_source_for("system", "host", "cpu_usage").map(|d| d.storage_key()),
+            Some("system:host:cpu_usage".to_string())
         );
         assert!(data_source_for("unknown", "x", "m").is_none());
     }

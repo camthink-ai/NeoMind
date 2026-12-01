@@ -2616,16 +2616,37 @@ fn redact_share_proxy_payload(
             }
         }
         if redact_shared_system_stats {
-            if let Some(dd) = data_obj.get_mut("data_dir").and_then(|d| d.as_object_mut()) {
-                dd.remove("path");
-            }
-            if let Some(dd) = data_obj
+            let strip_system_fields = |sys: &mut serde_json::Map<String, serde_json::Value>| {
+                if let Some(dd) = sys.get_mut("data_dir").and_then(|d| d.as_object_mut()) {
+                    dd.remove("path");
+                }
+                if let Some(proc_obj) = sys.get_mut("process").and_then(|p| p.as_object_mut()) {
+                    proc_obj.remove("pid");
+                }
+                if let Some(nets) = sys.get_mut("networks").and_then(|n| n.as_array_mut()) {
+                    for net in nets {
+                        if let Some(no) = net.as_object_mut() {
+                            no.remove("ip");
+                            no.remove("mac");
+                        }
+                    }
+                }
+                if let Some(disks) = sys.get_mut("disks").and_then(|d| d.as_array_mut()) {
+                    for disk in disks {
+                        if let Some(d_obj) = disk.as_object_mut() {
+                            d_obj.remove("name");
+                            d_obj.remove("mount_point");
+                        }
+                    }
+                }
+            };
+            strip_system_fields(data_obj);
+            if let Some(sys_obj) = data_obj
                 .get_mut("stats")
                 .and_then(|s| s.get_mut("system"))
-                .and_then(|sys| sys.get_mut("data_dir"))
-                .and_then(|d| d.as_object_mut())
+                .and_then(|sys| sys.as_object_mut())
             {
-                dd.remove("path");
+                strip_system_fields(sys_obj);
             }
         }
     }

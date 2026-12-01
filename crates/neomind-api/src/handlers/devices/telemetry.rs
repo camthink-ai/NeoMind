@@ -1007,22 +1007,38 @@ pub async fn get_device_telemetry_summary_handler(
         );
     }
 
-    // Build metric info with virtual flag
-    let mut metric_info_map: std::collections::HashMap<String, (String, String, String, bool)> =
-        std::collections::HashMap::new();
+    // Build metric info with `(display_name, unit, data_type, is_virtual, is_template)`
+    let mut metric_info_map: std::collections::HashMap<
+        String,
+        (String, String, String, bool, bool),
+    > = std::collections::HashMap::new();
 
     if use_raw {
-        // Raw mode - all metrics are raw data
+        // Raw mode - `_raw` is raw payload JSON; stored free-named metrics keep their own names/units.
         for metric in &template_metrics {
-            metric_info_map.insert(
-                metric.clone(),
-                (
-                    "Raw Payload Data".to_string(),
-                    "JSON".to_string(),
-                    "string".to_string(),
-                    false,
-                ),
-            );
+            if metric == "_raw" {
+                metric_info_map.insert(
+                    metric.clone(),
+                    (
+                        "Raw Payload Data".to_string(),
+                        "JSON".to_string(),
+                        "string".to_string(),
+                        false,
+                        false,
+                    ),
+                );
+            } else {
+                metric_info_map.insert(
+                    metric.clone(),
+                    (
+                        metric.clone(),
+                        "-".to_string(),
+                        "string".to_string(),
+                        false,
+                        false,
+                    ),
+                );
+            }
         }
     } else {
         // Template mode - add template metrics
@@ -1044,7 +1060,13 @@ pub async fn get_device_telemetry_summary_handler(
                 };
                 metric_info_map.insert(
                     m.name.clone(),
-                    (m.display_name.clone(), m.unit.clone(), data_type_str, false),
+                    (
+                        m.display_name.clone(),
+                        m.unit.clone(),
+                        data_type_str,
+                        false,
+                        true,
+                    ),
                 );
             }
         }
@@ -1060,6 +1082,7 @@ pub async fn get_device_telemetry_summary_handler(
                     "-".to_string(),
                     "float".to_string(),
                     true,
+                    false,
                 ),
             );
         }
@@ -1075,12 +1098,13 @@ pub async fn get_device_telemetry_summary_handler(
                     "-".to_string(),
                     "string".to_string(),
                     false,
+                    false,
                 ),
             );
         }
     }
 
-    let mut metric_info: Vec<(String, (String, String, String, bool))> =
+    let mut metric_info: Vec<(String, (String, String, String, bool, bool))> =
         metric_info_map.into_iter().collect();
     if metric_info.len() > MAX_METRICS_PER_REQUEST {
         metric_info.sort_by(|a, b| a.0.cmp(&b.0));
@@ -1458,7 +1482,7 @@ async fn build_summary_entry(
     device_source_id: &str,
     device_id: &str,
     metric_name: &str,
-    (display_name, unit, data_type, is_virtual): &(String, String, String, bool),
+    (display_name, unit, data_type, is_virtual, is_template): &(String, String, String, bool, bool),
     start: i64,
     end: i64,
 ) -> Option<serde_json::Value> {
@@ -1485,7 +1509,7 @@ async fn build_summary_entry(
         } else {
             unit.as_str()
         };
-        let effective_data_type = if provenance.is_ai() {
+        let effective_data_type = if !*is_template && provenance.is_ai() {
             latest
                 .as_ref()
                 .map(|p| super::metrics::infer_metric_data_type(&p.value))
