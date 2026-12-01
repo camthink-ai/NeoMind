@@ -31,7 +31,7 @@ import { dashboardCardBase, dashboardComponentSize } from '@/design-system/token
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
-import { ChartContainer, ChartTooltip, EmptyState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
+import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
 import { isNameValueData, isNumberArray, isMultiSourceData } from '../shared'
 import {
   createChartTimeFormatter,
@@ -51,6 +51,18 @@ const fallbackColors = chartColorsHex
  * - 'raw': shows all time-series points as bars
  * - 'latest'/'avg'/'sum'/etc.: aggregates to a single value
  */
+/** Parse a finite number from number or numeric string (e.g. "23.5"). */
+function toFiniteNumber(val: unknown): number | null {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : null
+  if (typeof val === 'string') {
+    const trimmed = val.trim()
+    if (!trimmed) return null
+    const parsed = Number(trimmed)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
 function transformTelemetryToBarData(
   data: unknown,
   dataMapping?: CategoricalMappingConfig,
@@ -78,22 +90,18 @@ function transformTelemetryToBarData(
     // Data is already sorted ascending (oldest-first) by useDataSource pipeline
     const telemetryPoints = data as Array<{ timestamp?: number; value: unknown }>
 
-    // Check if values are categorical (strings) OR if aggregate is 'count' - group and count for distribution
-    const isCategorical = telemetryPoints.some((p) => typeof p.value === 'string')
+    // Check if values are genuinely non-numeric strings OR if aggregate is 'count'
+    const isCategorical = telemetryPoints.some((p) => toFiniteNumber(p.value) === null)
     const forceCounting = aggregate === 'count'
 
     if (isCategorical || forceCounting) {
       // Group by value and count occurrences for categorical data or when 'count' aggregate is set
       const counts = new Map<string, number>()
       for (const point of telemetryPoints) {
-        // For numeric values with counting, group by rounded value to avoid too many unique values
-        let key: string
-        if (typeof point.value === 'number') {
-          // Round to 2 decimal places for grouping
-          key = String(Math.round(point.value * 100) / 100)
-        } else {
-          key = String(point.value ?? 'unknown')
-        }
+        const num = toFiniteNumber(point.value)
+        const key = num !== null
+          ? String(Math.round(num * 100) / 100)
+          : String(point.value ?? 'unknown')
         counts.set(key, (counts.get(key) ?? 0) + 1)
       }
 
@@ -111,7 +119,7 @@ function transformTelemetryToBarData(
       const now = Date.now() / 1000
       const timePoints: TimePoint[] = telemetryPoints.map((p, idx) => ({
         timestamp: p.timestamp ?? (now - (telemetryPoints.length - idx) * 60),
-        value: typeof p.value === 'number' ? p.value : 0,
+        value: toFiniteNumber(p.value) ?? 0,
       }))
       const aggregated = aggregateData(timePoints, aggregate)
       if (aggregated !== null) {
@@ -130,7 +138,7 @@ function transformTelemetryToBarData(
       }
       return {
         name,
-        value: typeof point.value === 'number' ? point.value : 0,
+        value: toFiniteNumber(point.value) ?? 0,
       }
     })
   }
@@ -215,7 +223,7 @@ export const BarChart = memo(function BarChart({
 
   // Shared data pipeline
   const {
-    sources, data, loading, effectiveAggregate,
+    sources, data, loading, error, effectiveAggregate,
     hasData: _hasData, showLoading, getSeriesName,
   } = useChartPipeline<BarData[] | number[] | number[][]>({
     dataSource,
@@ -335,6 +343,11 @@ export const BarChart = memo(function BarChart({
         <Skeleton className={cn('w-full', 'flex-1 min-h-0')} />
       </div>
     )
+  }
+
+  // Error state
+  if (error && dataSource) {
+    return <ErrorState size={size} className={className} />
   }
 
   // Only show empty state when loading is fully complete

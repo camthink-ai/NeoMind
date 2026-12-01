@@ -17,6 +17,7 @@ export interface ExtensionSourceState {
   setLoading: (l: boolean) => void
   setError: (e: string | null) => void
   setLastUpdate: (ts: number | null) => void
+  setLatestTimestamp?: (ts: number | null) => void
   dataSourcesRef: React.MutableRefObject<DataSource[]>
   optionsRef: React.MutableRefObject<{
     enabled: boolean
@@ -166,14 +167,15 @@ export function useExtensionSource(
                     const result = await api.queryData({
                       extension_id: extensionId, command, field,
                       start_time: startMs, end_time: endMs,
+                      limit: userLimit,
+                      bucketed: true,
                     })
                     if (result?.data_points?.length > 0) {
                       const points = result.data_points
-                      // Keep all points for time-window queries, truncate only for defaults
                       const truncated = (!hasExplicitTimeWindow && points.length > userLimit) ? points.slice(-userLimit) : points
-                      return { data: truncated, success: true }
+                      return { data: truncated, success: true, latestTimestamp: null }
                     }
-                    return { data: null, success: false }
+                    return { data: null, success: false, latestTimestamp: result?.latest_timestamp ?? null }
                   }
                 }
 
@@ -181,14 +183,14 @@ export function useExtensionSource(
                 const result = await api.queryData({
                   extension_id: extensionId, command, field,
                   start_time: startMs, end_time: endMs,
+                  limit: userLimit,
+                  bucketed: true,
                 })
 
                 if (result?.data_points?.length > 0) {
                   const points = result.data_points
-                  // Keep all points for time-window queries to cover the full range.
-                  // Only apply userLimit for default/no-window queries.
                   const truncated = (!hasExplicitTimeWindow && points.length > userLimit) ? points.slice(-userLimit) : points
-                  return { data: truncated, success: true }
+                  return { data: truncated, success: true, latestTimestamp: null }
                 }
 
                 // queryData returned nothing — try executeExtensionCommand as fallback
@@ -197,18 +199,18 @@ export function useExtensionSource(
                   try {
                     const cmdResult = await api.executeExtensionCommand(extensionId, command, {}, { skipErrorToast: true })
                     const resultData = (cmdResult as Record<string, unknown>).result ?? cmdResult
-                    if (field === 'result') return { data: resultData, success: true }
+                    if (field === 'result') return { data: resultData, success: true, latestTimestamp: null }
                     if (typeof resultData === 'object' && resultData !== null) {
                       const fieldValue = (resultData as Record<string, unknown>)[field]
-                      return { data: fieldValue ?? resultData, success: true }
+                      return { data: fieldValue ?? resultData, success: true, latestTimestamp: null }
                     }
-                    return { data: resultData, success: true }
+                    return { data: resultData, success: true, latestTimestamp: null }
                   } catch {
                     // Both paths failed
                   }
                 }
 
-                return { data: null, success: false }
+                return { data: null, success: false, latestTimestamp: result?.latest_timestamp ?? null }
               } else {
                 return { data: null, success: false }
               }
@@ -234,6 +236,11 @@ export function useExtensionSource(
         let finalData: unknown
         if (results.length > 1) finalData = results.map((r) => r.data)
         else finalData = results[0]?.data ?? null
+
+        const extLatestCandidates = results
+          .map(r => (r as { latestTimestamp?: number | null }).latestTimestamp)
+          .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
+        state.setLatestTimestamp?.(extLatestCandidates.length > 0 ? Math.max(...extLatestCandidates) : null)
 
         // NOTE: Do NOT wrap scalar values into [{ timestamp: now, value }] before
         // the merge — using `now` as timestamp makes the merge think fetched data

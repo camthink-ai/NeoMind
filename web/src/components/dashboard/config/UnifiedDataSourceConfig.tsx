@@ -72,8 +72,23 @@ function createDeviceInfoDS(deviceId: string, property: string): DataSource {
   return { type: 'device-info', sourceId: deviceId, infoProperty: property as any, source: 'device', id: deviceId, field: property, mode: 'info' }
 }
 
-function createSystemDS(metric: string): DataSource {
-  return { type: 'system', systemMetric: metric as any, refresh: DEFAULT_REFRESH, source: 'system', id: 'neomind', field: metric, mode: 'latest' }
+function createSystemDS(metric: string, scope: 'host' | 'neomind' = 'host', suggestedMode?: DataSourceMode): DataSource {
+  const mode: DataSourceMode = suggestedMode === 'timeseries' ? 'timeseries' : 'latest'
+  return {
+    type: 'system',
+    systemMetric: metric as any,
+    refresh: DEFAULT_REFRESH,
+    source: 'system',
+    id: scope,
+    sourceId: scope,
+    field: metric,
+    property: metric,
+    metricId: metric,
+    mode,
+    ...(mode === 'timeseries'
+      ? { timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE, params: { includeRawPoints: true }, transform: 'raw' }
+      : {}),
+  }
 }
 
 function createExtensionMetricDS(extId: string, metricName: string, suggestedMode?: DataSourceMode): DataSource {
@@ -600,7 +615,8 @@ export function UnifiedDataSourceConfig({
               )
             })}
           </div>
-        )}
+        )
+      }
       </div>
     )
   }
@@ -630,7 +646,7 @@ export function UnifiedDataSourceConfig({
         isSelected: boolean
         hasData: boolean | null
         dataPointCount?: number
-        itemType: 'template' | 'virtual' | 'runtime' | 'info'
+        itemType: 'template' | 'ai' | 'virtual' | 'runtime' | 'info'
         unit?: string
         dataType?: string
       }
@@ -685,7 +701,7 @@ export function UnifiedDataSourceConfig({
             isSelected: isSelected('device', selectedDevice.id, metricId),
             hasData: metricAvailability?.hasData ?? null,
             dataPointCount: metricAvailability?.dataPointCount,
-            itemType: metricSummary.is_virtual ? 'virtual' : 'runtime',
+            itemType: metricSummary.source === 'ai' ? 'ai' : metricSummary.is_virtual ? 'virtual' : 'runtime',
             unit: metricSummary.unit,
             dataType: metricSummary.data_type,
           })
@@ -733,9 +749,9 @@ export function UnifiedDataSourceConfig({
         })
       }
 
-      // Sort items: template metrics first, then device info, then virtual/runtime metrics
+      // Sort items: template metrics first, then device info, then AI / virtual / runtime metrics
       items.sort((a, b) => {
-        const order = { template: 0, info: 1, virtual: 2, runtime: 3 }
+        const order = { template: 0, info: 1, ai: 2, virtual: 3, runtime: 4 }
         return order[a.itemType] - order[b.itemType]
       })
 
@@ -1176,18 +1192,21 @@ export function UnifiedDataSourceConfig({
           </div>
         )
 
-      case 'system':
-        // System metrics - show system metrics list
+      case 'system': {
+        // System metrics - filter out static properties for timeseries charts
+        const systemMetrics = getSystemMetrics(t).filter(m =>
+          suggestedMode === 'timeseries' ? !m.isStatic : true
+        )
         return (
           <div className="space-y-1">
-            {getSystemMetrics(t).map(metric => {
-              const metricIsSelected = isSelected('system', 'neomind', metric.id)
+            {systemMetrics.map(metric => {
+              const metricIsSelected = isSelected('system', metric.scope, metric.id)
 
               return (
                 <button
                   key={metric.id}
                   type="button"
-                  onClick={() => handleSelectItem(createSystemDS(metric.id))}
+                  onClick={() => handleSelectItem(createSystemDS(metric.id, metric.scope, suggestedMode))}
                   className={cn(
                     'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg border text-left transition-all duration-fast',
                     metricIsSelected
@@ -1230,6 +1249,7 @@ export function UnifiedDataSourceConfig({
             })}
           </div>
         )
+      }
 
       case 'transform':
         // Transform data sources - flat list layout
@@ -1612,7 +1632,9 @@ export function UnifiedDataSourceConfig({
               break
             }
             case 'system': {
-              handleSelectItem(createSystemDS(parts.slice(1).join(':')))
+              const metricId = parts.slice(1).join(':')
+              const matched = getSystemMetrics(t).find(m => m.id === metricId)
+              handleSelectItem(createSystemDS(metricId, matched?.scope ?? 'host', suggestedMode))
               break
             }
             case 'extension': {

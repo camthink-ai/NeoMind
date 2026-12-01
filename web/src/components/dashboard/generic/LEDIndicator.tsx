@@ -52,6 +52,7 @@ export interface LEDIndicatorProps {
   // Display options
   title?: string       // Primary label (static, e.g., "Living Room Light")
   size?: 'sm' | 'md' | 'lg'
+  variant?: 'default' | 'pill' | 'badge-card'
   showCard?: boolean
   showGlow?: boolean
   showAnimation?: boolean
@@ -90,41 +91,39 @@ function getStateConfig(t: (key: string) => string) {
   }
 }
 
-// Extract value from data for matching
-function extractValue(data: unknown): string | number | null {
-  if (data === null || data === undefined) {
-    return null
-  }
+interface ExtractedMatchValue {
+  numeric: number | null
+  candidates: string[]
+}
 
-  // Direct number
+function extractValue(data: unknown): ExtractedMatchValue | null {
+  if (data === null || data === undefined) return null
+
   if (typeof data === 'number') {
-    return data
+    return { numeric: data, candidates: [String(data).toLowerCase()] }
   }
 
-  // Direct string
-  if (typeof data === 'string') {
-    // Try to parse as number first
-    const num = parseFloat(data)
-    if (!isNaN(num) && /^\s*-?\d+(\.\d+)?\s*$/.test(data)) {
-      return num
-    }
-    return data.trim().toLowerCase()
-  }
-
-  // Boolean
   if (typeof data === 'boolean') {
-    return data ? 1 : 0
-  }
-
-  // Array - take last element (pipeline sorts ascending, oldest-first)
-  if (Array.isArray(data)) {
-    if (data.length > 0) {
-      return extractValue(data[data.length - 1])
+    return {
+      numeric: data ? 1 : 0,
+      candidates: data ? ['true', '1', 'on'] : ['false', '0', 'off'],
     }
-    return null
   }
 
-  // Object - try to extract value field
+  if (typeof data === 'string') {
+    const trimmed = data.trim().toLowerCase()
+    const num = parseFloat(trimmed)
+    const isNumeric = !isNaN(num) && /^-?\d+(\.\d+)?$/.test(trimmed)
+    const candidates = [trimmed]
+    if (trimmed === 'true') candidates.push('1')
+    if (trimmed === 'false') candidates.push('0')
+    return { numeric: isNumeric ? num : null, candidates }
+  }
+
+  if (Array.isArray(data)) {
+    return data.length > 0 ? extractValue(data[data.length - 1]) : null
+  }
+
   if (typeof data === 'object') {
     const obj = data as Record<string, unknown>
     const valueField = obj.value ?? obj.v ?? obj.val ?? obj.result ?? obj.data ?? obj.state
@@ -133,40 +132,38 @@ function extractValue(data: unknown): string | number | null {
     }
   }
 
-  return String(data).trim().toLowerCase()
+  const str = String(data).trim().toLowerCase()
+  return { numeric: null, candidates: [str] }
 }
 
 // Match a single rule against the data
 function matchRule(rule: StateRule, data: unknown): boolean {
-  const value = extractValue(data)
-  if (value === null) return false
+  const extracted = extractValue(data)
+  if (!extracted) return false
 
-  // Threshold matching (for numeric values)
+  // Threshold matching (for numeric / boolean-numeric values)
   if (rule.threshold) {
-    if (typeof value !== 'number') return false
-    return DataMapper.evaluateThreshold(value, rule.threshold.operator, rule.threshold.value)
+    if (extracted.numeric === null) return false
+    return DataMapper.evaluateThreshold(extracted.numeric, rule.threshold.operator, rule.threshold.value)
   }
 
-  // String values matching
+  // String values matching (preserving boolean true/false alongside 1/0)
   if (rule.values) {
-    const valueStr = String(value).toLowerCase().trim()
-    const values = rule.values.toLowerCase().split(',').map(v => v.trim())
-    return values.some(v => v === valueStr)
+    const targets = rule.values.toLowerCase().split(',').map(v => v.trim()).filter(Boolean)
+    return extracted.candidates.some(c => targets.includes(c))
   }
 
   // Regex pattern matching
   if (rule.pattern) {
-    let matches = false
     try {
-      const valueStr = String(value)
-      // Guard against ReDoS: limit input length to prevent catastrophic backtracking
-      const safeStr = valueStr.length > 500 ? valueStr.slice(0, 500) : valueStr
       const regex = new RegExp(rule.pattern, 'i')
-      matches = regex.test(safeStr)
+      return extracted.candidates.some(c => {
+        const safeStr = c.length > 500 ? c.slice(0, 500) : c
+        return regex.test(safeStr)
+      })
     } catch {
-      // Invalid regex pattern, skip this rule
+      return false
     }
-    return matches
   }
 
   // Rule with no condition matches everything (fallback rule)
@@ -222,6 +219,7 @@ export const LEDIndicator = memo(function LEDIndicator({
   defaultState = 'unknown',
   title,
   size = 'md',
+  variant = 'default',
   showCard = true,
   showGlow = true,
   showAnimation = true,
@@ -346,6 +344,56 @@ export const LEDIndicator = memo(function LEDIndicator({
   )
 
   const ariaLabel = title ? `${title}: ${displayLabel}` : displayLabel
+
+  if (variant === 'pill') {
+    return (
+      <div
+        role="status"
+        aria-label={ariaLabel}
+        className={cn(showCard ? dashboardCardBase : 'flex items-center justify-center w-full h-full', dashboardComponentSize[size].padding, className)}
+      >
+        <div
+          className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium"
+          style={{
+            backgroundColor: colorWithAlpha(displayColor, 0.14),
+            borderColor: colorWithAlpha(displayColor, 0.35),
+          }}
+        >
+          <span
+            className={cn('h-2 w-2 rounded-full shrink-0', animationClassName)}
+            style={{ backgroundColor: displayColor, boxShadow: glowStyle !== 'none' ? glowStyle : undefined }}
+          />
+          {title && <span className="text-foreground truncate">{title}</span>}
+          <span style={{ color: displayColor }}>{displayLabel}</span>
+        </div>
+      </div>
+    )
+  }
+
+  if (variant === 'badge-card') {
+    return (
+      <div
+        role="status"
+        aria-label={ariaLabel}
+        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2', dashboardComponentSize[size].padding, className)}
+      >
+        <span className={cn(indicatorFontWeight.title, 'text-foreground truncate', dashboardComponentSize[size].titleText)}>
+          {title || displayLabel}
+        </span>
+        <span
+          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0"
+          style={{
+            backgroundColor: colorWithAlpha(displayColor, 0.14),
+            borderColor: colorWithAlpha(displayColor, 0.35),
+            color: displayColor,
+          }}
+        >
+          <span className={cn('h-2 w-2 rounded-full shrink-0', animationClassName)} style={{ backgroundColor: displayColor }} />
+          {displayLabel}
+        </span>
+      </div>
+    )
+  }
 
   if (showCard) {
     return (

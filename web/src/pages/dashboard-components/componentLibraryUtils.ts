@@ -41,6 +41,8 @@ const nameKeys: Record<string, string> = {
   'led-indicator': 'ledIndicator',
   'sparkline': 'sparkline',
   'progress-bar': 'progressBar',
+  'gauge': 'gauge',
+  'kpi-group': 'kpiGroup',
   'line-chart': 'lineChart',
   'area-chart': 'areaChart',
   'bar-chart': 'barChart',
@@ -49,6 +51,9 @@ const nameKeys: Record<string, string> = {
   'image-history': 'imageHistory',
   'web-display': 'webDisplay',
   'markdown-display': 'markdownDisplay',
+  'section-header': 'sectionHeader',
+  'status-table': 'statusTable',
+  'clock-banner': 'clockBanner',
   'map-display': 'mapDisplay',
   'video-display': 'videoDisplay',
   'custom-layer': 'customLayer',
@@ -56,6 +61,8 @@ const nameKeys: Record<string, string> = {
   'agent-monitor-widget': 'agentMonitor',
   'vlm-vision': 'aiAnalyst',
   'ai-analyst': 'aiAnalyst',
+  'device-card': 'deviceCard',
+  'alert-feed': 'alertFeed',
 }
 
 /** Component type → translation key for the component description */
@@ -64,6 +71,8 @@ const descKeys: Record<string, string> = {
   'led-indicator': 'ledIndicatorDesc',
   'sparkline': 'sparklineDesc',
   'progress-bar': 'progressBarDesc',
+  'gauge': 'gaugeDesc',
+  'kpi-group': 'kpiGroupDesc',
   'line-chart': 'lineChartDesc',
   'area-chart': 'areaChartDesc',
   'bar-chart': 'barChartDesc',
@@ -72,6 +81,9 @@ const descKeys: Record<string, string> = {
   'image-history': 'imageHistoryDesc',
   'web-display': 'webDisplayDesc',
   'markdown-display': 'markdownDisplayDesc',
+  'section-header': 'sectionHeaderDesc',
+  'status-table': 'statusTableDesc',
+  'clock-banner': 'clockBannerDesc',
   'map-display': 'mapDisplayDesc',
   'video-display': 'videoDisplayDesc',
   'custom-layer': 'customLayerDesc',
@@ -79,6 +91,8 @@ const descKeys: Record<string, string> = {
   'agent-monitor-widget': 'agentMonitorDesc',
   'vlm-vision': 'aiAnalystDesc',
   'ai-analyst': 'aiAnalystDesc',
+  'device-card': 'deviceCardDesc',
+  'alert-feed': 'alertFeedDesc',
 }
 
 /** Category → translation key for the category label */

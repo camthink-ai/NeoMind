@@ -13,8 +13,14 @@ import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
 import { fetchAPI } from '@/lib/api'
-import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2 } from 'lucide-react'
+import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2, Maximize2 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { toast } from '@/components/ui/use-toast'
 import {
   buildScreenshotFilename,
@@ -25,13 +31,14 @@ import { LoadingState } from '@/components/shared/LoadingState'
 import { EmptyStateCompact } from '@/components/shared/EmptyState'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
+import { DashboardViewProvider } from '@/components/dashboard/shared'
 import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
 import { renderDashboardComponent } from '@/pages/dashboard-components/Renderers'
 import { fromDashboardDTO } from '@/store/persistence/types'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { useStore } from '@/store'
-import type { Dashboard } from '@/types/dashboard'
+import type { Dashboard, DashboardComponent, TimeWindowConfig, TimeWindowType } from '@/types/dashboard'
 import type { FrontendComponentMeta } from '@/types/frontend-component'
 import { textNano } from '@/design-system/tokens/typography'
 
@@ -412,9 +419,18 @@ interface SharedDashboardContentProps {
 }
 
 function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: SharedDashboardContentProps) {
+  const { t } = useTranslation('dashboardComponents')
   const [ready, setReady] = useState(false)
+  const [expandedComponent, setExpandedComponent] = useState<DashboardComponent | null>(null)
   const onReadyRef = useRef(onReady)
   onReadyRef.current = onReady
+
+  const density = dashboard.settings?.density ?? 'normal'
+  const defaultTw = dashboard.settings?.defaultTimeWindow
+  const globalTimeWindow = useMemo<TimeWindowConfig | null>(() => {
+    if (!defaultTw || defaultTw === 'component') return null
+    return { type: defaultTw as TimeWindowType }
+  }, [defaultTw])
 
   // Get store actions for fetching device data
   const fetchDevices = useStore(s => s.fetchDevices)
@@ -505,15 +521,31 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
         position: comp.position,
         children: (
           <ComponentErrorBoundary>
-            <div className="relative h-full">
+            <div className="relative h-full group/card">
               <div className="h-full w-full flex flex-col">
                 {renderDashboardComponent(comp, false)}
               </div>
+              {!isSnapshotMode && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="icon"
+                  aria-label={t('visualDashboard.expandCard')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setExpandedComponent(comp)
+                  }}
+                  className="absolute top-2 right-2 z-10 h-7 w-7 opacity-0 group-hover/card:opacity-100 focus:opacity-100 transition-opacity shadow-sm border border-border backdrop-blur-sm"
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--background) 85%, transparent)' }}
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </Button>
+              )}
             </div>
           </ComponentErrorBoundary>
         ),
       })),
-    [dashboard.components],
+    [dashboard.components, isSnapshotMode, t],
   )
 
   if (!ready) {
@@ -524,7 +556,28 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
     )
   }
 
-  return <DashboardGrid components={gridComponents} editMode={false} />
+  return (
+    <DashboardViewProvider
+      globalTimeWindow={globalTimeWindow}
+      density={density}
+      onExpandComponent={setExpandedComponent}
+    >
+      <DashboardGrid components={gridComponents} editMode={false} density={density} />
+      <Dialog
+        open={!!expandedComponent}
+        onOpenChange={(open) => { if (!open) setExpandedComponent(null) }}
+      >
+        <DialogContent className="max-w-4xl w-[90vw] h-[75vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>{expandedComponent?.title || expandedComponent?.type}</DialogTitle>
+          </DialogHeader>
+          <div className="flex-1 min-h-0">
+            {expandedComponent && renderDashboardComponent(expandedComponent, false)}
+          </div>
+        </DialogContent>
+      </Dialog>
+    </DashboardViewProvider>
+  )
 }
 
 /**

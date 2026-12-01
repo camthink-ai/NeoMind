@@ -78,8 +78,8 @@ export interface DeviceSlice extends DeviceState, TelemetryState {
   touchDeviceActivity: (deviceId: string) => void
   // Update transport connection state from real-time events (MQTT session)
   updateDeviceTransportStatus: (deviceId: string, connected: boolean) => void
-  // Update device metric from real-time events
-  updateDeviceMetric: (deviceId: string, property: string, value: unknown) => void
+  // Update device metric from real-time events (`isVirtual=true` preserves device offline/last_seen)
+  updateDeviceMetric: (deviceId: string, property: string, value: unknown, isVirtual?: boolean) => void
   // Apply current_values batch directly (bypasses BatchUpdater RAF for instant store notification)
   _applyCurrentValuesBatch: (results: Record<string, unknown>, deviceIds: string[]) => void
 }
@@ -141,7 +141,7 @@ const buildNestedValues = (metrics: Record<string, unknown>): Record<string, unk
 }
 
 // Module-level batch updater for device metric updates
-let metricBatchUpdater: BatchUpdater<{ deviceId: string; property: string; value: unknown }> | null = null
+let metricBatchUpdater: BatchUpdater<{ deviceId: string; property: string; value: unknown; isVirtual?: boolean }> | null = null
 
 export const createDeviceSlice: StateCreator<
   DeviceSlice,
@@ -710,17 +710,21 @@ export const createDeviceSlice: StateCreator<
   // Supports nested property paths like "values.battery" or "temperature"
   // If device doesn't exist in store, silently skip (will be added by fetchDevices)
   // Batches multiple metric updates within a single RAF tick for performance
-  updateDeviceMetric: (deviceId: string, property: string, value: unknown) => {
+  updateDeviceMetric: (deviceId: string, property: string, value: unknown, isVirtual?: boolean) => {
     if (!metricBatchUpdater) {
       metricBatchUpdater = new BatchUpdater((updates) => {
         set((state: any) => {
-          // Group updates by device
+          // Group updates by device and track whether any non-virtual physical update arrived.
           const deviceUpdates = new Map<string, Map<string, unknown>>()
+          const nonVirtualIds = new Set<string>()
           for (const [, update] of updates) {
             if (!deviceUpdates.has(update.deviceId)) {
               deviceUpdates.set(update.deviceId, new Map())
             }
             deviceUpdates.get(update.deviceId)!.set(update.property, update.value)
+            if (!update.isVirtual) {
+              nonVirtualIds.add(update.deviceId)
+            }
           }
 
           // Write telemetry to deviceTelemetry map (does NOT touch devices array)
@@ -741,15 +745,25 @@ export const createDeviceSlice: StateCreator<
             let merged = { ...existing }
             let telemetryChanged = false
             for (const [prop, val] of props) {
-              const oldVal = prop.includes('.') ? getNestedValue(merged, prop) : merged[prop]
+              const oldVal =
+                prop in merged
+                  ? merged[prop]
+                  : prop.includes('.')
+                    ? getNestedValue(merged, prop)
+                    : merged[prop]
               if (oldVal === val) continue
               merged = setNestedProperty(merged, prop, val)
+              // Keep pre-existing flat dotted keys (e.g. "virtual.ocr.carrier") in sync
+              // so direct flat-key lookups never read stale values.
+              if (prop.includes('.') && prop in merged) {
+                merged[prop] = val
+              }
               telemetryChanged = true
             }
             if (telemetryChanged) {
               telemetryPatch[devId] = merged
-              // Detect status transition (offline→online) — requires devices array update
-              if (device && device.status !== 'online') {
+              // Detect status transition (offline→online) only for non-virtual physical telemetry
+              if (nonVirtualIds.has(devId) && device && device.status !== 'online') {
                 statusChangeIds.add(devId)
               }
             }
@@ -767,17 +781,22 @@ export const createDeviceSlice: StateCreator<
             })
           }
 
-          // Update selectedDevice if affected
+          // Update selectedDevice if affected; virtual writes never mark offline devices live
           let updatedSelectedDevice = state.selectedDevice
           const selKey = state.selectedDevice?.id || state.selectedDevice?.device_id
           if (selKey) {
             const selTelemetry = telemetryPatch[selKey]
             if (selTelemetry && state.selectedDevice) {
+              const isPhysicalUpdate = nonVirtualIds.has(selKey)
               updatedSelectedDevice = {
                 ...state.selectedDevice,
                 current_values: selTelemetry,
-                last_seen: now,
-                ...(state.selectedDevice.status !== 'online' ? { status: 'online', online: true } : {}),
+                ...(isPhysicalUpdate
+                  ? {
+                      last_seen: now,
+                      ...(state.selectedDevice.status !== 'online' ? { status: 'online', online: true } : {}),
+                    }
+                  : {}),
               }
             }
           }
@@ -790,7 +809,7 @@ export const createDeviceSlice: StateCreator<
         })
       })
     }
-    metricBatchUpdater.push(`${deviceId}:${property}`, { deviceId, property, value })
+    metricBatchUpdater.push(`${deviceId}:${property}`, { deviceId, property, value, isVirtual })
   },
 
   // Apply current_values batch from fetchDeviceTelemetry directly via set(),

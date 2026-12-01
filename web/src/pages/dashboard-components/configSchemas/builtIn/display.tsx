@@ -10,6 +10,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
+import { ColorPicker } from '@/components/ui/color-picker'
+import { IconPicker } from '@/components/ui/icon-picker'
 import { DualModeSourceField } from '@/components/dashboard/config'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
@@ -565,4 +567,211 @@ export function getVideoDisplaySchema(config: any, ctx: SchemaContext, u: Update
             },
           ],
         }
+}
+
+export function getSectionHeaderSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <SelectField
+              label={t('visualDashboard.variant')}
+              value={config.variant || 'bar'}
+              onChange={updateConfig('variant')}
+              options={[
+                { value: 'bar', label: t('visualDashboard.headerBar') },
+                { value: 'divider', label: t('visualDashboard.headerDivider') },
+                { value: 'banner', label: t('visualDashboard.headerBanner') },
+              ]}
+            />
+            <IconPicker
+              value={config.icon || ''}
+              onChange={(iconName: string) => updateConfig('icon')(iconName || undefined)}
+              label={t('visualDashboard.selectIcon')}
+            />
+            <ColorPicker
+              value={config.accentColor || ''}
+              onChange={(c) => updateConfig('accentColor')(c || undefined)}
+              label={t('visualDashboard.accentColor')}
+              presets="primary"
+            />
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <Field>
+              <Label>{t('visualDashboard.subtitle')}</Label>
+              <Input
+                value={config.subtitle ?? ''}
+                onChange={(e) => updateConfig('subtitle')(e.target.value || undefined)}
+                className="h-9"
+              />
+            </Field>
+            <Field>
+              <Label>{t('visualDashboard.badgeText')}</Label>
+              <Input
+                value={config.badgeText ?? ''}
+                onChange={(e) => updateConfig('badgeText')(e.target.value || undefined)}
+                className="h-9"
+              />
+            </Field>
+          </div>
+        ),
+      },
+    ],
+  }
+}
+
+export function getStatusTableSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig, updateDataSource } = u
+  const tableMode = config.tableMode || 'metrics'
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.tableMode')}
+                value={tableMode}
+                onChange={updateConfig('tableMode')}
+                options={[
+                  { value: 'metrics', label: t('visualDashboard.tableModeMetrics') },
+                  { value: 'devices', label: t('visualDashboard.tableModeDevices') },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            {tableMode === 'metrics' && (
+              <>
+                <div className="grid grid-cols-2 gap-2">
+                  <Field>
+                    <Label>{t('visualDashboard.warningThreshold')}</Label>
+                    <Input
+                      type="number"
+                      value={config.warningThreshold ?? ''}
+                      onChange={(e) => updateConfig('warningThreshold')(e.target.value === '' ? undefined : Number(e.target.value))}
+                      className="h-9"
+                    />
+                  </Field>
+                  <Field>
+                    <Label>{t('visualDashboard.dangerThreshold')}</Label>
+                    <Input
+                      type="number"
+                      value={config.dangerThreshold ?? ''}
+                      onChange={(e) => updateConfig('dangerThreshold')(e.target.value === '' ? undefined : Number(e.target.value))}
+                      className="h-9"
+                    />
+                  </Field>
+                </div>
+                <label className="flex items-center gap-2 cursor-pointer">
+                  <Checkbox
+                    checked={config.showSparkline ?? true}
+                    onCheckedChange={(checked) => updateConfig('showSparkline')(!!checked)}
+                  />
+                  <span className="text-sm">{t('visualDashboard.showSparkline')}</span>
+                </label>
+              </>
+            )}
+          </div>
+        ),
+      },
+    ],
+    dataSourceSections: tableMode === 'metrics'
+      ? [
+          {
+            type: 'data-source' as const,
+            props: {
+              dataSource: config.dataSource,
+              onChange: updateDataSource,
+              allowedTypes: ['device-metric', 'system', 'extension', 'transform', 'ai'],
+              multiple: true,
+              maxSources: 20,
+            },
+          },
+        ]
+      : undefined,
+  }
+}
+
+export function getClockBannerSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.hourFormat')}
+                value={config.hourFormat || '24h'}
+                onChange={updateConfig('hourFormat')}
+                options={[
+                  { value: '24h', label: '24h' },
+                  { value: '12h', label: '12h' },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            <Field>
+              <Label>{t('visualDashboard.subtitle')}</Label>
+              <Input
+                value={config.subtitle ?? ''}
+                onChange={(e) => updateConfig('subtitle')(e.target.value || undefined)}
+                className="h-9"
+              />
+            </Field>
+
+            <div className="flex flex-wrap items-center gap-4">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <Checkbox checked={config.showSeconds ?? true} onCheckedChange={(c) => updateConfig('showSeconds')(!!c)} />
+                <span className="text-sm">{t('visualDashboard.showSeconds')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <Checkbox checked={config.showDate ?? true} onCheckedChange={(c) => updateConfig('showDate')(!!c)} />
+                <span className="text-sm">{t('visualDashboard.showDate')}</span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <Checkbox checked={config.showSystemSummary ?? true} onCheckedChange={(c) => updateConfig('showSystemSummary')(!!c)} />
+                <span className="text-sm">{t('visualDashboard.showSystemSummary')}</span>
+              </label>
+            </div>
+          </div>
+        ),
+      },
+    ],
+  }
 }

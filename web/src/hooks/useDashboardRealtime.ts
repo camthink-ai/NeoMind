@@ -93,8 +93,21 @@ export function useDashboardRealtime(params: UseDashboardRealtimeParams): void {
       if (dataSource) {
         const sources = Array.isArray(dataSource) ? dataSource : [dataSource]
         for (const ds of sources) {
+          const dsSource = ds.source
+          if (dsSource && dsSource !== 'device') continue
+          if (!dsSource && ['system', 'extension', 'extension-metric', 'extension-command', 'transform', 'agent'].includes(ds.type)) {
+            continue
+          }
           const sid = getSourceId(ds)
-          if (sid) deviceIds.add(sid)
+          if (
+            sid &&
+            !sid.startsWith('system:') &&
+            !sid.startsWith('extension:') &&
+            !sid.startsWith('transform:') &&
+            !sid.startsWith('ai:')
+          ) {
+            deviceIds.add(sid)
+          }
         }
       }
       // Device-bound community/extension components (e.g. NE101 camera)

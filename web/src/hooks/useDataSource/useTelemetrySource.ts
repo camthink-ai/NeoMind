@@ -38,6 +38,7 @@ export interface TelemetrySourceState {
   setLoading: (l: boolean) => void
   setError: (e: string | null) => void
   setLastUpdate: (ts: number | null) => void
+  setLatestTimestamp?: (ts: number | null) => void
   optionsRef: React.MutableRefObject<{
     enabled: boolean
     transform?: (data: unknown) => unknown
@@ -179,17 +180,22 @@ export function useTelemetrySource(
                 ds.timeWindow,
                 ds.params?.isImage === true || isActualImageSource(dsMetricId),
               )
-              if (includeRawPoints && response.raw) return { data: response.data, raw: response.raw, success: response.success }
-              return { data: response.success ? response.data : [], success: response.success }
+              if (includeRawPoints && response.raw) return { data: response.data, raw: response.raw, success: response.success, latestTimestamp: response.latestTimestamp ?? null }
+              return { data: response.success ? response.data : [], success: response.success, latestTimestamp: response.latestTimestamp ?? null }
             })
           ),
           timeoutPromise
-        ]) as Array<{ data: unknown[]; raw?: unknown[]; success: boolean }>
+        ]) as Array<{ data: unknown[]; raw?: unknown[]; success: boolean; latestTimestamp?: number | null }>
 
         // Clear timeout — fetch succeeded before the deadline
         if (fetchTimeoutRef.current) { clearTimeout(fetchTimeoutRef.current); fetchTimeoutRef.current = null }
         // Discard stale results if config changed while fetching
         if (fetchGenerationRef.current !== currentGeneration) return
+
+        const latestCandidates = results
+          .map(r => r.latestTimestamp)
+          .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
+        state.setLatestTimestamp?.(latestCandidates.length > 0 ? Math.max(...latestCandidates) : null)
 
         let finalData: unknown
         const pm = state.optionsRef.current.preserveMultiple

@@ -42,7 +42,8 @@ export interface ProgressBarProps {
   dangerThreshold?: number
   dataMapping?: SingleValueMappingConfig
   showCard?: boolean
-  variant?: 'default' | 'icon' | 'circular'
+  variant?: 'default' | 'segmented' | 'icon' | 'circular'
+  target?: number
   // Icon variant props
   icon?: string
   iconColor?: string
@@ -64,11 +65,12 @@ export const ProgressBar = memo(function ProgressBar({
   title,
   size = 'md',
   color,
-  warningThreshold = 70,
-  dangerThreshold = 90,
+  warningThreshold,
+  dangerThreshold,
   dataMapping,
   showCard = true,
   variant = 'default',
+  target,
   icon,
   iconColor,
   backgroundColor: _backgroundColor,
@@ -152,7 +154,7 @@ export const ProgressBar = memo(function ProgressBar({
     const getGlowStyle = (): string | undefined => {
       if (!isActive) return undefined
       if (percentage >= effectiveDangerThreshold) return `0 0 12px ${fillColor}`
-      if (percentage >= effectiveWarningThreshold) return `0 0 8px ${fillColor}aa`
+      if (percentage >= effectiveWarningThreshold) return `0 0 8px color-mix(in oklch, ${fillColor} 65%, transparent)`
       return undefined
     }
 
@@ -324,8 +326,57 @@ export const ProgressBar = memo(function ProgressBar({
   }
 
   // ============================================================================
+  // Segmented variant - 10-block stepped progress bar
+  // ============================================================================
+
+  if (variant === 'segmented') {
+    const segments = 10
+    const activeSegments = Math.round((percentage / 100) * segments)
+    const segContent = (
+      <div className="flex flex-col w-full min-h-0 gap-1.5">
+        <div className="flex items-center justify-between gap-2">
+          {title && (
+            <span className={cn(indicatorFontWeight.title, 'text-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
+              {title}
+            </span>
+          )}
+          {showLoading ? (
+            <Skeleton className="h-3 w-12 shrink-0 rounded" />
+          ) : (
+            <span className={cn(indicatorFontWeight.value, 'tabular-nums text-xs shrink-0', textColor)}>
+              {Math.round(value * 10) / 10}/{max} ({Math.round(percentage)}%)
+            </span>
+          )}
+        </div>
+        <div className="flex items-center gap-1 w-full">
+          {Array.from({ length: segments }, (_, i) => {
+            const filled = i < activeSegments
+            return (
+              <div
+                key={i}
+                className={cn('flex-1 rounded-sm transition-colors duration-300', barHeight)}
+                style={{
+                  backgroundColor: filled
+                    ? progressColor
+                    : 'color-mix(in oklch, var(--muted) 75%, transparent)',
+                }}
+              />
+            )
+          })}
+        </div>
+      </div>
+    )
+    if (showCard) {
+      return <div className={cn(dashboardCardBase, 'flex items-center justify-center', sizeConfig.padding, className)}>{segContent}</div>
+    }
+    return <div className={cn('w-full flex items-center justify-center', sizeConfig.padding, className)}>{segContent}</div>
+  }
+
+  // ============================================================================
   // Default variant - Sparkline-style card layout with gradient
   // ============================================================================
+
+  const targetPercent = target !== undefined && max > 0 ? Math.min(100, Math.max(0, (target / max) * 100)) : null
 
   const content = (
     <div className="flex flex-col w-full min-h-0">
@@ -356,17 +407,24 @@ export const ProgressBar = memo(function ProgressBar({
             <Skeleton className={cn('h-full w-full rounded-full', barHeight)} />
           </div>
         ) : (
-          <div className={cn('w-full rounded-full bg-muted-30 overflow-hidden relative', barHeight)}>
+          <div className={cn('w-full rounded-full bg-muted-30 overflow-visible relative', barHeight)}>
             <div
               className={cn(
                 'h-full rounded-full transition-all duration-500 ease-out',
-                percentage >= dangerThreshold && 'animate-pulse'
+                percentage >= effectiveDangerThreshold && 'animate-pulse'
               )}
               style={{
                 width: `${percentage}%`,
                 background: progressGradient,
               }}
             />
+            {targetPercent !== null && (
+              <div
+                className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground/70 rounded-full"
+                style={{ left: `${targetPercent}%` }}
+                title={String(target)}
+              />
+            )}
           </div>
         )}
       </div>

@@ -48,6 +48,8 @@ export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters)
                     onChange={updateConfig('variant')}
                     options={[
                       { value: 'default', label: t('visualDashboard.default') },
+                      { value: 'hero', label: t('visualDashboard.hero') },
+                      { value: 'sparkline-bg', label: t('visualDashboard.sparklineBg') },
                       { value: 'vertical', label: t('visualDashboard.vertical') },
                       { value: 'compact', label: t('visualDashboard.compact') },
                       { value: 'minimal', label: t('visualDashboard.minimal') },
@@ -123,6 +125,56 @@ export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters)
                       className="h-9"
                     />
                   </Field>
+
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                    <SelectField
+                      label={t('visualDashboard.valueFormat')}
+                      value={config.valueFormat || 'auto'}
+                      onChange={updateConfig('valueFormat')}
+                      options={[
+                        { value: 'auto', label: t('visualDashboard.formatAuto') },
+                        { value: 'number', label: t('visualDashboard.formatNumber') },
+                        { value: 'percent', label: t('visualDashboard.formatPercent') },
+                        { value: 'bytes', label: t('visualDashboard.formatBytes') },
+                        { value: 'duration', label: t('visualDashboard.formatDuration') },
+                        { value: 'compact', label: t('visualDashboard.formatCompact') },
+                      ]}
+                    />
+
+                    <Field>
+                      <Label>{t('visualDashboard.decimals')}</Label>
+                      <Input
+                        type="number"
+                        value={config.decimals ?? ''}
+                        onChange={(e) => updateConfig('decimals')(e.target.value === '' ? undefined : Number(e.target.value))}
+                        min={0}
+                        max={6}
+                        placeholder="0-6"
+                        className="h-9"
+                      />
+                    </Field>
+                  </div>
+
+                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
+                    <Field>
+                      <Label>{t('visualDashboard.warningThreshold')}</Label>
+                      <Input
+                        type="number"
+                        value={config.warningThreshold ?? ''}
+                        onChange={(e) => updateConfig('warningThreshold')(e.target.value === '' ? undefined : Number(e.target.value))}
+                        className="h-9"
+                      />
+                    </Field>
+                    <Field>
+                      <Label>{t('visualDashboard.dangerThreshold')}</Label>
+                      <Input
+                        type="number"
+                        value={config.dangerThreshold ?? ''}
+                        onChange={(e) => updateConfig('dangerThreshold')(e.target.value === '' ? undefined : Number(e.target.value))}
+                        className="h-9"
+                      />
+                    </Field>
+                  </div>
 
                   <div className="flex items-center gap-4">
                     <label className="flex items-center gap-2 cursor-pointer">
@@ -295,6 +347,7 @@ export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updater
                     onChange={updateConfig('variant')}
                     options={[
                       { value: 'default', label: t('visualDashboard.default') },
+                      { value: 'segmented', label: t('visualDashboard.segmented') },
                       { value: 'icon', label: t('visualDashboard.icon') },
                       { value: 'circular', label: t('visualDashboard.circular') },
                     ]}
@@ -404,6 +457,16 @@ export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updater
                       className="h-9"
                     />
                   </Field>
+
+                  <Field>
+                    <Label>{t('visualDashboard.targetValue')}</Label>
+                    <Input
+                      type="number"
+                      value={config.target ?? ''}
+                      onChange={(e) => updateConfig('target')(e.target.value === '' ? undefined : Number(e.target.value))}
+                      className="h-9"
+                    />
+                  </Field>
                 </div>
               ),
             },
@@ -440,6 +503,17 @@ export function getLEDIndicatorSchema(config: any, ctx: SchemaContext, u: Update
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
+                  <SelectField
+                    label={t('visualDashboard.variant')}
+                    value={config.variant || 'default'}
+                    onChange={updateConfig('variant')}
+                    options={[
+                      { value: 'default', label: t('visualDashboard.default') },
+                      { value: 'pill', label: t('visualDashboard.pill') },
+                      { value: 'badge-card', label: t('visualDashboard.badgeCard') },
+                    ]}
+                  />
+
                   <SelectField
                     label={t('visualDashboard.size')}
                     value={config.size || 'md'}
@@ -540,4 +614,167 @@ export function getLEDIndicatorSchema(config: any, ctx: SchemaContext, u: Update
             },
           ],
         }
+}
+
+export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig, updateDataSource } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.variant')}
+                value={config.variant || 'arc'}
+                onChange={updateConfig('variant')}
+                options={[
+                  { value: 'arc', label: t('visualDashboard.gaugeArc') },
+                  { value: 'semi', label: t('visualDashboard.gaugeSemi') },
+                  { value: 'ring', label: t('visualDashboard.gaugeRing') },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <Field>
+                <Label>{t('visualDashboard.minValue')}</Label>
+                <Input type="number" value={config.min ?? 0} onChange={(e) => updateConfig('min')(Number(e.target.value))} className="h-9" />
+              </Field>
+              <Field>
+                <Label>{t('visualDashboard.maxShort')}</Label>
+                <Input type="number" value={config.max ?? 100} onChange={(e) => updateConfig('max')(Number(e.target.value))} className="h-9" />
+              </Field>
+              <Field>
+                <Label>{t('visualDashboard.unit')}</Label>
+                <Input value={config.unit ?? ''} onChange={(e) => updateConfig('unit')(e.target.value)} placeholder="%" className="h-9" />
+              </Field>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2">
+              <Field>
+                <Label>{t('visualDashboard.decimals')}</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  max={4}
+                  value={config.decimals ?? ''}
+                  onChange={(e) => updateConfig('decimals')(e.target.value === '' ? undefined : Number(e.target.value))}
+                  placeholder="Auto"
+                  className="h-9"
+                />
+              </Field>
+              <Field>
+                <Label>{t('visualDashboard.warningThreshold')}</Label>
+                <Input
+                  type="number"
+                  value={config.warningThreshold ?? 70}
+                  onChange={(e) => updateConfig('warningThreshold')(Number(e.target.value))}
+                  className="h-9"
+                />
+              </Field>
+              <Field>
+                <Label>{t('visualDashboard.dangerThreshold')}</Label>
+                <Input
+                  type="number"
+                  value={config.dangerThreshold ?? 90}
+                  onChange={(e) => updateConfig('dangerThreshold')(Number(e.target.value))}
+                  className="h-9"
+                />
+              </Field>
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.showNeedle ?? false}
+                onCheckedChange={(checked) => updateConfig('showNeedle')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.showNeedle')}</span>
+            </label>
+          </div>
+        ),
+      },
+    ],
+    dataSourceSections: [
+      {
+        type: 'data-source' as const,
+        props: {
+          dataSource: config.dataSource,
+          onChange: updateDataSource,
+          allowedTypes: ['device-metric', 'system', 'extension', 'transform', 'ai'],
+        },
+      },
+    ],
+  }
+}
+
+export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig, updateDataSource } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.columns')}
+                value={String(config.columns ?? 'auto')}
+                onChange={(v) => updateConfig('columns')(v === 'auto' ? 'auto' : Number(v))}
+                options={[
+                  { value: 'auto', label: t('visualDashboard.formatAuto') },
+                  { value: '2', label: '2' },
+                  { value: '3', label: '3' },
+                  { value: '4', label: '4' },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.showTrend ?? true}
+                onCheckedChange={(checked) => updateConfig('showTrend')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.showTrend')}</span>
+            </label>
+          </div>
+        ),
+      },
+    ],
+    dataSourceSections: [
+      {
+        type: 'data-source' as const,
+        props: {
+          dataSource: config.dataSource,
+          onChange: updateDataSource,
+          allowedTypes: ['device-metric', 'system', 'extension', 'transform', 'ai'],
+          multiple: true,
+          maxSources: 6,
+        },
+      },
+    ],
+  }
 }

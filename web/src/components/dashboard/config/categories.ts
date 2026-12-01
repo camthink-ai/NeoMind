@@ -15,19 +15,49 @@ export function getDeviceInfoProperties(t: (key: string) => string) {
   ]
 }
 
+export interface SystemMetricDef {
+  id: string
+  scope: 'host' | 'neomind'
+  name: string
+  description: string
+  unit: string
+  dataType: 'number' | 'bytes' | 'string'
+  isStatic?: boolean
+}
+
 // System metrics definitions factory (uses translations)
-export function getSystemMetrics(t: (key: string) => string) {
+export function getSystemMetrics(t: (key: string) => string): SystemMetricDef[] {
   return [
-    { id: 'uptime', name: t('systemDataSource.uptime'), description: t('systemDataSource.uptimeDesc'), unit: '', dataType: 'number' as const },
-    { id: 'cpu_count', name: t('systemDataSource.cpuCount'), description: t('systemDataSource.cpuCountDesc'), unit: ' cores', dataType: 'number' as const },
-    { id: 'total_memory', name: t('systemDataSource.totalMemory'), description: t('systemDataSource.totalMemoryDesc'), unit: ' GB', dataType: 'bytes' as const },
-    { id: 'used_memory', name: t('systemDataSource.usedMemory'), description: t('systemDataSource.usedMemoryDesc'), unit: ' GB', dataType: 'bytes' as const },
-    { id: 'free_memory', name: t('systemDataSource.freeMemory'), description: t('systemDataSource.freeMemoryDesc'), unit: ' GB', dataType: 'bytes' as const },
-    { id: 'available_memory', name: t('systemDataSource.availableMemory'), description: t('systemDataSource.availableMemoryDesc'), unit: ' GB', dataType: 'bytes' as const },
-    { id: 'memory_percent', name: t('systemDataSource.memoryPercent'), description: t('systemDataSource.memoryPercentDesc'), unit: '%', dataType: 'number' as const },
-    { id: 'platform', name: t('systemDataSource.platform'), description: t('systemDataSource.platformDesc'), unit: '', dataType: 'string' as const },
-    { id: 'arch', name: t('systemDataSource.arch'), description: t('systemDataSource.archDesc'), unit: '', dataType: 'string' as const },
-    { id: 'version', name: t('systemDataSource.version'), description: t('systemDataSource.versionDesc'), unit: '', dataType: 'string' as const },
+    // Dynamic host metrics (system:host)
+    { id: 'cpu_usage', scope: 'host', name: t('systemDataSource.cpuUsage'), description: t('systemDataSource.cpuUsageDesc'), unit: '%', dataType: 'number' },
+    { id: 'memory_percent', scope: 'host', name: t('systemDataSource.memoryPercent'), description: t('systemDataSource.memoryPercentDesc'), unit: '%', dataType: 'number' },
+    { id: 'used_memory_gb', scope: 'host', name: t('systemDataSource.usedMemory'), description: t('systemDataSource.usedMemoryDesc'), unit: 'GB', dataType: 'bytes' },
+    { id: 'available_memory_gb', scope: 'host', name: t('systemDataSource.availableMemory'), description: t('systemDataSource.availableMemoryDesc'), unit: 'GB', dataType: 'bytes' },
+    { id: 'free_memory_gb', scope: 'host', name: t('systemDataSource.freeMemory'), description: t('systemDataSource.freeMemoryDesc'), unit: 'GB', dataType: 'bytes' },
+    { id: 'disk_usage_percent', scope: 'host', name: t('systemDataSource.diskUsagePercent'), description: t('systemDataSource.diskUsagePercentDesc'), unit: '%', dataType: 'number' },
+    { id: 'disk_used_gb', scope: 'host', name: t('systemDataSource.diskUsedGb'), description: t('systemDataSource.diskUsedGbDesc'), unit: 'GB', dataType: 'bytes' },
+    { id: 'disk_free_gb', scope: 'host', name: t('systemDataSource.diskFreeGb'), description: t('systemDataSource.diskFreeGbDesc'), unit: 'GB', dataType: 'bytes' },
+    { id: 'net_rx_kbps', scope: 'host', name: t('systemDataSource.netRxKbps'), description: t('systemDataSource.netRxKbpsDesc'), unit: 'KB/s', dataType: 'number' },
+    { id: 'net_tx_kbps', scope: 'host', name: t('systemDataSource.netTxKbps'), description: t('systemDataSource.netTxKbpsDesc'), unit: 'KB/s', dataType: 'number' },
+    { id: 'cpu_temp_c', scope: 'host', name: t('systemDataSource.cpuTempC'), description: t('systemDataSource.cpuTempCDesc'), unit: '°C', dataType: 'number' },
+    { id: 'gpu_usage', scope: 'host', name: t('systemDataSource.gpuUsage'), description: t('systemDataSource.gpuUsageDesc'), unit: '%', dataType: 'number' },
+    { id: 'gpu_memory_percent', scope: 'host', name: t('systemDataSource.gpuMemoryPercent'), description: t('systemDataSource.gpuMemoryPercentDesc'), unit: '%', dataType: 'number' },
+    // Dynamic NeoMind metrics (system:neomind)
+    { id: 'process_cpu_percent', scope: 'neomind', name: t('systemDataSource.processCpuPercent'), description: t('systemDataSource.processCpuPercentDesc'), unit: '%', dataType: 'number' },
+    { id: 'process_memory_mb', scope: 'neomind', name: t('systemDataSource.processMemoryMb'), description: t('systemDataSource.processMemoryMbDesc'), unit: 'MB', dataType: 'bytes' },
+    { id: 'data_dir_mb', scope: 'neomind', name: t('systemDataSource.dataDirMb'), description: t('systemDataSource.dataDirMbDesc'), unit: 'MB', dataType: 'bytes' },
+    { id: 'uptime_secs', scope: 'neomind', name: t('systemDataSource.uptime'), description: t('systemDataSource.uptimeDesc'), unit: 's', dataType: 'number' },
+    { id: 'devices_total', scope: 'neomind', name: t('systemDataSource.devicesTotal'), description: t('systemDataSource.devicesTotalDesc'), unit: '', dataType: 'number' },
+    { id: 'devices_online', scope: 'neomind', name: t('systemDataSource.devicesOnline'), description: t('systemDataSource.devicesOnlineDesc'), unit: '', dataType: 'number' },
+    { id: 'devices_offline', scope: 'neomind', name: t('systemDataSource.devicesOffline'), description: t('systemDataSource.devicesOfflineDesc'), unit: '', dataType: 'number' },
+    { id: 'active_alerts', scope: 'neomind', name: t('systemDataSource.activeAlerts'), description: t('systemDataSource.activeAlertsDesc'), unit: '', dataType: 'number' },
+    { id: 'rules_triggered_today', scope: 'neomind', name: t('systemDataSource.rulesTriggeredToday'), description: t('systemDataSource.rulesTriggeredTodayDesc'), unit: '', dataType: 'number' },
+    // Static info properties (excluded from timeseries charts)
+    { id: 'cpu_count', scope: 'host', name: t('systemDataSource.cpuCount'), description: t('systemDataSource.cpuCountDesc'), unit: 'cores', dataType: 'number', isStatic: true },
+    { id: 'total_memory_gb', scope: 'host', name: t('systemDataSource.totalMemory'), description: t('systemDataSource.totalMemoryDesc'), unit: 'GB', dataType: 'bytes', isStatic: true },
+    { id: 'platform', scope: 'host', name: t('systemDataSource.platform'), description: t('systemDataSource.platformDesc'), unit: '', dataType: 'string', isStatic: true },
+    { id: 'arch', scope: 'host', name: t('systemDataSource.arch'), description: t('systemDataSource.archDesc'), unit: '', dataType: 'string', isStatic: true },
+    { id: 'version', scope: 'neomind', name: t('systemDataSource.version'), description: t('systemDataSource.versionDesc'), unit: '', dataType: 'string', isStatic: true },
   ]
 }
 

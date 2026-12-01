@@ -7,10 +7,35 @@
  * Pure presentational component — receives data and callbacks as props.
  */
 
-import { Check, Settings2, Plus, Share2, Maximize, Camera, Download, Link2, Sparkles, Loader2 } from 'lucide-react'
+import {
+  Check,
+  Settings2,
+  Plus,
+  Share2,
+  Maximize,
+  Camera,
+  Download,
+  Upload,
+  FileJson,
+  Link2,
+  Sparkles,
+  Loader2,
+  RefreshCw,
+  Undo2,
+  Redo2,
+  Clock,
+  LayoutGrid,
+} from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -44,10 +69,24 @@ export interface DashboardToolbarProps {
   /** Persist a new manual order (array of dashboard IDs, index 0 = first). */
   onDashboardReorder?: (newOrder: string[]) => void
   onSwitchToSidebar: () => void
+  onOpenCreateDialog?: () => void
+  onExportJson?: () => void
+  onOpenImportJson?: () => void
 
   // Edit mode
   editMode: boolean
   setEditMode: (mode: boolean) => void
+
+  // Global view controls & undo/redo
+  globalTimeWindow?: string
+  onGlobalTimeWindowChange?: (value: string) => void
+  density?: 'compact' | 'normal' | 'spacious'
+  onDensityChange?: (value: 'compact' | 'normal' | 'spacious') => void
+  onRefreshAll?: () => void
+  canUndo?: boolean
+  canRedo?: boolean
+  onUndo?: () => void
+  onRedo?: () => void
 
   // Mobile state
   isMobile: boolean
@@ -105,8 +144,20 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
     onDashboardDelete,
     onDashboardReorder,
     onSwitchToSidebar,
+    onOpenCreateDialog,
+    onExportJson,
+    onOpenImportJson,
     editMode,
     setEditMode,
+    globalTimeWindow = 'component',
+    onGlobalTimeWindowChange,
+    density = 'normal',
+    onDensityChange,
+    onRefreshAll,
+    canUndo = false,
+    canRedo = false,
+    onUndo,
+    onRedo,
     isMobile,
     setMobileSelectedId,
     setMobileEditBarOpen,
@@ -168,6 +219,7 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
           onDelete={onDashboardDelete}
           onReorder={onDashboardReorder}
           onSwitchToSidebar={onSwitchToSidebar}
+          onOpenCreateDialog={onOpenCreateDialog}
         />
       ) : (
         /* Sidebar mode on desktop: the page title above already shows the
@@ -181,6 +233,97 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
             size="icon" ships sm:h-10 which otherwise wins on desktop.
             ml-* keeps a gap from the tab strip when tabs crowd the row. */}
         <div className="flex items-center gap-1 shrink-0 ml-3 sm:ml-4">
+          {onGlobalTimeWindowChange && !isMobile && (
+            <Select value={globalTimeWindow || 'component'} onValueChange={onGlobalTimeWindowChange}>
+              <SelectTrigger
+                className="h-7 w-auto min-w-[96px] gap-1.5 px-2 text-xs border-border bg-background"
+                aria-label={t('visualDashboard.toolbarTimeRange.label')}
+              >
+                <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="component">{t('visualDashboard.followCard')}</SelectItem>
+                <SelectItem value="last_15min">{t('visualDashboard.toolbarTimeRange.last15min')}</SelectItem>
+                <SelectItem value="last_1hour">{t('visualDashboard.toolbarTimeRange.last1hour')}</SelectItem>
+                <SelectItem value="last_6hours">{t('visualDashboard.toolbarTimeRange.last6hours')}</SelectItem>
+                <SelectItem value="last_24hours">{t('visualDashboard.toolbarTimeRange.last24hours')}</SelectItem>
+                <SelectItem value="last_7days">{t('visualDashboard.toolbarTimeRange.last7days')}</SelectItem>
+                <SelectItem value="last_30days">{t('visualDashboard.toolbarTimeRange.last30days')}</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+
+          {editMode && onDensityChange && !isMobile && (
+            <Select value={density || 'normal'} onValueChange={(v) => onDensityChange(v as 'compact' | 'normal' | 'spacious')}>
+              <SelectTrigger
+                className="h-7 w-auto min-w-[84px] gap-1.5 px-2 text-xs border-border bg-background"
+                aria-label={t('visualDashboard.density.label')}
+              >
+                <LayoutGrid className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                <SelectItem value="compact">{t('visualDashboard.density.compact')}</SelectItem>
+                <SelectItem value="normal">{t('visualDashboard.density.normal')}</SelectItem>
+                <SelectItem value="spacious">{t('visualDashboard.density.spacious')}</SelectItem>
+              </SelectContent>
+            </Select>
+          )}
+
+          {onRefreshAll && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                  onClick={onRefreshAll}
+                  aria-label={t('visualDashboard.refresh')}
+                >
+                  <RefreshCw className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('visualDashboard.refresh')}</TooltipContent>
+            </Tooltip>
+          )}
+
+          {editMode && onUndo && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                  disabled={!canUndo}
+                  onClick={onUndo}
+                  aria-label={t('visualDashboard.undo')}
+                >
+                  <Undo2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('visualDashboard.undo')}</TooltipContent>
+            </Tooltip>
+          )}
+
+          {editMode && onRedo && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                  disabled={!canRedo}
+                  onClick={onRedo}
+                  aria-label={t('visualDashboard.redo')}
+                >
+                  <Redo2 className="h-4 w-4" />
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom">{t('visualDashboard.redo')}</TooltipContent>
+            </Tooltip>
+          )}
+
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -308,6 +451,42 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
             importDialogOpen={importDialogOpen}
             onImportDialogOpenChange={onImportDialogOpenChange}
           />
+
+          {(onExportJson || onOpenImportJson) && (
+            <DropdownMenu>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
+                      aria-label={t('visualDashboard.jsonIO.title')}
+                    >
+                      <FileJson className="h-4 w-4" />
+                    </Button>
+                  </DropdownMenuTrigger>
+                </TooltipTrigger>
+                <TooltipContent side="bottom">
+                  {t('visualDashboard.jsonIO.title')}
+                </TooltipContent>
+              </Tooltip>
+              <DropdownMenuContent align="end">
+                {onExportJson && (
+                  <DropdownMenuItem onClick={onExportJson} disabled={!currentDashboardId}>
+                    <Download className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.jsonIO.exportJson')}</span>
+                  </DropdownMenuItem>
+                )}
+                {onOpenImportJson && (
+                  <DropdownMenuItem onClick={onOpenImportJson}>
+                    <Upload className="mr-2 h-4 w-4" />
+                    <span>{t('visualDashboard.jsonIO.importJson')}</span>
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+          )}
 
           <Tooltip>
             <TooltipTrigger asChild>

@@ -30,6 +30,8 @@ export type DashboardStore = {
   componentLibraryOpen: boolean
   configPanelOpen: boolean
   templateDialogOpen: boolean
+  // Layout slice history reset hook
+  clearLayoutHistory?: () => void
   // DeviceSlice
   devices: import('@/types').Device[]
   // ExtensionSlice

@@ -12,12 +12,12 @@ import { makeUpdaters } from './helpers'
 import type { SchemaContext, SchemaFactory } from './types'
 
 // Built-in schemas
-import { getValueCardSchema, getSparklineSchema, getProgressBarSchema, getLEDIndicatorSchema } from './builtIn/indicators'
+import { getValueCardSchema, getSparklineSchema, getProgressBarSchema, getLEDIndicatorSchema, getGaugeSchema, getKpiGroupSchema } from './builtIn/indicators'
 import { getLineChartSchema, getAreaChartSchema, getBarChartSchema, getPieChartSchema } from './builtIn/charts'
 import { getToggleSwitchSchema } from './builtIn/controls'
-import { getImageDisplaySchema, getImageHistorySchema, getWebDisplaySchema, getMarkdownDisplaySchema, getVideoDisplaySchema } from './builtIn/display'
+import { getImageDisplaySchema, getImageHistorySchema, getWebDisplaySchema, getMarkdownDisplaySchema, getVideoDisplaySchema, getSectionHeaderSchema, getStatusTableSchema, getClockBannerSchema } from './builtIn/display'
 import { getMapDisplaySchema, getCustomLayerSchema } from './builtIn/spatial'
-import { getAgentMonitorSchema, getAIAnalystSchema } from './builtIn/business'
+import { getAgentMonitorSchema, getAIAnalystSchema, getDeviceCardSchema, getAlertFeedSchema } from './builtIn/business'
 
 // Dynamic (extension / community / custom)
 import { getDynamicSchema } from './dynamic'
@@ -37,6 +37,8 @@ const registry: Record<string, SchemaFactory> = {
   'sparkline': getSparklineSchema,
   'progress-bar': getProgressBarSchema,
   'led-indicator': getLEDIndicatorSchema,
+  'gauge': getGaugeSchema,
+  'kpi-group': getKpiGroupSchema,
 
   // Charts
   'line-chart': getLineChartSchema,
@@ -53,6 +55,9 @@ const registry: Record<string, SchemaFactory> = {
   'web-display': getWebDisplaySchema,
   'markdown-display': getMarkdownDisplaySchema,
   'video-display': getVideoDisplaySchema,
+  'section-header': getSectionHeaderSchema,
+  'status-table': getStatusTableSchema,
+  'clock-banner': getClockBannerSchema,
 
   // Spatial
   'map-display': getMapDisplaySchema,
@@ -61,6 +66,8 @@ const registry: Record<string, SchemaFactory> = {
   // Business
   'agent-monitor-widget': getAgentMonitorSchema,
   'ai-analyst': getAIAnalystSchema,
+  'device-card': getDeviceCardSchema,
+  'alert-feed': getAlertFeedSchema,
 }
 
 // ---------------------------------------------------------------------------

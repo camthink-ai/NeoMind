@@ -52,6 +52,7 @@ export interface DashboardTabBarProps {
   /** Persist a new manual order (array of dashboard IDs, index 0 = leftmost). */
   onReorder?: (newOrder: string[]) => void
   onSwitchToSidebar: () => void
+  onOpenCreateDialog?: () => void
   className?: string
 }
 
@@ -65,6 +66,7 @@ export function DashboardTabBar({
   onDelete,
   onReorder,
   onSwitchToSidebar,
+  onOpenCreateDialog,
   className,
 }: DashboardTabBarProps) {
   const { t } = useTranslation('dashboardComponents')
@@ -291,7 +293,7 @@ export function DashboardTabBar({
             })}
             <DropdownMenuSeparator />
             <DropdownMenuItem
-              onClick={() => setShowCreateInput(true)}
+              onClick={() => (onOpenCreateDialog ? onOpenCreateDialog() : setShowCreateInput(true))}
               className="gap-2"
             >
               <Plus className="h-4 w-4" />
@@ -376,7 +378,7 @@ export function DashboardTabBar({
             <Button
               variant="ghost"
               size="icon"
-              onClick={() => setShowCreateInput(true)}
+              onClick={() => (onOpenCreateDialog ? onOpenCreateDialog() : setShowCreateInput(true))}
               className="h-7 w-7 sm:h-7 sm:w-7 shrink-0"
               aria-label={t('tabBar.newDashboard')}
               disabled={showCreateInput}

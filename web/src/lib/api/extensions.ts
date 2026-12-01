@@ -281,7 +281,7 @@ export const extensionsApi = {
    * Uses getMetricData to fetch historical data
    */
   queryData: async (params: ExtensionQueryParams): Promise<ExtensionQueryResult> => {
-    const { extension_id, command: _command, field: metric, start_time, end_time, limit } = params
+    const { extension_id, command: _command, field: metric, start_time, end_time, limit, bucketed } = params
 
     try {
       // Convert milliseconds to seconds for backend (backend expects seconds)
@@ -295,15 +295,18 @@ export const extensionsApi = {
         start: number
         end: number
         count: number
+        latest_timestamp?: number | null
         data: Array<{ timestamp: number; value: unknown; quality: string }>
-      }>(`/extensions/${extension_id}/metrics/${metric}/data${start_sec !== undefined || end_sec !== undefined || limit !== undefined ? `?${new URLSearchParams({
+      }>(`/extensions/${extension_id}/metrics/${metric}/data${start_sec !== undefined || end_sec !== undefined || limit !== undefined || bucketed ? `?${new URLSearchParams({
           ...(start_sec !== undefined && { start: start_sec.toString() }),
           ...(end_sec !== undefined && { end: end_sec.toString() }),
           ...(limit !== undefined && { limit: limit.toString() }),
+          ...(bucketed && { bucketed: 'true' }),
         } as any).toString()}` : ''}`)
 
       return {
         source_id: result.source_id,
+        latest_timestamp: result.latest_timestamp ?? null,
         data_points: result.data.map(p => ({
           timestamp: p.timestamp,
           value: p.value as any,
@@ -398,7 +401,7 @@ export const extensionsApi = {
       ...(bucketed ? { bucketed: 'true' } : {}),
       ...(offset ? { offset: String(offset) } : {}),
     }).toString()
-    return fetchAPI<{ source_id: string; data: Array<{ timestamp: number; value: unknown; quality: number | null }>; count: number; total_count?: number }>(`/telemetry?${qs}`)
+    return fetchAPI<{ source_id: string; data: Array<{ timestamp: number; value: unknown; quality: number | null }>; count: number; total_count?: number; latest_timestamp?: number | null }>(`/telemetry?${qs}`)
   },
 
 }

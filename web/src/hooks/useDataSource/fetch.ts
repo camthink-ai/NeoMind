@@ -57,8 +57,10 @@ function createCache<T>(ttl: number, maxSize: number) {
   }
 }
 
-const telemetryCache = createCache<{ data: number[]; raw?: unknown[] }>(30000, 100)
+const telemetryCache = createCache<{ data: number[]; raw?: unknown[]; latestTimestamp?: number | null }>(30000, 100)
 const systemStatsCache = createCache<unknown>(30000, 40)
+const systemStatsRawCache = createCache<any>(2000, 2)
+let systemStatsRawInflight: Promise<any> | null = null
 export const extensionDataCache = createCache<unknown>(30000, 100)
 
 let cacheCleanupInterval: ReturnType<typeof setInterval> | null = null
@@ -112,7 +114,18 @@ const extractTimestamp = (point: unknown): number => {
 // Telemetry fetching (from telemetryFetch.ts)
 // ============================================================================
 
-const telemetryInflight = new Map<string, Promise<{ data: number[]; raw?: unknown[]; success: boolean }>>()
+let telemetryRefreshEpoch = 0
+
+export function getTelemetryRefreshEpoch(): number {
+  return telemetryRefreshEpoch
+}
+
+export function bumpTelemetryRefreshEpoch(): number {
+  telemetryRefreshEpoch += 1
+  return telemetryRefreshEpoch
+}
+
+const telemetryInflight = new Map<string, Promise<{ data: number[]; raw?: unknown[]; success: boolean; latestTimestamp?: number | null }>>()
 
 /**
  * Decide what image raw points to store in the telemetry cache.
@@ -151,14 +164,14 @@ export async function fetchHistoricalTelemetry(
   bypassCache: boolean = false,
   timeWindow?: TimeWindowConfig,
   isImageSource: boolean = false,
-): Promise<{ data: number[]; raw?: unknown[]; success: boolean }> {
-  // Include a time bucket (minute-aligned) in the cache key so that stale data
-  // from a previous time period is never served when fresh data is available.
-  const timeBucket = Math.floor(Date.now() / 60000) // changes every 60s, aligned to cache TTL
-  const cacheKey = `${deviceId}|${metricId}|${timeRange}|${limit}|${aggregate}|${timeWindow?.type ?? 'rel'}|${timeBucket}`
+): Promise<{ data: number[]; raw?: unknown[]; success: boolean; latestTimestamp?: number | null }> {
+  // Include a time bucket (minute-aligned) + explicit custom bounds in the cache key
+  // so stale data is never served when custom start/end changes.
+  const timeBucket = Math.floor(Date.now() / 60000)
+  const cacheKey = `${deviceId}|${metricId}|${timeRange}|${limit}|${aggregate}|${timeWindow?.type ?? 'rel'}|${timeWindow?.startTime ?? ''}|${timeWindow?.endTime ?? ''}|${telemetryRefreshEpoch}|${timeBucket}`
   const cached = telemetryCache.get(cacheKey)
 
-  if (!bypassCache && cached) return { data: cached.data, raw: cached.raw, success: true }
+  if (!bypassCache && cached) return { data: cached.data, raw: cached.raw, success: true, latestTimestamp: cached.latestTimestamp ?? null }
   if (!bypassCache && telemetryInflight.has(cacheKey)) return telemetryInflight.get(cacheKey)!
 
   const fetchPromise = (async () => {
@@ -179,10 +192,6 @@ export async function fetchHistoricalTelemetry(
         endSec = Math.floor(now / 1000)
       }
 
-      // Image/large-payload metrics: fetch exactly `limit` newest points.
-      // Do NOT use bucketed mode for images — bucketing collapses multiple
-      // images within the same time bucket into one, losing data.
-      // Detection: explicit isImageSource flag OR metricId naming heuristic.
       const isImgByMetric = !!(metricId && (
         metricId.toLowerCase().includes('image') ||
         metricId.toLowerCase().includes('img') ||
@@ -191,25 +200,31 @@ export async function fetchHistoricalTelemetry(
         metricId.toLowerCase().includes('values.image')
       ))
       const isImgMetric = isImageSource || isImgByMetric
-      // Images: no bucketing — just fetch `limit` newest points.
-      // For non-image metrics with timeWindow, fetch up to 3000 for bucketed display.
-      // For image metrics, always respect the caller's limit to avoid huge payloads (base64).
+      const useBucketed = !isImgMetric && aggregate === 'raw' && includeRawPoints
       const fetchLimit = isImgMetric
         ? limit
-        : timeWindow
-          ? 3000
-          : Math.max(limit * 2, timeRange <= 1 ? 100 : Math.min(Math.ceil(timeRange * 17), 1000))
+        : useBucketed
+          ? Math.max(limit || 50, 50)
+          : timeWindow
+            ? 3000
+            : Math.max(limit * 2, timeRange <= 1 ? 100 : Math.min(Math.ceil(timeRange * 17), 1000))
 
-      // Use unified telemetry endpoint for transform/ai sources, device endpoint otherwise
-      const isUnifiedSource = deviceId.startsWith('transform:') || deviceId.startsWith('ai:')
+      // Use unified telemetry endpoint for transform/ai/system sources, device endpoint otherwise
+      const isUnifiedSource =
+        deviceId.startsWith('transform:') ||
+        deviceId.startsWith('ai:') ||
+        deviceId.startsWith('system:')
       let metricData: unknown[] | undefined
+      let latestTimestamp: number | null = null
 
       const apiStart = performance.now()
       if (isUnifiedSource) {
-        const response = await api.queryTelemetry(deviceId, metricId, startSec, endSec, fetchLimit, false)
+        const response = await api.queryTelemetry(deviceId, metricId, startSec, endSec, fetchLimit, useBucketed)
         metricData = response?.data as unknown[] | undefined
+        latestTimestamp = response?.latest_timestamp ?? null
       } else {
-        const response = await api.getDeviceTelemetry(deviceId, metricId, startSec, endSec, fetchLimit, undefined, false)
+        const response = await api.getDeviceTelemetry(deviceId, metricId, startSec, endSec, fetchLimit, undefined, useBucketed)
+        latestTimestamp = response?.latest_timestamp ?? null
 
         // Find metric data — exact match, then case-insensitive
         if (response?.data && typeof response.data === 'object') {
@@ -289,15 +304,13 @@ export async function fetchHistoricalTelemetry(
         } else {
           // raw — sort once then cap, instead of O(n²) per-point insertion.
           // Backend returns newest-first; sort ascending (oldest-first) for display.
-          const displayLimit = limit || 50
-          const _preserveAll = includeRawPoints
-
           // Sort indices by timestamp ascending to avoid creating wrapper objects
           const indices = metricData.map((_, i) => i)
           indices.sort((a, b) => extractTimestamp(metricData[a]) - extractTimestamp(metricData[b]))
           const ascData = indices.map(i => metricData[i])
 
-          // Apply limit (keep newest = last N)
+          // Apply limit only for non-bucketed queries; bucketed queries already span [start, end] at target density
+          const displayLimit = useBucketed ? Math.max(limit || 50, ascData.length) : (limit || 50)
           const trimmed = ascData.length > displayLimit
             ? ascData.slice(ascData.length - displayLimit)
             : ascData
@@ -325,11 +338,11 @@ export async function fetchHistoricalTelemetry(
 
         const rawToCache =
           isImgMetric && rawPoints ? selectImageRawForCache(rawPoints) : rawPoints
-        telemetryCache.set(cacheKey, { data: values, raw: rawToCache }, { cachedAt: Date.now() })
-        return { data: values, raw: rawPoints, success: true }
+        telemetryCache.set(cacheKey, { data: values, raw: rawToCache, latestTimestamp: null }, { cachedAt: Date.now() })
+        return { data: values, raw: rawPoints, success: true, latestTimestamp: null }
       }
 
-      return { data: [], success: false }
+      return { data: [], success: false, latestTimestamp }
     } catch (error) {
       // Network errors are expected when offline — log as warning, not error
       if (isNetworkError(error)) {
@@ -337,7 +350,7 @@ export async function fetchHistoricalTelemetry(
       } else {
         logError(error, { operation: 'Fetch historical telemetry' })
       }
-      return { data: [], success: false }
+      return { data: [], success: false, latestTimestamp: null }
     }
   })()
 
@@ -356,25 +369,75 @@ export { telemetryCache }
 // System stats fetching (from systemFetch.ts)
 // ============================================================================
 
+async function getSystemStatsRawSingleFlight(): Promise<any | null> {
+  const cached = systemStatsRawCache.get('raw')
+  if (cached) return cached
+  if (systemStatsRawInflight) return systemStatsRawInflight
+
+  systemStatsRawInflight = (async () => {
+    try {
+      const api = (await import('@/lib/api')).api
+      const stats = await api.getSystemStats()
+      if (stats) systemStatsRawCache.set('raw', stats)
+      return stats ?? null
+    } finally {
+      systemStatsRawInflight = null
+    }
+  })()
+  return systemStatsRawInflight
+}
+
 export async function fetchSystemStats(metric: string): Promise<{ data: unknown; success: boolean }> {
   const cacheKey = `system|${metric}`
   const cached = systemStatsCache.get(cacheKey)
   if (cached !== undefined) return { data: cached, success: true }
 
   try {
-    const api = (await import('@/lib/api')).api
-    const stats = await api.getSystemStats()
+    const stats = await getSystemStatsRawSingleFlight()
     if (!stats) return { data: null, success: false }
 
+    const BYTES_PER_GIB = 1024 * 1024 * 1024
+    const BYTES_PER_MIB = 1024 * 1024
     let value: unknown = null
     switch (metric) {
-      case 'uptime': value = stats.uptime; break
+      case 'cpu_usage': value = stats.cpu_usage; break
       case 'cpu_count': value = stats.cpu_count; break
-      case 'total_memory': value = stats.total_memory / (1024 * 1024 * 1024); break
-      case 'used_memory': value = stats.used_memory / (1024 * 1024 * 1024); break
-      case 'free_memory': value = stats.free_memory / (1024 * 1024 * 1024); break
-      case 'available_memory': value = stats.available_memory / (1024 * 1024 * 1024); break
-      case 'memory_percent': value = stats.used_memory / stats.total_memory * 100; break
+      case 'total_memory_gb':
+      case 'total_memory': value = stats.total_memory / BYTES_PER_GIB; break
+      case 'used_memory_gb':
+      case 'used_memory': value = stats.used_memory / BYTES_PER_GIB; break
+      case 'free_memory_gb':
+      case 'free_memory': value = stats.free_memory / BYTES_PER_GIB; break
+      case 'available_memory_gb':
+      case 'available_memory': value = stats.available_memory / BYTES_PER_GIB; break
+      case 'memory_percent':
+        value = stats.total_memory > 0 ? (stats.used_memory / stats.total_memory) * 100 : 0
+        break
+      case 'disk_usage_percent': value = stats.disk_usage_percent ?? null; break
+      case 'disk_used_gb': value = stats.disk_used_gb ?? null; break
+      case 'disk_free_gb': value = stats.disk_free_gb ?? null; break
+      case 'net_rx_kbps': value = stats.net_rx_kbps ?? null; break
+      case 'net_tx_kbps': value = stats.net_tx_kbps ?? null; break
+      case 'cpu_temp_c': value = stats.cpu_temp_c ?? null; break
+      case 'gpu_usage': value = stats.gpu_usage ?? null; break
+      case 'gpu_memory_percent': value = stats.gpu_memory_percent ?? null; break
+      case 'process_cpu_percent': value = stats.process?.cpu_usage ?? null; break
+      case 'process_memory_mb':
+        value = stats.process ? stats.process.memory_bytes / BYTES_PER_MIB : null
+        break
+      case 'data_dir_mb':
+        value = stats.data_dir ? stats.data_dir.bytes / BYTES_PER_MIB : null
+        break
+      case 'uptime_secs':
+      case 'uptime': value = stats.uptime; break
+      case 'devices_total':
+      case 'device_count': value = stats.stats?.devices?.total_devices ?? null; break
+      case 'devices_online':
+      case 'online_devices': value = stats.stats?.devices?.online_devices ?? null; break
+      case 'devices_offline':
+      case 'offline_devices': value = stats.stats?.devices?.offline_devices ?? null; break
+      case 'active_alerts': value = stats.stats?.alerts?.active_alerts ?? null; break
+      case 'rules_triggered_today': value = stats.stats?.rules?.triggered_today ?? null; break
       case 'platform': value = stats.platform; break
       case 'arch': value = stats.arch; break
       case 'version': value = stats.version; break
@@ -555,4 +618,47 @@ export async function fetchDeviceTelemetry(deviceId: string): Promise<{ success:
 
 export function hasActiveFetch(deviceId: string): boolean {
   return activeFetches.has(deviceId)
+}
+
+const activeDerivedFetches = new Set<string>()
+
+/**
+ * Fetch the latest value for a derived telemetry namespace (`ai:{id}` or `transform:{id}`)
+ * and populate `deviceTelemetry[sourceKey][metricId]` with `isVirtual=true` so dashboard
+ * cards bound in `mode: 'latest'` render immediately instead of showing blank/dash.
+ */
+export async function fetchDerivedMetricLatest(sourceKey: string, metricId: string): Promise<void> {
+  if (!sourceKey || !metricId) return
+  const key = `${sourceKey}:${metricId}`
+  if (activeDerivedFetches.has(key)) return
+  activeDerivedFetches.add(key)
+  try {
+    const api = (await import('@/lib/api')).api
+    const nowSec = Math.floor(Date.now() / 1000)
+    const response = await api.queryTelemetry(
+      sourceKey,
+      metricId,
+      nowSec - 86400 * 30,
+      nowSec + 60,
+      20,
+      false,
+    )
+    const points = Array.isArray(response?.data) ? response.data : []
+    if (points.length === 0) return
+    let latest = points[0]
+    for (const pt of points) {
+      if ((pt?.timestamp ?? -Infinity) >= (latest?.timestamp ?? -Infinity)) {
+        latest = pt
+      }
+    }
+    if (latest && latest.value !== undefined) {
+      useStore.getState().updateDeviceMetric(sourceKey, metricId, latest.value, true)
+    }
+  } catch (err) {
+    if (!isNetworkError(err)) {
+      logError(err, { operation: `fetchDerivedMetricLatest(${key})` })
+    }
+  } finally {
+    activeDerivedFetches.delete(key)
+  }
 }

@@ -69,6 +69,8 @@ export type TimeWindowType =
   | 'last_1hour'     // Last 1 hour
   | 'last_6hours'    // Last 6 hours
   | 'last_24hours'   // Last 24 hours
+  | 'last_7days'     // Last 7 days
+  | 'last_30days'    // Last 30 days
   | 'today'          // Today (from 00:00)
   | 'yesterday'      // Yesterday
   | 'this_week'      // This week
@@ -103,6 +105,8 @@ interface DataSourceBase {
   aggregate?: 'raw' | 'avg' | 'min' | 'max' | 'sum'
   timeWindow?: TimeWindowConfig
   aggregateExt?: TelemetryAggregate
+  /** When true, ignore toolbar globalTimeWindow overrides and keep component's own range */
+  lockTimeWindow?: boolean
 }
 
 // ============================================================================
@@ -219,6 +223,7 @@ export interface DataSource {
   limit?: number
   aggregate?: 'raw' | 'avg' | 'min' | 'max' | 'sum'
   timeWindow?: TimeWindowConfig
+  lockTimeWindow?: boolean
   aggregateExt?: TelemetryAggregate
   infoProperty?: 'name' | 'status' | 'online' | 'last_seen' | 'device_type' | 'plugin_name' | 'adapter_id'
   systemMetric?: 'uptime' | 'cpu_count' | 'total_memory' | 'used_memory' | 'free_memory' | 'available_memory' | 'memory_percent' | 'platform' | 'arch' | 'version'
@@ -262,12 +267,13 @@ export function hoursToTimeWindow(hours: number): TimeWindowConfig {
     [1, 'last_1hour'],
     [6, 'last_6hours'],
     [24, 'last_24hours'],
-    [24 * 7, 'this_week'],
+    [24 * 7, 'last_7days'],
+    [24 * 30, 'last_30days'],
   ]
   for (const [h, type] of mapping) {
     if (hours <= h) return { type }
   }
-  return { type: 'last_24hours' }
+  return { type: 'last_30days' }
 }
 
 /**
@@ -308,11 +314,66 @@ export function getSourceId(ds: DataSource): string | undefined {
 // Unified field migration + helpers (Phase 1)
 // ============================================================================
 
+/** Legacy system metric name aliases mapped to canonical system:host / system:neomind IDs. */
+export const LEGACY_SYSTEM_METRIC_MAP: Record<string, string> = {
+  used_memory: 'used_memory_gb',
+  free_memory: 'free_memory_gb',
+  available_memory: 'available_memory_gb',
+  total_memory: 'total_memory_gb',
+  uptime: 'uptime_secs',
+  device_count: 'devices_total',
+  online_devices: 'devices_online',
+  offline_devices: 'devices_offline',
+}
+
+export const SYSTEM_NEOMIND_METRICS = new Set<string>([
+  'process_cpu_percent',
+  'process_memory_mb',
+  'data_dir_mb',
+  'uptime_secs',
+  'devices_total',
+  'devices_online',
+  'devices_offline',
+  'active_alerts',
+  'rules_triggered_today',
+  'version',
+])
+
+export function mapLegacySystemMetric(metric?: string): string {
+  if (!metric) return 'cpu_usage'
+  return LEGACY_SYSTEM_METRIC_MAP[metric] ?? metric
+}
+
+export function resolveSystemScope(metric?: string): 'host' | 'neomind' {
+  const canonical = mapLegacySystemMetric(metric)
+  return SYSTEM_NEOMIND_METRICS.has(canonical) ? 'neomind' : 'host'
+}
+
 /**
  * Migrate a legacy DataSource to carry unified source/mode/id/field fields.
- * Idempotent — already-migrated sources pass through unchanged.
+ * Idempotent — already-migrated sources pass through unchanged (except system legacy alias upgrade).
  */
 export function migrateToUnified(ds: DataSource): DataSource {
+  // Always upgrade legacy system metric names & host/neomind scopes even when pre-migrated
+  if (ds.type === 'system' || ds.source === 'system') {
+    const rawField = ds.field ?? ds.metricId ?? ds.property ?? ds.systemMetric
+    const mappedField = mapLegacySystemMetric(rawField)
+    const scope = (ds.id === 'host' || ds.id === 'neomind')
+      ? (rawField && LEGACY_SYSTEM_METRIC_MAP[rawField] ? resolveSystemScope(mappedField) : ds.id)
+      : resolveSystemScope(mappedField)
+    const mode: DataSourceMode = ds.mode ?? ((ds.timeRange || ds.timeWindow) ? 'timeseries' : 'latest')
+    return {
+      ...ds,
+      type: 'system',
+      source: 'system',
+      id: scope,
+      field: mappedField,
+      property: mappedField,
+      metricId: mappedField,
+      systemMetric: mappedField as any,
+      mode,
+    }
+  }
   if (ds.source && ds.mode && ds.id !== undefined && ds.field !== undefined) return ds
   const m = { ...ds }
   switch (ds.type) {
@@ -333,8 +394,6 @@ export function migrateToUnified(ds: DataSource): DataSource {
       m.source = 'extension'; m.id = ds.extensionId || ds.sourceId; m.field = ds.extensionMetric; m.mode = 'timeseries'; break
     case 'extension-command':
       m.source = 'extension'; m.id = ds.extensionId || ds.sourceId; m.field = ds.extensionCommand; m.mode = 'command'; break
-    case 'system':
-      m.source = 'system'; m.id = 'neomind'; m.field = ds.systemMetric; m.mode = 'latest'; break
     case 'transform':
       m.source = 'transform'; m.id = ds.transformId || ds.sourceId?.replace('transform:', ''); m.field = ds.metricId; m.mode = 'timeseries'; break
     case 'agent':
@@ -355,8 +414,6 @@ export function migrateToUnified(ds: DataSource): DataSource {
       } else if (m.source === 'extension') {
         if (m.mode === 'command') m.extensionCommand = m.field
         else m.extensionMetric = m.field
-      } else if (m.source === 'system') {
-        m.systemMetric = m.field as any
       } else {
         m.metricId = m.field
       }
@@ -395,6 +452,9 @@ export function getEventDeviceId(ds: DataSource): string | undefined {
   if (source === 'ai' && !id.startsWith('ai:')) {
     return `ai:${id}`
   }
+  if (source === 'system' && !id.startsWith('system:')) {
+    return `system:${id}`
+  }
   return id
 }
 
@@ -412,6 +472,8 @@ export type GenericComponentType =
   | 'led-indicator'
   | 'sparkline'
   | 'progress-bar'
+  | 'gauge'
+  | 'kpi-group'
   // Charts
   | 'line-chart'
   | 'area-chart'
@@ -424,6 +486,9 @@ export type GenericComponentType =
   | 'image-history'
   | 'web-display'
   | 'markdown-display'
+  | 'section-header'
+  | 'status-table'
+  | 'clock-banner'
   // Spatial & Media
   | 'map-display'
   | 'video-display'
@@ -436,6 +501,8 @@ export type GenericComponentType =
 export type BusinessComponentType =
   | 'agent-monitor-widget'
   | 'ai-analyst'
+  | 'device-card'
+  | 'alert-feed'
 
 /**
  * All Implemented Component Types
@@ -556,6 +623,8 @@ export const COMPONENT_SIZE_CONSTRAINTS: Partial<Record<ImplementedComponentType
   'led-indicator': { minW: 1, minH: 1, defaultW: 2, defaultH: 1, maxW: 3, maxH: 2, preserveAspect: true },
   'sparkline': { minW: 2, minH: 1, defaultW: 4, defaultH: 2, maxW: 8, maxH: 3 },
   'progress-bar': { minW: 2, minH: 1, defaultW: 4, defaultH: 1, maxW: 12, maxH: 3 },
+  'gauge': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 8, maxH: 6 },
+  'kpi-group': { minW: 3, minH: 2, defaultW: 6, defaultH: 2, maxW: 12, maxH: 4 },
 
   // Charts - need enough space for axes and legend
   'line-chart': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
@@ -571,6 +640,9 @@ export const COMPONENT_SIZE_CONSTRAINTS: Partial<Record<ImplementedComponentType
   'image-history': { minW: 4, minH: 3, defaultW: 6, defaultH: 5, maxW: 12, maxH: 12 },
   'web-display': { minW: 3, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 12 },
   'markdown-display': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 12, maxH: 12 },
+  'section-header': { minW: 2, minH: 1, defaultW: 12, defaultH: 1, maxW: 12, maxH: 2 },
+  'status-table': { minW: 3, minH: 2, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
+  'clock-banner': { minW: 2, minH: 1, defaultW: 12, defaultH: 1, maxW: 12, maxH: 3 },
 
   // Spatial & Media
   'map-display': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 12 },
@@ -580,6 +652,8 @@ export const COMPONENT_SIZE_CONSTRAINTS: Partial<Record<ImplementedComponentType
   // Business Components
   'agent-monitor-widget': { minW: 4, minH: 4, defaultW: 6, defaultH: 5, maxW: 12, maxH: 8 },
   'ai-analyst': { minW: 3, minH: 3, defaultW: 4, defaultH: 5, maxW: 8, maxH: 8 },
+  'device-card': { minW: 3, minH: 2, defaultW: 4, defaultH: 3, maxW: 8, maxH: 6 },
+  'alert-feed': { minW: 3, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
 }
 
 // ============================================================================
@@ -612,10 +686,11 @@ export type DashboardComponent = GenericComponent | BusinessComponent
 // Type guards
 export function isGenericComponent(component: DashboardComponent): component is GenericComponent {
   const genericTypes: GenericComponentType[] = [
-    'value-card', 'led-indicator', 'sparkline', 'progress-bar',
+    'value-card', 'led-indicator', 'sparkline', 'progress-bar', 'gauge', 'kpi-group',
     'line-chart', 'area-chart', 'bar-chart', 'pie-chart',
     'toggle-switch',
     'image-display', 'image-history', 'web-display', 'markdown-display',
+    'section-header', 'status-table', 'clock-banner',
     'map-display', 'video-display', 'custom-layer',
   ]
   return genericTypes.includes(component.type as GenericComponentType)
@@ -640,6 +715,13 @@ export interface DashboardLayout {
   }
 }
 
+export interface DashboardSettings {
+  defaultTimeWindow?: TimeWindowType | 'component'
+  density?: 'compact' | 'normal' | 'spacious'
+  refreshInterval?: number
+  themeOverride?: 'auto' | 'light' | 'dark'
+}
+
 export interface Dashboard {
   id: string
   name: string
@@ -650,6 +732,7 @@ export interface Dashboard {
   isDefault?: boolean
   /** Manual sort order (lower = higher in the sidebar). Assigned server-side. */
   sortOrder?: number
+  settings?: DashboardSettings
 }
 
 export interface DashboardTemplate {

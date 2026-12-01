@@ -1,0 +1,298 @@
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { render, screen, fireEvent, waitFor } from '@testing-library/react'
+import { GaugeChart } from '../GaugeChart'
+import { SectionHeader } from '../SectionHeader'
+import { KpiGroupCard } from '../KpiGroupCard'
+import { DeviceCard } from '../DeviceCard'
+import { StatusTable } from '../StatusTable'
+import { CommandButton } from '../CommandButton'
+import { AlertFeed } from '../AlertFeed'
+import { ClockBanner } from '../ClockBanner'
+import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
+import { useStore } from '@/store'
+import { indicatorColors } from '@/design-system/tokens/indicator'
+
+const mockUseDataSource = vi.fn()
+const mockSendCommand = vi.fn()
+const mockGetDeviceCurrent = vi.fn()
+const mockGetMessages = vi.fn()
+const mockAcknowledgeMessage = vi.fn()
+
+vi.mock('@/hooks/useDataSource', () => ({
+  useDataSource: (...args: unknown[]) => mockUseDataSource(...args),
+}))
+
+vi.mock('@/hooks/useEvents', () => ({
+  useEvents: () => ({ isConnected: true, events: [], clearEvents: vi.fn(), reconnect: vi.fn(), getEventsByType: () => [] }),
+}))
+
+vi.mock('@/hooks/use-toast', () => ({
+  useToast: () => ({ toast: vi.fn() }),
+}))
+
+vi.mock('@/lib/api', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/api')>()
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      sendCommand: (...args: unknown[]) => mockSendCommand(...args),
+      getDeviceCurrent: (...args: unknown[]) => mockGetDeviceCurrent(...args),
+      getMessages: (...args: unknown[]) => mockGetMessages(...args),
+      acknowledgeMessage: (...args: unknown[]) => mockAcknowledgeMessage(...args),
+      invokeExtension: vi.fn().mockResolvedValue({}),
+      listExtensions: vi.fn().mockResolvedValue([]),
+    },
+  }
+})
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+  }
+})
+
+beforeEach(() => {
+  mockUseDataSource.mockReset()
+  mockUseDataSource.mockReturnValue({ data: null, sources: [], loading: false, error: null })
+  mockSendCommand.mockReset().mockResolvedValue({ delivery_note: 'Dispatched' })
+  mockGetDeviceCurrent.mockReset().mockResolvedValue({
+    device: { id: 'dev-1', device_id: 'dev-1', name: 'Sensor A', device_type: 'sensor', adapter_type: 'mqtt', status: 'online', last_seen: '', online: true },
+    metrics: {
+      temp: { name: 'temp', display_name: 'Temperature', unit: '°C', data_type: 'float', value: 24.5, is_virtual: false },
+    },
+    commands: [
+      { name: 'reboot', display_name: 'Reboot', parameters: [] },
+    ],
+  })
+  mockGetMessages.mockReset().mockResolvedValue({
+    messages: [
+      {
+        id: 'm1',
+        category: 'alert',
+        severity: 'warning',
+        title: 'High CPU',
+        message: 'CPU above 85%',
+        source: 'dev-1',
+        source_type: 'device',
+        timestamp: new Date().toISOString(),
+        status: 'active',
+        tags: [],
+      },
+      {
+        id: 'm2',
+        category: 'alert',
+        severity: 'critical',
+        title: 'Offline Node',
+        message: 'Gateway down',
+        source: 'dev-2',
+        source_type: 'device',
+        timestamp: new Date().toISOString(),
+        status: 'active',
+        tags: [],
+      },
+    ],
+    total: 2,
+  })
+  mockAcknowledgeMessage.mockReset().mockResolvedValue({ acknowledged: true, message_id: 'm1' })
+
+  useStore.setState({
+    devices: [
+      {
+        id: 'dev-1',
+        name: 'Sensor A',
+        device_type: 'sensor',
+        adapter_type: 'mqtt',
+        status: 'online',
+        online: true,
+        last_seen: new Date().toISOString(),
+        current_values: { temp: 24.5 },
+      } as any,
+      {
+        id: 'dev-2',
+        name: 'Gateway B',
+        device_type: 'gateway',
+        adapter_type: 'mqtt',
+        status: 'offline',
+        online: false,
+        last_seen: new Date().toISOString(),
+        current_values: {},
+      } as any,
+    ],
+    deviceTelemetry: {
+      'dev-1': { temp: 24.5 },
+    },
+    alerts: [
+      { id: 'a1', title: 'Warn', severity: 'warning', acknowledged: false } as any,
+    ],
+  })
+})
+
+describe('Stage 3 Built-in Widgets & Direct Controls', () => {
+  it('GaugeChart renders arc, semi, ring variants with thresholds and optional needle', () => {
+    const { container, rerender } = render(
+      <GaugeChart title="CPU" value={92} min={0} max={100} unit="%" variant="arc" showNeedle />
+    )
+    expect(screen.getByText(/92/)).toBeInTheDocument()
+    const paths = container.querySelectorAll('path')
+    expect(paths.length).toBeGreaterThanOrEqual(2)
+    expect(paths[1].getAttribute('stroke')).toBe(indicatorColors.error.base)
+    expect(container.querySelector('line')).toBeTruthy()
+
+    rerender(<GaugeChart title="Memory" value={45} variant="semi" />)
+    expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 200 120')
+
+    rerender(<GaugeChart title="Disk" value={60} variant="ring" />)
+    expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 160 160')
+  })
+
+  it('SectionHeader renders bar, divider, and banner variants with subtitle and badge', () => {
+    const { rerender } = render(
+      <SectionHeader title="Cluster" subtitle="Edge Nodes" badgeText="3 online" variant="bar" />
+    )
+    expect(screen.getByText('Cluster')).toBeInTheDocument()
+    expect(screen.getByText('Edge Nodes')).toBeInTheDocument()
+    expect(screen.getByText('3 online')).toBeInTheDocument()
+
+    rerender(<SectionHeader title="Alerts" variant="divider" />)
+    expect(screen.getByText('Alerts')).toBeInTheDocument()
+
+    rerender(<SectionHeader title="Banner" variant="banner" />)
+    expect(screen.getByText('Banner')).toBeInTheDocument()
+  })
+
+  it('KpiGroupCard renders multi-source metrics and fallback preview', () => {
+    render(<KpiGroupCard title="Preview KPIs" />)
+    expect(screen.getByText('CPU')).toBeInTheDocument()
+
+    const dsList = [
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
+      { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
+    ] as any
+    mockUseDataSource.mockReturnValue({
+      data: [41.2, 68.4],
+      sources: dsList,
+      loading: false,
+      error: null,
+    })
+    render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
+    expect(screen.getByText('41.2')).toBeInTheDocument()
+    expect(screen.getByText('68.4')).toBeInTheDocument()
+  })
+
+  it('DeviceCard displays metrics and enforces ShareMode read-only command protection', async () => {
+    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)
+    expect(screen.getByText('Sensor A')).toBeInTheDocument()
+    expect(screen.getByText('24.5')).toBeInTheDocument()
+
+    const cmdBtn = screen.getByRole('button', { name: /reboot/i })
+    fireEvent.click(cmdBtn)
+    await waitFor(() => {
+      expect(mockSendCommand).toHaveBeenCalledWith('dev-1', 'reboot', {})
+    })
+    first.unmount()
+
+    render(
+      <ShareModeProvider value={{ isShared: true, allowInteractive: false }}>
+        <DeviceCard dataSource={ds} quickCommands={['reboot']} />
+      </ShareModeProvider>
+    )
+    expect(screen.getByRole('button', { name: /reboot/i })).toBeDisabled()
+  })
+
+  it('StatusTable renders metrics rows and supports device fleet search + offline filter', () => {
+    render(<StatusTable tableMode="devices" title="Fleet" />)
+    expect(screen.getByText('Sensor A')).toBeInTheDocument()
+    expect(screen.getByText('Gateway B')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('visualDashboard.offlineOnly'))
+    expect(screen.queryByText('Sensor A')).not.toBeInTheDocument()
+    expect(screen.getByText('Gateway B')).toBeInTheDocument()
+
+    fireEvent.change(screen.getByPlaceholderText('visualDashboard.searchDevices'), {
+      target: { value: 'nonexistent' },
+    })
+    expect(screen.queryByText('Gateway B')).not.toBeInTheDocument()
+  })
+
+  it('CommandButton direct control modes (switch, slider, segmented) send payloads and honor read-only share mode', async () => {
+    const ds = {
+      type: 'command',
+      source: 'device',
+      id: 'dev-1',
+      sourceId: 'dev-1',
+      command: 'setState',
+      field: 'setState',
+    } as any
+
+    const first = render(
+      <CommandButton dataSource={ds} title="Relay Switch" controlMode="switch" paramName="enabled" />
+    )
+    fireEvent.click(screen.getByRole('switch'))
+    await waitFor(() => {
+      expect(mockSendCommand).toHaveBeenCalledWith('dev-1', 'setState', { enabled: true })
+    })
+    first.unmount()
+
+    mockSendCommand.mockClear()
+    const second = render(
+      <CommandButton
+        dataSource={ds}
+        title="Fan Mode"
+        controlMode="segmented"
+        paramName="mode"
+        presets={[
+          { label: 'Eco', value: 'eco' },
+          { label: 'Turbo', value: 'turbo' },
+        ]}
+      />
+    )
+    fireEvent.click(screen.getByText('Turbo'))
+    await waitFor(() => {
+      expect(mockSendCommand).toHaveBeenCalledWith('dev-1', 'setState', { mode: 'turbo' })
+    })
+    second.unmount()
+
+    render(
+      <ShareModeProvider value={{ isShared: true, allowInteractive: false }}>
+        <CommandButton dataSource={ds} title="ReadOnly Switch" controlMode="switch" />
+      </ShareModeProvider>
+    )
+    expect(screen.getByRole('switch')).toBeDisabled()
+  })
+
+  it('AlertFeed fetches messages, filters by severity, and hides acknowledge in read-only share mode', async () => {
+    const first = render(<AlertFeed title="Ops Alerts" severityFilter="warning" />)
+    await waitFor(() => {
+      expect(screen.getByText('High CPU')).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Offline Node')).not.toBeInTheDocument()
+    fireEvent.click(screen.getByLabelText('visualDashboard.acknowledge'))
+    await waitFor(() => {
+      expect(mockAcknowledgeMessage).toHaveBeenCalledWith('m1')
+    })
+    first.unmount()
+
+    render(
+      <ShareModeProvider value={{ isShared: true, allowInteractive: false }}>
+        <AlertFeed title="Shared Alerts" />
+      </ShareModeProvider>
+    )
+    await waitFor(() => {
+      expect(screen.getByText('High CPU')).toBeInTheDocument()
+    })
+    expect(screen.queryByLabelText('visualDashboard.acknowledge')).not.toBeInTheDocument()
+  })
+
+  it('ClockBanner renders time and system fleet summary badges', () => {
+    render(<ClockBanner title="NOC Wall" subtitle="Live Status" hourFormat="24h" showSystemSummary />)
+    expect(screen.getByText('NOC Wall')).toBeInTheDocument()
+    expect(screen.getByText(/1\/2 visualDashboard\.onlineDevices/)).toBeInTheDocument()
+    expect(screen.getByText(/1 visualDashboard\.activeAlerts/)).toBeInTheDocument()
+  })
+})

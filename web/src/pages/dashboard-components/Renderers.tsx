@@ -9,12 +9,12 @@
 import { useState, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
-import { createStableKey as createStableCacheKey } from '@/lib/stable-key'
 import { useTouchHover } from '@/hooks/useMobile'
 import {
   Settings2,
   Copy,
   Trash2,
+  Maximize2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { DashboardComponent, DataSourceOrList, DataSource } from '@/types/dashboard'
@@ -23,6 +23,7 @@ import ComponentRenderer, { ComponentErrorFallback } from '@/components/dashboar
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { useDeviceBindingStatus } from '@/components/dashboard/shared/useDeviceBindingStatus'
 import { DanglingBindingState, StaleDataBadge } from '@/components/dashboard/shared/BindingStateOverlays'
+import { useDashboardView } from '@/components/dashboard/shared'
 
 // Direct imports for built-in components (bypass ComponentRenderer to avoid
 // its store subscriptions causing blank frames during scroll)
@@ -43,13 +44,22 @@ import { MarkdownDisplay } from '@/components/dashboard/generic/MarkdownDisplay'
 import { MapDisplay } from '@/components/dashboard/generic/MapDisplay'
 import { VideoDisplay } from '@/components/dashboard/generic/VideoDisplay'
 import { CustomLayer } from '@/components/dashboard/generic/CustomLayer'
+import { GaugeChart } from '@/components/dashboard/generic/GaugeChart'
+import { KpiGroupCard } from '@/components/dashboard/generic/KpiGroupCard'
+import { SectionHeader } from '@/components/dashboard/generic/SectionHeader'
+import { StatusTable } from '@/components/dashboard/generic/StatusTable'
+import { ClockBanner } from '@/components/dashboard/generic/ClockBanner'
+import { DeviceCard } from '@/components/dashboard/generic/DeviceCard'
+import { AlertFeed } from '@/components/dashboard/generic/AlertFeed'
 
 const builtInTypes = new Set([
   'value-card', 'counter', 'metric-card',
-  'led-indicator', 'sparkline', 'progress-bar',
+  'led-indicator', 'sparkline', 'progress-bar', 'gauge', 'kpi-group',
   'line-chart', 'area-chart', 'bar-chart', 'pie-chart',
   'toggle-switch', 'image-display', 'image-history',
-  'web-display', 'markdown-display', 'map-display', 'video-display', 'custom-layer',
+  'web-display', 'markdown-display', 'section-header', 'status-table', 'clock-banner',
+  'map-display', 'video-display', 'custom-layer',
+  'device-card', 'alert-feed',
 ])
 
 const builtInComponentMap: Record<string, React.ComponentType<any>> = {
@@ -59,6 +69,8 @@ const builtInComponentMap: Record<string, React.ComponentType<any>> = {
   'led-indicator': LEDIndicator,
   'sparkline': Sparkline,
   'progress-bar': ProgressBar,
+  'gauge': GaugeChart,
+  'kpi-group': KpiGroupCard,
   'line-chart': LineChart,
   'area-chart': AreaChart,
   'bar-chart': BarChart,
@@ -68,9 +80,14 @@ const builtInComponentMap: Record<string, React.ComponentType<any>> = {
   'image-history': ImageHistory,
   'web-display': WebDisplay,
   'markdown-display': MarkdownDisplay,
+  'section-header': SectionHeader,
+  'status-table': StatusTable,
+  'clock-banner': ClockBanner,
   'map-display': MapDisplay,
   'video-display': VideoDisplay,
   'custom-layer': CustomLayer,
+  'device-card': DeviceCard,
+  'alert-feed': AlertFeed,
 }
 
 // ============================================================================
@@ -141,19 +158,8 @@ const BuiltInComponent = memo(function BuiltInComponent({
   return widget
 })
 
-// ============================================================================
-// Telemetry cache + helpers
-// ============================================================================
-
-// Use Map for atomic operations (safe under React 18 concurrent rendering)
-const telemetryCache = new Map<string, { data: any; ts: number }>()
-const MAX_CACHE_SIZE = 100
-const CACHE_TTL = 5 * 60 * 1000 // 5 minutes
-
-/** Clear the Renderers telemetry cache — call on dashboard switch */
-export function clearRenderersTelemetryCache(): void {
-  telemetryCache.clear()
-}
+/** Clear the Renderers telemetry cache — retained for backward compatibility */
+export function clearRenderersTelemetryCache(): void {}
 
 export function scheduleDashboardIdleTask(task: () => void, timeout = 1500): () => void {
   if (typeof window === 'undefined') { task(); return () => {} }
@@ -167,54 +173,6 @@ export function scheduleDashboardIdleTask(task: () => void, timeout = 1500): () 
   }
   const timer = window.setTimeout(task, Math.min(timeout, 300))
   return () => window.clearTimeout(timer)
-}
-
-function _getTelemetryDataSource(dataSource: DataSourceOrList | undefined): DataSourceOrList | undefined {
-  if (!dataSource) return undefined
-  // Sort array data sources by a stable key to avoid cache misses from different orderings
-  const sortedSource = Array.isArray(dataSource)
-    ? [...dataSource].sort((a, b) => {
-        const keyA = `${a.type}:${a.sourceId || a.extensionId || ''}:${a.metricId || a.property || ''}`
-        const keyB = `${b.type}:${b.sourceId || b.extensionId || ''}:${b.metricId || b.property || ''}`
-        return keyA.localeCompare(keyB)
-      })
-    : dataSource
-  const cacheKey = createStableCacheKey(sortedSource)
-  const cached = telemetryCache.get(cacheKey)
-  if (cached && Date.now() - cached.ts < CACHE_TTL) {
-    return cached.data
-  } else if (cached) {
-    // Expired — evict
-    telemetryCache.delete(cacheKey)
-  }
-  const normalizeAndConvert = (ds: DataSource): DataSource => {
-    if (ds.type === 'telemetry') return ds
-    if (ds.type === 'device' && getSourceId(ds) && ds.property) {
-      const agg = ds.aggregateExt ?? 'raw'
-      return {
-        ...ds,
-        type: 'telemetry' as const,
-        metricId: ds.property,
-        aggregateExt: agg,
-        limit: ds.limit ?? 50,
-        timeRange: ds.timeRange ?? 1,
-      }
-    }
-    return ds
-  }
-  let result: DataSourceOrList
-  if (Array.isArray(sortedSource)) {
-    result = sortedSource.map(normalizeAndConvert)
-  } else {
-    result = normalizeAndConvert(sortedSource)
-  }
-  telemetryCache.set(cacheKey, { data: result, ts: Date.now() })
-  if (telemetryCache.size > MAX_CACHE_SIZE) {
-    // Evict oldest entry (first key in insertion order)
-    const oldest = telemetryCache.keys().next().value
-    if (oldest) telemetryCache.delete(oldest)
-  }
-  return result
 }
 
 // ============================================================================
@@ -343,6 +301,7 @@ const ComponentWrapper = memo(function ComponentWrapper({
   const [isHovered, setIsHovered] = useState(false)
   const { t } = useTranslation('dashboardComponents')
   const { isHovered: isTouchHovered, hoverProps } = useTouchHover({ enabled: editMode && !isMobile })
+  const { onExpandComponent } = useDashboardView()
 
   const _handleMouseEnter = useCallback(() => setIsHovered(true), [])
   const _handleMouseLeave = useCallback(() => setIsHovered(false), [])
@@ -359,8 +318,24 @@ const ComponentWrapper = memo(function ComponentWrapper({
   const isSelected = selectedComponentId === component.id
 
   return (
-    <div className={cn('relative h-full')} {...(!isMobile ? hoverProps : {})}>
+    <div className={cn('relative h-full group/card')} {...(!isMobile ? hoverProps : {})}>
       <div className="h-full w-full flex flex-col">{children}</div>
+      {!editMode && !isMobile && onExpandComponent && (
+        <Button
+          type="button"
+          variant="secondary"
+          size="icon"
+          aria-label={t('visualDashboard.expandCard')}
+          onClick={(e) => {
+            e.stopPropagation()
+            onExpandComponent(component)
+          }}
+          className="absolute top-2 right-2 z-10 h-7 w-7 opacity-0 group-hover/card:opacity-100 focus:opacity-100 transition-opacity shadow-sm border border-border backdrop-blur-sm"
+          style={{ backgroundColor: 'color-mix(in oklch, var(--background) 85%, transparent)' }}
+        >
+          <Maximize2 className="h-3.5 w-3.5" />
+        </Button>
+      )}
       {shouldShowActions && (
         <div className="absolute top-2 right-2 z-10 flex gap-1">
           <Button variant="secondary" size="icon" className="bg-bg-90 backdrop-blur" onClick={handleConfigClick}>

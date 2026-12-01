@@ -2,6 +2,7 @@ import React from 'react'
 import { chartColorsHex } from '@/design-system/tokens/color'
 import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
+import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { DataMappingConfig } from '@/components/dashboard/config/UIConfigSections'
@@ -10,86 +11,182 @@ import type { ComponentConfigSchema } from '@/components/dashboard/config/Compon
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
 
-export function getLineChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+function parseOptionalNumber(raw: string): number | undefined {
+  if (raw.trim() === '') return undefined
+  const num = Number(raw)
+  return Number.isFinite(num) ? num : undefined
+}
+
+function renderTimeSeriesStyleFields(config: any, ctx: SchemaContext, u: Updaters, includeFillArea: boolean) {
   const { t } = ctx
-  const { updateConfig, updateDataSource, updateDataMapping: _updateDataMapping } = u
+  const { updateConfig } = u
+  return (
+    <div className="space-y-3">
+      <ColorPicker
+        value={config.color || chartColorsHex[0]}
+        onChange={(color) => updateConfig('color')(color)}
+        label={includeFillArea ? t('visualDashboard.lineColor') : t('visualDashboard.areaColor')}
+        presets="primary"
+      />
+
+      <div className="grid grid-cols-2 gap-3">
+        <SelectField
+          label={t('visualDashboard.size')}
+          value={config.size || 'md'}
+          onChange={updateConfig('size')}
+          options={[
+            { value: 'sm', label: t('sizes.sm') },
+            { value: 'md', label: t('sizes.md') },
+            { value: 'lg', label: t('sizes.lg') },
+          ]}
+        />
+
+        <SelectField
+          label={t('visualDashboard.cardStyle')}
+          value={config.cardStyle || 'default'}
+          onChange={updateConfig('cardStyle')}
+          options={[
+            { value: 'default', label: t('visualDashboard.cardStyles.default') },
+            { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+            { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+          ]}
+        />
+      </div>
+
+      <div className="grid grid-cols-3 gap-2">
+        <Field>
+          <Label>{t('visualDashboard.unit')}</Label>
+          <Input
+            value={config.unit ?? ''}
+            onChange={(e) => updateConfig('unit')(e.target.value || undefined)}
+            placeholder="°C / %"
+          />
+        </Field>
+        <Field>
+          <Label>{t('visualDashboard.yMin')}</Label>
+          <Input
+            type="number"
+            value={config.yMin ?? ''}
+            onChange={(e) => updateConfig('yMin')(parseOptionalNumber(e.target.value))}
+            placeholder="Auto"
+          />
+        </Field>
+        <Field>
+          <Label>{t('visualDashboard.yMax')}</Label>
+          <Input
+            type="number"
+            value={config.yMax ?? ''}
+            onChange={(e) => updateConfig('yMax')(parseOptionalNumber(e.target.value))}
+            placeholder="Auto"
+          />
+        </Field>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2">
+        <Field>
+          <Label>{t('visualDashboard.warningThreshold')}</Label>
+          <Input
+            type="number"
+            value={config.warningThreshold ?? ''}
+            onChange={(e) => updateConfig('warningThreshold')(parseOptionalNumber(e.target.value))}
+            placeholder="-"
+          />
+        </Field>
+        <Field>
+          <Label>{t('visualDashboard.dangerThreshold')}</Label>
+          <Input
+            type="number"
+            value={config.dangerThreshold ?? ''}
+            onChange={(e) => updateConfig('dangerThreshold')(parseOptionalNumber(e.target.value))}
+            placeholder="-"
+          />
+        </Field>
+      </div>
+
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.smooth ?? true}
+            onCheckedChange={(checked) => updateConfig('smooth')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.smoothCurve')}</span>
+        </label>
+
+        {includeFillArea && (
+          <label className="flex items-center gap-2 cursor-pointer">
+            <Checkbox
+              checked={config.fillArea ?? false}
+              onCheckedChange={(checked) => updateConfig('fillArea')(!!checked)}
+            />
+            <span className="text-sm">{t('visualDashboard.fillArea')}</span>
+          </label>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function renderTimeSeriesDisplayFields(config: any, ctx: SchemaContext, u: Updaters) {
+  const { t } = ctx
+  const { updateConfig } = u
+  return (
+    <div className="flex flex-wrap items-center gap-4">
+      <label className="flex items-center gap-2 cursor-pointer">
+        <Checkbox
+          checked={config.showGrid ?? true}
+          onCheckedChange={(checked) => updateConfig('showGrid')(!!checked)}
+        />
+        <span className="text-sm">{t('visualDashboard.showGrid')}</span>
+      </label>
+
+      <label className="flex items-center gap-2 cursor-pointer">
+        <Checkbox
+          checked={config.showLegend ?? false}
+          onCheckedChange={(checked) => updateConfig('showLegend')(!!checked)}
+        />
+        <span className="text-sm">{t('visualDashboard.showLegend')}</span>
+      </label>
+
+      <label className="flex items-center gap-2 cursor-pointer">
+        <Checkbox
+          checked={config.showTooltip ?? true}
+          onCheckedChange={(checked) => updateConfig('showTooltip')(!!checked)}
+        />
+        <span className="text-sm">{t('visualDashboard.showTooltip')}</span>
+      </label>
+
+      <label className="flex items-center gap-2 cursor-pointer">
+        <Checkbox
+          checked={config.showSummary ?? false}
+          onCheckedChange={(checked) => updateConfig('showSummary')(!!checked)}
+        />
+        <span className="text-sm">{t('visualDashboard.showSummary')}</span>
+      </label>
+
+      <label className="flex items-center gap-2 cursor-pointer">
+        <Checkbox
+          checked={config.showPoints ?? false}
+          onCheckedChange={(checked) => updateConfig('showPoints')(!!checked)}
+        />
+        <span className="text-sm">{t('visualDashboard.showPoints')}</span>
+      </label>
+    </div>
+  )
+}
+
+export function getLineChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { updateDataSource } = u
   return {
           styleSections: [
             {
               type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  <ColorPicker
-                    value={config.color || chartColorsHex[0]}
-                    onChange={(color) => updateConfig('color')(color)}
-                    label={t('visualDashboard.lineColor')}
-                    presets="primary"
-                  />
-
-                  <SelectField
-                    label={t('visualDashboard.size')}
-                    value={config.size || 'md'}
-                    onChange={updateConfig('size')}
-                    options={[
-                      { value: 'sm', label: t('sizes.sm') },
-                      { value: 'md', label: t('sizes.md') },
-                      { value: 'lg', label: t('sizes.lg') },
-                    ]}
-                  />
-
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.smooth ?? true}
-                        onCheckedChange={(checked) => updateConfig('smooth')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.smoothCurve')}</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.fillArea ?? false}
-                        onCheckedChange={(checked) => updateConfig('fillArea')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.fillArea')}</span>
-                    </label>
-                  </div>
-                </div>
-              ),
+              render: () => renderTimeSeriesStyleFields(config, ctx, u, true),
             },
           ],
           displaySections: [
             {
               type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showGrid ?? true}
-                        onCheckedChange={(checked) => updateConfig('showGrid')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showGrid')}</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showLegend ?? false}
-                        onCheckedChange={(checked) => updateConfig('showLegend')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showLegend')}</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showTooltip ?? true}
-                        onCheckedChange={(checked) => updateConfig('showTooltip')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showTooltip')}</span>
-                    </label>
-                  </div>
-                </div>
-              ),
+              render: () => renderTimeSeriesDisplayFields(config, ctx, u),
             },
           ],
           dataSourceSections: [
@@ -109,76 +206,18 @@ export function getLineChartSchema(config: any, ctx: SchemaContext, u: Updaters)
 
 export function getAreaChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
   const { t } = ctx
-  const { updateConfig, updateDataSource, updateDataMapping } = u
+  const { updateDataSource, updateDataMapping } = u
   return {
           styleSections: [
             {
               type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  <ColorPicker
-                    value={config.color || chartColorsHex[0]}
-                    onChange={(color) => updateConfig('color')(color)}
-                    label={t('visualDashboard.areaColor')}
-                    presets="primary"
-                  />
-
-                  <SelectField
-                    label={t('visualDashboard.size')}
-                    value={config.size || 'md'}
-                    onChange={updateConfig('size')}
-                    options={[
-                      { value: 'sm', label: t('sizes.sm') },
-                      { value: 'md', label: t('sizes.md') },
-                      { value: 'lg', label: t('sizes.lg') },
-                    ]}
-                  />
-
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.smooth ?? true}
-                        onCheckedChange={(checked) => updateConfig('smooth')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.smoothCurve')}</span>
-                    </label>
-                  </div>
-                </div>
-              ),
+              render: () => renderTimeSeriesStyleFields(config, ctx, u, false),
             },
           ],
           displaySections: [
             {
               type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showGrid ?? true}
-                        onCheckedChange={(checked) => updateConfig('showGrid')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showGrid')}</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showLegend ?? false}
-                        onCheckedChange={(checked) => updateConfig('showLegend')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showLegend')}</span>
-                    </label>
-
-                    <label className="flex items-center gap-2 cursor-pointer">
-                      <Checkbox
-                        checked={config.showTooltip ?? true}
-                        onCheckedChange={(checked) => updateConfig('showTooltip')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.showTooltip')}</span>
-                    </label>
-                  </div>
-                </div>
-              ),
+              render: () => renderTimeSeriesDisplayFields(config, ctx, u),
             },
           ],
           dataSourceSections: [
@@ -403,6 +442,8 @@ export function getPieChartSchema(config: any, ctx: SchemaContext, u: Updaters):
                 dataSource: config.dataSource,
                 onChange: updateDataSource,
                 allowedTypes: ['device-metric', 'system', 'extension', 'transform', 'ai'],
+                multiple: true,
+                maxSources: 8,
               },
             },
           ],

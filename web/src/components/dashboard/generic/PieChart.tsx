@@ -25,9 +25,9 @@ import { DataMapper, type CategoricalMappingConfig } from '@/lib/dataMapping'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
-import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
+import type { DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
-import { ChartContainer, ChartTooltip, EmptyState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
+import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
 import { isNameValueData, isNumberArray, isMultiSourceData } from '../shared'
 import {
   aggregateData,
@@ -164,7 +164,7 @@ export interface PieChartProps {
   // How to aggregate time-series data
   aggregate?: TelemetryAggregate
   // Time window for data
-  timeWindow?: 'now' | 'last_5min' | 'last_15min' | 'last_30min' | 'last_1hour' | 'last_6hours' | 'last_24hours'
+  timeWindow?: TimeWindowType
 
   // Data mapping configuration
   dataMapping?: CategoricalMappingConfig
@@ -189,7 +189,7 @@ export const PieChart = memo(function PieChart({
   limit = 10,
   timeRange = 1,
   aggregate = 'latest',  // Default to latest value for pie charts
-  timeWindow: _timeWindow,
+  timeWindow,
   dataMapping,
   colors,
   size = 'md',
@@ -198,12 +198,18 @@ export const PieChart = memo(function PieChart({
   const { t } = useTranslation('dashboardComponents')
   const config = dashboardComponentSize[size]
 
+  const effectiveDataSource = useMemo<DataSourceOrList | undefined>(() => {
+    if (!dataSource || !timeWindow) return dataSource
+    const applyTw = (ds: any) => (ds && !ds.timeWindow ? { ...ds, timeWindow: { type: timeWindow } } : ds)
+    return Array.isArray(dataSource) ? dataSource.map(applyTw) : applyTw(dataSource)
+  }, [dataSource, timeWindow])
+
   // Shared data pipeline — same pattern as LineChart/AreaChart
   const {
-    sources, data, loading, effectiveAggregate,
+    sources, data, loading, error, effectiveAggregate,
     hasData: _hasData, showLoading, getSeriesName, getDeviceName,
   } = useChartPipeline<PieData[] | number[] | number[][]>({
-    dataSource,
+    dataSource: effectiveDataSource,
     aggregate,
     limit,
     timeRange,
@@ -335,6 +341,10 @@ export const PieChart = memo(function PieChart({
         <Skeleton className={cn('w-full', 'flex-1 min-h-0')} />
       </div>
     )
+  }
+
+  if (error && dataSource) {
+    return <ErrorState size={size} className={className} />
   }
 
   // Only show empty state when loading is fully complete

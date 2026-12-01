@@ -4,6 +4,8 @@ import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
 import { Textarea } from '@/components/ui/textarea'
+import { Checkbox } from '@/components/ui/checkbox'
+import { SelectField } from '../../ConfigFieldComponents'
 import {
   Select,
   SelectContent,
@@ -142,4 +144,107 @@ export function getAIAnalystSchema(config: any, ctx: SchemaContext, u: Updaters)
             },
           ],
         }
+}
+
+export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig, updateDataSource } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <SelectField
+              label={t('visualDashboard.cardStyle')}
+              value={config.cardStyle || 'default'}
+              onChange={updateConfig('cardStyle')}
+              options={[
+                { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+              ]}
+            />
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.showLastSeen ?? true}
+                onCheckedChange={(checked) => updateConfig('showLastSeen')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.showLastSeen')}</span>
+            </label>
+          </div>
+        ),
+      },
+    ],
+    dataSourceSections: [
+      {
+        type: 'data-source' as const,
+        props: {
+          dataSource: config.dataSource,
+          onChange: updateDataSource,
+          allowedTypes: ['device'],
+        },
+      },
+    ],
+  }
+}
+
+export function getAlertFeedSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const { t } = ctx
+  const { updateConfig } = u
+  return {
+    styleSections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.severityFilter')}
+                value={config.severityFilter || 'all'}
+                onChange={updateConfig('severityFilter')}
+                options={[
+                  { value: 'all', label: t('visualDashboard.severityAll') },
+                  { value: 'info', label: 'Info' },
+                  { value: 'warning', label: t('visualDashboard.warning') },
+                  { value: 'critical', label: t('visualDashboard.severityCritical') },
+                  { value: 'emergency', label: t('visualDashboard.severityEmergency') },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            <Field>
+              <Label>{t('visualDashboard.maxItems')}</Label>
+              <Input
+                type="number"
+                min={1}
+                max={50}
+                value={config.maxItems ?? 10}
+                onChange={(e) => updateConfig('maxItems')(Number(e.target.value) || 10)}
+                className="h-9"
+              />
+            </Field>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.activeOnly ?? true}
+                onCheckedChange={(checked) => updateConfig('activeOnly')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.activeOnly')}</span>
+            </label>
+          </div>
+        ),
+      },
+    ],
+  }
 }

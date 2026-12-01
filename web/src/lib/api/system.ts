@@ -5,7 +5,43 @@ import type { ServerUpgradeCheck, ServerUpgradeStatus } from "./types"
 
 export const systemApi = {
   // ========== Stats API ==========
-  getSystemStats: () => fetchAPI<{ version: string; uptime: number; platform: string; arch: string; cpu_count: number; total_memory: number; used_memory: number; free_memory: number; available_memory: number; cpu_usage: number; gpus: Array<{ name: string; vendor: string; total_memory_mb: number | null; driver_version: string | null }>; disks: Array<{ name: string; mount: string; total: number; used: number; available: number }>; networks: Array<{ name: string; ip: string; mac: string; rx_bytes: number; tx_bytes: number }>; data_dir: { path: string; bytes: number } | null }>('/stats/system'),
+  getSystemStats: () => fetchAPI<{
+    version: string;
+    uptime: number;
+    platform: string;
+    arch: string;
+    cpu_count: number;
+    total_memory: number;
+    used_memory: number;
+    free_memory: number;
+    available_memory: number;
+    cpu_usage: number;
+    cpu_temp_c?: number | null;
+    net_rx_kbps?: number | null;
+    net_tx_kbps?: number | null;
+    disk_usage_percent?: number | null;
+    disk_used_gb?: number | null;
+    disk_free_gb?: number | null;
+    gpu_usage?: number | null;
+    gpu_memory_percent?: number | null;
+    process?: {
+      pid: number;
+      memory_bytes: number;
+      virtual_memory_bytes: number;
+      cpu_usage: number | null;
+      threads: number | null;
+      uptime_secs: number;
+    } | null;
+    gpus: Array<{ name: string; vendor: string; total_memory_mb: number | null; driver_version: string | null }>;
+    disks: Array<{ name: string; mount: string; total: number; used: number; available: number }>;
+    networks: Array<{ name: string; ip: string; mac: string; rx_bytes: number; tx_bytes: number }>;
+    data_dir: { path: string; bytes: number } | null;
+    stats?: {
+      devices?: { total_devices: number; online_devices: number; offline_devices: number; devices_with_metrics: number };
+      rules?: { total_rules: number; enabled_rules: number; disabled_rules: number; triggered_today: number };
+      alerts?: { active_alerts: number; alerts_today: number };
+    };
+  }>('/stats/system'),
   getRuleStats: () => fetchAPI<{ stats: { total_rules: number; enabled_rules: number; disabled_rules: number; by_type: Record<string, number> } }>('/stats/rules'),
   /**
    * Recompute the data-directory footprint on demand. The walk is expensive

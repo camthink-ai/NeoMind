@@ -116,6 +116,13 @@ export interface ComponentDTO {
   actions?: Array<Record<string, unknown>>
 }
 
+export interface DashboardSettingsDTO {
+  default_time_window?: string
+  density?: string
+  refresh_interval?: number
+  theme_override?: string
+}
+
 export interface DashboardDTO {
   id: string
   name: string
@@ -134,18 +141,21 @@ export interface DashboardDTO {
   updated_at: number
   is_default?: boolean
   sort_order?: number
+  settings?: DashboardSettingsDTO
 }
 
 export interface CreateDashboardDTO {
   name: string
   layout: DashboardDTO['layout']
   components: DashboardDTO['components']
+  settings?: DashboardSettingsDTO
 }
 
 export interface UpdateDashboardDTO {
   name?: string
   layout?: DashboardDTO['layout']
   components?: DashboardDTO['components']
+  settings?: DashboardSettingsDTO
 }
 
 // ============================================================================
@@ -222,11 +232,32 @@ function positionFromDTO(p: ComponentDTO['position'] | undefined | null): Compon
   }
 }
 
+function settingsToDTO(s?: import('@/types/dashboard').DashboardSettings): DashboardSettingsDTO | undefined {
+  if (!s) return undefined
+  const dto: DashboardSettingsDTO = {}
+  if (s.defaultTimeWindow !== undefined) dto.default_time_window = s.defaultTimeWindow
+  if (s.density !== undefined) dto.density = s.density
+  if (s.refreshInterval !== undefined) dto.refresh_interval = s.refreshInterval
+  if (s.themeOverride !== undefined) dto.theme_override = s.themeOverride
+  return Object.keys(dto).length > 0 ? dto : undefined
+}
+
+function settingsFromDTO(dto?: DashboardSettingsDTO): import('@/types/dashboard').DashboardSettings | undefined {
+  if (!dto) return undefined
+  const s: import('@/types/dashboard').DashboardSettings = {}
+  if (dto.default_time_window !== undefined) s.defaultTimeWindow = dto.default_time_window as any
+  if (dto.density !== undefined) s.density = dto.density as any
+  if (dto.refresh_interval !== undefined) s.refreshInterval = dto.refresh_interval
+  if (dto.theme_override !== undefined) s.themeOverride = dto.theme_override as any
+  return Object.keys(s).length > 0 ? s : undefined
+}
+
 /**
  * Convert internal Dashboard to API DTO format
  * Returns API format with snake_case fields (data_source)
  */
 export function toDashboardDTO(dashboard: Dashboard): CreateDashboardDTO & { id: string; created_at: number; updated_at: number; is_default?: boolean; sort_order?: number } {
+  const settings = settingsToDTO(dashboard.settings)
   return {
     id: dashboard.id,
     name: dashboard.name,
@@ -236,6 +267,7 @@ export function toDashboardDTO(dashboard: Dashboard): CreateDashboardDTO & { id:
     updated_at: dashboard.updatedAt,
     is_default: dashboard.isDefault,
     sort_order: dashboard.sortOrder,
+    ...(settings ? { settings } : {}),
   }
 }
 
@@ -290,6 +322,7 @@ export function fromDashboardDTO(dto: DashboardDTO): Dashboard {
     return comp
   })
 
+  const settings = settingsFromDTO(dto.settings)
   return {
     id: dto.id,
     name: dto.name,
@@ -299,6 +332,7 @@ export function fromDashboardDTO(dto: DashboardDTO): Dashboard {
     updatedAt: dto.updated_at,
     isDefault: dto.is_default,
     sortOrder: dto.sort_order,
+    ...(settings ? { settings } : {}),
   }
 }
 
@@ -307,10 +341,12 @@ export function fromDashboardDTO(dto: DashboardDTO): Dashboard {
  * Returns API format with snake_case fields (data_source)
  */
 export function toCreateDashboardDTO(dashboard: Omit<Dashboard, 'id' | 'createdAt' | 'updatedAt'>): CreateDashboardDTO {
+  const settings = settingsToDTO(dashboard.settings)
   return {
     name: dashboard.name,
     layout: dashboard.layout,
     components: dashboard.components.map(componentToDTO),
+    ...(settings ? { settings } : {}),
   }
 }
 
@@ -326,6 +362,9 @@ export function toUpdateDashboardDTO(updates: Partial<Dashboard>): UpdateDashboa
 
   if (updates.components !== undefined) {
     dto.components = updates.components.map(componentToDTO)
+  }
+  if (updates.settings !== undefined) {
+    dto.settings = settingsToDTO(updates.settings) ?? {}
   }
 
   return dto

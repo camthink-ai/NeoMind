@@ -51,9 +51,12 @@ function getTimeWindowOptions(t: (key: string) => string): Array<{ value: TimeWi
     { value: 'last_1hour', label: t('dataTransform.timeWindow.last1hour') },
     { value: 'last_6hours', label: t('dataTransform.timeWindow.last6hours') },
     { value: 'last_24hours', label: t('dataTransform.timeWindow.last24hours') },
+    { value: 'last_7days', label: t('dataTransform.timeWindow.last7days') },
+    { value: 'last_30days', label: t('dataTransform.timeWindow.last30days') },
     { value: 'today', label: t('dataTransform.timeWindow.today') },
     { value: 'yesterday', label: t('dataTransform.timeWindow.yesterday') },
     { value: 'this_week', label: t('dataTransform.timeWindow.thisWeek') },
+    { value: 'custom', label: t('dataTransform.timeWindow.custom') },
   ]
 }
 
@@ -107,14 +110,14 @@ function getAggregateOptions(
     .map(opt => ({ value: opt.value, label: t(opt.labelKey) }))
 }
 
-// Data point limit options factory (uses translations)
+// Data point limit / sampling density options factory (uses translations)
 function getDataPointOptions(t: (key: string) => string): Array<{ value: number; label: string }> {
   return [
-    { value: 12, label: t('dataTransform.dataPoints.12') },
-    { value: 24, label: t('dataTransform.dataPoints.24') },
     { value: 50, label: t('dataTransform.dataPoints.50') },
-    { value: 100, label: t('dataTransform.dataPoints.100') },
-    { value: 200, label: t('dataTransform.dataPoints.200') },
+    { value: 60, label: t('dataTransform.dataPoints.60') },
+    { value: 120, label: t('dataTransform.dataPoints.120') },
+    { value: 240, label: t('dataTransform.dataPoints.240') },
+    { value: 500, label: t('dataTransform.dataPoints.500') },
   ]
 }
 
@@ -184,11 +187,13 @@ export function DataTransformConfig({
       { threshold: 1, type: 'last_1hour' },
       { threshold: 6, type: 'last_6hours' },
       { threshold: 24, type: 'last_24hours' },
+      { threshold: 24 * 7, type: 'last_7days' },
+      { threshold: 24 * 30, type: 'last_30days' },
     ]
     for (const { threshold, type } of mapping) {
       if (hours <= threshold) return type
     }
-    return 'last_24hours'
+    return 'last_30days'
   }, [firstSource])
 
   const currentLimit = useMemo(() => {
@@ -233,10 +238,16 @@ export function DataTransformConfig({
     const updates: Partial<DataSource> = {}
 
     // Normalize line/area/sparkline: force aggregateExt to 'raw' (only supported value)
-    if ((chartType === 'line' || chartType === 'area' || chartType === 'sparkline') &&
-        firstSource?.aggregateExt && firstSource.aggregateExt !== 'raw') {
-      updates.aggregateExt = 'raw'
-      updates.aggregate = 'raw'
+    // and upgrade legacy `now` window to `last_1hour` (charts need a non-zero time span).
+    if (chartType === 'line' || chartType === 'area' || chartType === 'sparkline') {
+      if (firstSource?.aggregateExt && firstSource.aggregateExt !== 'raw') {
+        updates.aggregateExt = 'raw'
+        updates.aggregate = 'raw'
+      }
+      if (firstSource?.timeWindow?.type === 'now') {
+        updates.timeWindow = { type: 'last_1hour' }
+        updates.timeRange = 1
+      }
     }
 
     const shouldDefaultToLatest = (chartType === 'card' || chartType === 'progress') &&
@@ -286,12 +297,41 @@ export function DataTransformConfig({
     })
   }
 
+  const isTimeseriesChart = chartType === 'line' || chartType === 'area' || chartType === 'bar' || chartType === 'sparkline'
+
   const handleTimeWindowChange = (value: string) => {
     const type = value as TimeWindowType
+    if (type === 'custom') {
+      const nowSec = Math.floor(Date.now() / 1000)
+      const startTime = firstSource?.timeWindow?.startTime ?? (nowSec - 24 * 3600)
+      const endTime = firstSource?.timeWindow?.endTime ?? nowSec
+      onChange({
+        timeWindow: { type: 'custom', startTime, endTime },
+        timeRange: Math.max(1, Math.round((endTime - startTime) / 3600)),
+      })
+      return
+    }
     onChange({
       timeWindow: { type },
       // Also update legacy timeRange for backward compatibility
       timeRange: getTimeWindowHours(type),
+    })
+  }
+
+  const handleCustomTimeChange = (bound: 'startTime' | 'endTime', localValue: string) => {
+    if (!localValue) return
+    const sec = Math.floor(new Date(localValue).getTime() / 1000)
+    if (!Number.isFinite(sec)) return
+    const prev = firstSource?.timeWindow ?? { type: 'custom' as const }
+    const nextStart = bound === 'startTime' ? sec : (prev.startTime ?? sec - 3600)
+    const nextEnd = bound === 'endTime' ? sec : (prev.endTime ?? Math.floor(Date.now() / 1000))
+    onChange({
+      timeWindow: {
+        type: 'custom',
+        startTime: Math.min(nextStart, nextEnd),
+        endTime: Math.max(nextStart, nextEnd),
+      },
+      timeRange: Math.max(1, Math.round(Math.abs(nextEnd - nextStart) / 3600)),
     })
   }
 
@@ -331,6 +371,9 @@ export function DataTransformConfig({
                 // Single-value components only need current/recent values
                 return o.value === 'now' || o.value === 'last_5min' || o.value === 'last_15min' || o.value === 'last_30min' || o.value === 'last_1hour'
               }
+              if (isTimeseriesChart && o.value === 'now') {
+                return false
+              }
               return true
             }).map((option) => (
               <SelectItem key={option.value} value={option.value}>
@@ -339,6 +382,30 @@ export function DataTransformConfig({
             ))}
           </SelectContent>
         </Select>
+        {!isSimplified && currentTimeWindow === 'custom' && (
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
+            <div className="space-y-1">
+              <Label className={textNano}>{t('dataTransform.customStart')}</Label>
+              <input
+                type="datetime-local"
+                disabled={readonly}
+                value={formatUnixToDateTimeLocal(firstSource?.timeWindow?.startTime)}
+                onChange={(e) => handleCustomTimeChange('startTime', e.target.value)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+            </div>
+            <div className="space-y-1">
+              <Label className={textNano}>{t('dataTransform.customEnd')}</Label>
+              <input
+                type="datetime-local"
+                disabled={readonly}
+                value={formatUnixToDateTimeLocal(firstSource?.timeWindow?.endTime)}
+                onChange={(e) => handleCustomTimeChange('endTime', e.target.value)}
+                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-sm focus:outline-none focus:ring-1 focus:ring-ring"
+              />
+            </div>
+          </div>
+        )}
       </Field>
 
       {/* Aggregation Method — hidden when chart type only supports one option (e.g. line/area = raw only) */}
@@ -404,6 +471,13 @@ export function DataTransformConfig({
 // Helper Functions
 // ============================================================================
 
+function formatUnixToDateTimeLocal(unixSec?: number): string {
+  if (!unixSec || !Number.isFinite(unixSec)) return ''
+  const d = new Date(unixSec * 1000)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
 // Helper function to convert time window type to hours
 function getTimeWindowHours(type: TimeWindowType): number {
   const conversions: Record<TimeWindowType, number> = {
@@ -414,6 +488,8 @@ function getTimeWindowHours(type: TimeWindowType): number {
     'last_1hour': 1,
     'last_6hours': 6,
     'last_24hours': 24,
+    'last_7days': 24 * 7,
+    'last_30days': 24 * 30,
     'today': 24,
     'yesterday': 24,
     'this_week': 24 * 7,

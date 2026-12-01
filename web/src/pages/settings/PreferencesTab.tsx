@@ -324,6 +324,14 @@ const retentionOptions: { value: string; labelKey: string }[] = [
   { value: "2160", labelKey: "settings:retention90d" },
 ]
 
+const systemMetricsRetentionOptions: { value: string; labelKey: string }[] = [
+  { value: "168", labelKey: "settings:retention7d" },
+  { value: "336", labelKey: "settings:retention14d" },
+  { value: "720", labelKey: "settings:retention30d" },
+  { value: "never", labelKey: "settings:retentionNever" },
+  { value: "0", labelKey: "settings:retentionDisabled" },
+]
+
 function hoursToOption(hours: number | null | undefined): string {
   if (hours === null || hours === undefined) return "never"
   return String(hours)
@@ -599,6 +607,7 @@ function DataManagementSection() {
     default_retention: number | null
     image_retention: number | null
     session_retention_hours: number | null
+    system_metrics_retention: number | null
   } | null>(null)
   const [loading, setLoading] = useState(true)
   const [cleaning, setCleaning] = useState(false)
@@ -722,6 +731,29 @@ function DataManagementSection() {
             </SelectTrigger>
             <SelectContent>
               {retentionOptions.map((opt) => (
+                <SelectItem key={opt.value} value={opt.value}>
+                  {t(opt.labelKey)}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        </SettingsRow>
+
+        {/* System Metrics Retention */}
+        <SettingsRow
+          label={t("settings:systemMetricsRetention")}
+          description={t("settings:systemMetricsRetentionDesc")}
+        >
+          <Select
+            value={hoursToOption(config.system_metrics_retention)}
+            onValueChange={(v) => saveConfig({ system_metrics_retention: optionToHours(v) })}
+            disabled={!config.enabled}
+          >
+            <SelectTrigger className="w-full">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {systemMetricsRetentionOptions.map((opt) => (
                 <SelectItem key={opt.value} value={opt.value}>
                   {t(opt.labelKey)}
                 </SelectItem>

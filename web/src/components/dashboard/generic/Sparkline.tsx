@@ -6,7 +6,7 @@
  * Fully responsive and adaptive with comprehensive error handling.
  */
 
-import { useRef, useMemo, memo } from 'react'
+import { useRef, useMemo, useId, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { toNumberArray } from '@/design-system/utils/format'
@@ -43,7 +43,7 @@ export interface SparklineProps {
 
   // Styling
   color?: string
-  colorMode?: 'primary' | 'fixed' | 'value'  // value: like ProgressBar (based on latest value/max ratio)
+  colorMode?: 'auto' | 'primary' | 'fixed' | 'value'  // auto: trend direction; value: like ProgressBar (latestValue/maxValue)
   fill?: boolean
   strokeWidth?: number
   curved?: boolean
@@ -107,7 +107,8 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
   className?: string
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const gradientId = useRef(`sparkline-gradient-${Math.random().toString(36).substr(2, 9)}`).current
+  const rawUid = useId().replace(/:/g, '')
+  const gradientId = `sparkline-gradient-${rawUid}`
 
   // Use fixed viewBox with normalized coordinates (0-100 scale)
   // This prevents flickering when container resizes
@@ -115,8 +116,6 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
   const VIEWBOX_HEIGHT = 100
 
   // Memoize calculations to prevent unnecessary recalculations.
-  // Hooks must run before the <2-points early return below — guard empty
-  // input here instead of skipping the hook (rules-of-hooks).
   const { min, max, isFlatLine, range, points } = useMemo(() => {
     if (chartData.length === 0) {
       return { min: 0, max: 0, isFlatLine: true, range: 1, points: [] as { x: number; y: number; value: number }[] }
@@ -126,9 +125,9 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
     const isFlatLine = max === min
     const range = max - min || 1
 
-    // Calculate points using normalized 0-100 coordinates
+    // Calculate points using normalized 0-100 coordinates; single point centers horizontally
     const points = chartData.map((v, i) => {
-      const x = (i / (chartData.length - 1)) * VIEWBOX_WIDTH
+      const x = chartData.length === 1 ? VIEWBOX_WIDTH / 2 : (i / (chartData.length - 1)) * VIEWBOX_WIDTH
       const y = isFlatLine
         ? VIEWBOX_HEIGHT / 2
         : VIEWBOX_HEIGHT - ((v - min) / range) * VIEWBOX_HEIGHT
@@ -180,10 +179,12 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
     return null
   }, [showThreshold, threshold, isFlatLine, min, max, range])
 
-  // Guard: need at least 2 points to draw a line (after all hooks)
-  if (chartData.length < 2) {
+  // Guard: need at least 1 point to render
+  if (chartData.length === 0) {
     return <div ref={containerRef} className={cn('w-full h-full relative', className)} />
   }
+
+  const singlePoint = chartData.length === 1
 
   return (
     <div ref={containerRef} className={cn('w-full h-full relative', className)}>
@@ -210,23 +211,37 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
           </filter>
         </defs>
 
-        {fill && (
+        {fill && !singlePoint && (
           <path
             d={fillPath}
             fill={`url(#${gradientId})`}
           />
         )}
 
-        <path
-          d={pathD}
-          fill="none"
-          stroke={color}
-          strokeWidth={strokeWidth}
-          strokeLinecap="round"
-          strokeLinejoin="round"
-          vectorEffect="non-scaling-stroke"
-          filter={`url(#glow-${gradientId})`}
-        />
+        {singlePoint ? (
+          <line
+            x1={0}
+            y1={VIEWBOX_HEIGHT / 2}
+            x2={VIEWBOX_WIDTH}
+            y2={VIEWBOX_HEIGHT / 2}
+            stroke={color}
+            strokeWidth={1}
+            strokeDasharray="3 3"
+            vectorEffect="non-scaling-stroke"
+            className="opacity-45"
+          />
+        ) : (
+          <path
+            d={pathD}
+            fill="none"
+            stroke={color}
+            strokeWidth={strokeWidth}
+            strokeLinecap="round"
+            strokeLinejoin="round"
+            vectorEffect="non-scaling-stroke"
+            filter={`url(#glow-${gradientId})`}
+          />
+        )}
 
         {showThreshold && threshold !== undefined && thresholdY !== null && (
           <line
@@ -284,7 +299,7 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
 interface SparklineContentProps {
   title?: string
   showValue?: boolean
-  stats: { latestValue: number; dataMax: number; effectiveMax: number }
+  stats: { latestValue: number; dataMax: number; effectiveMax: number; deltaPercent: number | null }
   sizeConfig: { labelText: string; valueText: string }
   chartHeight: number
   width: number
@@ -329,9 +344,21 @@ const SparklineContent = memo(function SparklineContent({
             </span>
           )}
           {showValue && (
-            <span className={cn(indicatorFontWeight.value, 'text-foreground tabular-nums', sizeConfig.valueText)}>
-              {stats.latestValue.toLocaleString(undefined, { maximumFractionDigits: 1 })}
-            </span>
+            <div className="flex items-baseline gap-1.5 shrink-0">
+              <span className={cn(indicatorFontWeight.value, 'text-foreground tabular-nums', sizeConfig.valueText)}>
+                {stats.latestValue.toLocaleString(undefined, { maximumFractionDigits: 1 })}
+              </span>
+              {stats.deltaPercent !== null && (
+                <span className={cn(
+                  'text-[10px] font-medium tabular-nums',
+                  stats.deltaPercent > 0 ? indicatorColors.success.text :
+                  stats.deltaPercent < 0 ? indicatorColors.error.text :
+                  'text-muted-foreground'
+                )}>
+                  {stats.deltaPercent > 0 ? '+' : ''}{stats.deltaPercent.toFixed(1)}%
+                </span>
+              )}
+            </div>
           )}
         </div>
       )}
@@ -428,14 +455,14 @@ function SparklineComponent({
       }
 
       const result = toNumberArray(rawData, [])
-      if (result.length >= 2) return result
-      // Data source set but not enough data — show sample preview in editMode, empty otherwise
+      if (result.length >= 1) return result
+      // Data source set with 0 points — show sample preview in editMode, empty otherwise
       if (editMode) return DEFAULT_SAMPLE_DATA
       return []
     }
 
     // No dataSource — use propData or sample data
-    if (propData && Array.isArray(propData) && propData.length >= 2) {
+    if (propData && Array.isArray(propData) && propData.length >= 1) {
       return propData
     }
 
@@ -451,13 +478,18 @@ function SparklineComponent({
   // Memoize stats to prevent recalculation on every render
   const stats = useMemo(() => {
     const latestValue = chartData.length > 0 ? chartData[chartData.length - 1] : 0
+    const firstValue = chartData.length > 0 ? chartData[0] : 0
     const dataMax = chartData.length > 0 ? chartData.reduce((a, b) => Math.max(a, b), -Infinity) : 0
     const effectiveMax = maxValue ?? dataMax ?? 100
+    const deltaPercent = chartData.length >= 2 && firstValue !== 0
+      ? ((latestValue - firstValue) / Math.abs(firstValue)) * 100
+      : null
 
     return {
       latestValue,
       dataMax,
       effectiveMax,
+      deltaPercent,
     }
   }, [chartData, maxValue])
 
@@ -466,14 +498,22 @@ function SparklineComponent({
 
   // Memoize color calculation to prevent flickering
   const lineColor = useMemo(() => {
-    if (colorMode === 'value') {
+    if (colorMode === 'auto') {
+      if (chartData.length >= 2) {
+        const first = chartData[0]
+        const last = chartData[chartData.length - 1]
+        if (last > first) return indicatorColors.success.base
+        if (last < first) return indicatorColors.error.base
+      }
+      return indicatorColors.primary.base
+    } else if (colorMode === 'value') {
       return getValueStateColor(stats.latestValue, stats.effectiveMax)
     } else if (colorMode === 'primary') {
       return indicatorColors.primary.base
     }
     // 'fixed' mode - use the configured color or default to primary
     return color || indicatorColors.primary.base
-  }, [color, colorMode, stats.latestValue, stats.effectiveMax])
+  }, [color, colorMode, chartData, stats.latestValue, stats.effectiveMax])
 
 
   // Error state - use unified ErrorState (skip in editMode to keep preview visible)
@@ -482,9 +522,7 @@ function SparklineComponent({
   }
 
   // Loading state - show skeleton while fetching initial data
-  // Keep showing loading as long as we have a dataSource and no data yet,
-  // even if the initial fetch returned [] (retry/polling may still deliver data)
-  if (loading && hasDataSource && chartData.length < 2) {
+  if (loading && hasDataSource && chartData.length === 0) {
     return (
       <div className={cn(dashboardCardBase, 'h-full flex flex-col', sizeConfig.padding, className)}>
         <div className="flex items-center justify-between mb-2">
@@ -497,7 +535,7 @@ function SparklineComponent({
   }
 
   // Empty state - only show when loading is fully complete (not retrying/polling)
-  if (!editMode && !loading && hasDataSource && chartData.length < 2) {
+  if (!editMode && !loading && hasDataSource && chartData.length === 0) {
     return <EmptyState size={size} className={className} message={title ? `${title} - ${t('defaultStates.noData')}` : undefined} />
   }
 

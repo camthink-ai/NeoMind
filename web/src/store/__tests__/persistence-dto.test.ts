@@ -1,6 +1,6 @@
 /// Tests for dashboard persistence DTO conversion
 import { describe, it, expect } from 'vitest'
-import { toDashboardDTO } from '../persistence/types'
+import { toDashboardDTO, fromDashboardDTO } from '../persistence/types'
 import type { Dashboard } from '@/types/dashboard'
 
 function makeDashboard(components: Dashboard['components']): Dashboard {
@@ -67,5 +67,26 @@ describe('toDashboardDTO', () => {
     const dash = makeDashboard([{ ...baseComponent } as Dashboard['components'][number]])
     const dto = toDashboardDTO(dash)
     expect(dto.components[0].data_source).toBeUndefined()
+  })
+
+  it('round-trips DashboardSettings between camelCase and snake_case DTO', () => {
+    const dash = {
+      ...makeDashboard([]),
+      settings: {
+        defaultTimeWindow: 'last_6hours' as const,
+        density: 'compact' as const,
+        refreshInterval: 30,
+        themeOverride: 'dark' as const,
+      },
+    }
+    const dto = toDashboardDTO(dash)
+    expect(dto.settings).toEqual({
+      default_time_window: 'last_6hours',
+      density: 'compact',
+      refresh_interval: 30,
+      theme_override: 'dark',
+    })
+    const back = fromDashboardDTO(dto)
+    expect(back.settings).toEqual(dash.settings)
   })
 })

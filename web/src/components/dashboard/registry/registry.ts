@@ -49,6 +49,14 @@ import {
   // Business
   
   ScanEye,
+  Cpu,
+  Bell,
+  // Extra Stage 3 icons
+  Gauge,
+  LayoutGrid,
+  Heading,
+  Table,
+  Clock,
   // Community
   Store,
   Code,
@@ -93,7 +101,7 @@ export const componentRegistry: ComponentRegistry = {
       variant: 'default',
       showTrend: false,
     },
-    variants: ['default', 'vertical', 'compact', 'minimal'],
+    variants: ['default', 'vertical', 'compact', 'minimal', 'hero', 'sparkline-bg'],
   },
 
   'led-indicator': {
@@ -112,9 +120,8 @@ export const componentRegistry: ComponentRegistry = {
       defaultState: 'unknown',
       showGlow: true,
       showAnimation: true,
-      valueMap: [],
     },
-    variants: ['default', 'labeled'],
+    variants: ['default', 'pill', 'badge-card'],
   },
 
   'sparkline': {
@@ -150,12 +157,53 @@ export const componentRegistry: ComponentRegistry = {
       warningThreshold: 70,
       dangerThreshold: 90,
     },
-    variants: ['default', 'compact', 'circular'],
+    variants: ['default', 'segmented', 'icon', 'circular'],
   },
 
   // ============================================================================
   // Charts
   // ============================================================================
+
+  'gauge': {
+    type: 'gauge',
+    name: 'Gauge',
+    description: 'SVG arc, semi-circle, or ring gauge with thresholds',
+    category: 'indicators',
+    icon: Gauge,
+    sizeConstraints: getSizeConstraints('gauge'),
+    hasDataSource: true,
+    maxDataSources: 1,
+    hasDisplayConfig: true,
+    hasActions: false,
+    defaultProps: {
+      variant: 'arc',
+      min: 0,
+      max: 100,
+      warningThreshold: 70,
+      dangerThreshold: 90,
+      showNeedle: false,
+      cardStyle: 'default',
+    },
+    variants: ['arc', 'semi', 'ring'],
+  },
+
+  'kpi-group': {
+    type: 'kpi-group',
+    name: 'KPI Group',
+    description: 'Multi-metric KPI grid displaying 2 to 6 metrics in one card',
+    category: 'indicators',
+    icon: LayoutGrid,
+    sizeConstraints: getSizeConstraints('kpi-group'),
+    hasDataSource: true,
+    maxDataSources: 6,
+    hasDisplayConfig: true,
+    hasActions: false,
+    defaultProps: {
+      columns: 'auto',
+      showTrend: true,
+      cardStyle: 'default',
+    },
+  },
 
   'line-chart': {
     type: 'line-chart',
@@ -225,7 +273,7 @@ export const componentRegistry: ComponentRegistry = {
     icon: PieChartIcon,
     sizeConstraints: getSizeConstraints('pie-chart'),
     hasDataSource: true,
-    maxDataSources: 1,  // Pie chart shows part-to-whole, single source makes more sense
+    maxDataSources: 8,
     hasDisplayConfig: true,
     hasActions: false,
     defaultProps: {
@@ -333,6 +381,59 @@ export const componentRegistry: ComponentRegistry = {
     variants: ['default', 'compact', 'minimal'],
   },
 
+  'section-header': {
+    type: 'section-header',
+    name: 'Section Header',
+    description: 'Visual divider and heading banner for organizing dashboards',
+    category: 'display',
+    icon: Heading,
+    sizeConstraints: getSizeConstraints('section-header'),
+    hasDataSource: false,
+    hasDisplayConfig: true,
+    hasActions: false,
+    defaultProps: {
+      variant: 'bar',
+    },
+    variants: ['bar', 'divider', 'banner'],
+  },
+
+  'status-table': {
+    type: 'status-table',
+    name: 'Status Table',
+    description: 'Dense table for multi-metric monitoring or device fleet overview',
+    category: 'display',
+    icon: Table,
+    sizeConstraints: getSizeConstraints('status-table'),
+    hasDataSource: true,
+    maxDataSources: 20,
+    hasDisplayConfig: true,
+    hasActions: false,
+    defaultProps: {
+      tableMode: 'metrics',
+      showSparkline: true,
+      cardStyle: 'default',
+    },
+  },
+
+  'clock-banner': {
+    type: 'clock-banner',
+    name: 'Clock Banner',
+    description: 'Live digital clock and date banner with system fleet summary',
+    category: 'display',
+    icon: Clock,
+    sizeConstraints: getSizeConstraints('clock-banner'),
+    hasDataSource: false,
+    hasDisplayConfig: true,
+    hasActions: false,
+    defaultProps: {
+      hourFormat: '24h',
+      showSeconds: true,
+      showDate: true,
+      showSystemSummary: true,
+      cardStyle: 'default',
+    },
+  },
+
   // ============================================================================
   // Spatial & Media
   // ============================================================================
@@ -433,6 +534,41 @@ export const componentRegistry: ComponentRegistry = {
     hasActions: true,
     defaultProps: { agentId: undefined },
     variants: ['default'],
+  },
+
+  'device-card': {
+    type: 'device-card',
+    name: 'Device Card',
+    description: 'Single-device summary card with status badge, metrics, and quick commands',
+    category: 'business',
+    icon: Cpu,
+    sizeConstraints: getSizeConstraints('device-card'),
+    hasDataSource: true,
+    maxDataSources: 1,
+    hasDisplayConfig: true,
+    hasActions: true,
+    defaultProps: {
+      showLastSeen: true,
+      cardStyle: 'default',
+    },
+  },
+
+  'alert-feed': {
+    type: 'alert-feed',
+    name: 'Alert Feed',
+    description: 'Live feed of system alerts and rule messages with acknowledge control',
+    category: 'business',
+    icon: Bell,
+    sizeConstraints: getSizeConstraints('alert-feed'),
+    hasDataSource: false,
+    hasDisplayConfig: true,
+    hasActions: true,
+    defaultProps: {
+      maxItems: 10,
+      severityFilter: 'all',
+      activeOnly: true,
+      cardStyle: 'default',
+    },
   },
 } as const
 

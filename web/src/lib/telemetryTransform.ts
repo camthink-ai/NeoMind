@@ -60,6 +60,8 @@ export function timeWindowToHours(timeWindow: TimeWindowType): number {
     'last_1hour': 1,
     'last_6hours': 6,
     'last_24hours': 24,
+    'last_7days': 24 * 7,
+    'last_30days': 24 * 30,
     'today': 0,   // handled above
     'yesterday': 0, // handled above
     'this_week': 0, // handled above
@@ -101,6 +103,8 @@ export function getTimeRange(timeWindow: TimeWindowConfig): { start: number; end
         'last_1hour': 60 * 60,
         'last_6hours': 6 * 60 * 60,
         'last_24hours': 24 * 60 * 60,
+        'last_7days': 7 * 24 * 60 * 60,
+        'last_30days': 30 * 24 * 60 * 60,
         'today': 0,  // Not used here, handled above
         'yesterday': 0,  // Not used here, handled above
         'this_week': 0,  // Not used here, handled above
@@ -305,7 +309,7 @@ export function getEffectiveTimeWindow(
 
   // Find closest match — include all relative window types for accurate mapping
   const timeWindowTypes: TimeWindowType[] = [
-    'last_5min', 'last_15min', 'last_30min', 'last_1hour', 'last_6hours', 'last_24hours',
+    'last_5min', 'last_15min', 'last_30min', 'last_1hour', 'last_6hours', 'last_24hours', 'last_7days', 'last_30days',
   ]
   for (const type of timeWindowTypes) {
     if (timeWindowToHours(type) >= hours) {
@@ -313,5 +317,5 @@ export function getEffectiveTimeWindow(
     }
   }
 
-  return { type: 'last_24hours' }
+  return { type: 'last_30days' }
 }

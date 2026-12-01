@@ -57,6 +57,8 @@ export interface EmptyStateProps extends StateProps {
   icon?: React.ReactNode
   message?: string
   subMessage?: string
+  latestTimestamp?: number | null
+  onQuickSwitchRange?: () => void
   action?: React.ReactNode
 }
 
@@ -66,10 +68,33 @@ export function EmptyState({
   icon,
   message,
   subMessage,
+  latestTimestamp,
+  onQuickSwitchRange,
   action,
 }: EmptyStateProps) {
   const { t } = useTranslation('dashboardComponents')
   const resolvedMessage = message ?? t('defaultStates.noData')
+  const resolvedSubMessage =
+    subMessage ??
+    (latestTimestamp && latestTimestamp > 0
+      ? t('defaultStates.latestDataAt').replace(
+          '{{time}}',
+          new Date(latestTimestamp > 1e12 ? latestTimestamp : latestTimestamp * 1000).toLocaleString()
+        )
+      : undefined)
+  const resolvedAction =
+    action ??
+    (onQuickSwitchRange ? (
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        className="h-7 px-2.5 text-xs"
+        onClick={onQuickSwitchRange}
+      >
+        {t('defaultStates.switchTo7d')}
+      </Button>
+    ) : undefined)
   const sizeConfig = dashboardComponentSize[size]
   const { ref, compact } = useCompactCard<HTMLDivElement>()
 
@@ -79,7 +104,7 @@ export function EmptyState({
     return (
       <div
         ref={ref}
-        title={subMessage}
+        title={resolvedSubMessage}
         className={cn(
           dashboardCardBase,
           'flex-row items-center justify-center gap-2 px-3 min-h-full w-full',
@@ -92,7 +117,7 @@ export function EmptyState({
           </span>
         )}
         <p className="truncate text-xs font-medium text-muted-foreground">{resolvedMessage}</p>
-        {action}
+        {resolvedAction}
       </div>
     )
   }
@@ -111,10 +136,10 @@ export function EmptyState({
       )}
       <div className="text-center">
         <p className="text-muted-foreground text-sm font-medium">{resolvedMessage}</p>
-        {subMessage && (
-          <p className="text-muted-foreground text-xs mt-1">{subMessage}</p>
+        {resolvedSubMessage && (
+          <p className="text-muted-foreground text-xs mt-1">{resolvedSubMessage}</p>
         )}
-        {action && <div className="mt-3">{action}</div>}
+        {resolvedAction && <div className="mt-3">{resolvedAction}</div>}
       </div>
     </div>
   )

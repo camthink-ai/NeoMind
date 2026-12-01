@@ -1,0 +1,76 @@
+import { describe, it, expect } from 'vitest'
+import { toTelemetrySource } from '@/lib/chartTelemetry'
+import { getTimeRange } from '@/lib/telemetryTransform'
+import { alignMultiSource } from '@/components/dashboard/shared/useChartPipeline'
+import { resolveDataSource, getEventDeviceId, type DataSource } from '@/types/dashboard'
+
+describe('chartTelemetry & timeRange pipeline', () => {
+  it('preserves system source instead of rewriting to device in toTelemetrySource', () => {
+    const raw: DataSource = {
+      type: 'system',
+      source: 'system',
+      id: 'host',
+      field: 'cpu_usage',
+      mode: 'latest',
+      timeRange: 6,
+    }
+    const converted = toTelemetrySource(raw, 120)
+    expect(converted).toBeDefined()
+    expect(converted?.source).toBe('system')
+    expect(converted?.type).toBe('system')
+    expect(converted?.id).toBe('host')
+    expect(converted?.field).toBe('cpu_usage')
+    expect(converted?.mode).toBe('timeseries')
+    expect(converted?.params?.includeRawPoints).toBe(true)
+    expect(converted?.transform).toBe('raw')
+    expect(getEventDeviceId(converted!)).toBe('system:host')
+  })
+
+  it('maps legacy systemMetric aliases and infers scope', () => {
+    const legacyHost = resolveDataSource({
+      type: 'system',
+      systemMetric: 'used_memory',
+    } as DataSource)
+    expect(legacyHost.source).toBe('system')
+    expect(legacyHost.id).toBe('host')
+    expect(legacyHost.field).toBe('used_memory_gb')
+
+    const legacyNeomind = resolveDataSource({
+      type: 'system',
+      systemMetric: 'uptime',
+    } as DataSource)
+    expect(legacyNeomind.id).toBe('neomind')
+    expect(legacyNeomind.field).toBe('uptime_secs')
+  })
+
+  it('computes accurate time ranges for last_7days, last_30days, and custom', () => {
+    const r7 = getTimeRange({ type: 'last_7days' })
+    expect(r7.end - r7.start).toBe(7 * 24 * 3600)
+
+    const r30 = getTimeRange({ type: 'last_30days' })
+    expect(r30.end - r30.start).toBe(30 * 24 * 3600)
+
+    const rCustom = getTimeRange({ type: 'custom', startTime: 1700000000, endTime: 1700086400 })
+    expect(rCustom).toEqual({ start: 1700000000, end: 1700086400 })
+  })
+
+  it('alignMultiSource renders partial series when one source is empty', () => {
+    const sources: DataSource[] = [
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', mode: 'timeseries' },
+      { type: 'system', source: 'system', id: 'host', field: 'gpu_usage', mode: 'timeseries' },
+    ]
+    const data = [
+      [
+        { timestamp: 1700000000, value: 22.5 },
+        { timestamp: 1700000060, value: 30.0 },
+      ],
+      [],
+    ]
+    const aligned = alignMultiSource(data, sources, (ds) => `${ds.id}:${ds.field}`)
+    expect(aligned).not.toBeNull()
+    expect(aligned?.chartLabels.length).toBe(2)
+    expect(aligned?.series).toHaveLength(2)
+    expect(aligned?.series[0].data).toEqual([22.5, 30.0])
+    expect(aligned?.series[1].data).toEqual([null, null])
+  })
+})

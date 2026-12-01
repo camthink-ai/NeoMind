@@ -366,6 +366,7 @@ export interface ExtensionQueryParams {
   end_time?: number
   aggregation?: ExtensionAggFunc
   limit?: number
+  bucketed?: boolean
 }
 
 /**
@@ -373,6 +374,7 @@ export interface ExtensionQueryParams {
  */
 export interface ExtensionQueryResult {
   source_id: string
+  latest_timestamp?: number | null
   data_points: Array<{
     timestamp: number
     value: unknown

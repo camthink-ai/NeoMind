@@ -16,7 +16,7 @@
 import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store'
-import { clearTelemetryCache } from '@/hooks/useDataSource/fetch'
+import { clearTelemetryCache, bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
 import { getSourceId } from '@/types/dashboard'
 import type { Dashboard, DashboardComponent, DataSource, DataSourceOrList } from '@/types/dashboard'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
@@ -287,19 +287,9 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
       // 2. Persist to storage — clean dataSource is saved
       await persistDashboard()
 
-      // 3. Force telemetry cache refresh so dashboard components re-fetch with new settings
+      // 3. Clear telemetry cache & bump epoch so components re-fetch cleanly without polluting store dataSource
       clearTelemetryCache()
-
-      // 4. Stamp dataSource with a unique timestamp to force re-render.
-      //    This is done AFTER persist so _saveTs is not stored to backend.
-      //    The stamp triggers: componentsStableKey change → gridComponents rebuild → useDataSource re-fetch.
-      if (finalDataSource !== undefined) {
-        const saveTs = Date.now()
-        const stampedDataSource = Array.isArray(finalDataSource)
-          ? finalDataSource.map((ds) => ({ ...ds, _saveTs: saveTs }))
-          : { ...(finalDataSource as DataSourceOrList), _saveTs: saveTs }
-        updateComponent(selectedComponent.id, { dataSource: stampedDataSource }, false)
-      }
+      bumpTelemetryRefreshEpoch()
     }
     setConfigOpen(false)
   }

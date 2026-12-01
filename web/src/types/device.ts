@@ -222,6 +222,7 @@ export interface TelemetryDataResponse {
   start: number
   end: number
   aggregated: boolean
+  latest_timestamp?: number | null
   pagination?: {
     offset: number
     limit: number
@@ -251,7 +252,10 @@ export interface TelemetryMetricSummary {
   display_name: string
   unit: string
   data_type: 'integer' | 'float' | 'string' | 'boolean' | 'binary' | 'array'
-  is_virtual?: boolean  // True for Transform-generated virtual metrics
+  is_virtual?: boolean  // True for Transform-generated or AI-written virtual metrics
+  source?: string       // e.g. 'ai' when written by an AI agent
+  source_agent_id?: string
+  source_agent_name?: string
   current: number | string | boolean | null | unknown[]
   current_timestamp: number | null
   avg: number | null
@@ -288,6 +292,9 @@ export interface DeviceMetricValue {
   data_type: 'integer' | 'float' | 'string' | 'boolean' | 'binary' | 'array'
   value: number | string | boolean | null | unknown[]
   is_virtual: boolean
+  source?: string
+  source_agent_id?: string
+  source_agent_name?: string
 }
 
 // Batch current values response

@@ -18,28 +18,109 @@ import {
 } from './dashboardHelpers'
 import type { DashboardStore } from './dashboardHelpers'
 
+const MAX_LAYOUT_HISTORY = 20
+
+export interface LayoutHistoryState {
+  past: DashboardComponent[][]
+  future: DashboardComponent[][]
+}
+
 export interface DashboardLayoutSlice {
+  layoutHistory: LayoutHistoryState
+  canUndo: boolean
+  canRedo: boolean
   addComponent: (component: Omit<DashboardComponent, 'id'>) => void
   moveComponent: (id: string, position: ComponentPosition) => void
   batchUpdatePositions: (positions: Array<{ id: string; position: ComponentPosition }>) => void
   removeComponent: (id: string) => void
   removeComponentsByDevice: (deviceId: string) => void
   duplicateComponent: (id: string) => void
+  undo: () => void
+  redo: () => void
+  clearLayoutHistory: () => void
 }
 
 export const createDashboardLayoutSlice: StateCreator<
   DashboardStore, [], [], DashboardLayoutSlice
 > = (set, get) => {
-  function commitDashboard(components: DashboardComponent[], extra?: Record<string, unknown>): void {
-    const { currentDashboard, dashboards } = get()
+  function commitDashboard(
+    components: DashboardComponent[],
+    extra?: Record<string, unknown>,
+    recordHistory: boolean = true,
+  ): void {
+    const { currentDashboard, dashboards, layoutHistory } = get() as DashboardStore & DashboardLayoutSlice
     if (!currentDashboard) return
+    let nextHistory = layoutHistory
+    if (recordHistory) {
+      const snapshot = structuredClone(currentDashboard.components)
+      const past = [...(layoutHistory?.past ?? []), snapshot].slice(-MAX_LAYOUT_HISTORY)
+      nextHistory = { past, future: [] }
+    }
     const updatedDashboard = { ...currentDashboard, components, updatedAt: Date.now() }
     const updatedDashboards = dashboards.map((d) => d.id === currentDashboard.id ? updatedDashboard : d)
-    set({ dashboards: updatedDashboards, currentDashboard: updatedDashboard, ...extra })
+    set({
+      dashboards: updatedDashboards,
+      currentDashboard: updatedDashboard,
+      ...(nextHistory ? {
+        layoutHistory: nextHistory,
+        canUndo: nextHistory.past.length > 0,
+        canRedo: nextHistory.future.length > 0,
+      } : {}),
+      ...extra,
+    } as any)
     get().scheduleSync(updatedDashboard)
   }
 
   return {
+    layoutHistory: { past: [], future: [] },
+    canUndo: false,
+    canRedo: false,
+
+    undo() {
+      const { currentDashboard, dashboards, layoutHistory } = get() as DashboardStore & DashboardLayoutSlice
+      if (!currentDashboard || !layoutHistory || layoutHistory.past.length === 0) return
+      const previous = layoutHistory.past[layoutHistory.past.length - 1]
+      const nextPast = layoutHistory.past.slice(0, -1)
+      const nextFuture = [structuredClone(currentDashboard.components), ...layoutHistory.future].slice(0, MAX_LAYOUT_HISTORY)
+      const updatedDashboard = { ...currentDashboard, components: structuredClone(previous), updatedAt: Date.now() }
+      const updatedDashboards = dashboards.map((d) => d.id === currentDashboard.id ? updatedDashboard : d)
+      const nextHistory = { past: nextPast, future: nextFuture }
+      set({
+        dashboards: updatedDashboards,
+        currentDashboard: updatedDashboard,
+        layoutHistory: nextHistory,
+        canUndo: nextPast.length > 0,
+        canRedo: nextFuture.length > 0,
+      } as any)
+      get().scheduleSync(updatedDashboard)
+    },
+
+    redo() {
+      const { currentDashboard, dashboards, layoutHistory } = get() as DashboardStore & DashboardLayoutSlice
+      if (!currentDashboard || !layoutHistory || layoutHistory.future.length === 0) return
+      const next = layoutHistory.future[0]
+      const nextFuture = layoutHistory.future.slice(1)
+      const nextPast = [...layoutHistory.past, structuredClone(currentDashboard.components)].slice(-MAX_LAYOUT_HISTORY)
+      const updatedDashboard = { ...currentDashboard, components: structuredClone(next), updatedAt: Date.now() }
+      const updatedDashboards = dashboards.map((d) => d.id === currentDashboard.id ? updatedDashboard : d)
+      const nextHistory = { past: nextPast, future: nextFuture }
+      set({
+        dashboards: updatedDashboards,
+        currentDashboard: updatedDashboard,
+        layoutHistory: nextHistory,
+        canUndo: nextPast.length > 0,
+        canRedo: nextFuture.length > 0,
+      } as any)
+      get().scheduleSync(updatedDashboard)
+    },
+
+    clearLayoutHistory() {
+      set({
+        layoutHistory: { past: [], future: [] },
+        canUndo: false,
+        canRedo: false,
+      } as any)
+    },
     addComponent(component) {
       const { currentDashboard } = get()
       if (!currentDashboard) return

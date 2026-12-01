@@ -23,6 +23,7 @@ import { useExtensionSource } from './useExtensionSource'
 import { useTelemetrySource } from './useTelemetrySource'
 import { useStoreSource } from './useStoreSource'
 import { parseExprRefs, refParts } from '@/lib/expressionSource'
+import { useDashboardView } from '@/components/dashboard/shared/DashboardViewContext'
 
 // Re-export for backward compatibility
 export { fetchHistoricalTelemetry, clearGlobalCacheIntervals }
@@ -36,6 +37,7 @@ export interface UseDataSourceResult<T = unknown> {
   loading: boolean
   error: string | null
   lastUpdate: number | null
+  latestTimestamp?: number | null
   sources: DataSource[]
   sendCommand?: (value?: unknown) => Promise<boolean>
   sending?: boolean
@@ -56,6 +58,7 @@ export function useDataSource<T = unknown>(
   }
 ): UseDataSourceResult<T> {
   const { enabled = true, transform, fallback, preserveMultiple = false, sourceTransform } = options ?? {}
+  const { globalTimeWindow, refreshEpoch } = useDashboardView()
 
   const hasDataSourceValue = dataSource !== undefined &&
                              dataSource !== null &&
@@ -69,6 +72,7 @@ export function useDataSource<T = unknown>(
   const [error, setErrorInternal] = useState<string | null>(null)
   const [sending, setSending] = useState(false)
   const [lastUpdate, setLastUpdateInternal] = useState<number | null>(null)
+  const [latestTimestamp, setLatestTimestamp] = useState<number | null>(null)
 
   // Loading tracked via ref counter: loading = counter > 0
   const loadingRef = useRef(hasDataSourceValue && enabled ? 1 : 0)
@@ -128,6 +132,7 @@ export function useDataSource<T = unknown>(
     loadingRef.current = 1
     setLoading(true)
     setErrorInternal(null)
+    setLatestTimestamp(null)
     setDataInternal(fallback ?? null)
   }
   // Skip initial loading clear on first render when no data source
@@ -144,9 +149,20 @@ export function useDataSource<T = unknown>(
 
   const dataSources = useMemo(() => {
     const normalized = dataSource ? normalizeDataSource(dataSource) : []
-    if (sourceTransform) return normalized.map(sourceTransform).filter(Boolean) as DataSource[]
-    return normalized
-  }, [dataSource, sourceTransform])
+    const transformed = sourceTransform
+      ? normalized.map(sourceTransform).filter(Boolean) as DataSource[]
+      : normalized
+    if (!globalTimeWindow) return transformed
+    return transformed.map((ds) => {
+      if (ds.lockTimeWindow) return ds
+      const mode = getUnifiedMode(ds)
+      if (mode !== 'timeseries' && ds.type !== 'telemetry') return ds
+      return {
+        ...ds,
+        timeWindow: globalTimeWindow,
+      }
+    })
+  }, [dataSource, sourceTransform, globalTimeWindow])
 
   const optionsRef = useRef({ enabled, transform, fallback, preserveMultiple })
   optionsRef.current = { enabled, transform, fallback, preserveMultiple }
@@ -179,7 +195,7 @@ export function useDataSource<T = unknown>(
       // Collect device IDs for WS event filtering.
       // Transform/AI sources use prefixed IDs ("transform:{id}") so WS events
       // from the backend (which publish with storage_device_id namespace) match.
-      if (source === 'device' || source === 'transform' || source === 'ai') {
+      if (source === 'device' || source === 'transform' || source === 'ai' || source === 'system') {
         const id = getEventDeviceId(ds)
         if (id) deviceIds.add(id)
         if (mode === 'info') infoIds.add(id!)
@@ -197,7 +213,7 @@ export function useDataSource<T = unknown>(
         continue
       }
       if (ds.source === 'extension') { ext.push(ds); continue }
-      if (ds.mode === 'timeseries' && ds.source !== 'system') { tel.push(ds); continue }
+      if (ds.mode === 'timeseries') { tel.push(ds); continue }
       if (ds.source === 'system' || ds.mode === 'list') { poll.push(ds) }
     }
     return { telemetrySources: tel, pollingSources: poll, extensionSources: ext, needsWebSocket: needsWs, relevantDeviceIds: deviceIds, deviceInfoIds: infoIds }
@@ -207,7 +223,7 @@ export function useDataSource<T = unknown>(
   const hasExtensionSource = extensionSources.length > 0
 
   const telemetryKey = useMemo(() => {
-    return telemetrySources
+    const base = telemetrySources
       .map((ds) => {
         const isImg = isImageDataSource(ds)
         const actualTimeRange = ds.timeRange ?? (isImg ? 48 : 1)
@@ -219,7 +235,8 @@ export function useDataSource<T = unknown>(
         return `${getUnifiedId(ds)}|${getUnifiedField(ds)}|${actualTimeRange}|${actualLimit}|${actualAggregate}|${tw}`
       })
       .join('|')
-  }, [telemetrySources])
+    return base ? `${base}|r:${refreshEpoch}` : ''
+  }, [telemetrySources, refreshEpoch])
 
   const pollingKey = useMemo(() => {
     return pollingSources
@@ -229,13 +246,14 @@ export function useDataSource<T = unknown>(
   }, [pollingSources])
 
   const extensionKey = useMemo(() => {
-    return extensionSources
+    const base = extensionSources
       .map((ds) => {
         const tw = ds.timeWindow ? `${ds.timeWindow.type}:${ds.timeWindow.startTime ?? ''}:${ds.timeWindow.endTime ?? ''}` : ''
         return `${getUnifiedId(ds) ?? ''}:${getUnifiedField(ds) ?? ''}:${ds.timeRange ?? ''}:${ds.limit ?? ''}:${tw}`
       })
       .join('|')
-  }, [extensionSources])
+    return base ? `${base}|r:${refreshEpoch}` : ''
+  }, [extensionSources, refreshEpoch])
 
   const relevantExtensionIds = useMemo(() => {
     return new Set(extensionSources.map((ds) => getUnifiedId(ds)).filter(Boolean) as string[])
@@ -325,7 +343,7 @@ export function useDataSource<T = unknown>(
 
   useTelemetrySource(telemetrySources, telemetryKey, enabled, hasTelemetrySource, relevantDeviceIds, wsConnected, {
     setData: setDataAdapter,
-    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, optionsRef,
+    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, setLatestTimestamp, optionsRef,
     readDataFromStore,
     sourceAdapters,
   })
@@ -346,7 +364,7 @@ export function useDataSource<T = unknown>(
 
   useExtensionSource(extensionSources, extensionKey, enabled, currentKey, relevantExtensionIds, {
     setData: setDataAdapter,
-    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, dataSourcesRef, optionsRef,
+    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, setLatestTimestamp, dataSourcesRef, optionsRef,
     sourceAdapters,
   })
 
@@ -355,6 +373,7 @@ export function useDataSource<T = unknown>(
     loading,
     error,
     lastUpdate,
+    latestTimestamp,
     sources: dataSources,
     ...(hasCommandSource && { sendCommand, sending }),
   }

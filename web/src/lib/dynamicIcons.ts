@@ -50,6 +50,7 @@ import {
   // Icons used by backend (suggestions.rs, dashboards.rs, frontend_components.rs)
   Zap, Lightbulb, History, Bot, Send, Map, Webcam, ScanEye,
   Code, Hash, Layers, Sliders, List, Type,
+  Gauge, Heading, Table,
 } from 'lucide-react'
 
 /**
@@ -98,6 +99,7 @@ export const dynamicIconMap: Record<string, LucideIcon> = {
   // Backend-used icons
   Zap, Lightbulb, History, Bot, Send, Map, Webcam, ScanEye,
   Code, Hash, Layers, Sliders, List, Type,
+  Gauge, Heading, Table,
 }
 
 /**

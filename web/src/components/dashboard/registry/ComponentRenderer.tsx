@@ -35,6 +35,8 @@ import { ValueCard } from '../generic/ValueCard'
 import { LEDIndicator } from '../generic/LEDIndicator'
 import { Sparkline } from '../generic/Sparkline'
 import { ProgressBar } from '../generic/ProgressBar'
+import { GaugeChart } from '../generic/GaugeChart'
+import { KpiGroupCard } from '../generic/KpiGroupCard'
 
 // Charts
 import { LineChart } from '../generic/LineChart'
@@ -50,6 +52,11 @@ import { ImageDisplay } from '../generic/ImageDisplay'
 import { ImageHistory } from '../generic/ImageHistory'
 import { WebDisplay } from '../generic/WebDisplay'
 import { MarkdownDisplay } from '../generic/MarkdownDisplay'
+import { SectionHeader } from '../generic/SectionHeader'
+import { StatusTable } from '../generic/StatusTable'
+import { ClockBanner } from '../generic/ClockBanner'
+import { DeviceCard } from '../generic/DeviceCard'
+import { AlertFeed } from '../generic/AlertFeed'
 import { useCompactCard } from '@/components/dashboard/shared/DefaultStates'
 
 // Spatial & Media
@@ -75,6 +82,8 @@ const componentMap: Record<GenericComponentType, React.ComponentType<Record<stri
   'led-indicator': LEDIndicator,
   'sparkline': Sparkline,
   'progress-bar': ProgressBar,
+  'gauge': GaugeChart,
+  'kpi-group': KpiGroupCard,
 
   // Charts
   'line-chart': LineChart,
@@ -90,6 +99,9 @@ const componentMap: Record<GenericComponentType, React.ComponentType<Record<stri
   'image-history': ImageHistory,
   'web-display': WebDisplay,
   'markdown-display': MarkdownDisplay,
+  'section-header': SectionHeader,
+  'status-table': StatusTable,
+  'clock-banner': ClockBanner,
 
   // Spatial & Media
   'map-display': MapDisplay,
@@ -107,6 +119,8 @@ const AiAnalyst = lazy(() => import('../generic/AiAnalyst').then(m => ({ default
 const businessComponentMap: Record<string, React.ComponentType<Record<string, unknown>>> = {
   'agent-monitor-widget': AgentMonitorWidget,
   'ai-analyst': AiAnalyst,
+  'device-card': DeviceCard as React.ComponentType<Record<string, unknown>>,
+  'alert-feed': AlertFeed as React.ComponentType<Record<string, unknown>>,
 } as const
 
 // ============================================================================

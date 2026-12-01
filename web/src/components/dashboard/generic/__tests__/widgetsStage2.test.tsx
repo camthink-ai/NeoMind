@@ -1,0 +1,203 @@
+import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
+import { render, screen } from '@testing-library/react'
+import { LEDIndicator } from '../LEDIndicator'
+import { ProgressBar } from '../ProgressBar'
+import { Sparkline } from '../Sparkline'
+import { BarChart } from '../BarChart'
+import { ValueCard } from '../ValueCard'
+
+const mockUseDataSource = vi.fn()
+
+vi.mock('@/hooks/useDataSource', () => ({
+  useDataSource: (...args: unknown[]) => mockUseDataSource(...args),
+}))
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+  }
+})
+
+beforeEach(() => {
+  mockUseDataSource.mockReset()
+  mockUseDataSource.mockReturnValue({
+    data: null,
+    sources: [],
+    loading: false,
+    error: null,
+    dataType: 'telemetry',
+  })
+})
+
+describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
+  describe('LEDIndicator', () => {
+    it('matches boolean string values on true/on/1 and false/off/0', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'online' } as any
+      const rules = [
+        { values: 'true,on,1', state: 'on' as const, label: 'Online' },
+        { values: 'false,off,0', state: 'off' as const, label: 'Offline' },
+      ]
+
+      mockUseDataSource.mockReturnValue({ data: true, sources: [ds], loading: false, error: null })
+      const first = render(<LEDIndicator dataSource={ds} rules={rules} title="Relay" />)
+      expect(screen.getByText('Online')).toBeInTheDocument()
+      first.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: false, sources: [ds], loading: false, error: null })
+      render(<LEDIndicator dataSource={ds} rules={rules} title="Relay" />)
+      expect(screen.getByText('Offline')).toBeInTheDocument()
+    })
+
+    it('renders pill and badge-card variants cleanly', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'state' } as any
+      mockUseDataSource.mockReturnValue({ data: 'active', sources: [ds], loading: false, error: null })
+      const { rerender } = render(<LEDIndicator dataSource={ds} title="Status Pill" variant="pill" />)
+      expect(screen.getByText('Status Pill')).toBeInTheDocument()
+
+      rerender(<LEDIndicator dataSource={ds} title="Status Card" variant="badge-card" />)
+      expect(screen.getByText('Status Card')).toBeInTheDocument()
+    })
+  })
+
+  describe('ProgressBar', () => {
+    it('respects dataMapping.thresholds when explicit threshold props are omitted and uses color-mix glow', () => {
+      const { container } = render(
+        <ProgressBar
+          value={82}
+          max={100}
+          title="CPU"
+          variant="icon"
+          dataMapping={{
+            thresholds: {
+              warning: { operator: '>=', value: 50 },
+              error: { operator: '>=', value: 80 },
+            },
+          }}
+        />
+      )
+      expect(screen.getByText('82%')).toBeInTheDocument()
+      const styledEls = Array.from(container.querySelectorAll('[style]'))
+      const hasColorMix = styledEls.some((el) => (el.getAttribute('style') || '').includes('color-mix'))
+      const hasBrokenOklch = styledEls.some((el) => /oklch\([^)]+\)\s*25%/.test(el.getAttribute('style') || ''))
+      expect(hasColorMix).toBe(true)
+      expect(hasBrokenOklch).toBe(false)
+    })
+
+    it('renders segmented variant and target marker', () => {
+      render(
+        <ProgressBar
+          value={55}
+          max={100}
+          title="Disk"
+          variant="segmented"
+        />
+      )
+      expect(screen.getByText(/55\/100 \(55%\)/)).toBeInTheDocument()
+
+      const { container } = render(
+        <ProgressBar
+          value={55}
+          max={100}
+          target={75}
+          title="Disk Target"
+          variant="default"
+        />
+      )
+      expect(screen.getByText('55%')).toBeInTheDocument()
+      const marker = container.querySelector('[style*="left: 75%"]')
+      expect(marker).toBeTruthy()
+    })
+  })
+
+  describe('Sparkline', () => {
+    it('renders a dot + dashed baseline for single-point data instead of a blank box', () => {
+      const { container } = render(<Sparkline data={[42]} width={120} height={36} />)
+      const svg = container.querySelector('svg')
+      expect(svg).toBeTruthy()
+      expect(svg?.querySelector('line[stroke-dasharray="3 3"]')).toBeTruthy()
+      expect(container.querySelector('.rounded-full')).toBeTruthy()
+    })
+
+    it('supports colorMode="auto" and produces unique gradient ids per instance', () => {
+      const { container } = render(
+        <div>
+          <Sparkline data={[10, 20, 30]} colorMode="auto" fill width={120} height={36} />
+          <Sparkline data={[30, 20, 10]} colorMode="auto" fill width={120} height={36} />
+        </div>
+      )
+      const grads = Array.from(container.querySelectorAll('linearGradient'))
+      const ids = grads.map((g) => g.getAttribute('id')).filter(Boolean)
+      expect(ids.length).toBe(2)
+      expect(new Set(ids).size).toBe(2)
+    })
+  })
+
+  describe('BarChart', () => {
+    it('renders ErrorState when dataSource errors', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as any
+      mockUseDataSource.mockReturnValue({
+        data: null,
+        sources: [ds],
+        loading: false,
+        error: new Error('Request failed'),
+      })
+      render(<BarChart dataSource={ds} title="Power" />)
+      expect(screen.getByText('defaultStates.failedToLoad')).toBeInTheDocument()
+    })
+
+    it('parses numeric string telemetry arrays instead of dropping or rendering EmptyState', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as any
+      mockUseDataSource.mockReturnValue({
+        data: [
+          { label: 'A', value: '23.5' },
+          { label: 'B', value: '41.2' },
+        ],
+        sources: [ds],
+        loading: false,
+        error: null,
+      })
+      render(<BarChart dataSource={ds} title="Power" />)
+      expect(screen.queryByText(/noData/i)).not.toBeInTheDocument()
+      expect(screen.getByText('Power')).toBeInTheDocument()
+    })
+  })
+
+  describe('ValueCard', () => {
+    it('renders description across variants and formats bytes/duration/percent/compact', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as any
+
+      mockUseDataSource.mockReturnValue({ data: 1536, sources: [ds], loading: false, error: null })
+      const first = render(
+        <ValueCard dataSource={ds} title="Memory" description="Active heap" variant="hero" valueFormat="bytes" />
+      )
+      expect(screen.getByText('1.5 KB')).toBeInTheDocument()
+      expect(screen.getByText('Active heap')).toBeInTheDocument()
+      first.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: 3665, sources: [ds], loading: false, error: null })
+      const second = render(
+        <ValueCard dataSource={ds} title="Uptime" description="System clock" variant="sparkline-bg" valueFormat="duration" />
+      )
+      expect(screen.getByText('1h 1m')).toBeInTheDocument()
+      expect(screen.getByText('System clock')).toBeInTheDocument()
+      second.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: 2500, sources: [ds], loading: false, error: null })
+      const third = render(
+        <ValueCard dataSource={ds} title="Requests" valueFormat="compact" warningThreshold={2000} />
+      )
+      expect(screen.getByText('2.5K')).toBeInTheDocument()
+      third.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: 87.5, sources: [ds], loading: false, error: null })
+      render(
+        <ValueCard dataSource={ds} title="Load" valueFormat="percent" dangerThreshold={80} />
+      )
+      expect(screen.getByText('87.5 %')).toBeInTheDocument()
+    })
+  })
+})

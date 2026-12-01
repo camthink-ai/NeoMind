@@ -6,11 +6,12 @@
  * Uses raw data values directly.
  */
 
-import { useMemo, memo } from 'react'
+import { useMemo, useId, memo } from 'react'
 import { ArrowUpRight, ArrowDownRight, Minus, Activity, TrendingUp, TrendingDown } from 'lucide-react'
 import { cn, getIconForEntity } from '@/lib/utils'
 import { indicatorFontWeight, indicatorColors, dashboardCardBase, dashboardCardHorizontal } from '@/design-system'
 import { valueCardSize, type ValueCardSize } from '@/design-system/tokens/size'
+import { IconDisplay } from '@/components/ui/icon-picker'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
 import { normalizeDataSource } from '@/types/dashboard'
 import { useDataSource } from '@/hooks/useDataSource'
@@ -33,6 +34,8 @@ function getTrendCacheKey(dataSource: DataSourceOrList | undefined): string {
 // Props
 // ============================================================================
 
+export type ValueCardFormat = 'auto' | 'number' | 'percent' | 'bytes' | 'duration' | 'compact'
+
 export interface ValueCardProps {
   dataSource?: DataSourceOrList
 
@@ -41,15 +44,21 @@ export interface ValueCardProps {
   unit?: string
   prefix?: string
   icon?: string
-  iconType?: 'auto' | 'entity' | 'emoji'
+  iconType?: 'auto' | 'entity' | 'emoji' | 'class'
   description?: string
+
+  // Formatting & thresholds
+  decimals?: number
+  valueFormat?: ValueCardFormat
+  warningThreshold?: number
+  dangerThreshold?: number
 
   // Trend - auto-calculated from data
   showTrend?: boolean
 
   // Styling - controls relative scale, not fixed size
   size?: ValueCardSize
-  variant?: 'default' | 'vertical' | 'compact' | 'minimal'
+  variant?: 'default' | 'vertical' | 'compact' | 'minimal' | 'hero' | 'sparkline-bg'
   iconColor?: string
   valueColor?: string
 
@@ -63,7 +72,7 @@ export interface ValueCardProps {
 interface ValueIconProps {
   icon?: string
   title?: string
-  iconType?: 'auto' | 'entity' | 'emoji'
+  iconType?: 'auto' | 'entity' | 'emoji' | 'class'
   size: ValueCardSize
   className?: string
   iconColor?: string
@@ -110,6 +119,8 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
     }
   }
 
+  const iconPx = getIconSize()
+
   return (
     <div
       className={cn(
@@ -123,12 +134,21 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
         color: iconTextColor
       }}
     >
-      <IconComponent
-        className={cn('shrink-0')}
-        width={getIconSize()}
-        height={getIconSize()}
-        strokeWidth={2}
-      />
+      {iconType === 'class' && icon ? (
+        <span
+          className="shrink-0 inline-flex items-center justify-center"
+          style={{ width: iconPx, height: iconPx }}
+        >
+          <IconDisplay name={icon} className="w-full h-full" />
+        </span>
+      ) : (
+        <IconComponent
+          className={cn('shrink-0')}
+          width={iconPx}
+          height={iconPx}
+          strokeWidth={2}
+        />
+      )}
     </div>
   )
 }
@@ -137,6 +157,62 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
 // Main Component
 // ============================================================================
 
+function formatCardValue(
+  rawValue: unknown,
+  valueFormat: ValueCardFormat,
+  decimals?: number,
+  prefix: string = '',
+  unit?: string,
+): string {
+  if (typeof rawValue !== 'number' || !Number.isFinite(rawValue)) {
+    const unitStr = unit ? ` ${unit}` : ''
+    return `${prefix}${String(rawValue)}${unitStr}`
+  }
+
+  const roundNum = (n: number) => {
+    if (decimals !== undefined) return n.toFixed(decimals)
+    const abs = Math.abs(n)
+    return String(abs !== 0 && abs < 0.01 ? Number(n.toPrecision(2)) : Math.round(n * 100) / 100)
+  }
+
+  let valueStr: string
+  let effectiveUnit = unit
+
+  if (valueFormat === 'bytes') {
+    const abs = Math.abs(rawValue)
+    if (abs >= 1024 ** 4) { valueStr = roundNum(rawValue / 1024 ** 4); effectiveUnit = unit || 'TB' }
+    else if (abs >= 1024 ** 3) { valueStr = roundNum(rawValue / 1024 ** 3); effectiveUnit = unit || 'GB' }
+    else if (abs >= 1024 ** 2) { valueStr = roundNum(rawValue / 1024 ** 2); effectiveUnit = unit || 'MB' }
+    else if (abs >= 1024) { valueStr = roundNum(rawValue / 1024); effectiveUnit = unit || 'KB' }
+    else { valueStr = roundNum(rawValue); effectiveUnit = unit || 'B' }
+  } else if (valueFormat === 'duration') {
+    const total = Math.max(0, Math.floor(rawValue))
+    const d = Math.floor(total / 86400)
+    const h = Math.floor((total % 86400) / 3600)
+    const m = Math.floor((total % 3600) / 60)
+    const s = total % 60
+    if (d > 0) valueStr = `${d}d ${h}h`
+    else if (h > 0) valueStr = `${h}h ${m}m`
+    else if (m > 0) valueStr = `${m}m ${s}s`
+    else valueStr = `${s}s`
+    effectiveUnit = ''
+  } else if (valueFormat === 'compact') {
+    const abs = Math.abs(rawValue)
+    if (abs >= 1e9) valueStr = `${(rawValue / 1e9).toFixed(decimals ?? 1)}B`
+    else if (abs >= 1e6) valueStr = `${(rawValue / 1e6).toFixed(decimals ?? 1)}M`
+    else if (abs >= 1e3) valueStr = `${(rawValue / 1e3).toFixed(decimals ?? 1)}K`
+    else valueStr = roundNum(rawValue)
+  } else if (valueFormat === 'percent') {
+    valueStr = roundNum(rawValue)
+    effectiveUnit = unit || '%'
+  } else {
+    valueStr = roundNum(rawValue)
+  }
+
+  const unitStr = effectiveUnit ? ` ${effectiveUnit}` : ''
+  return `${prefix}${valueStr}${unitStr}`
+}
+
 export const ValueCard = memo(function ValueCard({
   dataSource,
   title,
@@ -144,7 +220,11 @@ export const ValueCard = memo(function ValueCard({
   prefix = '',
   icon,
   iconType = 'entity',
-  description: _description,
+  description,
+  decimals,
+  valueFormat = 'auto',
+  warningThreshold,
+  dangerThreshold,
   showTrend = false,
   size = 'md',
   variant = 'default',
@@ -152,6 +232,7 @@ export const ValueCard = memo(function ValueCard({
   valueColor,
   className,
 }: ValueCardProps) {
+  const sparkBgId = useId().replace(/:/g, '')
   const trendCache = useTrendCache()
   const { data, loading, error } = useDataSource<unknown>(dataSource, {
     fallback: null,
@@ -335,29 +416,56 @@ export const ValueCard = memo(function ValueCard({
     // 0.0596160888671875 reads as noise on a metric card. Tiny magnitudes
     // keep two significant digits instead of collapsing to "0"; exact
     // integers and short decimals pass through unchanged.
-    let valueStr = String(rawValue)
-    if (typeof rawValue === 'number' && Number.isFinite(rawValue)) {
-      const abs = Math.abs(rawValue)
-      valueStr = String(
-        abs !== 0 && abs < 0.01 ? Number(rawValue.toPrecision(2)) : Math.round(rawValue * 100) / 100,
-      )
-    }
-    const prefixStr = prefix || ''
-    const unitStr = unit ? ` ${unit}` : ''
+    const numericParsed = typeof rawValue === 'number' && Number.isFinite(rawValue)
+      ? rawValue
+      : (typeof rawValue === 'string' && rawValue.trim() !== '' && Number.isFinite(Number(rawValue))
+          ? Number(rawValue)
+          : null)
+    const valInput = numericParsed !== null ? numericParsed : rawValue
+    return formatCardValue(valInput, valueFormat, decimals, prefix || '', unit)
+  }, [data, error, prefix, unit, valueFormat, decimals])
 
-    return `${prefixStr}${valueStr}${unitStr}`
-  }, [data, error, prefix, unit])
+  // Extract series values for optional sparkline-bg variant
+  const sparkSeries = useMemo<number[]>(() => {
+    if (variant !== 'sparkline-bg' || !Array.isArray(data)) return []
+    const nums: number[] = []
+    for (const item of data) {
+      if (typeof item === 'number' && Number.isFinite(item)) {
+        nums.push(item)
+      } else if (typeof item === 'object' && item !== null) {
+        const v = (item as Record<string, unknown>).value ?? (item as Record<string, unknown>).v
+        const n = typeof v === 'number' ? v : Number(v)
+        if (Number.isFinite(n)) nums.push(n)
+      }
+    }
+    return nums
+  }, [variant, data])
 
   // Get size config with fallback - only 'sm', 'md', 'lg' are valid
   const safeSize: ValueCardSize = (size === 'sm' || size === 'md' || size === 'lg') ? size : 'md'
   const sizeConfig = valueCardSize[safeSize]
 
-  // Color styling for value text - use prop or fall back to trend colors
+  const thresholdState = useMemo<'normal' | 'warning' | 'error'>(() => {
+    if (_extractNumericValue === null || !Number.isFinite(_extractNumericValue)) return 'normal'
+    if (dangerThreshold !== undefined && _extractNumericValue >= dangerThreshold) return 'error'
+    if (warningThreshold !== undefined && _extractNumericValue >= warningThreshold) return 'warning'
+    return 'normal'
+  }, [_extractNumericValue, warningThreshold, dangerThreshold])
+
+  // Color styling for value text - explicit valueColor > threshold semantics > trend colors
   const finalValueColor = valueColor || (
+    thresholdState === 'error' ? indicatorColors.error.base :
+    thresholdState === 'warning' ? indicatorColors.warning.base :
     trendDirection === 'up' ? indicatorColors.success.text :
     trendDirection === 'down' ? indicatorColors.error.text :
     undefined
   )
+
+  const accentStrokeColor = thresholdState === 'error'
+    ? indicatorColors.error.base
+    : thresholdState === 'warning'
+      ? indicatorColors.warning.base
+      : (valueColor || iconColor || indicatorColors.primary.base)
 
   // Unified error state for all variants
   if (error && hasDataSource) {
@@ -369,18 +477,147 @@ export const ValueCard = memo(function ValueCard({
   }
 
   // ============================================================================
+  // Hero KPI variant
+  // ============================================================================
+
+  if (variant === 'hero') {
+    return (
+      <div
+        className={cn(
+          dashboardCardBase,
+          'relative overflow-hidden flex-col items-center justify-center text-center',
+          sizeConfig.padding,
+          className
+        )}
+        style={{
+          borderTopWidth: '2px',
+          borderTopColor: accentStrokeColor,
+          backgroundImage: `radial-gradient(circle at 50% 0%, color-mix(in oklch, ${accentStrokeColor} 10%, transparent), transparent 65%)`,
+        }}
+      >
+        {title && (
+          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground max-w-full truncate', sizeConfig.labelText)}>
+            {title}
+          </span>
+        )}
+        <span
+          className={cn(indicatorFontWeight.value, 'text-foreground tracking-tight tabular-nums mt-1 text-2xl sm:text-3xl')}
+          style={{ color: finalValueColor }}
+        >
+          {formattedValue}
+        </span>
+        {description && (
+          <span className="text-xs text-muted-foreground max-w-full truncate mt-1">
+            {description}
+          </span>
+        )}
+        {showTrend && hasValidTrend && trendDirection && (
+          <div className={cn(
+            'flex items-center gap-1 mt-2 px-2 py-0.5 rounded-full text-xs',
+            trendDirection === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
+            trendDirection === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
+            trendDirection === 'neutral' && cn(indicatorColors.neutral.bg, indicatorColors.neutral.text)
+          )}>
+            {trendDirection === 'up' && <ArrowUpRight className="h-3.5 w-3.5" />}
+            {trendDirection === 'down' && <ArrowDownRight className="h-3.5 w-3.5" />}
+            {trendDirection === 'neutral' && <Minus className="h-3.5 w-3.5" />}
+            <span className="tabular-nums">{Math.abs(trendValue ?? 0)}%</span>
+          </div>
+        )}
+      </div>
+    )
+  }
+
+  // ============================================================================
+  // Sparkline-bg variant
+  // ============================================================================
+
+  if (variant === 'sparkline-bg') {
+    const lineColor = accentStrokeColor
+    let pathD = ''
+    let areaD = ''
+    if (sparkSeries.length >= 2) {
+      const min = Math.min(...sparkSeries)
+      const max = Math.max(...sparkSeries)
+      const range = max - min || 1
+      const pts = sparkSeries.map((v, idx) => {
+        const x = (idx / (sparkSeries.length - 1)) * 100
+        const y = max === min ? 55 : 88 - ((v - min) / range) * 55
+        return { x, y }
+      })
+      pathD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')
+      areaD = `${pathD} L 100 100 L 0 100 Z`
+    }
+
+    return (
+      <div className={cn(dashboardCardBase, 'relative overflow-hidden flex-col justify-between', sizeConfig.padding, className)}>
+        {sparkSeries.length >= 2 && (
+          <svg
+            className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
+            viewBox="0 0 100 100"
+            preserveAspectRatio="none"
+            aria-hidden="true"
+          >
+            <defs>
+              <linearGradient id={`vc-spark-${sparkBgId}`} x1="0" y1="0" x2="0" y2="1">
+                <stop offset="0%" stopColor={lineColor} stopOpacity="0.28" />
+                <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
+              </linearGradient>
+            </defs>
+            <path d={areaD} fill={`url(#vc-spark-${sparkBgId})`} />
+            <path d={pathD} fill="none" stroke={lineColor} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+          </svg>
+        )}
+        <div className="relative z-10 flex items-center justify-between gap-2 w-full">
+          <div className="min-w-0">
+            {title && (
+              <div className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                {title}
+              </div>
+            )}
+            {description && (
+              <div className="text-[11px] text-muted-foreground/80 truncate">{description}</div>
+            )}
+          </div>
+          {icon && <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />}
+        </div>
+        <div className="relative z-10 flex items-baseline justify-between gap-2 mt-1 w-full">
+          <span className={cn(indicatorFontWeight.value, 'text-foreground tracking-tight tabular-nums', sizeConfig.valueText)} style={{ color: finalValueColor }}>
+            {formattedValue}
+          </span>
+          {showTrend && hasValidTrend && trendDirection && (
+            <span className={cn(
+              'inline-flex items-center gap-0.5 text-xs tabular-nums',
+              trendDirection === 'up' && indicatorColors.success.text,
+              trendDirection === 'down' && indicatorColors.error.text,
+              trendDirection === 'neutral' && indicatorColors.neutral.text
+            )}>
+              {trendDirection === 'up' && <TrendingUp className="h-3.5 w-3.5" />}
+              {trendDirection === 'down' && <TrendingDown className="h-3.5 w-3.5" />}
+              {Math.abs(trendValue ?? 0)}%
+            </span>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  // ============================================================================
   // Minimal variant - just value with optional label
   // ============================================================================
 
   if (variant === 'minimal') {
     return (
-      <div className={cn(dashboardCardBase, 'flex flex-col justify-center', sizeConfig.padding, className)}>
+      <div className={cn('flex flex-col justify-center w-full h-full', sizeConfig.padding, className)}>
         {title && (
           <span className={cn(indicatorFontWeight.title, 'text-muted-foreground mb-1', sizeConfig.labelText)}>{title}</span>
         )}
         <span className={cn(indicatorFontWeight.value, 'text-foreground tracking-tight tabular-nums', sizeConfig.valueText)} style={{ color: finalValueColor }}>
           {formattedValue}
         </span>
+        {description && (
+          <span className="text-xs text-muted-foreground truncate mt-0.5">{description}</span>
+        )}
         {showTrend && hasValidTrend && trendDirection && (
           <div className={cn(
             'flex items-center gap-1 mt-1',
@@ -427,6 +664,11 @@ export const ValueCard = memo(function ValueCard({
         {title && (
           <span className={cn(indicatorFontWeight.title, 'text-muted-foreground text-center max-w-full truncate mt-1', sizeConfig.labelText)}>
             {title}
+          </span>
+        )}
+        {description && (
+          <span className="text-xs text-muted-foreground/80 text-center max-w-full truncate mt-0.5">
+            {description}
           </span>
         )}
 
@@ -514,6 +756,11 @@ export const ValueCard = memo(function ValueCard({
           <span className={cn(indicatorFontWeight.value, 'tabular-nums', sizeConfig.labelText)} style={{ color: finalValueColor }}>
             {formattedValue}
           </span>
+          {description && (
+            <span className="text-[11px] text-muted-foreground truncate">
+              {description}
+            </span>
+          )}
         </div>
 
         {/* Optional trend indicator on the right */}

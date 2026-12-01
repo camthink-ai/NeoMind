@@ -47,8 +47,8 @@ export function alignMultiSource(
     return DataMapper.mapToTimeSeries(sourceData, dataMapping)
   })
 
-  const allHaveTimestamps = sourceTimeValues.every(arr => arr.length > 0)
-  if (!allHaveTimestamps) return null
+  const hasAnyTimestamps = sourceTimeValues.some(arr => arr.length > 0)
+  if (!hasAnyTimestamps) return null
 
   // Collect all unique timestamps, sorted ascending
   const allTimestamps = new Set<number>()
@@ -93,6 +93,7 @@ export interface UseChartPipelineReturn<T = unknown> {
   data: T
   loading: boolean
   error: unknown
+  latestTimestamp: number | null
   effectiveAggregate: TelemetryAggregate
   hasData: boolean
   showLoading: boolean
@@ -118,15 +119,14 @@ export function useChartPipeline<T = unknown>(
 
   const { t } = useTranslation('dashboardComponents')
 
-  // Convert to telemetry sources — applied as sourceTransform inside useDataSource
-  // When all sources already have mode='timeseries', skip transform (Phase 4)
+  // Always normalize through toTelemetrySource so timeseries/system/device sources
+  // carry params.includeRawPoints = true, transform = 'raw', and effective timeWindow.
   const telemetrySourceTransform = useCallback((ds: DataSource): DataSource | undefined => {
-    if (ds.mode === 'timeseries') return ds  // Already unified, no transform needed
     return toTelemetrySource(ds, ds.limit ?? limit, ds.timeRange ?? timeRange)
   }, [limit, timeRange])
 
   // Fetch data — useDataSource normalizes internally, returns normalized sources
-  const { data, loading, error, sources } = useDataSource<T>(
+  const { data, loading, error, sources, latestTimestamp } = useDataSource<T>(
     dataSource,
     {
       fallback: fallback as T,
@@ -164,6 +164,7 @@ export function useChartPipeline<T = unknown>(
     data: data as T,
     loading,
     error,
+    latestTimestamp: latestTimestamp ?? null,
     effectiveAggregate,
     hasData,
     showLoading,

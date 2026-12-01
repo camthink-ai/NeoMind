@@ -9,7 +9,7 @@
  */
 
 import type { DataSource } from '@/types/dashboard'
-import { getUnifiedId, getUnifiedField } from '@/types/dashboard'
+import { getUnifiedId, getUnifiedField, resolveSystemScope, mapLegacySystemMetric } from '@/types/dashboard'
 import {
   getEffectiveTimeWindow,
   timeWindowToHours,
@@ -17,7 +17,7 @@ import {
 
 /**
  * Convert a data source to a telemetry source for chart data fetching.
- * Handles telemetry, device, and metric source types.
+ * Handles telemetry, device, system, and metric source types.
  *
  * Always uses aggregate='raw' so the API returns data points with timestamps.
  * Frontend applies the user's chosen aggregation (via aggregateExt) locally.
@@ -31,7 +31,36 @@ export function toTelemetrySource(
 
   const effectiveTimeWindow = dataSource.timeWindow ?? getEffectiveTimeWindow(dataSource)
 
-  if (dataSource.type === 'telemetry') {
+  // System telemetry sources (system:host / system:neomind) — must preserve source: 'system'
+  if (dataSource.source === 'system' || dataSource.type === 'system') {
+    const rawField = getUnifiedField(dataSource) ?? 'cpu_usage'
+    const field = mapLegacySystemMetric(rawField)
+    const scope = (dataSource.id === 'host' || dataSource.id === 'neomind')
+      ? dataSource.id
+      : resolveSystemScope(field)
+    return {
+      ...dataSource,
+      type: 'system',
+      source: 'system',
+      id: scope,
+      sourceId: scope,
+      field,
+      property: field,
+      metricId: field,
+      mode: 'timeseries',
+      limit: dataSource.limit ?? limit,
+      timeRange: dataSource.timeRange ?? timeWindowToHours(effectiveTimeWindow.type),
+      timeWindow: effectiveTimeWindow,
+      aggregate: 'raw',
+      params: {
+        ...dataSource.params,
+        includeRawPoints: true,
+      },
+      transform: 'raw',
+    }
+  }
+
+  if (dataSource.type === 'telemetry' || dataSource.mode === 'timeseries') {
     return {
       ...dataSource,
       limit: dataSource.limit ?? limit,
@@ -42,12 +71,12 @@ export function toTelemetrySource(
         ...dataSource.params,
         includeRawPoints: true,
       },
-      transform: dataSource.transform ?? 'raw',
+      transform: 'raw',
     }
   }
 
   const sourceId = getUnifiedId(dataSource)
-  if ((dataSource.type === 'device' || dataSource.type === 'metric' || dataSource.mode === 'latest' || dataSource.mode === 'timeseries') && sourceId) {
+  if ((dataSource.type === 'device' || dataSource.type === 'metric' || dataSource.mode === 'latest') && sourceId) {
     const field = getUnifiedField(dataSource) ?? 'value'
     return {
       type: 'telemetry' as const,

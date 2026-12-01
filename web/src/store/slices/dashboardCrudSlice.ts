@@ -15,6 +15,7 @@ import type {
 } from '@/types/dashboard'
 import { createDashboardStorage, fromDashboardDTO, type DashboardStorage } from '../persistence'
 import { hasRecentServerSyncFailure } from '../persistence/implementations'
+import { BUILTIN_DASHBOARD_TEMPLATES } from '@/lib/dashboardTemplates'
 import { logError } from '@/lib/errors'
 import {
   generateId,
@@ -75,21 +76,7 @@ export const DEFAULT_LAYOUT: DashboardLayout = {
   breakpoints: { lg: 1200, md: 996, sm: 768, xs: 480 },
 }
 
-export const DEFAULT_TEMPLATES: DashboardTemplate[] = [
-  {
-    id: 'overview', name: 'Overview',
-    description: 'System overview with devices, agents, and events',
-    category: 'overview', icon: 'LayoutDashboard',
-    layout: DEFAULT_LAYOUT, components: [],
-    requiredResources: { devices: 1 },
-  },
-  {
-    id: 'blank', name: 'Blank Canvas',
-    description: 'Start from scratch with an empty dashboard',
-    category: 'custom', icon: 'Square',
-    layout: DEFAULT_LAYOUT, components: [],
-  },
-]
+export const DEFAULT_TEMPLATES: DashboardTemplate[] = BUILTIN_DASHBOARD_TEMPLATES
 
 // ============================================================================
 // Slice type
@@ -357,6 +344,7 @@ export const createDashboardCrudSlice: StateCreator<
         currentDashboardId: local.id,
         currentDashboard: local,
       }))
+      get().clearLayoutHistory?.()
       scheduleSync(local)
       return local.id
     },
@@ -411,6 +399,7 @@ export const createDashboardCrudSlice: StateCreator<
       const { dashboards } = get()
       const dashboard = id ? dashboards.find((d: Dashboard) => d.id === id) || null : dashboards[0] || null
       set({ currentDashboardId: id, currentDashboard: dashboard, editMode: false, selectedComponent: null })
+      get().clearLayoutHistory?.()
       ;(storage as any).setCurrentDashboardId?.(id)
     },
 

@@ -50,6 +50,7 @@ export interface DashboardGridProps {
   }>
   rowHeight?: number
   margin?: [number, number]
+  density?: 'compact' | 'normal' | 'spacious'
   containerPadding?: [number, number]
   breakpoints?: Record<string, number>
   cols?: Record<string, number>
@@ -60,10 +61,17 @@ export interface DashboardGridProps {
   selectedId?: string | null
 }
 
+const DENSITY_MARGINS: Record<'compact' | 'normal' | 'spacious', [number, number]> = {
+  compact: [6, 6],
+  normal: [12, 12],
+  spacious: [16, 16],
+}
+
 export function DashboardGrid({
   components,
   rowHeight = 60,
-  margin = [4, 4],
+  margin,
+  density,
   containerPadding = [4, 4],
   // xs: 0 so every width below the sm (768) floor lands in xs and gets the
   // 2-column mobile layout. Without this, very narrow phones (360–480px)
@@ -78,6 +86,7 @@ export function DashboardGrid({
   className,
   selectedId = null,
 }: DashboardGridProps) {
+  const resolvedMargin = margin ?? (density ? DENSITY_MARGINS[density] : [4, 4])
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const isMobile = useIsMobile()
@@ -214,10 +223,15 @@ export function DashboardGrid({
           height: 100%; min-height: 0;
           display: flex; flex-direction: column;
         }
+        .react-grid-layout.edit-mode {
+          background-image: radial-gradient(color-mix(in oklch, var(--foreground) 12%, transparent) 1px, transparent 1px);
+          background-size: 20px 20px;
+          border-radius: 0.75rem;
+        }
         .react-grid-placeholder {
-          background: rgba(148, 163, 184, 0.15) !important;
-          border: 1px dashed rgba(148, 163, 184, 0.3) !important;
-          border-radius: 0.5rem; margin: 0;
+          background: color-mix(in oklch, var(--primary) 12%, transparent) !important;
+          border: 1px dashed color-mix(in oklch, var(--primary) 45%, transparent) !important;
+          border-radius: 0.75rem; margin: 0;
           transition: all 150ms ease;
         }
         .react-grid-layout.edit-mode > .react-grid-item.react-draggable-dragging {
@@ -266,7 +280,7 @@ export function DashboardGrid({
           cols={cols}
           width={width}
           rowHeight={rowHeight}
-          margin={margin}
+          margin={resolvedMargin}
           containerPadding={containerPadding}
           maxRows={Infinity}
           dragConfig={{ enabled: editMode && !isMobile, bounded: false }}

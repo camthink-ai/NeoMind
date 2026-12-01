@@ -63,6 +63,7 @@ export interface DashboardListSidebarProps {
   isDesktop?: boolean
   /** Optional callback to switch from sidebar layout to tab bar layout */
   onSwitchToTabs?: () => void
+  onOpenCreateDialog?: () => void
   className?: string
 }
 
@@ -79,6 +80,7 @@ function DashboardSidebarContent({
   onOpenChange,
   isDesktop,
   onSwitchToTabs,
+  onOpenCreateDialog,
 }: Omit<DashboardListSidebarProps, 'open' | 'className'>) {
   const { t } = useTranslation('dashboardComponents')
   const [editingId, setEditingId] = useState<string | null>(null)
@@ -223,7 +225,7 @@ function DashboardSidebarContent({
           </div>
         ) : (
           <Button
-            onClick={() => setShowCreateInput(true)}
+            onClick={() => (onOpenCreateDialog ? onOpenCreateDialog() : setShowCreateInput(true))}
             variant="outline"
             className="w-full h-8 text-sm rounded-lg"
           >
@@ -409,6 +411,7 @@ export function DashboardListSidebar({
   onOpenChange,
   isDesktop = true,
   onSwitchToTabs,
+  onOpenCreateDialog,
   className,
 }: DashboardListSidebarProps) {
   // Desktop mode: separate fixed-width column
@@ -448,6 +451,7 @@ export function DashboardListSidebar({
           onOpenChange={onOpenChange}
           isDesktop={true}
           onSwitchToTabs={onSwitchToTabs}
+          onOpenCreateDialog={onOpenCreateDialog}
         />
       </div>
     )
@@ -491,6 +495,7 @@ export function DashboardListSidebar({
           onReorder={onReorder}
           onOpenChange={onOpenChange}
           isDesktop={false}
+          onOpenCreateDialog={onOpenCreateDialog}
         />
       </div>
     </>,

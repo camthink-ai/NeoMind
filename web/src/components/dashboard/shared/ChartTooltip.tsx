@@ -21,23 +21,39 @@ function formatTooltipValue(val: unknown): string {
   return JSON.stringify(val)
 }
 
-export function ChartTooltip({ active, payload, label }: { active?: boolean; payload?: any[]; label?: string }) {
+export interface ChartTooltipProps {
+  active?: boolean
+  payload?: any[]
+  label?: string
+  unit?: string
+}
+
+export function ChartTooltip({ active, payload, label, unit }: ChartTooltipProps) {
   if (!active || !payload?.length) return null
 
   return (
-    <div className="rounded-lg border bg-background p-2 shadow-md">
-      {label && <div className="mb-1 text-xs text-muted-foreground">{label}</div>}
-      <div className="grid gap-1.5 text-xs">
-        {payload.map((entry: any, index: number) => (
-          <div key={index} className="flex items-center gap-2">
-            <div
-              className="h-2 w-2 shrink-0 rounded-[2px]"
-              style={{ backgroundColor: entry.color }}
-            />
-            <span className="text-muted-foreground font-medium">{entry.name}:</span>
-            <span className="tabular-nums font-semibold">{formatTooltipValue(entry.value)}</span>
-          </div>
-        ))}
+    <div
+      className="rounded-lg border border-border px-2.5 py-2 shadow-lg backdrop-blur-md text-popover-foreground"
+      style={{
+        backgroundColor: 'color-mix(in oklch, var(--popover) 92%, transparent)',
+      }}
+    >
+      {label && <div className="mb-1 text-[11px] font-medium text-muted-foreground">{label}</div>}
+      <div className="grid gap-1 text-xs">
+        {payload.map((entry: any, index: number) => {
+          const formatted = formatTooltipValue(entry.value)
+          const display = unit && formatted !== '-' ? `${formatted} ${unit}` : formatted
+          return (
+            <div key={index} className="flex items-center gap-2">
+              <div
+                className="h-2 w-2 shrink-0 rounded-[2px]"
+                style={{ backgroundColor: entry.color }}
+              />
+              <span className="text-muted-foreground font-medium">{entry.name}:</span>
+              <span className="tabular-nums font-semibold">{display}</span>
+            </div>
+          )
+        })}
       </div>
     </div>
   )

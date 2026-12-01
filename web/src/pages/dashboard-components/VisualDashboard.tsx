@@ -44,6 +44,12 @@ import {
   FullScreenDialogHeader,
   FullScreenDialogContent,
 } from '@/components/automation/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 import { toast } from '@/components/ui/use-toast'
 
 // Config system
@@ -54,40 +60,25 @@ import {
 // Dashboard components
 import type { LayoutItem as Layout } from 'react-grid-layout'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
+import { DashboardViewProvider } from '@/components/dashboard/shared'
+import { clearTelemetryCache, bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
 import { LayerEditorDialog } from '@/components/dashboard/generic/LayerEditorDialog'
 import { MapEditorDialog, type MapBinding } from '@/components/dashboard/generic/MapEditorDialog'
 import { CenterPickerDialog } from '@/components/dashboard/generic/CenterPickerDialog'
 import type { LayerBinding } from '@/components/dashboard/generic/CustomLayer'
 import { DashboardListSidebar } from '@/components/dashboard/DashboardListSidebar'
 import { ShareManagerDialog } from '@/components/dashboard/ShareManagerDialog'
+import { CreateDashboardDialog } from '@/components/dashboard/CreateDashboardDialog'
 import { MobileEditBar } from '@/components/dashboard/MobileEditBar'
-import type { ComponentSizeConstraints, DashboardComponent, DataSource, DataSourceOrList, GenericComponent, GenericComponentType } from '@/types/dashboard'
+import { buildDashboardFromTemplate } from '@/lib/dashboardTemplates'
+import { downloadDashboardJson } from '@/lib/dashboardExportImport'
+import type { ComponentSizeConstraints, Dashboard, DashboardComponent, DataSource, DataSourceOrList, GenericComponent, GenericComponentType, TimeWindowConfig, TimeWindowType } from '@/types/dashboard'
 import type { Device } from '@/types'
 import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
-import { api, fetchAPI } from '@/lib/api'
+import { api } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
-import { copyPromiseToClipboard, copyToClipboard } from '@/lib/clipboard'
 import { useServerUrl } from '@/lib/server-url'
-import {
-  buildScreenshotFilename,
-  captureDashboardElement,
-  downloadDataUrl,
-} from '@/lib/dashboardScreenshot'
-import {
-  buildFullSnapshotUrl,
-  loadSnapshotPrefs,
-  pickReadOnlyShareToken,
-  type ShareTokenSummary,
-} from '@/lib/dashboardSnapshotUrl'
-
-/** The user declined the "create a share link" confirmation — not a copy failure. */
-class CopyImageUrlCancelled extends Error {
-  constructor() {
-    super('copy image url cancelled')
-    this.name = 'CopyImageUrlCancelled'
-  }
-}
 
 // Renderers extracted to Renderers.tsx
 import { renderDashboardComponent, ComponentWrapper } from './Renderers'
@@ -95,6 +86,7 @@ import { renderDashboardComponent, ComponentWrapper } from './Renderers'
 // Extracted sub-modules
 import { getComponentLibrary } from './componentLibraryUtils'
 import { DashboardToolbar } from './DashboardToolbar'
+import { useDashboardScreenshot } from './useDashboardScreenshot'
 
 // ============================================================================
 // Helper Functions
@@ -144,7 +136,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   // Read devices directly from store when needed (not reactive)
   const devicesRef = useRef<Device[]>([])
   const dashboardCaptureRef = useRef<HTMLDivElement>(null)
-  const [screenshotBusy, setScreenshotBusy] = useState(false)
   const serverUrl = useServerUrl()
 
   // Action selectors — single subscription for all actions (stable references)
@@ -154,6 +145,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     deleteDashboard, persistDashboard, setCurrentDashboard, setComponentLibraryOpen,
     fetchDashboards, fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch,
     sendCommand, duplicateDashboard,
+    canUndo, canRedo, undo, redo,
   } = useStore((s) => ({
     setEditMode: s.setEditMode, addComponent: s.addComponent, updateComponent: s.updateComponent,
     batchUpdatePositions: s.batchUpdatePositions, removeComponent: s.removeComponent,
@@ -164,6 +156,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     fetchDashboards: s.fetchDashboards, fetchDevices: s.fetchDevices,
     fetchDeviceTypes: s.fetchDeviceTypes, fetchDevicesCurrentBatch: s.fetchDevicesCurrentBatch,
     sendCommand: s.sendCommand, duplicateDashboard: s.duplicateDashboard,
+    canUndo: s.canUndo, canRedo: s.canRedo, undo: s.undo, redo: s.redo,
   }), shallow)
 
   // Marketplace store selectors — single subscription
@@ -210,6 +203,8 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   const [librarySearch, setLibrarySearch] = useState('')
   const [libraryTab, setLibraryTab] = useState<'components' | 'extensions' | 'marketplace' | 'custom'>('components')
   const [importDialogOpen, setImportDialogOpen] = useState(false)
+  const [createDialogOpen, setCreateDialogOpen] = useState(false)
+  const [createDialogInitialTab, setCreateDialogInitialTab] = useState<'template' | 'import'>('template')
   const [installingId, setInstallingId] = useState<string | null>(null)
 
   // Fetch marketplace data when marketplace tab is active
@@ -290,31 +285,78 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
 
   // Share dialog state
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
-  const activeShareRef = useRef<{ dashboardId: string; share: ShareTokenSummary | null } | null>(null)
 
-  useEffect(() => {
-    const dashId = currentDashboard?.id
-    if (!dashId || shareDialogOpen) return
-    let cancelled = false
-    void fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
-      skipGlobalError: true,
-      skipErrorToast: true,
-    })
-      .then((tokens) => {
-        if (!cancelled) {
-          activeShareRef.current = {
-            dashboardId: dashId,
-            share: pickReadOnlyShareToken(tokens || []),
-          }
-        }
-      })
-      .catch(() => {
-        // Ignore prefetch failures; handleCopyImageUrl handles live fallback/errors.
-      })
-    return () => {
-      cancelled = true
+  // View-mode card expand + global view controls
+  const [expandedComponent, setExpandedComponent] = useState<DashboardComponent | null>(null)
+  const [refreshEpoch, setRefreshEpoch] = useState(0)
+
+  const dashboardSettings = currentDashboard?.settings
+  const toolbarTimeWindow = dashboardSettings?.defaultTimeWindow || 'component'
+  const globalTimeWindow = useMemo<TimeWindowConfig | null>(() => {
+    if (!toolbarTimeWindow || toolbarTimeWindow === 'component') return null
+    return { type: toolbarTimeWindow as TimeWindowType }
+  }, [toolbarTimeWindow])
+  const density = dashboardSettings?.density ?? 'normal'
+
+  const handleGlobalTimeWindowChange = useCallback((value: string) => {
+    if (!currentDashboard?.id) return
+    const nextSettings = {
+      ...currentDashboard.settings,
+      defaultTimeWindow: value === 'component' ? undefined : (value as TimeWindowType),
     }
-  }, [currentDashboard?.id, shareDialogOpen])
+    void updateDashboard(currentDashboard.id, { settings: nextSettings })
+  }, [currentDashboard?.id, currentDashboard?.settings, updateDashboard])
+
+  const handleDensityChange = useCallback((nextDensity: 'compact' | 'normal' | 'spacious') => {
+    if (!currentDashboard?.id) return
+    const nextSettings = {
+      ...currentDashboard.settings,
+      density: nextDensity,
+    }
+    void updateDashboard(currentDashboard.id, { settings: nextSettings })
+  }, [currentDashboard?.id, currentDashboard?.settings, updateDashboard])
+
+  const handleRefreshAll = useCallback(() => {
+    clearTelemetryCache()
+    bumpTelemetryRefreshEpoch()
+    setRefreshEpoch((e) => e + 1)
+    const deviceIds = useStore.getState().devices.map(d => d.id)
+    if (deviceIds.length > 0) {
+      void fetchDevicesCurrentBatch(deviceIds)
+    }
+  }, [fetchDevicesCurrentBatch])
+
+  // Undo / Redo keyboard shortcuts in edit mode
+  useEffect(() => {
+    if (!editMode) return
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey) return
+      const target = e.target as HTMLElement | null
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable)
+      ) {
+        return
+      }
+      const key = e.key.toLowerCase()
+      if (key === 'z' && !e.shiftKey) {
+        if (useStore.getState().canUndo) {
+          e.preventDefault()
+          undo()
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (useStore.getState().canRedo) {
+          e.preventDefault()
+          redo()
+        }
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [editMode, undo, redo])
 
   // Mobile sidebar drawer state (desktop sidebar is always open)
   const [sidebarOpen, setSidebarOpen] = useState(false)
@@ -343,115 +385,14 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     setIsFullscreen(prev => !prev)
   }, [])
 
-  const handleScreenshot = useCallback(async (mode: 'download' | 'ai') => {
-    const target = dashboardCaptureRef.current
-    if (!target || screenshotBusy) return
-    setScreenshotBusy(true)
-    try {
-      const dataUrl = await captureDashboardElement(target, {
-        maxWidth: mode === 'ai' ? 1600 : undefined,
-      })
-      const dashName = currentDashboard?.name || t('visualDashboard.title')
-      const filename = buildScreenshotFilename(dashName)
-
-      if (mode === 'download') {
-        downloadDataUrl(dataUrl, filename)
-        toast({ title: t('visualDashboard.screenshot.downloadSuccess') })
-      } else {
-        useStore.getState().openChatPanelWithAttachment({
-          images: [{ data: dataUrl, mimeType: 'image/png' }],
-          prompt: t('visualDashboard.screenshot.aiPrompt', { name: dashName }),
-          references: currentDashboard?.id
-            ? [{ type: 'dashboard', id: currentDashboard.id, label: dashName }]
-            : undefined,
-        })
-        toast({ title: t('visualDashboard.screenshot.sentToAi') })
-      }
-    } catch (error) {
-      toast({
-        title: t('visualDashboard.screenshot.failed'),
-        description: error instanceof Error ? error.message : undefined,
-        variant: 'destructive',
-      })
-    } finally {
-      setScreenshotBusy(false)
-    }
-  }, [currentDashboard?.id, currentDashboard?.name, screenshotBusy, t])
-
-  const handleCopyImageUrl = useCallback(async () => {
-    const dashId = currentDashboard?.id
-    if (!dashId || screenshotBusy) return
-    setScreenshotBusy(true)
-    const origin = (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
-    const prefs = loadSnapshotPrefs(dashId)
-
-    try {
-      const cached =
-        activeShareRef.current?.dashboardId === dashId ? activeShareRef.current.share : null
-      const cachedActive = cached ? pickReadOnlyShareToken([cached]) : null
-
-      if (cachedActive) {
-        const url = buildFullSnapshotUrl(origin, cachedActive, prefs)
-        await copyToClipboard(url)
-        toast({
-          title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
-          description: url,
-        })
-        return
-      }
-
-      const resolveUrlPromise = (async () => {
-        const tokens = await fetchAPI<ShareTokenSummary[]>(`/dashboards/${dashId}/share`, {
-          skipGlobalError: true,
-          skipErrorToast: true,
-        })
-        // Read-only links only: an interactive token can actuate devices and invoke
-        // agents through the share proxy, and this URL gets pasted elsewhere.
-        let active = pickReadOnlyShareToken(tokens || [])
-        if (!active) {
-          // A share link is public and never expires unless asked to — never mint one
-          // as a silent side effect of "Copy". The clipboard write is started inside
-          // the click gesture below, so awaiting a dialog here does not lose it.
-          const confirmed = await confirm({
-            title: t('visualDashboard.screenshot.createLinkTitle'),
-            description: t('visualDashboard.screenshot.createLinkDesc'),
-            confirmText: t('visualDashboard.share.createLink'),
-          })
-          if (!confirmed) {
-            throw new CopyImageUrlCancelled()
-          }
-          active = await fetchAPI<ShareTokenSummary>(`/dashboards/${dashId}/share`, {
-            method: 'POST',
-            body: JSON.stringify({
-              permissions: { allow_interactive: false },
-              expires_in_hours: null,
-            }),
-            skipGlobalError: true,
-            skipErrorToast: true,
-          })
-        }
-        activeShareRef.current = { dashboardId: dashId, share: active }
-        return buildFullSnapshotUrl(origin, active, prefs)
-      })()
-
-      // Initiate clipboard write synchronously within the click gesture so Safari / WKWebView allows it.
-      await copyPromiseToClipboard(resolveUrlPromise)
-      const url = await resolveUrlPromise
-      toast({
-        title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
-        description: url,
-      })
-    } catch (error) {
-      if (error instanceof CopyImageUrlCancelled) return
-      toast({
-        title: t('visualDashboard.screenshot.copyImageUrlFailed'),
-        description: error instanceof Error ? error.message : undefined,
-        variant: 'destructive',
-      })
-    } finally {
-      setScreenshotBusy(false)
-    }
-  }, [currentDashboard?.id, screenshotBusy, serverUrl, t])
+  const { screenshotBusy, handleScreenshot, handleCopyImageUrl } = useDashboardScreenshot({
+    currentDashboardId: currentDashboard?.id,
+    currentDashboardName: currentDashboard?.name,
+    shareDialogOpen,
+    serverUrl,
+    captureRef: dashboardCaptureRef,
+    t,
+  })
 
   // Dashboard list handlers
   const handleDashboardSwitch = useCallback((id: string) => {
@@ -507,8 +448,20 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     }
   }, [sendCommand, t, handleError])
 
+  const handleCreateDashboardPayload = useCallback(async (
+    payload: Omit<Dashboard, 'id' | 'createdAt' | 'updatedAt'>,
+  ) => {
+    const newId = await createDashboard(payload)
+    if (newId) {
+      await useStore.getState().flushSync()
+      const finalId = useStore.getState().currentDashboardId ?? newId
+      setCurrentDashboard(finalId)
+      navigate(`/visual-dashboard/${finalId}`, { replace: true })
+    }
+  }, [createDashboard, navigate, setCurrentDashboard])
+
   const handleDashboardCreate = useCallback(async (name: string) => {
-    const newId = await createDashboard({
+    await handleCreateDashboardPayload({
       name,
       layout: {
         columns: 12,
@@ -517,17 +470,23 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       },
       components: [],
     })
-    if (newId) {
-      // Flush backend sync immediately to resolve any id remapping before navigating,
-      // so the URL gets the final stable dashboard id. Otherwise the URL would hold
-      // the local id while the store later updates to the backend-assigned id, causing
-      // the URL ↔ Store sync to bounce the user away from the newly created dashboard.
-      await useStore.getState().flushSync()
-      const finalId = useStore.getState().currentDashboardId ?? newId
-      setCurrentDashboard(finalId)
-      navigate(`/visual-dashboard/${finalId}`, { replace: true })
-    }
-  }, [createDashboard, navigate, setCurrentDashboard])
+  }, [handleCreateDashboardPayload])
+
+  const handleApplySystemTemplate = useCallback(() => {
+    if (!currentDashboard) return
+    const built = buildDashboardFromTemplate(
+      'system-health',
+      currentDashboard.name,
+    )
+    updateDashboard(currentDashboard.id, { components: built.components })
+    toast({ title: t('visualDashboard.templateApplied') })
+  }, [currentDashboard, updateDashboard, t])
+
+  const handleExportCurrentJson = useCallback(() => {
+    if (!currentDashboard) return
+    downloadDashboardJson(currentDashboard)
+    toast({ title: t('visualDashboard.jsonIO.exportedToast') })
+  }, [currentDashboard, t])
 
   const handleDashboardRename = useCallback((id: string, name: string) => {
     updateDashboard(id, { name })
@@ -573,10 +532,10 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     let hash = components.length.toString(36)
     for (const c of components) {
       const gc = c as GenericComponent
-      // Hash dataSource identity (use _saveTs stamp if present for forced refresh)
+      // Hash dataSource identity
       const ds = gc.dataSource
       const dsKeyOf = (d: DataSource) =>
-        `${d.type}:${d.sourceId ?? d.extensionId ?? ''}:${d.metricId ?? ''}:${(d as unknown as Record<string, unknown>)._saveTs ?? ''}`
+        `${d.type}:${d.sourceId ?? d.extensionId ?? ''}:${d.metricId ?? d.field ?? ''}:${d.timeWindow?.type ?? ''}:${d.limit ?? ''}`
       const dsKey = ds
         ? (Array.isArray(ds) ? ds.map(dsKeyOf).join(',') : dsKeyOf(ds))
         : ''
@@ -1119,17 +1078,31 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
             {t('visualDashboard.emptyGuideDesc')}
           </p>
-          <div className="flex flex-col items-stretch justify-center gap-2 sm:flex-row sm:items-center sm:gap-3">
+          <div className="flex flex-col flex-wrap items-stretch justify-center gap-2 sm:flex-row sm:items-center sm:gap-2.5">
             <Button
               className="h-11 sm:h-10"
               onClick={() => {
-                handleDashboardCreate('Overview').catch((err) => {
+                const payload = buildDashboardFromTemplate(
+                  'system-health',
+                  t('visualDashboard.templates.systemHealthName'),
+                )
+                handleCreateDashboardPayload(payload).catch((err) => {
                   console.error('[VisualDashboard] Failed to create dashboard:', err)
                 })
               }}
             >
               <Plus className="h-4 w-4 mr-1" />
               {t('visualDashboard.createDashboard')}
+            </Button>
+            <Button
+              variant="outline"
+              className="h-11 sm:h-10"
+              onClick={() => {
+                setCreateDialogInitialTab('template')
+                setCreateDialogOpen(true)
+              }}
+            >
+              {t('visualDashboard.createDialog.title')}
             </Button>
             <Button
               variant="secondary"
@@ -1159,35 +1132,49 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           </div>
         </div>
         </div>
+        <CreateDashboardDialog
+          open={createDialogOpen}
+          onOpenChange={setCreateDialogOpen}
+          initialTab={createDialogInitialTab}
+          onCreateDashboard={handleCreateDashboardPayload}
+        />
       </div>
     )
   }
 
   return (
-    <div className="flex h-full overflow-hidden bg-background">
-      {/* Fullscreen portal */}
-      {isFullscreen && createPortal(
-        <div className="fixed inset-0 z-[100] bg-background flex flex-col">
-          <div className="flex-1 overflow-auto p-4 relative">
-            <Button
-              variant="outline"
-              size="icon"
-              onClick={toggleFullscreen}
-              className="absolute right-4 z-50 shadow-lg bg-bg-90 backdrop-blur"
-              style={{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }}
-              title={t('visualDashboard.exitFullscreen')}
-            >
-              <Minimize className="h-4 w-4" />
-            </Button>
-            <DashboardGrid
-              components={gridComponents}
-              editMode={false}
-              onLayoutChange={() => {}}
-            />
-          </div>
-        </div>,
-        getPortalRoot()
-      )}
+    <DashboardViewProvider
+      globalTimeWindow={globalTimeWindow}
+      density={density}
+      refreshEpoch={refreshEpoch}
+      onBumpRefreshEpoch={handleRefreshAll}
+      onExpandComponent={setExpandedComponent}
+    >
+      <div className="flex h-full overflow-hidden bg-background">
+        {/* Fullscreen portal */}
+        {isFullscreen && createPortal(
+          <div className="fixed inset-0 z-[100] bg-background flex flex-col">
+            <div className="flex-1 overflow-auto p-4 relative">
+              <Button
+                variant="outline"
+                size="icon"
+                onClick={toggleFullscreen}
+                className="absolute right-4 z-50 shadow-lg bg-bg-90 backdrop-blur"
+                style={{ top: 'max(1rem, env(safe-area-inset-top, 0px))' }}
+                title={t('visualDashboard.exitFullscreen')}
+              >
+                <Minimize className="h-4 w-4" />
+              </Button>
+              <DashboardGrid
+                components={gridComponents}
+                editMode={false}
+                density={density}
+                onLayoutChange={() => {}}
+              />
+            </div>
+          </div>,
+          getPortalRoot()
+        )}
 
       {/* Sidebar - separate column (only in sidebar layout mode). On desktop
           it's hoisted to the shell's full-height slot (left of the TopBar,
@@ -1208,6 +1195,10 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
               onOpenChange={setSidebarOpen}
               isDesktop={true}
               onSwitchToTabs={handleSwitchToTabs}
+              onOpenCreateDialog={() => {
+                setCreateDialogInitialTab('template')
+                setCreateDialogOpen(true)
+              }}
             />
           </PageSidebarColumn>,
           pageSidebarSlot
@@ -1225,6 +1216,10 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
             onOpenChange={setSidebarOpen}
             isDesktop={isDesktop}
             onSwitchToTabs={handleSwitchToTabs}
+            onOpenCreateDialog={() => {
+              setCreateDialogInitialTab('template')
+              setCreateDialogOpen(true)
+            }}
           />
         )
       )}
@@ -1274,8 +1269,26 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           onDashboardDelete={handleDashboardDelete}
           onDashboardReorder={(newOrder) => useStore.getState().reorderDashboards(newOrder)}
           onSwitchToSidebar={handleSwitchToSidebar}
+          onOpenCreateDialog={() => {
+            setCreateDialogInitialTab('template')
+            setCreateDialogOpen(true)
+          }}
+          onExportJson={handleExportCurrentJson}
+          onOpenImportJson={() => {
+            setCreateDialogInitialTab('import')
+            setCreateDialogOpen(true)
+          }}
           editMode={editMode}
           setEditMode={setEditMode}
+          globalTimeWindow={toolbarTimeWindow}
+          onGlobalTimeWindowChange={handleGlobalTimeWindowChange}
+          density={density}
+          onDensityChange={handleDensityChange}
+          onRefreshAll={handleRefreshAll}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          onUndo={undo}
+          onRedo={redo}
           isMobile={isMobile}
           setMobileSelectedId={setMobileSelectedId}
           setMobileEditBarOpen={setMobileEditBarOpen}
@@ -1325,33 +1338,42 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
               <p className="text-sm mt-2">
                 {editMode ? t('visualDashboard.addComponentsHint') : t('visualDashboard.enterEditModeHint')}
               </p>
-              {editMode ? (
+              <div className="mt-4 flex flex-wrap items-center justify-center gap-2">
+                {editMode ? (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    onClick={() => setComponentLibraryOpen(true)}
+                  >
+                    <Plus className="h-4 w-4 mr-1" />
+                    {t('visualDashboard.addComponent')}
+                  </Button>
+                ) : (
+                  <Button
+                    variant="default"
+                    size="sm"
+                    onClick={() => setEditMode(true)}
+                  >
+                    <Settings2 className="h-4 w-4 mr-1" />
+                    {t('common:editDashboard')}
+                  </Button>
+                )}
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
-                  className="mt-4"
-                  onClick={() => setComponentLibraryOpen(true)}
+                  onClick={handleApplySystemTemplate}
                 >
-                  <Plus className="h-4 w-4 mr-1" />
-                  {t('visualDashboard.addComponent')}
+                  <Sparkles className="h-4 w-4 mr-1" />
+                  {t('visualDashboard.applySystemTemplate')}
                 </Button>
-              ) : (
-                <Button
-                  variant="default"
-                  size="sm"
-                  className="mt-4"
-                  onClick={() => setEditMode(true)}
-                >
-                  <Settings2 className="h-4 w-4 mr-1" />
-                  {t('common:editDashboard')}
-                </Button>
-              )}
+              </div>
             </div>
           ) : (
             <div ref={dashboardCaptureRef} className="w-full">
               <DashboardGrid
                 components={gridComponents}
                 editMode={editMode}
+                density={density}
                 onLayoutChange={handleLayoutChange}
                 selectedId={mobileSelectedId}
               />
@@ -1459,6 +1481,29 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         dashboardName={currentDashboard?.name}
       />
 
+      {/* Create / Import Dashboard Dialog */}
+      <CreateDashboardDialog
+        open={createDialogOpen}
+        onOpenChange={setCreateDialogOpen}
+        initialTab={createDialogInitialTab}
+        onCreateDashboard={handleCreateDashboardPayload}
+      />
+
+      {/* View-mode Component Expand Dialog */}
+      <Dialog
+        open={!!expandedComponent}
+        onOpenChange={(open) => { if (!open) setExpandedComponent(null) }}
+      >
+        <DialogContent className="max-w-4xl w-[90vw] h-[75vh] flex flex-col">
+          <DialogHeader>
+            <DialogTitle>{expandedComponent?.title || expandedComponent?.type}</DialogTitle>
+          </DialogHeader>
+          <div className="flex-1 min-h-0">
+            {expandedComponent && renderDashboardComponent(expandedComponent, false)}
+          </div>
+        </DialogContent>
+      </Dialog>
+
       {/* Extension Fullscreen Dialog */}
       <FullScreenDialog
         open={!!extFullscreenContent}
@@ -1473,7 +1518,8 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           {extFullscreenContent}
         </FullScreenDialogContent>
       </FullScreenDialog>
-    </div>
+      </div>
+    </DashboardViewProvider>
   )
 })
 
