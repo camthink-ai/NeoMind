@@ -116,6 +116,10 @@ impl PointProvenance {
     pub(crate) fn is_ai(&self) -> bool {
         self.source.as_deref() == Some("ai") || self.source_agent_id.is_some()
     }
+
+    pub(crate) fn is_virtual(&self) -> bool {
+        self.is_ai() || self.source.as_deref() == Some("virtual")
+    }
 }
 
 pub(crate) fn extract_point_provenance(metadata: Option<&serde_json::Value>) -> PointProvenance {
@@ -128,16 +132,29 @@ pub(crate) fn extract_point_provenance(metadata: Option<&serde_json::Value>) -> 
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
+    let is_explicit_virtual = source.as_deref() == Some("virtual");
     let source_agent_id = meta
         .get("agent_id")
-        .or_else(|| meta.get("source_id"))
+        .or_else(|| {
+            if is_explicit_virtual {
+                None
+            } else {
+                meta.get("source_id")
+            }
+        })
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .map(str::to_string);
     let source_agent_name = meta
         .get("agent_name")
-        .or_else(|| meta.get("source_name"))
+        .or_else(|| {
+            if is_explicit_virtual {
+                None
+            } else {
+                meta.get("source_name")
+            }
+        })
         .and_then(|v| v.as_str())
         .map(str::trim)
         .filter(|s| !s.is_empty())
@@ -548,5 +565,43 @@ mod event_publish_tests {
             }
         }
         assert!(saw_virtual, "expected is_virtual DeviceMetric event");
+    }
+
+    #[tokio::test]
+    async fn virtual_source_metric_write_reports_is_virtual_without_mislabeling_ai() {
+        let state = ServerState::new_for_testing().await;
+        let resp = write_metric_handler(
+            Path("dev-virt-1".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: "health_score".to_string(),
+                value: serde_json::json!(98.5),
+                timestamp: Some(1786890200000i64),
+                is_virtual: Some(true),
+                source: Some("virtual".to_string()),
+                source_id: Some("rule_1".to_string()),
+                source_name: Some("Health Rule".to_string()),
+                unit: Some("%".to_string()),
+            }),
+        )
+        .await;
+        assert!(resp.is_ok(), "virtual write failed: {:?}", resp.err());
+
+        let pt = state
+            .devices
+            .telemetry
+            .latest("device:dev-virt-1", "health_score")
+            .await
+            .unwrap()
+            .expect("stored virtual device point");
+        let prov = super::extract_point_provenance(pt.metadata.as_ref());
+        assert_eq!(prov.source.as_deref(), Some("virtual"));
+        assert!(prov.is_virtual());
+        assert!(!prov.is_ai());
+        assert!(prov.source_agent_id.is_none());
+        assert_eq!(
+            super::infer_metric_data_type(&pt.value),
+            "float"
+        );
     }
 }

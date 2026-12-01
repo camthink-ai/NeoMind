@@ -660,13 +660,13 @@ pub async fn get_device_current_handler(
             continue;
         }
 
-        let effective_virtual = is_virtual_flag || (!is_template && provenance.is_ai());
+        let effective_virtual = is_virtual_flag || (!is_template && provenance.is_virtual());
         let effective_unit = if unit == "-" {
             provenance.unit.clone().unwrap_or(unit)
         } else {
             unit
         };
-        let effective_type = if !is_template && provenance.is_ai() {
+        let effective_type = if !is_template && provenance.is_virtual() {
             latest_point
                 .as_ref()
                 .map(|p| super::metrics::infer_metric_data_type(&p.value).to_string())

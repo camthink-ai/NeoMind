@@ -508,9 +508,15 @@ fn convert_layout(layout: &StoredLayout) -> DashboardLayout {
 /// of giant overlapping 6×4 blocks.
 fn widget_grid_defaults(component_type: &str) -> (u32, u32, u32, u32) {
     match component_type {
+        "clock-banner" | "section-header" => (12, 1, 2, 1),
         "value-card" | "metric-card" | "counter" | "led-indicator" | "progress-bar"
         | "toggle-switch" => (3, 2, 2, 2),
+        "gauge" => (4, 3, 2, 2),
+        "kpi-group" => (6, 2, 3, 2),
         "sparkline" => (4, 2, 3, 2),
+        "device-card" => (4, 3, 3, 2),
+        "status-table" => (6, 4, 3, 2),
+        "alert-feed" => (6, 4, 3, 3),
         "line-chart" | "area-chart" | "bar-chart" | "pie-chart" => (6, 4, 4, 3),
         "image-display" | "video-display" | "image-history" => (6, 4, 4, 3),
         "markdown-display" | "web-display" => (6, 3, 3, 2),
@@ -521,13 +527,15 @@ fn widget_grid_defaults(component_type: &str) -> (u32, u32, u32, u32) {
 
 /// Visual layout tier when auto-arranging a fresh dashboard without explicit
 /// coordinates: KPI indicators & controls sit cleanly across the top rows,
-/// charts/media sit in the middle, full-width spatial/custom widgets below.
+/// charts/tables/feeds sit in the middle, full-width spatial/custom widgets below.
 fn widget_layout_tier(component_type: &str) -> u8 {
     match component_type {
-        "value-card" | "metric-card" | "counter" | "led-indicator" | "progress-bar"
-        | "sparkline" | "toggle-switch" => 0,
+        "clock-banner" | "section-header" | "value-card" | "metric-card" | "counter"
+        | "led-indicator" | "progress-bar" | "sparkline" | "toggle-switch" | "gauge"
+        | "kpi-group" => 0,
         "line-chart" | "area-chart" | "bar-chart" | "pie-chart" | "image-display"
-        | "video-display" | "image-history" | "markdown-display" | "web-display" => 1,
+        | "video-display" | "image-history" | "markdown-display" | "web-display"
+        | "status-table" | "device-card" | "alert-feed" => 1,
         _ => 2,
     }
 }
@@ -2635,6 +2643,7 @@ fn redact_share_proxy_payload(
                     for disk in disks {
                         if let Some(d_obj) = disk.as_object_mut() {
                             d_obj.remove("name");
+                            d_obj.remove("mount");
                             d_obj.remove("mount_point");
                         }
                     }
@@ -4035,13 +4044,13 @@ mod dto_contract_tests {
                 "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 },
                 "process": { "pid": 4242, "cpu_percent": 1.5 },
                 "networks": [{ "name": "eth0", "ip": "10.0.0.5", "mac": "aa:bb:cc:dd:ee:ff", "rx_bytes": 100 }],
-                "disks": [{ "name": "/dev/sda1", "mount_point": "/var/lib/neomind", "usage_percent": 42.0 }],
+                "disks": [{ "name": "/dev/sda1", "mount": "/var/lib/neomind", "mount_point": "/var/lib/neomind", "total": 1000, "used": 420, "available": 580 }],
                 "stats": {
                     "system": {
                         "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 },
                         "process": { "pid": 4242, "cpu_percent": 1.5 },
                         "networks": [{ "name": "eth0", "ip": "10.0.0.5", "mac": "aa:bb:cc:dd:ee:ff", "rx_bytes": 100 }],
-                        "disks": [{ "name": "/dev/sda1", "mount_point": "/var/lib/neomind", "usage_percent": 42.0 }]
+                        "disks": [{ "name": "/dev/sda1", "mount": "/", "mount_point": "/var/lib/neomind", "total": 1000, "used": 420, "available": 580 }]
                     }
                 }
             }
@@ -4055,8 +4064,11 @@ mod dto_contract_tests {
         assert!(payload["data"]["networks"][0].get("mac").is_none());
         assert_eq!(payload["data"]["networks"][0]["rx_bytes"], 100);
         assert!(payload["data"]["disks"][0].get("name").is_none());
+        assert!(payload["data"]["disks"][0].get("mount").is_none());
         assert!(payload["data"]["disks"][0].get("mount_point").is_none());
-        assert_eq!(payload["data"]["disks"][0]["usage_percent"], 42.0);
+        assert_eq!(payload["data"]["disks"][0]["total"], 1000);
+        assert_eq!(payload["data"]["disks"][0]["used"], 420);
+        assert_eq!(payload["data"]["disks"][0]["available"], 580);
         assert!(payload["data"]["stats"]["system"]["data_dir"]
             .get("path")
             .is_none());
@@ -4073,6 +4085,9 @@ mod dto_contract_tests {
             .get("name")
             .is_none());
         assert!(payload["data"]["stats"]["system"]["disks"][0]
+            .get("mount")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["disks"][0]
             .get("mount_point")
             .is_none());
     }
@@ -4085,5 +4100,38 @@ mod dto_contract_tests {
         assert_eq!(overview.id, "system-health");
         assert!(super::resolve_builtin_template("iot-overview").is_none());
         assert!(super::resolve_builtin_template("blank").is_some());
+
+        // Regression check: auto_layout_components must not stretch clock-banner/section-header
+        // height from h=1 to h=2 or cascade subsequent system-health widgets downward.
+        let req_components = super::template_components_to_create(sys).expect("convert template");
+        let mut staged: Vec<_> = req_components
+            .iter()
+            .map(|c| super::api_to_stored_component(c))
+            .collect();
+        super::auto_layout_components(&[], &mut staged, 12);
+
+        assert_eq!(staged[0].0.id, "sys-clock");
+        assert_eq!(
+            (
+                staged[0].0.position.x,
+                staged[0].0.position.y,
+                staged[0].0.position.w,
+                staged[0].0.position.h
+            ),
+            (0, 0, 12, 1)
+        );
+        assert_eq!(staged[1].0.id, "sys-section");
+        assert_eq!(
+            (
+                staged[1].0.position.x,
+                staged[1].0.position.y,
+                staged[1].0.position.w,
+                staged[1].0.position.h
+            ),
+            (0, 1, 12, 1)
+        );
+        assert_eq!(staged[2].0.position.y, 2);
+        assert_eq!(staged[5].0.position.y, 5);
+        assert_eq!(staged[7].0.position.y, 9);
     }
 }

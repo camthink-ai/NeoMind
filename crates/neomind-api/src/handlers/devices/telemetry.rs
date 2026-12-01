@@ -1504,13 +1504,13 @@ async fn build_summary_entry(
             .as_ref()
             .map(|p| super::metrics::extract_point_provenance(p.metadata.as_ref()))
             .unwrap_or_default();
-        let effective_virtual = *is_virtual || provenance.is_ai();
+        let effective_virtual = *is_virtual || (!*is_template && provenance.is_virtual());
         let effective_unit = if unit == "-" {
             provenance.unit.as_deref().unwrap_or(unit.as_str())
         } else {
             unit.as_str()
         };
-        let effective_data_type = if !*is_template && provenance.is_ai() {
+        let effective_data_type = if !*is_template && provenance.is_virtual() {
             latest
                 .as_ref()
                 .map(|p| super::metrics::infer_metric_data_type(&p.value))

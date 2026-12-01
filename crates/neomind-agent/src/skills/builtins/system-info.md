@@ -57,3 +57,13 @@ neomind system info
 Returns: MQTT broker (host/port/protocol), TLS status, auth status + credentials, webhook URL, network info (server IP, WiFi SSID), device connection topics/payload formats.
 
 Use this whenever the user asks for: broker address, how to connect a device, server/network info, webhook URL, system status, or "what's the system setup".
+
+### Query historical system & telemetry data
+
+```bash
+neomind data query --source system:host --metric cpu_usage --hours 24 --bucketed
+neomind data query --source system:neomind --metric process_memory_mb --hours 24 --aggregate avg
+neomind data query --source device:sensor1 --metric temperature --start 1700000000 --end 1700086400 --limit 100
+```
+
+Queries historical time-series or aggregates (`avg | min | max | sum | count`) across `system:host`, `system:neomind`, `device:<id>`, `extension:<id>`, `transform:<id>`, or `ai:<id>`.

@@ -1316,4 +1316,70 @@ async fn agent_update_structured_defaults_tool_policy_by_alert_intent() {
         body2["tool_policy"],
         json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } })
     );
+
+    // 3) Switching back to free without explicit tool flags restores tool_policy = "unrestricted"
+    let (client3, stop3, thread3) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "agents": [{ "id": "agt_free", "name": "FreeAgent" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": {
+                    "id": "agt_free",
+                    "output": { "fields": [], "publish": true }
+                }
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agt_free", "name": "FreeAgent" }
+            }))),
+        ),
+    ]);
+
+    let resp3 = agent_cmd::update_agent(
+        &client3,
+        "agt_free",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("free"),
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("update_agent free");
+    assert!(resp3.success, "unexpected error: {:?}", resp3.error);
+    let reqs3 = finish(stop3, thread3);
+    let put_req3 = reqs3
+        .iter()
+        .find(|r| r.line.starts_with("PUT /api/agents/"))
+        .expect("PUT /api/agents request");
+    let body3: Value =
+        serde_json::from_str(put_req3.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body3["tool_policy"], json!("unrestricted"));
+    assert_eq!(body3["output"]["publish"], json!(false));
 }

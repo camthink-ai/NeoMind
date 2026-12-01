@@ -1658,6 +1658,8 @@ pub async fn update_agent(
             } else {
                 patch["tool_policy"] = json!("disabled");
             }
+        } else if execution_mode == Some("free") {
+            patch["tool_policy"] = json!("unrestricted");
         }
     }
     // Compile legacy resource binding flags into V2 InputContract when explicit

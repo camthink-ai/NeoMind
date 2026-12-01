@@ -416,7 +416,7 @@ When zero IoT devices are connected, use `system` sources or the built-in system
 | Charts | `area-chart` | 6x3 | 12x4 |
 | Charts | `bar-chart` | 6x3 | 12x4 |
 | Charts | `pie-chart` | 4x4 | 4x4 |
-| Controls | `toggle-switch` (`config.controlMode`: `toggle` / `button` / `confirm`) | 2x2 | 2x2 |
+| Controls | `toggle-switch` (`config.controlMode`: `dialog` / `switch` / `slider` / `segmented`) | 2x2 | 2x2 |
 | Display | `clock-banner` | 6x1 | 12x1 |
 | Display | `section-header` | 4x1 | 12x1 |
 | Display | `status-table` (`config.tableMode`: `metrics` / `devices`) | 4x3 | 12x4 |
