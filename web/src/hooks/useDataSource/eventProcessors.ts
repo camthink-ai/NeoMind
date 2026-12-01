@@ -298,7 +298,14 @@ export function processNonTelemetryEvent(
           if (Number.isFinite(num)) values[ref] = num
         }
         const evaluated = evalExpression(expr, values)
-        result = evaluated.value !== null ? evaluated.value : (fallback ?? '-')
+        if (evaluated.value !== null) {
+          result = evaluated.value
+        } else {
+          const fallbackVal = transform ? transform(fallback ?? '-') : (fallback ?? '-')
+          setData((prev) => (prev !== undefined && prev !== null && prev !== '-' ? prev : fallbackVal))
+          setLastUpdate(Date.now())
+          return
+        }
       }
     } else if (mode === 'command' && source === 'device') {
       const deviceId = getUnifiedId(ds)

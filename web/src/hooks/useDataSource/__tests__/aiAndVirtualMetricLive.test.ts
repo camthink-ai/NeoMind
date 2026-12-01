@@ -139,4 +139,82 @@ describe('ai & virtual metric live store updates', () => {
     )
     expect(latestValue).toBe(26.4)
   })
+
+  it('evaluates single-source expression and preserves previous value when partial refs are missing', () => {
+    const exprDs = {
+      type: 'telemetry',
+      source: 'expression',
+      mode: 'latest',
+      expr: 'dev_a.temp + dev_b.offset',
+    } as DataSource
+
+    let latestValue: unknown = '-'
+    const setData = (updater: (prev: unknown) => unknown) => {
+      latestValue = updater(latestValue)
+    }
+
+    // Seed dev_a only -> dev_b missing -> keeps fallback '-'
+    useStore.setState({
+      deviceTelemetry: {
+        dev_a: { temp: 20 },
+      },
+    })
+    processNonTelemetryEvent(
+      { device_id: 'dev_a', metric: 'temp', value: 20 },
+      'DeviceMetric',
+      true,
+      'temp',
+      true,
+      [exprDs],
+      false,
+      undefined,
+      '-',
+      setData,
+      () => {},
+    )
+    expect(latestValue).toBe('-')
+
+    // Both refs present -> evaluates to 25
+    useStore.setState({
+      deviceTelemetry: {
+        dev_a: { temp: 20 },
+        dev_b: { offset: 5 },
+      },
+    })
+    processNonTelemetryEvent(
+      { device_id: 'dev_b', metric: 'offset', value: 5 },
+      'DeviceMetric',
+      true,
+      'offset',
+      true,
+      [exprDs],
+      false,
+      undefined,
+      '-',
+      setData,
+      () => {},
+    )
+    expect(latestValue).toBe(25)
+
+    // Remove dev_b (partial ref missing) -> preserves existing 25 instead of resetting to '-'
+    useStore.setState({
+      deviceTelemetry: {
+        dev_a: { temp: 22 },
+      },
+    })
+    processNonTelemetryEvent(
+      { device_id: 'dev_a', metric: 'temp', value: 22 },
+      'DeviceMetric',
+      true,
+      'temp',
+      true,
+      [exprDs],
+      false,
+      undefined,
+      '-',
+      setData,
+      () => {},
+    )
+    expect(latestValue).toBe(25)
+  })
 })

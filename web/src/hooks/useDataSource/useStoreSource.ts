@@ -675,6 +675,11 @@ export function useStoreSource<T = unknown>(
 
         // Mode-based matching
         if (dsMode === 'latest' && (dsSource === 'device' || dsSource === 'ai' || dsSource === 'transform') && hasDeviceId && matchesDevice && isDeviceMetricEvent) { shouldUpdate = true; break }
+        else if (dsMode === 'latest' && dsSource === 'expression' && hasDeviceId && isDeviceMetricEvent &&
+          parseExprRefs(ds.expr ?? '').some((r) => {
+            const p = refParts(r)
+            return p !== null && (p.id === normalizedDeviceId || p.id === rawDeviceId)
+          })) { shouldUpdate = true; break }
         else if (dsMode === 'command' && dsSource === 'device' && hasDeviceId && matchesDevice && (isDeviceMetricEvent || eventType === 'device.command_result')) { shouldUpdate = true; break }
         else if (dsMode === 'timeseries' && hasDeviceId && matchesDevice && isDeviceMetricEvent && (!eventMetric || eventMetricMatches(eventMetric, dsField))) { shouldUpdate = true; break }
         else if (dsMode === 'info' && dsSource === 'device' && hasDeviceId && matchesDevice && (isDeviceMetricEvent || eventType === 'DeviceOnline' || eventType === 'DeviceOffline')) { shouldUpdate = true; break }

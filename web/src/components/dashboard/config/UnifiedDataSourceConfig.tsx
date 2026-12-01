@@ -108,12 +108,14 @@ function createExtensionCommandDS(extId: string, command: string): DataSource {
   } as any
 }
 
-function createTransformDS(transformId: string, field: string): DataSource {
+function createTransformDS(transformId: string, field: string, suggestedMode?: DataSourceMode): DataSource {
+  const mode: DataSourceMode = suggestedMode === 'latest' ? 'latest' : 'timeseries'
   return {
     type: 'transform', sourceId: `transform:${transformId}`, metricId: field, transformId,
-    timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE,
-    params: { includeRawPoints: true }, transform: 'raw',
-    source: 'transform', id: transformId, field, mode: 'timeseries',
+    ...(mode === 'timeseries'
+      ? { timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE, params: { includeRawPoints: true }, transform: 'raw' as const }
+      : {}),
+    source: 'transform', id: transformId, field, property: field, mode,
   }
 }
 
@@ -1270,7 +1272,7 @@ export function UnifiedDataSourceConfig({
                   <button
                     key={source.id}
                     type="button"
-                    onClick={() => handleSelectItem(createTransformDS(source.source_name, source.field))}
+                    onClick={() => handleSelectItem(createTransformDS(source.source_name, source.field, suggestedMode))}
                     className={cn(
                       'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg border text-left transition-all duration-fast',
                       tfIsSelected
