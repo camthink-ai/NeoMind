@@ -1047,19 +1047,19 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
             isMobile && "pb-[calc(6rem+env(safe-area-inset-bottom,0px))]",
           )}
         >
-          <div className="max-w-lg w-full text-center">
+          <div className="max-w-xl w-full text-center">
             <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl border border-border bg-card shadow-sm text-foreground">
               <LayoutDashboard className="size-6" />
             </div>
             <h2 className="mb-2 text-lg font-semibold tracking-tight text-foreground">
               {t('visualDashboard.noDashboardFound')}
             </h2>
-            <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+            <p className="max-w-md mx-auto text-sm text-muted-foreground mb-6 leading-relaxed">
               {t('visualDashboard.emptyGuideDesc')}
             </p>
-            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5">
+            <div className="flex flex-col sm:flex-row sm:flex-nowrap items-stretch sm:items-center justify-center gap-2.5">
               <Button
-                className="h-10 sm:h-9 px-4"
+                className="h-10 sm:h-9 px-4 whitespace-nowrap shrink-0"
                 onClick={() => {
                   setCreateDialogInitialTab('template')
                   setCreateDialogOpen(true)
@@ -1070,7 +1070,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
               </Button>
               <Button
                 variant="outline"
-                className="h-10 sm:h-9 px-3.5"
+                className="h-10 sm:h-9 px-3.5 whitespace-nowrap shrink-0"
                 onClick={() => {
                   setCreateDialogInitialTab('import')
                   setCreateDialogOpen(true)
@@ -1081,7 +1081,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
               </Button>
               <Button
                 variant="secondary"
-                className="h-10 sm:h-9 px-3.5 gap-1.5"
+                className="h-10 sm:h-9 px-3.5 gap-1.5 whitespace-nowrap shrink-0"
                 onClick={() => useStore.getState().openChatPanel()}
               >
                 <Sparkles className="h-4 w-4" />
