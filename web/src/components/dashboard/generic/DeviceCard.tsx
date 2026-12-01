@@ -7,7 +7,7 @@
 
 import { useState, useEffect, useMemo, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cpu, Loader2, Play } from 'lucide-react'
+import { Loader2, Play } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { findDevice } from '@/lib/deviceUtils'
 import { formatRelativeTime } from '@/lib/utils/format'
@@ -232,35 +232,22 @@ export const DeviceCard = memo(function DeviceCard({
       cardStyle={cardStyle}
       size={size}
       title={deviceName}
-      subtitle={
-        showLastSeen && lastSeenRaw
-          ? `${t('visualDashboard.lastSeen')}: ${formatRelativeTime(lastSeenRaw)}`
-          : storeDevice?.device_type || currentState?.device?.device_type
-      }
-      icon={
-        <div
-          className="flex h-7 w-7 items-center justify-center rounded-lg text-primary"
-          style={{ backgroundColor: 'color-mix(in oklch, var(--primary) 12%, transparent)' }}
-        >
-          <Cpu className="h-4 w-4" />
-        </div>
-      }
-      headerRight={<DeviceStatusBadge device={statusTarget} />}
+      headerRight={<DeviceStatusBadge device={statusTarget} className="text-[11px] px-1.5 py-0.5" />}
       className={className}
     >
-      <div className="flex-1 min-h-0 flex flex-col justify-between gap-2.5">
+      <div className="flex-1 min-h-0 flex flex-col justify-between gap-2">
         {metricRows.length === 0 ? (
           <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
             {t('defaultStates.noData')}
           </div>
         ) : (
           <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
-            <div className="grid grid-cols-2 gap-2">
+            <div className={cn('grid gap-1.5', metricRows.length === 1 ? 'grid-cols-1' : 'grid-cols-2')}>
               {metricRows.map((m) => (
                 <div
                   key={m.key}
-                  className="rounded-lg border border-border px-2.5 py-1.5 min-w-0"
-                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 28%, transparent)' }}
+                  className="rounded-md border border-border/70 px-2.5 py-1.5 min-w-0"
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 22%, transparent)' }}
                 >
                   <div className="truncate text-[11px] text-muted-foreground" title={m.label}>{m.label}</div>
                   <div
@@ -275,29 +262,41 @@ export const DeviceCard = memo(function DeviceCard({
           </div>
         )}
 
-        {commandsToRender.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 pt-1 border-t border-border shrink-0">
-            {commandsToRender.map((cmd) => (
-              <Button
-                key={cmd.name}
-                type="button"
-                variant="outline"
-                size="sm"
-                disabled={editMode || isReadOnly || sendingCmd !== null}
-                onClick={() => {
-                  void handleRunCommand(cmd.name)
-                }}
-                className="h-7 px-2.5 text-xs gap-1"
-                title={isReadOnly ? t('sharedDashboard.readOnly') : undefined}
+        {(commandsToRender.length > 0 || (showLastSeen && lastSeenRaw)) && (
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/60 shrink-0">
+            {commandsToRender.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
+                {commandsToRender.map((cmd) => (
+                  <Button
+                    key={cmd.name}
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    disabled={editMode || isReadOnly || sendingCmd !== null}
+                    onClick={() => {
+                      void handleRunCommand(cmd.name)
+                    }}
+                    className="h-7 px-2.5 text-xs gap-1"
+                    title={isReadOnly ? t('sharedDashboard.readOnly') : undefined}
+                  >
+                    {sendingCmd === cmd.name ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Play className="h-3 w-3" />
+                    )}
+                    <span className="truncate max-w-[120px]">{cmd.label}</span>
+                  </Button>
+                ))}
+              </div>
+            )}
+            {showLastSeen && lastSeenRaw && (
+              <span
+                className="ml-auto text-[10px] text-muted-foreground/80 tabular-nums truncate"
+                title={`${t('visualDashboard.lastSeen')}: ${formatRelativeTime(lastSeenRaw)}`}
               >
-                {sendingCmd === cmd.name ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Play className="h-3 w-3" />
-                )}
-                <span className="truncate max-w-[120px]">{cmd.label}</span>
-              </Button>
-            ))}
+                {formatRelativeTime(lastSeenRaw)}
+              </span>
+            )}
           </div>
         )}
       </div>

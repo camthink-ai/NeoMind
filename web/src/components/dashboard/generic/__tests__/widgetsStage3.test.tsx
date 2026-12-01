@@ -150,13 +150,14 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 160 160')
   })
 
-  it('SectionHeader renders bar, divider, and banner variants with subtitle and badge', () => {
-    const { rerender } = render(
+  it('SectionHeader renders bar, divider, and banner variants cleanly without left vertical stripe', () => {
+    const { container, rerender } = render(
       <SectionHeader title="Cluster" subtitle="Edge Nodes" badgeText="3 online" variant="bar" />
     )
     expect(screen.getByText('Cluster')).toBeInTheDocument()
     expect(screen.getByText('Edge Nodes')).toBeInTheDocument()
     expect(screen.getByText('3 online')).toBeInTheDocument()
+    expect(container.querySelector('.w-1')).toBeNull()
 
     rerender(<SectionHeader title="Alerts" variant="divider" />)
     expect(screen.getByText('Alerts')).toBeInTheDocument()
@@ -184,11 +185,12 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('68.4')).toBeInTheDocument()
   })
 
-  it('DeviceCard displays metrics and enforces ShareMode read-only command protection', async () => {
+  it('DeviceCard renders a clean single-line header, displays metrics, and enforces ShareMode read-only command protection', async () => {
     const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
     const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)
     expect(screen.getByText('Sensor A')).toBeInTheDocument()
     expect(screen.getByText('24.5')).toBeInTheDocument()
+    expect(first.container.textContent).not.toContain('visualDashboard.lastSeen:')
 
     const cmdBtn = screen.getByRole('button', { name: /reboot/i })
     fireEvent.click(cmdBtn)
@@ -300,11 +302,15 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByRole('switch')).toBeDisabled()
   })
 
-  it('AlertFeed fetches messages, filters by severity, and hides acknowledge in read-only share mode', async () => {
+  it('AlertFeed fetches messages, filters by severity, uses clean cards without left color stripes, and hides acknowledge in read-only share mode', async () => {
     const first = render(<AlertFeed title="Ops Alerts" severityFilter="warning" />)
     await waitFor(() => {
       expect(screen.getByText('High CPU')).toBeInTheDocument()
     })
+    const alertCard = screen.getByText('High CPU').closest('div.rounded-lg') as HTMLElement | null
+    expect(alertCard).not.toBeNull()
+    expect(alertCard!.className).not.toContain('border-l-')
+    expect(alertCard!.style.borderLeftWidth).toBe('')
     expect(screen.queryByText('Offline Node')).not.toBeInTheDocument()
     fireEvent.click(screen.getByLabelText('visualDashboard.acknowledge'))
     await waitFor(() => {

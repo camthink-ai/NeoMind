@@ -583,10 +583,10 @@ export function UnifiedDataSourceConfig({
                     setSelectedDeviceId(device.id)
                   }}
                   className={cn(
-                    'w-full flex items-center gap-2 px-3 py-2 text-left border-b transition-all duration-fast',
+                    'w-full flex items-center gap-2 px-3 py-2 text-left rounded-md border-b border-border/40 transition-all duration-fast',
                     isDeviceRowSelected
-                      ? 'bg-muted border-l-2 border-l-primary'
-                      : 'bg-transparent border-l-2 border-l-transparent hover:bg-muted'
+                      ? 'bg-muted text-foreground font-medium'
+                      : 'bg-transparent text-muted-foreground hover:bg-muted/60 hover:text-foreground'
                   )}
                 >
                   <div className="flex-1 min-w-0">

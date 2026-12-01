@@ -66,7 +66,7 @@ import { CreateDashboardDialog } from '@/components/dashboard/CreateDashboardDia
 import { MobileEditBar } from '@/components/dashboard/MobileEditBar'
 import { buildDashboardFromTemplate } from '@/lib/dashboardTemplates'
 import { downloadDashboardJson } from '@/lib/dashboardExportImport'
-import type { ComponentSizeConstraints, Dashboard, DashboardComponent, DataSource, DataSourceOrList, GenericComponent, GenericComponentType, TimeWindowConfig, TimeWindowType } from '@/types/dashboard'
+import type { ComponentSizeConstraints, Dashboard, DashboardComponent, DataSource, DataSourceOrList, GenericComponent, GenericComponentType } from '@/types/dashboard'
 import type { Device } from '@/types'
 import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
@@ -284,21 +284,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   const [refreshEpoch, setRefreshEpoch] = useState(0)
 
   const dashboardSettings = currentDashboard?.settings
-  const toolbarTimeWindow = dashboardSettings?.defaultTimeWindow || 'component'
-  const globalTimeWindow = useMemo<TimeWindowConfig | null>(() => {
-    if (!toolbarTimeWindow || toolbarTimeWindow === 'component') return null
-    return { type: toolbarTimeWindow as TimeWindowType }
-  }, [toolbarTimeWindow])
   const density = dashboardSettings?.density ?? 'normal'
-
-  const handleGlobalTimeWindowChange = useCallback((value: string) => {
-    if (!currentDashboard?.id) return
-    const nextSettings = {
-      ...currentDashboard.settings,
-      defaultTimeWindow: value === 'component' ? undefined : (value as TimeWindowType),
-    }
-    void updateDashboard(currentDashboard.id, { settings: nextSettings })
-  }, [currentDashboard?.id, currentDashboard?.settings, updateDashboard])
 
   const handleDensityChange = useCallback((nextDensity: 'compact' | 'normal' | 'spacious') => {
     if (!currentDashboard?.id) return
@@ -1137,7 +1123,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
 
   return (
     <DashboardViewProvider
-      globalTimeWindow={globalTimeWindow}
       density={density}
       refreshEpoch={refreshEpoch}
       onBumpRefreshEpoch={handleRefreshAll}
@@ -1272,8 +1257,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           }}
           editMode={editMode}
           setEditMode={setEditMode}
-          globalTimeWindow={toolbarTimeWindow}
-          onGlobalTimeWindowChange={handleGlobalTimeWindowChange}
           density={density}
           onDensityChange={handleDensityChange}
           onRefreshAll={handleRefreshAll}

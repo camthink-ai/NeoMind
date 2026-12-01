@@ -58,7 +58,7 @@ export function useDataSource<T = unknown>(
   }
 ): UseDataSourceResult<T> {
   const { enabled = true, transform, fallback, preserveMultiple = false, sourceTransform } = options ?? {}
-  const { globalTimeWindow, refreshEpoch } = useDashboardView()
+  const { refreshEpoch } = useDashboardView()
 
   const hasDataSourceValue = dataSource !== undefined &&
                              dataSource !== null &&
@@ -149,20 +149,10 @@ export function useDataSource<T = unknown>(
 
   const dataSources = useMemo(() => {
     const normalized = dataSource ? normalizeDataSource(dataSource) : []
-    const transformed = sourceTransform
-      ? normalized.map(sourceTransform).filter(Boolean) as DataSource[]
+    return sourceTransform
+      ? (normalized.map(sourceTransform).filter(Boolean) as DataSource[])
       : normalized
-    if (!globalTimeWindow) return transformed
-    return transformed.map((ds) => {
-      if (ds.lockTimeWindow) return ds
-      const mode = getUnifiedMode(ds)
-      if (mode !== 'timeseries' && ds.type !== 'telemetry') return ds
-      return {
-        ...ds,
-        timeWindow: globalTimeWindow,
-      }
-    })
-  }, [dataSource, sourceTransform, globalTimeWindow])
+  }, [dataSource, sourceTransform])
 
   const optionsRef = useRef({ enabled, transform, fallback, preserveMultiple })
   optionsRef.current = { enabled, transform, fallback, preserveMultiple }

@@ -32,7 +32,7 @@ import { fromDashboardDTO } from '@/store/persistence/types'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { useStore } from '@/store'
-import type { Dashboard, TimeWindowConfig, TimeWindowType } from '@/types/dashboard'
+import type { Dashboard } from '@/types/dashboard'
 import type { FrontendComponentMeta } from '@/types/frontend-component'
 import { textNano } from '@/design-system/tokens/typography'
 
@@ -418,11 +418,6 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
   onReadyRef.current = onReady
 
   const density = dashboard.settings?.density ?? 'normal'
-  const defaultTw = dashboard.settings?.defaultTimeWindow
-  const globalTimeWindow = useMemo<TimeWindowConfig | null>(() => {
-    if (!defaultTw || defaultTw === 'component') return null
-    return { type: defaultTw as TimeWindowType }
-  }, [defaultTw])
 
   // Get store actions for fetching device data
   const fetchDevices = useStore(s => s.fetchDevices)
@@ -532,7 +527,6 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
 
   return (
     <DashboardViewProvider
-      globalTimeWindow={globalTimeWindow}
       density={density}
     >
       <DashboardGrid components={gridComponents} editMode={false} density={density} />

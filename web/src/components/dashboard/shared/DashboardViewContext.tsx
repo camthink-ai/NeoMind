@@ -1,12 +1,9 @@
 import { createContext, useContext, useMemo, useState, useCallback, type ReactNode } from 'react'
-import type { TimeWindowConfig } from '@/types/dashboard'
 import { bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
 
 export type DashboardDensity = 'compact' | 'normal' | 'spacious'
 
 export interface DashboardViewContextValue {
-  globalTimeWindow: TimeWindowConfig | null
-  setGlobalTimeWindow: (tw: TimeWindowConfig | null) => void
   density: DashboardDensity
   setDensity: (density: DashboardDensity) => void
   refreshEpoch: number
@@ -16,8 +13,6 @@ export interface DashboardViewContextValue {
 const noop = () => {}
 
 const DEFAULT_VIEW_CONTEXT: DashboardViewContextValue = {
-  globalTimeWindow: null,
-  setGlobalTimeWindow: noop,
   density: 'normal',
   setDensity: noop,
   refreshEpoch: 0,
@@ -28,8 +23,6 @@ const DashboardViewContext = createContext<DashboardViewContextValue>(DEFAULT_VI
 
 export interface DashboardViewProviderProps {
   children: ReactNode
-  globalTimeWindow?: TimeWindowConfig | null
-  onGlobalTimeWindowChange?: (tw: TimeWindowConfig | null) => void
   density?: DashboardDensity
   onDensityChange?: (density: DashboardDensity) => void
   refreshEpoch?: number
@@ -38,25 +31,16 @@ export interface DashboardViewProviderProps {
 
 export function DashboardViewProvider({
   children,
-  globalTimeWindow: controlledTimeWindow,
-  onGlobalTimeWindowChange,
   density: controlledDensity,
   onDensityChange,
   refreshEpoch: controlledRefreshEpoch,
   onBumpRefreshEpoch,
 }: DashboardViewProviderProps) {
-  const [internalTimeWindow, setInternalTimeWindow] = useState<TimeWindowConfig | null>(null)
   const [internalDensity, setInternalDensity] = useState<DashboardDensity>('normal')
   const [internalRefreshEpoch, setInternalRefreshEpoch] = useState(0)
 
-  const globalTimeWindow = controlledTimeWindow !== undefined ? controlledTimeWindow : internalTimeWindow
   const density = controlledDensity !== undefined ? controlledDensity : internalDensity
   const refreshEpoch = controlledRefreshEpoch !== undefined ? controlledRefreshEpoch : internalRefreshEpoch
-
-  const setGlobalTimeWindow = useCallback((tw: TimeWindowConfig | null) => {
-    setInternalTimeWindow(tw)
-    onGlobalTimeWindowChange?.(tw)
-  }, [onGlobalTimeWindowChange])
 
   const setDensity = useCallback((next: DashboardDensity) => {
     setInternalDensity(next)
@@ -73,13 +57,11 @@ export function DashboardViewProvider({
   }, [onBumpRefreshEpoch])
 
   const value = useMemo<DashboardViewContextValue>(() => ({
-    globalTimeWindow,
-    setGlobalTimeWindow,
     density,
     setDensity,
     refreshEpoch,
     bumpRefreshEpoch,
-  }), [globalTimeWindow, setGlobalTimeWindow, density, setDensity, refreshEpoch, bumpRefreshEpoch])
+  }), [density, setDensity, refreshEpoch, bumpRefreshEpoch])
 
   return (
     <DashboardViewContext.Provider value={value}>

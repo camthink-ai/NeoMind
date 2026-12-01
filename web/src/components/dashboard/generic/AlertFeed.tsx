@@ -122,7 +122,7 @@ export const AlertFeed = memo(function AlertFeed({
       cardStyle={cardStyle}
       size={size}
       title={title}
-      icon={<Bell className="h-4 w-4 text-primary" />}
+      icon={<Bell className="h-4 w-4 text-muted-foreground" />}
       headerRight={
         <button
           type="button"
@@ -140,7 +140,7 @@ export const AlertFeed = memo(function AlertFeed({
       }
       className={className}
     >
-      <div className="flex-1 min-h-0 overflow-auto space-y-2">
+      <div className="flex-1 min-h-0 overflow-auto space-y-1.5">
         {loading ? (
           <div className="space-y-2">
             <Skeleton className="h-12 w-full rounded-lg" />
@@ -154,8 +154,7 @@ export const AlertFeed = memo(function AlertFeed({
           filtered.map((msg) => (
             <div
               key={msg.id}
-              className="flex items-start justify-between gap-2.5 rounded-lg border border-border px-3 py-2"
-              style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 24%, transparent)' }}
+              className="flex items-start justify-between gap-2.5 rounded-lg border border-border bg-card/60 px-2.5 py-2"
             >
               <div className="min-w-0 flex-1">
                 <div className="flex items-center gap-1.5 flex-wrap">

@@ -23,7 +23,6 @@ import {
   RefreshCw,
   Undo2,
   Redo2,
-  Clock,
   LayoutGrid,
 } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
@@ -78,8 +77,6 @@ export interface DashboardToolbarProps {
   setEditMode: (mode: boolean) => void
 
   // Global view controls & undo/redo
-  globalTimeWindow?: string
-  onGlobalTimeWindowChange?: (value: string) => void
   density?: 'compact' | 'normal' | 'spacious'
   onDensityChange?: (value: 'compact' | 'normal' | 'spacious') => void
   onRefreshAll?: () => void
@@ -149,8 +146,6 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
     onOpenImportJson,
     editMode,
     setEditMode,
-    globalTimeWindow = 'component',
-    onGlobalTimeWindowChange,
     density = 'normal',
     onDensityChange,
     onRefreshAll,
@@ -233,27 +228,6 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
             size="icon" ships sm:h-10 which otherwise wins on desktop.
             ml-* keeps a gap from the tab strip when tabs crowd the row. */}
         <div className="flex items-center gap-1 shrink-0 ml-3 sm:ml-4">
-          {onGlobalTimeWindowChange && !isMobile && (
-            <Select value={globalTimeWindow || 'component'} onValueChange={onGlobalTimeWindowChange}>
-              <SelectTrigger
-                className="h-7 w-auto min-w-[96px] gap-1.5 px-2 text-xs border-border bg-background"
-                aria-label={t('visualDashboard.toolbarTimeRange.label')}
-              >
-                <Clock className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent align="end">
-                <SelectItem value="component">{t('visualDashboard.followCard')}</SelectItem>
-                <SelectItem value="last_15min">{t('visualDashboard.toolbarTimeRange.last15min')}</SelectItem>
-                <SelectItem value="last_1hour">{t('visualDashboard.toolbarTimeRange.last1hour')}</SelectItem>
-                <SelectItem value="last_6hours">{t('visualDashboard.toolbarTimeRange.last6hours')}</SelectItem>
-                <SelectItem value="last_24hours">{t('visualDashboard.toolbarTimeRange.last24hours')}</SelectItem>
-                <SelectItem value="last_7days">{t('visualDashboard.toolbarTimeRange.last7days')}</SelectItem>
-                <SelectItem value="last_30days">{t('visualDashboard.toolbarTimeRange.last30days')}</SelectItem>
-              </SelectContent>
-            </Select>
-          )}
-
           {editMode && onDensityChange && !isMobile && (
             <Select value={density || 'normal'} onValueChange={(v) => onDensityChange(v as 'compact' | 'normal' | 'spacious')}>
               <SelectTrigger

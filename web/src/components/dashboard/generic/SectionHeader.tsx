@@ -124,12 +124,8 @@ export const SectionHeader = memo(function SectionHeader({
 
   // 'bar' (default)
   return (
-    <div className={cn('h-full w-full flex items-center justify-between gap-3 px-2', className)}>
-      <div className="flex items-center gap-2.5 min-w-0">
-        <span
-          className="h-5 w-1 shrink-0 rounded-full"
-          style={{ backgroundColor: accentColor }}
-        />
+    <div className={cn('h-full w-full flex items-center justify-between gap-3 border-b border-border/70 px-1.5', className)}>
+      <div className="flex items-center gap-2 min-w-0">
         {iconEl}
         <div className="min-w-0">
           <div className={cn(indicatorFontWeight.title, 'truncate text-foreground', titleClass)}>
