@@ -385,9 +385,9 @@ export const ValueCard = memo(function ValueCard({
       : thresholdState === 'warning'
         ? indicatorColors.warning.base
         : trendDirection === 'up'
-          ? indicatorColors.success.text
+          ? indicatorColors.success.base
           : trendDirection === 'down'
-            ? indicatorColors.error.text
+            ? indicatorColors.error.base
             : undefined)
 
   const accentStrokeColor =
@@ -518,7 +518,7 @@ export const ValueCard = memo(function ValueCard({
               </div>
             )}
             {description && (
-              <div className="text-[11px] text-muted-foreground/80 truncate">{description}</div>
+              <div className="text-[11px] text-muted-foreground opacity-80 truncate">{description}</div>
             )}
           </div>
           {icon && <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />}
@@ -619,7 +619,7 @@ export const ValueCard = memo(function ValueCard({
           </span>
         )}
         {description && (
-          <span className="text-[11px] text-muted-foreground/80 text-center max-w-full truncate mt-0.5">
+          <span className="text-[11px] text-muted-foreground opacity-80 text-center max-w-full truncate mt-0.5">
             {description}
           </span>
         )}

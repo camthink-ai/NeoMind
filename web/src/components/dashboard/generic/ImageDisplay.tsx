@@ -253,7 +253,7 @@ export const ImageDisplay = memo(function ImageDisplay({
     return (
       <div className={cn(dashboardCardBase, 'flex flex-col items-center justify-center gap-3', sizeConfig.padding, className)}>
         <div className="relative">
-          <ImageOff className={cn('text-muted-foreground', size === 'sm' ? 'h-10 w-10' : size === 'md' ? 'h-14 w-14' : 'h-18 w-18')} />
+          <ImageOff className={cn('text-muted-foreground', size === 'sm' ? 'h-10 w-10' : size === 'md' ? 'h-14 w-14' : 'h-16 w-16')} />
           <AlertTriangle className="absolute -bottom-1 -right-1 text-error bg-background rounded-full h-5 w-5" />
         </div>
         <div className="text-center">
@@ -271,7 +271,7 @@ export const ImageDisplay = memo(function ImageDisplay({
   // --- Main render ---
   return (
     <>
-      <div className={cn(dashboardCardBase, 'relative overflow-hidden flex flex-col', className)}>
+      <div className={cn(dashboardCardBase, 'group relative overflow-hidden flex flex-col', className)}>
         <div className="relative w-full h-full flex items-center justify-center bg-muted flex-1 min-h-0">
           <img
             ref={imageRef}
@@ -280,6 +280,7 @@ export const ImageDisplay = memo(function ImageDisplay({
             loading={loadingState}
             className={cn(
               'w-full h-full transition-transform duration-normal',
+              zoomable && 'cursor-pointer',
               fit === 'contain' && 'object-contain',
               fit === 'cover' && 'object-cover',
               fit === 'fill' && 'object-fill',
@@ -302,7 +303,7 @@ export const ImageDisplay = memo(function ImageDisplay({
           )}
 
           {(zoomable || downloadable || openInNewTab) && (
-            <div className="absolute top-2 right-2 flex gap-1 opacity-0 hover:opacity-100 transition-opacity">
+            <div className="absolute top-2 right-2 flex gap-1 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
               {downloadable && (
                 <Button variant="secondary" size="icon" className="h-6 w-6 sm:h-6 sm:w-6" onClick={handleDownload}
                   title={normalizedImage?.isBase64 ? t('imageDisplay.downloadAs', { format: normalizedImage.format.toUpperCase() }) : t('imageDisplay.download')}>
@@ -319,7 +320,7 @@ export const ImageDisplay = memo(function ImageDisplay({
         </div>
 
         {caption && (
-          <div className={cn('absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent p-3', sizeConfig.padding)}>
+          <div className={cn('absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/60 to-transparent', sizeConfig.padding)}>
             <p className="text-white text-sm drop-shadow-md">{caption}</p>
           </div>
         )}

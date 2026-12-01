@@ -24,7 +24,6 @@ import {
   getValueStateColor,
   getValueTextColor,
   getGradientStops,
-  getLinearGradient,
   type IndicatorState,
 } from '@/design-system/tokens/indicator'
 import type { DataSourceOrList } from '@/types/dashboard'
@@ -118,9 +117,6 @@ export const ProgressBar = memo(function ProgressBar({
   const progressColor = getValueStateColor(value, max, effectiveWarningThreshold, effectiveDangerThreshold, color)
   const textColor = getValueTextColor(value, max, effectiveWarningThreshold, effectiveDangerThreshold)
   const _colorConfig = indicatorColors[state]
-
-  // Get gradient for the progress fill
-  const progressGradient = useMemo(() => getLinearGradient(state, 'to right', color), [state, color])
 
   // Unified error state for all variants (only when dataSource is configured)
   if (error && hasDataSource) {
@@ -418,12 +414,12 @@ export const ProgressBar = memo(function ProgressBar({
               )}
               style={{
                 width: `${percentage}%`,
-                background: progressGradient,
+                backgroundColor: progressColor,
               }}
             />
             {targetPercent !== null && (
               <div
-                className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground/70 rounded-full"
+                className="absolute -top-0.5 -bottom-0.5 w-0.5 bg-foreground opacity-70 rounded-full"
                 style={{ left: `${targetPercent}%` }}
                 title={String(target)}
               />

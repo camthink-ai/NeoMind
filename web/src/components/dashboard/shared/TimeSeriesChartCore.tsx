@@ -209,7 +209,7 @@ const LineChartRenderer = createMemoRenderer(({
         tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
       />
       {showTooltip && <Tooltip content={<ChartTooltip unit={unit} />} />}
-      {showLegend && <Legend />}
+      {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
       {renderThresholdLines(warningThreshold, dangerThreshold)}
       {series.map((s, i) => {
         const seriesColor = s.color || color || fallbackColors[i % fallbackColors.length]
@@ -268,7 +268,7 @@ const AreaChartRenderer = createMemoRenderer(({
         tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
       />
       {showTooltip && <Tooltip content={<ChartTooltip unit={unit} />} />}
-      {showLegend && <Legend />}
+      {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
       {renderThresholdLines(warningThreshold, dangerThreshold)}
       {series.map((s, i) => {
         const seriesColor = s.color || color || fallbackColors[i % fallbackColors.length]

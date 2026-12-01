@@ -130,7 +130,7 @@ export function EmptyState({
       className
     )}>
       {icon && (
-        <div className={cn('flex items-center justify-center text-muted-foreground', ICON_SIZE[size])}>
+        <div className={cn('flex items-center justify-center text-muted-foreground [&>svg]:h-full [&>svg]:w-full', ICON_SIZE[size])}>
           {icon}
         </div>
       )}

@@ -125,12 +125,16 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
     const isFlatLine = max === min
     const range = max - min || 1
 
-    // Calculate points using normalized 0-100 coordinates; single point centers horizontally
+    // Padded 0-100 coordinates keep stroke peaks and 12px endpoint dot inside the canvas
+    const padX = 3
+    const padY = 10
+    const innerW = VIEWBOX_WIDTH - padX * 2
+    const innerH = VIEWBOX_HEIGHT - padY * 2
     const points = chartData.map((v, i) => {
-      const x = chartData.length === 1 ? VIEWBOX_WIDTH / 2 : (i / (chartData.length - 1)) * VIEWBOX_WIDTH
+      const x = chartData.length === 1 ? VIEWBOX_WIDTH / 2 : padX + (i / (chartData.length - 1)) * innerW
       const y = isFlatLine
         ? VIEWBOX_HEIGHT / 2
-        : VIEWBOX_HEIGHT - ((v - min) / range) * VIEWBOX_HEIGHT
+        : padY + (1 - (v - min) / range) * innerH
       return { x, y, value: v }
     })
 
@@ -164,8 +168,11 @@ const ResponsiveSparkline = memo(function ResponsiveSparkline({
   }, [points, curved])
 
   const fillPath = useMemo(() => {
-    return `${pathD} L ${VIEWBOX_WIDTH} ${VIEWBOX_HEIGHT} L 0 ${VIEWBOX_HEIGHT} Z`
-  }, [pathD])
+    if (points.length === 0) return ''
+    const firstX = points[0].x
+    const lastX = points[points.length - 1].x
+    return `${pathD} L ${lastX} ${VIEWBOX_HEIGHT} L ${firstX} ${VIEWBOX_HEIGHT} Z`
+  }, [pathD, points])
 
   const thresholdY = useMemo(() => {
     if (showThreshold && threshold !== undefined) {
@@ -339,7 +346,7 @@ const SparklineContent = memo(function SparklineContent({
       {(title || showValue) && (
         <div className="flex items-center justify-between mb-2">
           {title && (
-            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground', sizeConfig.labelText)}>
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate min-w-0', sizeConfig.labelText)} title={title}>
               {title}
             </span>
           )}

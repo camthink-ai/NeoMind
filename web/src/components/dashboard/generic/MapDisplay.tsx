@@ -17,6 +17,7 @@ import { normalizeImageUrl } from '@/lib/imageUtils'
 import { findDevice } from '@/lib/deviceUtils'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { useDataSource } from '@/hooks/useDataSource'
+import { useShareMode } from '@/components/dashboard/ShareModeContext'
 import {
   MapPin,
 
@@ -156,14 +157,14 @@ const MapMarkerDot = memo(function MapMarkerDot({ marker, onClick, isSelected = 
     }
   }, [marker.markerType])
 
-  // Status indicator color helper
-  const getStatusColor = (status?: string) => {
+  // Status indicator color helper — undefined falls back to markerType category color
+  const getStatusColor = (status?: string): string | undefined => {
     switch (status) {
       case 'online': return 'bg-success'
       case 'offline': return 'bg-muted-foreground'
       case 'error': return 'bg-error'
       case 'warning': return 'bg-warning'
-      default: return 'bg-muted-foreground'
+      default: return undefined
     }
   }
 
@@ -340,25 +341,11 @@ const MapMarkerDot = memo(function MapMarkerDot({ marker, onClick, isSelected = 
                     <span className="text-xs font-mono">{marker.commandName}</span>
                   </div>
                 )}
-                <Button
-                  size="sm"
-                  className="w-full mt-2 bg-info hover:opacity-90 text-primary-foreground"
-                  onClick={async (e) => {
-                    e.stopPropagation()
-                    const markerSourceId = marker.sourceId ?? marker.deviceId
-                    if (markerSourceId && marker.command) {
-                      const sendCommand = useStore.getState().sendCommand
-                      try {
-                        await sendCommand(markerSourceId, marker.command)
-                      } catch (error) {
-                        console.error('Failed to execute command:', error)
-                      }
-                    }
-                  }}
-                >
-                  <Zap className="h-4 w-4 mr-1" />
-                  {t('mapDisplay.executeCommand')}
-                </Button>
+                <MapCommandButton
+                  sourceId={marker.sourceId ?? marker.deviceId}
+                  command={marker.command}
+                  label={t('mapDisplay.executeCommand')}
+                />
               </>
             )}
 
@@ -1143,7 +1130,7 @@ export function MapDisplay({
         {/* Map container */}
         <div
           ref={containerRef}
-          className="flex-1 relative min-h-[200px]"
+          className="flex-1 relative min-h-0"
         >
           <SimpleSvgMap
             center={currentCenter}
@@ -1236,12 +1223,49 @@ export function MapDisplay({
           <img
             src={fullscreenImage.src}
             alt={fullscreenImage.metricName || 'metric'}
-            className="w-full h-full object-cover"
+            className="max-w-[95vw] max-h-[90vh] object-contain"
             onClick={(e) => e.stopPropagation()}
           />
         </div>,
         getPortalRoot()
       )}
     </>
+  )
+}
+
+function MapCommandButton({
+  sourceId,
+  command,
+  label,
+}: {
+  sourceId?: string
+  command?: string
+  label: string
+}) {
+  const { isShared, allowInteractive } = useShareMode()
+  const isReadOnly = isShared && !allowInteractive
+  const [sending, setSending] = useState(false)
+
+  return (
+    <Button
+      size="sm"
+      disabled={isReadOnly || sending || !sourceId || !command}
+      className="w-full mt-2 bg-info hover:opacity-90 text-primary-foreground"
+      onClick={async (e) => {
+        e.stopPropagation()
+        if (isReadOnly || sending || !sourceId || !command) return
+        setSending(true)
+        try {
+          await useStore.getState().sendCommand(sourceId, command)
+        } catch (error) {
+          console.error('Failed to execute command:', error)
+        } finally {
+          setSending(false)
+        }
+      }}
+    >
+      <Zap className="h-4 w-4 mr-1" />
+      {label}
+    </Button>
   )
 }

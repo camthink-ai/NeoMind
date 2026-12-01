@@ -258,16 +258,13 @@ export function WebDisplay({
   if (isTauriEnv) {
     const displayHost = (safeSrc ?? '').replace(/^https?:\/\//, '').split('/')[0]
     return (
-      <div className={cn(dashboardCardBase, 'flex flex-col overflow-hidden', !borderless && 'border', className)}>
+      <div className={cn(dashboardCardBase, 'flex flex-col overflow-hidden', borderless && 'border-0 shadow-none', className)}>
         {showHeader && (
           <div className={cn('flex items-center gap-2 px-3 py-2 bg-muted-30 border-b', size === 'sm' ? 'py-1.5' : '')}>
             <Globe className="h-4 w-4 text-muted-foreground shrink-0" />
             {title && <span className="min-w-0 flex-1 truncate text-sm font-medium">{title}</span>}
             {sandbox && <Lock className="h-4 w-4 shrink-0 text-muted-foreground" />}
             {!title && <div className="min-w-0 flex-1" />}
-            <Button variant="ghost" size="icon" className="h-6 w-6 shrink-0 sm:h-6 sm:w-6" onClick={handleRefresh}>
-              <RefreshCw className="h-4 w-4" />
-            </Button>
           </div>
         )}
         <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-4 bg-muted p-4">
@@ -310,13 +307,13 @@ export function WebDisplay({
   )
 
   const urlBarContent = showUrlBar && (
-    <form onSubmit={handleUrlSubmit} className="px-3 pb-2">
+    <form onSubmit={handleUrlSubmit} className="px-3 py-2 border-b border-border">
       <Input type="url" value={currentUrl} onChange={(e) => setCurrentUrl(e.target.value)} placeholder={t('webDisplay.urlPlaceholder')} className="h-8 text-xs" />
     </form>
   )
 
   return (
-    <div className={cn(dashboardCardBase, 'flex flex-col overflow-hidden', !borderless && 'border', className)}>
+    <div className={cn(dashboardCardBase, 'flex flex-col overflow-hidden', borderless && 'border-0 shadow-none', className)}>
       {showHeader && headerContent}
       {urlBarContent}
       <div className="flex-1 relative min-h-0">

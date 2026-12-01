@@ -16,11 +16,12 @@ import { useDataSource } from '@/hooks/useDataSource'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { FileText } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
-import { EmptyState } from '../shared'
+import { EmptyState, WidgetCardFrame } from '../shared'
 
 export interface MarkdownDisplayProps {
   dataSource?: DataSource
   content?: string
+  title?: string
   size?: 'sm' | 'md' | 'lg'
 
   // Display options
@@ -70,6 +71,15 @@ const markdownComponents: Components = {
   ),
 }
 
+const LINE_CLAMP_CLASS: Record<number, string> = {
+  1: 'line-clamp-1',
+  2: 'line-clamp-2',
+  3: 'line-clamp-3',
+  4: 'line-clamp-4',
+  5: 'line-clamp-5',
+  6: 'line-clamp-6',
+}
+
 const MarkdownContent = memo(({ content, className, maxLines }: { content: string; className?: string; maxLines?: number }) => {
   return (
     <div className={cn(
@@ -89,9 +99,9 @@ const MarkdownContent = memo(({ content, className, maxLines }: { content: strin
       "prose-li:my-0 prose-li:text-xs",
       "prose-table:my-2 prose-table:text-xs",
       "prose-th:px-2 prose-th:py-1 prose-th:border prose-th:border-border prose-th:bg-muted-50",
-      "prose-td:px-2 prose-th:py-1 prose-td:border prose-td:border-border",
+      "prose-td:px-2 prose-td:py-1 prose-td:border prose-td:border-border",
       "prose-hr:my-2 prose-hr:border-border",
-      maxLines && `line-clamp-${maxLines}`,
+      maxLines && LINE_CLAMP_CLASS[maxLines],
       className
     )}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={markdownComponents}>
@@ -105,6 +115,7 @@ MarkdownContent.displayName = 'MarkdownContent'
 export function MarkdownDisplay({
   dataSource,
   content: propContent,
+  title,
   size = 'md',
   variant = 'default',
   allowHtml: _allowHtml = false,
@@ -199,18 +210,22 @@ export function MarkdownDisplay({
   const variantStyles = {
     default: '',
     compact: 'text-xs',
-    minimal: 'p-0',
+    minimal: 'p-1',
   }
 
   return (
-    <div className={cn(dashboardCardBase, 'overflow-hidden flex flex-col', className)}>
+    <WidgetCardFrame
+      cardStyle={variant === 'minimal' ? 'minimal' : 'default'}
+      size={size}
+      title={title}
+      className={className}
+    >
       <div className={cn(
         'flex-1 min-h-0 overflow-auto',
-        size === 'sm' ? 'p-2' : 'p-3',
         variantStyles[variant]
       )}>
         <MarkdownContent content={content} maxLines={maxLines} />
       </div>
-    </div>
+    </WidgetCardFrame>
   )
 }

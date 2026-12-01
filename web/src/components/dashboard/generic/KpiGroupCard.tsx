@@ -205,7 +205,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         {cells.map((cell, i) => (
           <div
             key={`${cell.label}-${i}`}
-            className="flex flex-col justify-between rounded-lg border border-border/75 px-2.5 py-1.5 min-w-0"
+            className="flex flex-col justify-between rounded-lg border border-border px-2.5 py-1.5 min-w-0"
             style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 32%, transparent)' }}
           >
             <span className="truncate text-[11px] font-medium text-muted-foreground leading-tight" title={cell.label}>

@@ -385,13 +385,21 @@ export const LEDIndicator = memo(function LEDIndicator({
       <div
         role="status"
         aria-label={ariaLabel}
-        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2', dashboardComponentSize[size].padding, className)}
+        className={cn(
+          dashboardCardBase,
+          'flex-row items-center gap-2',
+          title ? 'justify-between' : 'justify-center',
+          dashboardComponentSize[size].padding,
+          className,
+        )}
       >
-        <span className={cn(indicatorFontWeight.title, 'text-foreground truncate min-w-0', dashboardComponentSize[size].titleText)}>
-          {title || displayLabel}
-        </span>
+        {title && (
+          <span className={cn(indicatorFontWeight.title, 'text-foreground truncate min-w-0', dashboardComponentSize[size].titleText)}>
+            {title}
+          </span>
+        )}
         <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 max-w-[55%] overflow-hidden"
+          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 max-w-full overflow-hidden"
           style={{
             backgroundColor: colorWithAlpha(displayColor, 0.14),
             borderColor: colorWithAlpha(displayColor, 0.35),

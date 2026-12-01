@@ -47,7 +47,7 @@ export function WidgetCardFrame({
 
   const frameClass =
     cardStyle === 'minimal'
-      ? 'flex flex-col h-full w-full overflow-hidden rounded-lg bg-card/90'
+      ? 'flex flex-col h-full w-full overflow-hidden rounded-lg bg-card'
       : cn(dashboardCardBase, 'flex flex-col h-full w-full')
 
   return (

@@ -488,14 +488,17 @@ function VideoPlayer({
     setCurrentTime(time)
   }, [])
 
+  const hasFiniteDuration = Number.isFinite(duration) && duration > 0
+
   const formatTime = (seconds: number) => {
+    if (!Number.isFinite(seconds) || seconds < 0) return '0:00'
     const mins = Math.floor(seconds / 60)
     const secs = Math.floor(seconds % 60)
     return `${mins}:${secs.toString().padStart(2, '0')}`
   }
 
   return (
-    <div className="relative w-full h-full bg-black flex items-center justify-center">
+    <div className="group relative w-full h-full bg-black flex items-center justify-center">
       <video
         ref={videoRef}
         autoPlay={autoplay}
@@ -513,18 +516,20 @@ function VideoPlayer({
 
       {/* Custom controls */}
       {controls && (
-        <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-3 opacity-0 hover:opacity-100 transition-opacity">
-          {/* Progress bar */}
-          <input
-            type="range"
-            min="0"
-            max={duration || 100}
-            value={currentTime}
-            onChange={handleSeek}
-            onMouseDown={() => setIsSeeking(true)}
-            onMouseUp={() => setIsSeeking(false)}
-            className="w-full h-1 bg-white/30 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full"
-          />
+        <div className="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/80 to-transparent p-3 opacity-0 group-hover:opacity-100 focus-within:opacity-100 transition-opacity">
+          {/* Progress bar (hidden for live streams) */}
+          {hasFiniteDuration && (
+            <input
+              type="range"
+              min="0"
+              max={duration}
+              value={currentTime}
+              onChange={handleSeek}
+              onMouseDown={() => setIsSeeking(true)}
+              onMouseUp={() => setIsSeeking(false)}
+              className="w-full h-1 bg-white/30 rounded-full appearance-none cursor-pointer [&::-webkit-slider-thumb]:appearance-none [&::-webkit-slider-thumb]:w-3 [&::-webkit-slider-thumb]:h-3 [&::-webkit-slider-thumb]:bg-white [&::-webkit-slider-thumb]:rounded-full"
+            />
+          )}
 
           <div className="flex items-center justify-between mt-2">
             <div className="flex items-center gap-2">
@@ -544,8 +549,8 @@ function VideoPlayer({
               >
                 {isMuted ? <VolumeX className="h-4 w-4" /> : <Volume2 className="h-4 w-4" />}
               </Button>
-              <span className="text-white text-xs">
-                {formatTime(currentTime)} / {formatTime(duration)}
+              <span className="text-white text-xs tabular-nums">
+                {hasFiniteDuration ? `${formatTime(currentTime)} / ${formatTime(duration)}` : 'LIVE'}
               </span>
             </div>
           </div>
@@ -745,9 +750,9 @@ export function VideoDisplay({
   const content = (
     <>
       {/* Normal view */}
-      <div className={cn(dashboardCardBase, 'relative overflow-hidden flex flex-col min-h-[200px]', className)}>
+      <div className={cn(dashboardCardBase, 'relative overflow-hidden flex flex-col min-h-0', className)}>
         {/* Video content */}
-        <div className="flex-1 relative bg-black w-full min-h-[200px]">
+        <div className="flex-1 relative bg-black w-full min-h-0">
           {detectedType === 'device-camera' ? (
             <CameraAccess
               key={retryKey}

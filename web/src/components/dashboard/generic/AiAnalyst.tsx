@@ -23,6 +23,7 @@ import {
 import { cn } from '@/lib/utils'
 import { resolveImageSrc } from '@/lib/imageUtils'
 import { useDataSource } from '@/hooks/useDataSource'
+import { useShareMode } from '@/components/dashboard/ShareModeContext'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { dashboardCardBase } from '@/design-system/tokens/size'
@@ -271,12 +272,15 @@ export function AiAnalyst({
   )
 
   // ---- Render: Empty state ----
+  const { isShared, allowInteractive } = useShareMode()
+  const isReadOnly = isShared && !allowInteractive
+
   if (!hasDataSource && !editMode) {
     return (
       <div
         className={cn(
           dashboardCardBase,
-          'overflow-hidden flex items-center justify-center min-h-[200px]',
+          'overflow-hidden flex items-center justify-center min-h-0',
           className,
         )}
       >
@@ -303,7 +307,7 @@ export function AiAnalyst({
       <div
         className={cn(
           dashboardCardBase,
-          'overflow-hidden flex items-center justify-center min-h-[200px]',
+          'overflow-hidden flex items-center justify-center min-h-0',
           className,
         )}
       >
@@ -330,19 +334,13 @@ export function AiAnalyst({
       {/* Header */}
       <div className="shrink-0 px-4 py-3 border-b border-glass-border">
         <div className="flex items-start gap-3">
-          {/* Monochrome Avatar with live corner status dot (matches AgentCard & AgentMonitorWidget) */}
-          <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
+          {/* Monochrome Avatar */}
+          <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
             {isStreaming ? (
               <Loader2 className="h-4 w-4 text-info animate-spin" />
             ) : (
               <ScanEye className="h-4 w-4" strokeWidth={1.75} />
             )}
-            <span
-              className={cn(
-                'absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-card',
-                isStreaming ? 'bg-info' : isConnected ? 'bg-success' : 'bg-muted-foreground',
-              )}
-            />
           </div>
 
           {/* Info */}
@@ -392,16 +390,18 @@ export function AiAnalyst({
             </div>
           </div>
 
-          {/* Settings button */}
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground sm:h-8 sm:w-8"
-            onClick={() => setConfigOpen(true)}
-            aria-label={t('aiAnalyst.settingsAriaLabel')}
-          >
-            <Settings2 className="h-4 w-4" />
-          </Button>
+          {/* Settings button (hidden in read-only share mode) */}
+          {!isReadOnly && (
+            <Button
+              variant="ghost"
+              size="icon"
+              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-foreground sm:h-8 sm:w-8"
+              onClick={() => setConfigOpen(true)}
+              aria-label={t('aiAnalyst.settingsAriaLabel')}
+            >
+              <Settings2 className="h-4 w-4" />
+            </Button>
+          )}
         </div>
       </div>
       <div className="flex-1 min-h-0 overflow-hidden">
@@ -414,7 +414,9 @@ export function AiAnalyst({
       </div>
 
       {/* Footer: Input Bar */}
-      <AnalystInputBar onSend={sendText} disabled={isStreaming || !isConnected} streaming={isStreaming} />
+      {!isReadOnly && (
+        <AnalystInputBar onSend={sendText} disabled={isStreaming || !isConnected} streaming={isStreaming} />
+      )}
 
       {/* Config Panel */}
       <AnalystConfigPanel

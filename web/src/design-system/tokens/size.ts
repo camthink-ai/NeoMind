@@ -136,7 +136,7 @@ export const valueCardSize = {
   },
   lg: {
     // More padding for visual prominence
-    padding: 'p-4.5',
+    padding: 'p-4',
     headerPadding: 'pb-2.5',
     // Text: emphasize value as the hero of the card
     titleText: 'text-xs uppercase tracking-wide',

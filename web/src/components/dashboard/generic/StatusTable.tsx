@@ -264,7 +264,7 @@ export const StatusTable = memo(function StatusTable({
       <div className="flex-1 min-h-0 overflow-auto">
         {effectiveMode === 'metrics' ? (
           <table className="w-full text-xs border-collapse">
-            <thead className="sticky top-0 bg-card/95 backdrop-blur-xs z-10">
+            <thead className="sticky top-0 bg-card backdrop-blur-sm z-10">
               <tr className="border-b border-border text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                 <th className="py-1 pr-2 font-medium">{t('visualDashboard.tableMetric')}</th>
                 <th className="py-1 px-2 font-medium">{t('visualDashboard.tableSource')}</th>
@@ -281,7 +281,7 @@ export const StatusTable = memo(function StatusTable({
                 const valueTone = isDanger ? 'text-error' : isWarning ? 'text-warning' : 'text-foreground'
                 const stroke = isDanger ? 'var(--destructive, #ef4444)' : isWarning ? 'var(--warning, #f59e0b)' : 'var(--primary)'
                 return (
-                  <tr key={row.id} className="border-b border-border/60 last:border-0 hover:bg-muted/35 transition-colors">
+                  <tr key={row.id} className="border-b border-border last:border-0 hover:bg-muted-30 transition-colors">
                     <td className="py-1 pr-2 font-medium text-foreground truncate max-w-[180px]" title={row.name}>{row.name}</td>
                     <td className="py-1 px-2">
                       <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground truncate max-w-[110px]">
@@ -315,7 +315,7 @@ export const StatusTable = memo(function StatusTable({
           <div className="py-6 text-center text-xs text-muted-foreground">{t('defaultStates.noData')}</div>
         ) : (
           <table className="w-full text-xs border-collapse">
-            <thead className="sticky top-0 bg-card/95 backdrop-blur-xs z-10">
+            <thead className="sticky top-0 bg-card backdrop-blur-sm z-10">
               <tr className="border-b border-border text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                 <th className="py-1 pr-2 font-medium">{t('visualDashboard.tableDevice')}</th>
                 <th className="py-1 px-2 font-medium">{t('visualDashboard.tableStatus')}</th>
@@ -324,7 +324,7 @@ export const StatusTable = memo(function StatusTable({
             </thead>
             <tbody>
               {filteredDevices.map((d) => (
-                <tr key={d.id} className="border-b border-border/60 last:border-0 hover:bg-muted/35 transition-colors">
+                <tr key={d.id} className="border-b border-border last:border-0 hover:bg-muted-30 transition-colors">
                   <td className="py-1 pr-2 min-w-0">
                     <div className="font-medium text-foreground truncate max-w-[160px]">{d.name}</div>
                     {d.device_type && (

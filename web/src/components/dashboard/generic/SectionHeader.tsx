@@ -98,7 +98,7 @@ export const SectionHeader = memo(function SectionHeader({
     return (
       <div
         className={cn(
-          'h-full w-full rounded-xl border px-4 py-2 flex items-center justify-between gap-3',
+          'h-full w-full rounded-lg border px-4 py-2 flex items-center justify-between gap-3',
           className
         )}
         style={{
@@ -124,7 +124,7 @@ export const SectionHeader = memo(function SectionHeader({
 
   // 'bar' (default)
   return (
-    <div className={cn('h-full w-full flex items-center justify-between gap-3 border-b border-border/70 px-1.5', className)}>
+    <div className={cn('h-full w-full flex items-center justify-between gap-3 border-b border-border px-1.5', className)}>
       <div className="flex items-center gap-2 min-w-0">
         {iconEl}
         <div className="min-w-0">

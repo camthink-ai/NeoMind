@@ -695,7 +695,7 @@ export function AgentMonitorWidget({
   // Empty state
   if (!agentId && !loading && !editMode) {
     return (
-      <div className={cn(dashboardCardBase, "overflow-hidden flex items-center justify-center min-h-[200px]", className)}>
+      <div className={cn(dashboardCardBase, "overflow-hidden flex items-center justify-center min-h-0", className)}>
         <div className="text-center p-6">
           <Sparkles className="h-10 w-10 opacity-25 text-muted-foreground mx-auto mb-3" strokeWidth={1.75} />
           <p className="text-sm text-muted-foreground">
@@ -736,25 +736,13 @@ export function AgentMonitorWidget({
         {/* Header: Agent Info */}
         <div className="shrink-0 px-4 py-3 border-b border-glass-border">
           <div className="flex items-start gap-3">
-            {/* Monochrome Avatar with live corner status dot (matches AgentCard) */}
-            <div className="relative flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
+            {/* Monochrome Avatar (matches badge status) */}
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
               {currentlyExecuting ? (
                 <Loader2 className="h-4 w-4 text-info animate-spin" />
               ) : (
                 <Sparkles className="h-4 w-4" strokeWidth={1.75} />
               )}
-              <span
-                className={cn(
-                  "absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-card",
-                  currentlyExecuting
-                    ? "bg-info"
-                    : displayAgent?.status === 'Error'
-                      ? "bg-error"
-                      : displayAgent?.status === 'Paused'
-                        ? "bg-muted-foreground"
-                        : "bg-success"
-                )}
-              />
             </div>
 
             {/* Info */}
@@ -802,7 +790,7 @@ export function AgentMonitorWidget({
 
           {/* User Prompt */}
           {promptText && (
-            <div className="mt-3 px-3 py-2 rounded-xl bg-muted-20 border border-glass-border">
+            <div className="mt-3 px-3 py-2 rounded-lg bg-muted-20 border border-glass-border">
               <p className="text-xs text-muted-foreground line-clamp-2 leading-relaxed">{promptText}</p>
             </div>
           )}

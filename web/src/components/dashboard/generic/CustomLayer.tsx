@@ -18,6 +18,7 @@ import { cn } from '@/lib/utils'
 import { normalizeImageUrl } from '@/lib/imageUtils'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { useDataSource } from '@/hooks/useDataSource'
+import { useShareMode } from '@/components/dashboard/ShareModeContext'
 import {
   Layers,
   Plus,
@@ -411,14 +412,9 @@ function LayerItemComponent({
             {/* Status indicator for devices */}
             {item.type === 'device' && item.status && (
               <span className={cn(
-                'absolute -top-0.5 -right-0.5 w-4 h-4 rounded-full border-2 border-background',
+                'absolute -top-0.5 -right-0.5 w-3.5 h-3.5 rounded-full border-2 border-background',
                 getStatusColor()
               )} />
-            )}
-
-            {/* Command indicator */}
-            {item.type === 'command' && (
-              <span className="absolute -bottom-0.5 -right-0.5 w-4 h-4 bg-info rounded-full border-2 border-background animate-pulse" />
             )}
           </div>
         ) : (
@@ -598,7 +594,7 @@ function LayerItemComponent({
                 </div>
                 <div className="flex justify-between items-center">
                   <span className="text-muted-foreground">{t('customLayer.currentValue')}:</span>
-                  <span className={cn('text-sm font-semibold tabular-nums max-w-[120px] truncate', typeConfig.color)}
+                  <span className="text-sm font-semibold tabular-nums max-w-[120px] truncate text-accent-purple"
                     title={item.value !== undefined ? String(item.value) : '-'}>
                     {item.value !== undefined ? item.value : '-'}
                   </span>
@@ -617,20 +613,13 @@ function LayerItemComponent({
                   <span className="text-muted-foreground">{t('customLayer.command')}:</span>
                   <span className="text-xs font-mono">{item.command}</span>
                 </div>
-                <Button
-                  size="sm"
-                  className="w-full mt-2 bg-info hover:opacity-90 text-primary-foreground"
-                  onClick={async (e) => {
-                    e.stopPropagation()
-                    if (onExecuteCommand && item.deviceId && item.command) {
-                      await onExecuteCommand(item.deviceId, item.command)
-                    }
-                    setShowDetails(false)
-                  }}
-                >
-                  <Zap className="h-4 w-4 mr-1" />
-                  {t('mapDisplay.executeCommand')}
-                </Button>
+                <CustomLayerCommandButton
+                  deviceId={item.deviceId}
+                  command={item.command}
+                  onExecuteCommand={onExecuteCommand}
+                  onDone={() => setShowDetails(false)}
+                  label={t('mapDisplay.executeCommand')}
+                />
               </>
             )}
 
@@ -1478,13 +1467,53 @@ export function CustomLayer({
           <img
             src={fullscreenImage.src}
             alt={fullscreenImage.metricName || 'metric'}
-            className="w-full h-full object-cover"
+            className="max-w-[95vw] max-h-[90vh] object-contain"
             onClick={(e) => e.stopPropagation()}
           />
         </div>,
         getPortalRoot()
       )}
     </>
+  )
+}
+
+function CustomLayerCommandButton({
+  deviceId,
+  command,
+  onExecuteCommand,
+  onDone,
+  label,
+}: {
+  deviceId?: string
+  command?: string
+  onExecuteCommand?: (deviceId: string, command: string) => Promise<void> | void
+  onDone: () => void
+  label: string
+}) {
+  const { isShared, allowInteractive } = useShareMode()
+  const isReadOnly = isShared && !allowInteractive
+  const [sending, setSending] = useState(false)
+
+  return (
+    <Button
+      size="sm"
+      disabled={isReadOnly || sending || !deviceId || !command}
+      className="w-full mt-2 bg-info hover:opacity-90 text-primary-foreground"
+      onClick={async (e) => {
+        e.stopPropagation()
+        if (isReadOnly || sending || !onExecuteCommand || !deviceId || !command) return
+        setSending(true)
+        try {
+          await onExecuteCommand(deviceId, command)
+        } finally {
+          setSending(false)
+          onDone()
+        }
+      }}
+    >
+      <Zap className="h-4 w-4 mr-1" />
+      {label}
+    </Button>
   )
 }
 

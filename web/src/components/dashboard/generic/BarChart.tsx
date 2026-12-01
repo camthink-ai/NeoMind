@@ -224,7 +224,7 @@ export const BarChart = memo(function BarChart({
   // Shared data pipeline
   const {
     sources, data, loading, error, effectiveAggregate,
-    hasData: _hasData, showLoading, getSeriesName,
+    hasData: _hasData, showLoading, getSeriesName, latestTimestamp,
   } = useChartPipeline<BarData[] | number[] | number[][]>({
     dataSource,
     aggregate,
@@ -352,7 +352,7 @@ export const BarChart = memo(function BarChart({
 
   // Only show empty state when loading is fully complete
   if (!loading && chartData.length === 0) {
-    return <EmptyState size={size} className={className} message={title ? `${title} - ${t('defaultStates.noData')}` : undefined} />
+    return <EmptyState size={size} className={className} latestTimestamp={latestTimestamp} message={title ? `${title} - ${t('defaultStates.noData')}` : undefined} />
   }
 
   return (
@@ -393,9 +393,9 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
       </defs>
       {showGrid && <CartesianGrid vertical={false} strokeDasharray="4 4" className="stroke-muted" />}
       <XAxis dataKey="name" axisLine={false} tickLine={false} tickMargin={10} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} interval="preserveStartEnd" />
-      <YAxis axisLine={false} tickLine={false} tickMargin={10} width={32} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} />
+      <YAxis axisLine={false} tickLine={false} tickMargin={10} width={40} tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }} />
       {showTooltip && <Tooltip content={<ChartTooltip />} />}
-      {showLegend && <Legend />}
+      {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
       {seriesInfo ? (
         seriesInfo.map((info, i) => (
           // stackId groups the series into one stacked bar per category;

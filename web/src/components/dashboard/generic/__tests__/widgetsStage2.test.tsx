@@ -110,6 +110,10 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(screen.getByText('55%')).toBeInTheDocument()
       const marker = container.querySelector('[style*="left: 75%"]')
       expect(marker).toBeTruthy()
+      const fillBar = container.querySelector('.h-full.rounded-full.transition-all') as HTMLElement | null
+      expect(fillBar).toBeTruthy()
+      expect(parseFloat(fillBar!.style.width)).toBeCloseTo(55)
+      expect(fillBar!.getAttribute('style') || '').not.toContain('linear-gradient')
     })
   })
 
@@ -227,9 +231,25 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       boolView.unmount()
 
       mockUseDataSource.mockReturnValue({ data: { carrier: 'DPD', ok: true }, sources: [ds], loading: false, error: null })
-      render(<ValueCard dataSource={ds} title="Payload" variant="compact" />)
+      const payloadView = render(<ValueCard dataSource={ds} title="Payload" variant="compact" />)
       expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument()
       expect(screen.getByText('{"carrier":"DPD","ok":true}')).toBeInTheDocument()
+      payloadView.unmount()
+
+      // 4) showTrend uses valid CSS indicator color (not Tailwind class literal 'text-success')
+      mockUseDataSource.mockReturnValue({
+        data: [
+          { timestamp: 1, value: 10 },
+          { timestamp: 2, value: 20 },
+        ],
+        sources: [ds],
+        loading: false,
+        error: null,
+      })
+      render(<ValueCard dataSource={ds} title="Throughput" showTrend variant="hero" />)
+      const trendNumberEl = screen.getByTitle('20') as HTMLElement
+      expect(trendNumberEl.style.color).not.toBe('')
+      expect(trendNumberEl.style.color).not.toContain('text-')
     })
   })
 })

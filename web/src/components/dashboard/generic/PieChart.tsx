@@ -207,7 +207,7 @@ export const PieChart = memo(function PieChart({
   // Shared data pipeline — same pattern as LineChart/AreaChart
   const {
     sources, data, loading, error, effectiveAggregate,
-    hasData: _hasData, showLoading, getSeriesName, getDeviceName,
+    hasData: _hasData, showLoading, getSeriesName, getDeviceName, latestTimestamp,
   } = useChartPipeline<PieData[] | number[] | number[][]>({
     dataSource: effectiveDataSource,
     aggregate,
@@ -349,7 +349,7 @@ export const PieChart = memo(function PieChart({
 
   // Only show empty state when loading is fully complete
   if (!loading && chartData.length === 0) {
-    return <EmptyState size={size} className={className} message={title ? `${title} - ${t('defaultStates.noData')}` : undefined} />
+    return <EmptyState size={size} className={className} latestTimestamp={latestTimestamp} message={title ? `${title} - ${t('defaultStates.noData')}` : undefined} />
   }
 
   const effectiveColors = colors || fallbackColors
@@ -403,7 +403,7 @@ const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegen
       ))}
     </Pie>
     {showTooltip && <Tooltip content={<ChartTooltip />} />}
-    {showLegend && <Legend />}
+    {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
   </RechartsPieChart>
 ))
 

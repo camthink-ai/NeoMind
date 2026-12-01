@@ -246,7 +246,7 @@ export const DeviceCard = memo(function DeviceCard({
               {metricRows.map((m) => (
                 <div
                   key={m.key}
-                  className="rounded-md border border-border/70 px-2.5 py-1.5 min-w-0"
+                  className="rounded-md border border-border px-2.5 py-1.5 min-w-0"
                   style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 22%, transparent)' }}
                 >
                   <div className="truncate text-[11px] text-muted-foreground" title={m.label}>{m.label}</div>
@@ -263,7 +263,7 @@ export const DeviceCard = memo(function DeviceCard({
         )}
 
         {(commandsToRender.length > 0 || (showLastSeen && lastSeenRaw)) && (
-          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border/60 shrink-0">
+          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border shrink-0">
             {commandsToRender.length > 0 && (
               <div className="flex flex-wrap items-center gap-1.5 min-w-0">
                 {commandsToRender.map((cmd) => (
@@ -291,7 +291,7 @@ export const DeviceCard = memo(function DeviceCard({
             )}
             {showLastSeen && lastSeenRaw && (
               <span
-                className="ml-auto text-[10px] text-muted-foreground/80 tabular-nums truncate"
+                className="ml-auto text-[10px] text-muted-foreground opacity-80 tabular-nums truncate"
                 title={`${t('visualDashboard.lastSeen')}: ${formatRelativeTime(lastSeenRaw)}`}
               >
                 {formatRelativeTime(lastSeenRaw)}

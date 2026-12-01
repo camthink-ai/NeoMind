@@ -171,11 +171,11 @@ function toImageHistoryItems(data: unknown): ImageHistoryItem[] {
 // Helpers
 // ============================================================================
 
-function formatTimestamp(timestamp: string | number | undefined): string {
+function formatTimestamp(timestamp: string | number | undefined, locale?: string): string {
   if (!timestamp) return ''
   const date = new Date(timestamp)
   if (isNaN(date.getTime())) return String(timestamp)
-  return date.toLocaleTimeString('zh-CN', {
+  return date.toLocaleTimeString(locale || undefined, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
   })
 }
@@ -299,7 +299,7 @@ export const ImageHistory = memo(function ImageHistory({
   timeRange = 48,
   className,
 }: ImageHistoryProps) {
-  const { t } = useTranslation('dashboardComponents')
+  const { t, i18n } = useTranslation('dashboardComponents')
   const sizeConfig = dashboardComponentSize[size]
 
   // Single fetch with the widget's configured limit/timeRange.
@@ -411,26 +411,23 @@ export const ImageHistory = memo(function ImageHistory({
         />
 
         {/* Title + index overlay */}
+        {/* Top-left title badge (index pill lives once in bottom slider) */}
         <div className={cn(
           "absolute left-2 flex items-center gap-2 bg-overlay-medium text-white text-xs px-2 py-1 rounded z-10",
-          (title && showTitle) || canNavigate ? "top-2" : "hidden",
+          title && showTitle ? "top-2" : "hidden",
         )}>
           {title && showTitle && (
             <>
               <Images className="h-4 w-4 text-white/90 shrink-0" />
-              <span className="font-medium text-xs truncate max-w-[120px] text-white drop-shadow-md">{title}</span>
-              {canNavigate && <span className="w-px h-3 bg-white/30" />}
+              <span className="font-medium text-xs truncate max-w-[140px] text-white drop-shadow-md">{title}</span>
             </>
-          )}
-          {canNavigate && (
-            <span className="tabular-nums">{currentIndex + 1} / {images.length}</span>
           )}
         </div>
 
         {/* Timestamp overlay */}
         {currentImage?.timestamp && (
           <div className="absolute top-2 right-2 bg-overlay-medium text-white text-xs px-2 py-1 rounded z-10">
-            {formatTimestamp(currentImage.timestamp)}
+            {formatTimestamp(currentImage.timestamp, i18n.language)}
           </div>
         )}
 

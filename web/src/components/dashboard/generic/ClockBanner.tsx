@@ -74,14 +74,21 @@ export const ClockBanner = memo(function ClockBanner({
 
   const frameClass =
     cardStyle === 'minimal'
-      ? 'flex items-center justify-between gap-3 h-full w-full rounded-lg bg-card/90 px-3 py-1.5 overflow-hidden'
+      ? 'flex items-center justify-between gap-3 h-full w-full rounded-lg bg-card px-3 py-1.5 overflow-hidden'
       : cn(
           dashboardCardBase,
           'flex-row items-center justify-between gap-3 px-3.5 py-1.5',
         )
 
   return (
-    <div className={cn(frameClass, className)}>
+    <div
+      className={cn(frameClass, className)}
+      style={
+        cardStyle === 'accent'
+          ? { boxShadow: 'inset 0 0 0 1px color-mix(in oklch, var(--primary) 22%, transparent)' }
+          : undefined
+      }
+    >
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         <div
           className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-primary"
