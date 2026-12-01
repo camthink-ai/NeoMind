@@ -149,6 +149,23 @@ focused agents the contract rides along: after the run, one extra step
 renders the conclusion into the schema. Field NAMES become data-source keys
 (ASCII recommended); descriptions localize.
 
+#### Writing newly defined metrics back to devices
+
+Two ways to write AI-processed results as new metrics on target devices (free metric names, shown with an **AI** source badge):
+
+1. **Declarative (`write_targets` in `--output-schema`, RECOMMENDED — works with small/vision models & `--no-tools`)**:
+   Each output field can write to one or more devices (`{"kind":"device","device_id":"cam-1"}` or `{"kind":"trigger_device"}`) with an optional custom `metric` name and `unit`. In `--execution-mode structured`, tools default to disabled (`--no-tools`), so models with `supports_tools: false` (such as MiniCPM-V) read bound device/image inputs directly and emit JSON without tool loops:
+   ```bash
+   neomind agent create --name 'Zone Counter' --prompt 'Count people in zone A and zone B from the camera images' \
+     --execution-mode structured --no-tools --llm-backend <vlm-backend-id> --every 5m --device-ids cam-a,cam-b \
+     --output-schema '[{"name":"zone_a_people","description":"People in zone A","write_targets":[{"target":{"kind":"device","device_id":"cam-a"},"metric":"person_count","unit":"人"}]},{"name":"zone_b_people","description":"People in zone B","write_targets":[{"target":{"kind":"device","device_id":"cam-b"},"metric":"person_count","unit":"人"}]}]'
+   ```
+2. **Tool / CLI write (for multi-round `free` tool-loop agents on `supports_tools: true` backends)**:
+   ```bash
+   neomind device write-metric <DEVICE_ID> --metric <METRIC_NAME> --value <VALUE> --source ai --unit <UNIT>
+   ```
+   Using `--source ai` records AI provenance without changing device online heartbeat or re-triggering event agents.
+
 ### Memory behavior
 
 Memory is managed automatically from the agent's journal and knowledge files:
@@ -246,7 +263,10 @@ Confirm the IDs exist before creating.
 
 ## LLM backend & vision
 
-`neomind llm list` → match `capabilities.multimodal` / `supports_images` / `function_calling` / `max_context`. Omit `--llm-backend` to use the active default. Vision agents need a multimodal backend; the `vision` tool accepts data URLs or HTTP image URLs and uses that backend. Overrides: **llm-management** skill.
+`neomind llm list` → match `capabilities.supports_multimodal` / `supports_tools` / `max_context`. Omit `--llm-backend` to use the active default. Vision agents need a multimodal backend (`supports_multimodal: true`):
+- **Recommended (`structured` / `focused` + `--device-ids` or `--metrics`)**: bound camera images (URL or base64) are extracted automatically and sent directly to the multimodal backend — pass `--no-tools` (the default for `structured`) so `supports_tools: false` vision models like MiniCPM-V run cleanly without tool-calling prompts.
+- **Open-ended (`free` + `supports_tools: true`)**: use a tool-capable multimodal backend when the agent needs shell/tool loops.
+Overrides: **llm-management** skill.
 
 
 ## Command Reference

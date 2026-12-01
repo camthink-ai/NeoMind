@@ -696,7 +696,9 @@ pub async fn create_agent(
         ));
     }
 
-    // tool_policy: explicit flag wins; else --no-tools / --allowed-tools; else unrestricted.
+    // tool_policy: explicit flag wins; else --no-tools / --allowed-tools; else
+    // structured mode defaults to disabled (or shell-scoped for judgment notify) so
+    // small/multimodal models without tool support never receive tool prompts.
     let resolved_tool_policy = if let Some(raw) = tool_policy {
         match parse_tool_policy_arg(raw) {
             Ok(v) => v,
@@ -731,6 +733,12 @@ pub async fn create_agent(
                 ));
             }
             json!({ "scoped": { "allowed_tools": list, "allowed_commands": [] } })
+        }
+    } else if exec_mode == "structured" {
+        if notify_on_is_judgment(notify) {
+            json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } })
+        } else {
+            json!("disabled")
         }
     } else {
         json!("unrestricted")
@@ -933,44 +941,11 @@ pub async fn create_agent(
     };
 
     let output = if let Some(schema_json) = output_schema {
-        let trimmed = schema_json.trim();
-        let fields = if trimmed.starts_with('[') || trimmed.starts_with('{') {
-            let parsed: serde_json::Value =
-                crate::json_arg::parse_json_arg(trimmed).map_err(|e| {
-                    anyhow::anyhow!(
-                        "--output-schema is not valid JSON: {} — expected a JSON array or comma-separated field names like `status,summary`",
-                        e
-                    )
-                })?;
-            let field_items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
-                arr.iter().collect()
-            } else if let Some(arr) = parsed.get("fields").and_then(|v| v.as_array()) {
-                arr.iter().collect()
-            } else if parsed.get("name").is_some() {
-                vec![&parsed]
-            } else {
-                vec![]
-            };
-            field_items
-                .iter()
-                .filter_map(|f| {
-                    let name = f.get("name")?.as_str()?;
-                    Some(json!({
-                        "name": name,
-                        "depends_on": f.get("depends_on").cloned().unwrap_or_else(|| json!([])),
-                        "description": f.get("description").cloned().unwrap_or(json!(null)),
-                    }))
-                })
-                .collect::<Vec<_>>()
-        } else {
-            trimmed
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| json!({ "name": name, "depends_on": [], "description": null }))
-                .collect::<Vec<_>>()
-        };
-        json!({ "fields": fields, "publish": exec_mode == "structured" })
+        let (fields, explicit_publish) = parse_output_schema_arg(schema_json)?;
+        json!({
+            "fields": fields,
+            "publish": explicit_publish.unwrap_or(exec_mode == "structured"),
+        })
     } else {
         json!({ "fields": [], "publish": false })
     };
@@ -1026,6 +1001,82 @@ pub async fn create_agent(
         data.clone(),
         message_with_warnings(base, &data),
     ))
+}
+
+fn parse_output_schema_arg(
+    schema_json: &str,
+) -> Result<(Vec<serde_json::Value>, Option<bool>)> {
+    let trimmed = schema_json.trim();
+    if trimmed.starts_with('[') || trimmed.starts_with('{') {
+        let parsed: serde_json::Value = crate::json_arg::parse_json_arg(trimmed).map_err(|e| {
+            anyhow::anyhow!(
+                "--output-schema is not valid JSON: {} — expected a JSON array or comma-separated field names like `status,summary`",
+                e
+            )
+        })?;
+        let explicit_publish = parsed.get("publish").and_then(|v| v.as_bool());
+        let field_items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
+            arr.iter().collect()
+        } else if let Some(arr) = parsed.get("fields").and_then(|v| v.as_array()) {
+            arr.iter().collect()
+        } else if parsed.get("name").is_some() {
+            vec![&parsed]
+        } else {
+            vec![]
+        };
+        let fields = field_items
+            .iter()
+            .filter_map(|f| {
+                let name = f.get("name")?.as_str()?;
+                let mut write_targets = f
+                    .get("write_targets")
+                    .and_then(|v| v.as_array())
+                    .cloned()
+                    .unwrap_or_default();
+                if write_targets.is_empty() {
+                    if let Some(dev_id) = f.get("target_device").and_then(|v| v.as_str()) {
+                        let target = if dev_id.trim() == "trigger_device" {
+                            json!({ "kind": "trigger_device" })
+                        } else {
+                            json!({ "kind": "device", "device_id": dev_id.trim() })
+                        };
+                        let mut wt = serde_json::Map::new();
+                        wt.insert("target".into(), target);
+                        if let Some(m) = f.get("target_metric").and_then(|v| v.as_str()) {
+                            wt.insert("metric".into(), json!(m));
+                        }
+                        if let Some(u) = f.get("unit").and_then(|v| v.as_str()) {
+                            wt.insert("unit".into(), json!(u));
+                        }
+                        write_targets.push(serde_json::Value::Object(wt));
+                    }
+                }
+                let mut obj = serde_json::Map::new();
+                obj.insert("name".into(), json!(name));
+                obj.insert(
+                    "depends_on".into(),
+                    f.get("depends_on").cloned().unwrap_or_else(|| json!([])),
+                );
+                obj.insert(
+                    "description".into(),
+                    f.get("description").cloned().unwrap_or(json!(null)),
+                );
+                if !write_targets.is_empty() {
+                    obj.insert("write_targets".into(), json!(write_targets));
+                }
+                Some(serde_json::Value::Object(obj))
+            })
+            .collect();
+        Ok((fields, explicit_publish))
+    } else {
+        let fields = trimmed
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|name| json!({ "name": name, "depends_on": [], "description": null }))
+            .collect();
+        Ok((fields, None))
+    }
 }
 
 /// Parse `--commands` JSON (V1 `{device_id, command_name}`, V2 `{name, destination}`,
@@ -1407,43 +1458,11 @@ pub async fn update_agent(
         body["execution_mode"] = json!(em);
     }
     if let Some(schema_json) = output_schema {
-        let trimmed = schema_json.trim();
-        let fields: Vec<serde_json::Value> = if trimmed.starts_with('[') || trimmed.starts_with('{')
-        {
-            let parsed = crate::json_arg::parse_json_arg(trimmed)
-                .map_err(|e| anyhow::anyhow!("--output-schema is not valid JSON: {}", e))?;
-            let items: Vec<&serde_json::Value> = if let Some(arr) = parsed.as_array() {
-                arr.iter().collect()
-            } else if let Some(arr) = parsed.get("fields").and_then(|v| v.as_array()) {
-                arr.iter().collect()
-            } else if parsed.get("name").is_some() {
-                vec![&parsed]
-            } else {
-                vec![]
-            };
-            items
-                .iter()
-                .filter_map(|f| {
-                    let name = f.get("name")?.as_str()?;
-                    Some(json!({
-                        "name": name,
-                        "depends_on": f.get("depends_on").cloned().unwrap_or_else(|| json!([])),
-                        "description": f.get("description").cloned().unwrap_or(json!(null)),
-                    }))
-                })
-                .collect()
-        } else {
-            trimmed
-                .split(',')
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|name| json!({ "name": name, "depends_on": [], "description": null }))
-                .collect()
-        };
+        let (fields, explicit_publish) = parse_output_schema_arg(schema_json)?;
         // V2 AgentSpecPatch expects `output: { fields, publish }`.
         body["output"] = json!({
             "fields": fields,
-            "publish": false,
+            "publish": explicit_publish.unwrap_or(false),
         });
     }
     if let Some(notify_json) = notify {

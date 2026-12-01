@@ -373,9 +373,21 @@ Add `mode: "timeseries"` and time range to any data_source:
 }
 ```
 
-Time windows: `now`, `last_5min`, `last_15min`, `last_30min`, `last_1hour`, `last_6hours`, `last_24hours`, `today`, `this_week`
+Time windows: `now`, `last_5min`, `last_15min`, `last_30min`, `last_1hour`, `last_6hours`, `last_24hours`, `last_7days`, `last_30days`, `today`, `this_week`, `custom`
 Aggregates: `raw`, `latest`, `avg`, `min`, `max`, `sum`, `count`, `delta`, `rate`
 Charts accept `data_source` as **array** for multiple series.
+
+### Built-in System Metrics & Templates (zero-device ready)
+
+When zero IoT devices are connected, use `system` sources or the built-in system template:
+
+- **Guardrail — when to use `--template` vs custom build**:
+  - **ONLY** use `--template system-health` when the user explicitly asks for a default host/system monitor without specifying custom widgets (`neomind dashboard create --name "<NAME>" --template system-health`; `overview` aliases `system-health`).
+  - For **any** device, extension, or business dashboard — or whenever the user names specific metrics, devices, or widgets — create an empty dashboard (`neomind dashboard create --name "<NAME>"`) or pass `--template blank` and tailor components via `neomind dashboard add-components`.
+  - **NEVER** combine `--template` with `--components` (the API rejects it with `400`). Template IDs are not mutable dashboard IDs — always use the UUID returned by `create` for `get` / `add-components` / `update`.
+- **Built-in system sources (`source: "system"`)**:
+  - `id: "host"` (`source: "system"`, `type: "system"`): `cpu_usage`, `memory_percent`, `used_memory_gb`, `available_memory_gb`, `free_memory_gb`, `disk_usage_percent`, `disk_used_gb`, `disk_free_gb`, `net_rx_kbps`, `net_tx_kbps`, `cpu_temp_c`, `gpu_usage`, `gpu_memory_percent`
+  - `id: "neomind"` (`source: "system"`, `type: "system"`): `process_cpu_percent`, `process_memory_mb`, `data_dir_mb`, `uptime_secs`, `devices_total`, `devices_online`, `devices_offline`, `active_alerts`, `rules_triggered_today`
 
 ### Common DataSource Errors
 
@@ -398,11 +410,16 @@ Charts accept `data_source` as **array** for multiple series.
 | Indicators | `led-indicator` | 2x2 | 2x2 |
 | Indicators | `sparkline` | 3x2 | 4x2 |
 | Indicators | `progress-bar` | 3x1 | 4x1 |
+| Indicators | `gauge` | 2x2 | 3x3 |
+| Indicators | `kpi-group` | 4x2 | 6x3 |
 | Charts | `line-chart` | 6x3 | 12x4 |
 | Charts | `area-chart` | 6x3 | 12x4 |
 | Charts | `bar-chart` | 6x3 | 12x4 |
 | Charts | `pie-chart` | 4x4 | 4x4 |
-| Controls | `toggle-switch` | 2x2 | 2x2 |
+| Controls | `toggle-switch` (`config.controlMode`: `toggle` / `button` / `confirm`) | 2x2 | 2x2 |
+| Display | `clock-banner` | 6x1 | 12x1 |
+| Display | `section-header` | 4x1 | 12x1 |
+| Display | `status-table` (`config.tableMode`: `metrics` / `devices`) | 4x3 | 12x4 |
 | Display | `markdown-display` | 12x2 | 12x4 |
 | Display | `image-display` | 4x3 | 6x4 |
 | Display | `image-history` | 6x4 | 12x4 |
@@ -410,6 +427,8 @@ Charts accept `data_source` as **array** for multiple series.
 | Spatial | `map-display` | 6x4 | 12x6 |
 | Spatial | `video-display` | 6x4 | 12x6 |
 | Layout | `custom-layer` | 6x4 | 12x6 |
+| Business | `device-card` | 4x3 | 6x3 |
+| Business | `alert-feed` | 4x3 | 5x4 |
 | Business | `agent-monitor-widget` | 6x4 | 12x6 |
 | Business | `ai-analyst` | 12x4 | 12x6 |
 
@@ -529,7 +548,7 @@ neomind dashboard share <ID> --public=true --expires 24h
 neomind dashboard share <ID> --public=true --expires 7d
 neomind dashboard share <ID> --public=true --expires never
 ```
-`--expires` accepts hours (`24`, `24h`), days (`7d`), minutes (`30m`), or `never`. Response includes both `share_url` and `snapshot_url`.
+`--expires` accepts hours (`24`, `24h`), days (`7d`), minutes (`30m`), or `never`. Response includes both `share_url` and `snapshot_url`, returned as absolute device-reachable URLs (e.g. `http://192.168.1.20:9375/share/ds_…`) — give them to the user as-is; never substitute a placeholder host.
 
 ## Dashboard Snapshot & Device Delivery
 

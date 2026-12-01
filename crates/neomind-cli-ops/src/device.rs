@@ -1856,12 +1856,34 @@ pub async fn write_metric(
     value: serde_json::Value,
     timestamp: Option<i64>,
 ) -> Result<CliResponse> {
+    write_metric_with_options(client, id, metric, value, timestamp, None, None).await
+}
+
+/// Write metric data point for a device with optional virtual/AI provenance and display unit.
+pub async fn write_metric_with_options(
+    client: &ApiClient,
+    id: &str,
+    metric: &str,
+    value: serde_json::Value,
+    timestamp: Option<i64>,
+    source: Option<&str>,
+    unit: Option<&str>,
+) -> Result<CliResponse> {
     let mut body = json!({
         "metric": metric,
         "value": value,
     });
     if let Some(ts) = timestamp {
         body["timestamp"] = json!(ts);
+    }
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        body["source"] = json!(src);
+        if matches!(src, "ai" | "virtual") {
+            body["is_virtual"] = json!(true);
+        }
+    }
+    if let Some(u) = unit.map(str::trim).filter(|s| !s.is_empty()) {
+        body["unit"] = json!(u);
     }
     let data = client
         .post(&format!("/devices/{}/metrics", id), &body)

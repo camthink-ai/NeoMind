@@ -561,7 +561,70 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
                 "command": "<command-name>"
             });
             notes.push(
-                "Use `type: \"command\"` with a real device command from `neomind device get <device-id>` (or `type: \"extension-command\"` for extension commands).".to_string(),
+                "Use `type: \"command\"` with a real device command from `neomind device get <device-id>` (or `type: \"extension-command\"`). Supports `config.controlMode`: `dialog` (default), `switch`, `slider`, or `segmented`.".to_string(),
+            );
+        }
+        "gauge" => {
+            item["data_source"] = json!({
+                "type": "telemetry",
+                "source": "device",
+                "id": "<device-id>",
+                "field": "<metric-name>",
+                "mode": "latest",
+                "sourceId": "<device-id>",
+                "metricId": "<metric-name>"
+            });
+            notes.push(
+                "Also accepts `source: \"system\"` (`id: \"host\"` / `\"neomind\"`, `metricId: \"cpu_usage\"`). Customize `config.variant` (`arc|semi|ring`), `min`, `max`, `unit`, `warningThreshold`, `dangerThreshold`.".to_string(),
+            );
+        }
+        "kpi-group" => {
+            item["data_source"] = json!([
+                {
+                    "type": "system",
+                    "source": "system",
+                    "id": "host",
+                    "field": "cpu_usage",
+                    "metricId": "cpu_usage",
+                    "mode": "latest"
+                },
+                {
+                    "type": "system",
+                    "source": "system",
+                    "id": "host",
+                    "field": "memory_percent",
+                    "metricId": "memory_percent",
+                    "mode": "latest"
+                }
+            ]);
+            notes.push(
+                "Pass 2 to 6 DataSource entries (device, system, extension, transform, or ai metrics) in `data_source`.".to_string(),
+            );
+        }
+        "status-table" => {
+            item["data_source"] = json!([
+                {
+                    "type": "system",
+                    "source": "system",
+                    "id": "host",
+                    "field": "cpu_usage",
+                    "metricId": "cpu_usage",
+                    "mode": "timeseries"
+                }
+            ]);
+            notes.push(
+                "Set `config.tableMode` to `\"metrics\"` (with `data_source` entries) or `\"devices\"` (lists all registered devices without needing `data_source`).".to_string(),
+            );
+        }
+        "device-card" => {
+            item["data_source"] = json!({
+                "type": "device",
+                "source": "device",
+                "id": "<device-id>",
+                "sourceId": "<device-id>"
+            });
+            notes.push(
+                "Bind a whole device via `data_source` (`type: \"device\"`, `sourceId`). Optionally set `config.selectedMetrics` and `config.quickCommands`.".to_string(),
             );
         }
         "line-chart" | "area-chart" | "bar-chart" | "sparkline" | "image-history" => {
@@ -578,8 +641,15 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
                 "timeWindow": { "type": "last_24hours" }
             });
         }
-        "map-display" | "custom-layer" | "video-display" | "web-display" | "markdown-display" => {
-            // Configured primarily via `config` (bindings / src / content)
+        "map-display"
+        | "custom-layer"
+        | "video-display"
+        | "web-display"
+        | "markdown-display"
+        | "section-header"
+        | "clock-banner"
+        | "alert-feed" => {
+            // Configured primarily via `config` (bindings / src / content / options)
         }
         _ if source == "extension" && has_data_source => {
             let ext_id = component
@@ -733,7 +803,7 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
         }
     }
 
-    if has_device_binding {
+    if has_device_binding && id != "device-card" {
         config_obj
             .entry("deviceBinding".to_string())
             .or_insert_with(|| json!({ "deviceId": "<device-id>" }));
@@ -1544,6 +1614,44 @@ mod tests {
             ex_market["params"][0]["config"]["deviceBinding"]["deviceId"],
             "<device-id>"
         );
+
+        // 6. Stage 3 built-in widgets produce ready-to-use examples
+        let gauge_ex = build_usage_example(
+            "gauge",
+            &json!({ "id": "gauge", "name": "Gauge", "has_data_source": true }),
+            "builtin",
+        );
+        assert_eq!(gauge_ex["params"][0]["data_source"]["mode"], "latest");
+
+        let kpi_ex = build_usage_example(
+            "kpi-group",
+            &json!({ "id": "kpi-group", "name": "KPI Group", "has_data_source": true }),
+            "builtin",
+        );
+        assert!(kpi_ex["params"][0]["data_source"].as_array().unwrap().len() >= 2);
+
+        let dev_ex = build_usage_example(
+            "device-card",
+            &json!({ "id": "device-card", "name": "Device Card", "has_data_source": true, "has_device_binding": true }),
+            "builtin",
+        );
+        assert_eq!(dev_ex["params"][0]["data_source"]["type"], "device");
+        assert!(dev_ex["params"][0].get("config").and_then(|c| c.get("deviceBinding")).is_none());
+
+        let header_ex = build_usage_example(
+            "section-header",
+            &json!({ "id": "section-header", "name": "Section Header", "has_data_source": false, "default_config": { "config": { "variant": "bar" } } }),
+            "builtin",
+        );
+        assert!(header_ex["params"][0].get("data_source").is_none());
+        assert_eq!(header_ex["params"][0]["config"]["variant"], "bar");
+
+        let clock_ex = build_usage_example(
+            "clock-banner",
+            &json!({ "id": "clock-banner", "name": "Clock Banner", "has_data_source": false }),
+            "builtin",
+        );
+        assert!(clock_ex["params"][0].get("data_source").is_none());
     }
 
     #[test]

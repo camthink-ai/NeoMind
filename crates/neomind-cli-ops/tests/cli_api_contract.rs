@@ -231,8 +231,11 @@ async fn widget_list_reads_components_and_i18n_category() {
                 "category": "chart",
                 "version": "2.1.0"
             }],
-            "builtin_types": ["gauge"],
-            "builtin_count": 1
+            "builtin_types": [
+                "gauge", "kpi-group", "section-header", "status-table",
+                "clock-banner", "device-card", "alert-feed"
+            ],
+            "builtin_count": 7
         }))),
     )]);
     let resp = widget::list_widgets(&client).await.expect("list");
@@ -241,6 +244,8 @@ async fn widget_list_reads_components_and_i18n_category() {
     assert_eq!(widgets[0]["id"], "w1");
     assert_eq!(widgets[0]["name"], "Line Chart");
     assert_eq!(widgets[0]["category"], "chart");
+    let builtin_types = data(&resp)["builtin_types"].as_array().expect("builtin_types");
+    assert_eq!(builtin_types.len(), 7);
 }
 
 // ---------------------------------------------------------------------------
@@ -507,6 +512,7 @@ async fn dashboard_list_and_get_grid_contract() {
                 "id": "db1",
                 "name": "Main",
                 "layout": { "columns": 12 },
+                "settings": { "default_time_window": "last_6hours", "density": "compact" },
                 "components": [
                     { "id": "c1", "type": "gauge", "position": { "x": 0, "y": 0, "w": 2, "h": 2 } }
                 ]
@@ -519,6 +525,34 @@ async fn dashboard_list_and_get_grid_contract() {
     finish(stop, thread);
     assert_eq!(data(&got)["grid"]["columns"], 12);
     assert_eq!(data(&got)["grid"]["unit"], "grid_cells");
+    assert_eq!(data(&got)["settings"]["density"], "compact");
+}
+
+#[tokio::test]
+async fn dashboard_create_with_template_contract() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        r#"{"success":true,"data":{"id":"db_tpl","name":"Host Monitor","components":[],"layout":{"columns":12,"rows":"auto"}}}"#,
+    )]);
+    let resp = dashboard::create_dashboard(
+        &client,
+        "Host Monitor",
+        Some("Live host monitoring"),
+        Some("system-health"),
+        None,
+        None,
+    )
+    .await
+    .expect("create with template");
+    let requests = finish(stop, thread);
+    assert_eq!(data(&resp)["id"], "db_tpl");
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].line.starts_with("POST /api/dashboards"));
+    let body: Value =
+        serde_json::from_str(requests[0].body.as_deref().unwrap()).expect("json body");
+    assert_eq!(body["name"], "Host Monitor");
+    assert_eq!(body["description"], "Live host monitoring");
+    assert_eq!(body["template"], "system-health");
 }
 
 #[tokio::test]
@@ -845,4 +879,232 @@ async fn api_key_crud_contract() {
     assert_eq!(body["name"], json!("ci-bot"));
     assert!(reqs[1].line.starts_with("GET /api/auth/keys"));
     assert!(reqs[3].line.starts_with("DELETE /api/auth/keys/key-1"));
+}
+
+#[tokio::test]
+async fn data_query_and_system_sources_contract() {
+    let (client, stop, thread) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "source_id": "system:host:cpu_usage",
+                "source": "system:host",
+                "metric": "cpu_usage",
+                "start": 1000,
+                "end": 2000,
+                "count": 2,
+                "total_count": 2,
+                "latest_timestamp": null,
+                "data": [
+                    { "timestamp": 1000, "value": 12.5 },
+                    { "timestamp": 1500, "value": 18.0 }
+                ]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "source_id": "system:host:memory_percent",
+                "source": "system:host",
+                "metric": "memory_percent",
+                "aggregation": "avg",
+                "value": 64.2,
+                "count": 10
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "data": [{
+                    "id": "system:host:cpu_usage",
+                    "source_type": "system",
+                    "source_name": "host",
+                    "field": "cpu_usage"
+                }],
+                "total": 1
+            }))),
+        ),
+    ]);
+    let ctx = DispatchContext {
+        api_base: Some(client.base_url().to_string()),
+        api_key: None,
+        output_format: None,
+    };
+
+    let (series_resp, _) = run_data_cmd_with_context(
+        DataCommand::Query {
+            source: "system:host".to_string(),
+            metric: "cpu_usage".to_string(),
+            hours: Some(24),
+            start: None,
+            end: None,
+            limit: Some(120),
+            bucketed: true,
+            aggregate: None,
+        },
+        &ctx,
+    )
+    .await
+    .expect("data query series");
+    assert!(series_resp.success);
+    assert_eq!(data(&series_resp)["count"], json!(2));
+
+    let (agg_resp, _) = run_data_cmd_with_context(
+        DataCommand::Query {
+            source: "system:host".to_string(),
+            metric: "memory_percent".to_string(),
+            hours: Some(168),
+            start: None,
+            end: None,
+            limit: None,
+            bucketed: false,
+            aggregate: Some("avg".to_string()),
+        },
+        &ctx,
+    )
+    .await
+    .expect("data query aggregate");
+    assert!(agg_resp.success);
+    assert_eq!(data(&agg_resp)["value"], json!(64.2));
+
+    let (list_resp, _) = run_data_cmd_with_context(
+        DataCommand::List {
+            source_type: Some("system".to_string()),
+        },
+        &ctx,
+    )
+    .await
+    .expect("data list system");
+    assert!(list_resp.success);
+    assert!(list_resp
+        .message
+        .as_deref()
+        .unwrap_or("")
+        .contains("system:host:cpu_usage"));
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 3);
+    assert!(reqs[0].line.starts_with("GET /api/telemetry?"));
+    assert!(reqs[0].line.contains("source=system%3Ahost"));
+    assert!(reqs[0].line.contains("metric=cpu_usage"));
+    assert!(reqs[0].line.contains("bucketed=true"));
+    assert!(reqs[0].line.contains("limit=120"));
+    assert!(reqs[1].line.contains("aggregate=avg"));
+    assert!(reqs[2].line.starts_with("GET /api/data/sources?source_type=system"));
+}
+
+#[tokio::test]
+async fn device_write_metric_with_ai_source_contract() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        r#"{"success":true,"data":{"device_id":"cam-1","metric":"person_count","timestamp":1700000000000,"written":true,"is_virtual":true,"source":"ai","unit":"人"}}"#,
+    )]);
+    let resp = device::write_metric_with_options(
+        &client,
+        "cam-1",
+        "person_count",
+        json!(3),
+        None,
+        Some("ai"),
+        Some("人"),
+    )
+    .await
+    .expect("write_metric with ai source");
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].line.starts_with("POST /api/devices/cam-1/metrics"));
+    let body: Value = serde_json::from_str(reqs[0].body.as_deref().unwrap()).expect("json body");
+    assert_eq!(body["metric"], "person_count");
+    assert_eq!(body["value"], 3);
+    assert_eq!(body["source"], "ai");
+    assert_eq!(body["unit"], "人");
+    assert_eq!(body["is_virtual"], true);
+    assert_eq!(data(&resp)["is_virtual"], true);
+}
+
+#[tokio::test]
+async fn settings_retention_includes_system_metrics_retention() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "enabled": true,
+            "interval_hours": 1,
+            "default_retention": 720,
+            "image_retention": 72,
+            "session_retention_hours": null,
+            "system_metrics_retention": 168
+        }))),
+    )]);
+
+    let resp = settings::update_retention(&client, true, 1, Some(720), Some(72), Some(168))
+        .await
+        .expect("update_retention");
+    assert!(resp.success);
+    assert_eq!(data(&resp)["system_metrics_retention"], json!(168));
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].line.starts_with("PUT /api/settings/retention"));
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["system_metrics_retention"], json!(168));
+}
+
+#[tokio::test]
+async fn agent_create_structured_defaults_tool_policy_disabled_and_keeps_write_targets() {
+    let (client, stop, thread) = mock_api(vec![(
+        200,
+        leak(envelope(json!({
+            "agent": { "id": "agent-vlm-1", "name": "Cam Inspector" }
+        }))),
+    )]);
+
+    let schema = r#"[{"name":"scene_status","description":"Scene status","write_targets":[{"target":{"kind":"device","device_id":"cam-01"},"metric":"scene_status"}]}]"#;
+    let resp = agent_cmd::create_agent(
+        &client,
+        "Cam Inspector",
+        "Inspect cam-01 frame",
+        None,
+        Some("manual"),
+        None,
+        None,
+        None,
+        Some("llamacpp-minicpm-v"),
+        None,
+        Some("structured"),
+        Some(schema),
+        None,
+        None,
+        false,
+        None,
+        Some("cam-01"),
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("create_agent");
+    assert!(resp.success);
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0].line.starts_with("POST /api/agents"));
+    let body: Value =
+        serde_json::from_str(reqs[0].body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
+    assert_eq!(body["llm_backend_id"], json!("llamacpp-minicpm-v"));
+    assert_eq!(body["output"]["publish"], json!(true));
+    assert_eq!(
+        body["output"]["fields"][0]["write_targets"][0]["target"]["device_id"],
+        json!("cam-01")
+    );
+    assert_eq!(
+        body["output"]["fields"][0]["write_targets"][0]["metric"],
+        json!("scene_status")
+    );
 }

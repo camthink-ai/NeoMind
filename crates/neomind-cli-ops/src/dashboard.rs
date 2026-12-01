@@ -29,6 +29,8 @@ fn expects_data_source(component_type: &str) -> bool {
             | "led-indicator"
             | "sparkline"
             | "progress-bar"
+            | "gauge"
+            | "kpi-group"
             | "line-chart"
             | "area-chart"
             | "bar-chart"
@@ -36,6 +38,7 @@ fn expects_data_source(component_type: &str) -> bool {
             | "toggle-switch"
             | "image-display"
             | "image-history"
+            | "device-card"
     )
 }
 
@@ -114,6 +117,67 @@ fn normalize_data_source(ds: &mut serde_json::Value) {
     let Some(obj) = ds.as_object_mut() else {
         return;
     };
+    let is_system = obj.get("source").and_then(|v| v.as_str()) == Some("system")
+        || obj.get("type").and_then(|v| v.as_str()) == Some("system")
+        || obj.contains_key("systemMetric")
+        || obj.contains_key("system_metric");
+    if is_system {
+        let raw_metric = obj
+            .get("metricId")
+            .or_else(|| obj.get("property"))
+            .or_else(|| obj.get("systemMetric"))
+            .or_else(|| obj.get("system_metric"))
+            .or_else(|| obj.get("metric"))
+            .or_else(|| obj.get("metric_id"))
+            .or_else(|| obj.get("field"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("cpu_usage");
+        let mapped = match raw_metric {
+            "used_memory" => "used_memory_gb",
+            "free_memory" => "free_memory_gb",
+            "available_memory" => "available_memory_gb",
+            "total_memory" => "total_memory_gb",
+            "uptime" => "uptime_secs",
+            "device_count" => "devices_total",
+            "online_devices" => "devices_online",
+            "offline_devices" => "devices_offline",
+            other => other,
+        }
+        .to_string();
+        let scope = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| matches!(*s, "host" | "neomind"))
+            .map(str::to_string)
+            .unwrap_or_else(|| {
+                if matches!(
+                    mapped.as_str(),
+                    "process_cpu_percent"
+                        | "process_memory_mb"
+                        | "data_dir_mb"
+                        | "uptime_secs"
+                        | "devices_total"
+                        | "devices_online"
+                        | "devices_offline"
+                        | "active_alerts"
+                        | "rules_triggered_today"
+                        | "version"
+                ) {
+                    "neomind".to_string()
+                } else {
+                    "host".to_string()
+                }
+            });
+        obj.insert("source".to_string(), json!("system"));
+        obj.insert("id".to_string(), json!(scope));
+        obj.insert("type".to_string(), json!("system"));
+        obj.insert("metricId".to_string(), json!(mapped.clone()));
+        obj.insert("property".to_string(), json!(mapped.clone()));
+        obj.insert("field".to_string(), json!(mapped));
+        return;
+    }
     // Device ID aliases → sourceId + id
     let dev_id = obj
         .get("sourceId")
@@ -493,6 +557,7 @@ pub async fn create_dashboard(
     client: &ApiClient,
     name: &str,
     description: Option<&str>,
+    template: Option<&str>,
     layout: Option<serde_json::Value>,
     components: Option<serde_json::Value>,
 ) -> Result<CliResponse> {
@@ -501,6 +566,9 @@ pub async fn create_dashboard(
     });
     if let Some(desc) = description {
         body["description"] = json!(desc);
+    }
+    if let Some(tmpl) = template {
+        body["template"] = json!(tmpl);
     }
     if let Some(layout_value) = layout {
         body["layout"] = layout_value;
@@ -690,7 +758,31 @@ pub async fn share_dashboard(
     let data = client
         .post(&format!("/dashboards/{}/share", enc_id), &body)
         .await?;
+    // The API returns origin-relative paths on purpose (the web UI prepends its
+    // own window.location.origin). CLI/agent callers have no page origin to
+    // borrow, so the model was left handing users a bare "/share/ds_…".
+    let origin = resolve_device_reachable_origin(client).await;
+    let data = absolutize_share_urls(data, &origin);
     Ok(CliResponse::success(data, "Dashboard shared"))
+}
+
+/// Rewrite origin-relative `share_url` / `snapshot_url` into absolute URLs.
+/// Values that are already absolute (or missing) are left untouched.
+fn absolutize_share_urls(mut data: serde_json::Value, origin: &str) -> serde_json::Value {
+    let Some(obj) = data.as_object_mut() else {
+        return data;
+    };
+    let origin = origin.trim_end_matches('/');
+    for key in ["share_url", "snapshot_url"] {
+        if let Some(v) = obj.get_mut(key) {
+            if let Some(s) = v.as_str() {
+                if s.starts_with('/') {
+                    *v = json!(format!("{}{}", origin, s));
+                }
+            }
+        }
+    }
+    data
 }
 
 /// Parameters for `neomind dashboard snapshot`.
@@ -1130,5 +1222,35 @@ mod tests {
             resolve_device_reachable_origin(&lan_client).await,
             "http://10.0.0.5:9375"
         );
+    }
+
+    #[test]
+    fn absolutize_share_urls_prefixes_relative_paths_with_origin() {
+        let data = json!({
+            "token": "ds_abc",
+            "share_url": "/share/ds_abc",
+            "snapshot_url": "/api/share/ds_abc/snapshot",
+        });
+        let out = absolutize_share_urls(data, "http://192.168.31.25:9375/");
+        assert_eq!(out["share_url"], "http://192.168.31.25:9375/share/ds_abc");
+        assert_eq!(
+            out["snapshot_url"],
+            "http://192.168.31.25:9375/api/share/ds_abc/snapshot"
+        );
+        // Untouched fields pass through.
+        assert_eq!(out["token"], "ds_abc");
+
+        // Already-absolute values are left alone (no double prefix).
+        let abs = json!({"share_url": "https://example.com/share/ds_abc"});
+        assert_eq!(
+            absolutize_share_urls(abs, "http://10.0.0.5:9375")["share_url"],
+            "https://example.com/share/ds_abc"
+        );
+
+        // Missing keys / non-object payloads do not panic.
+        let sparse = json!({"token": "ds_abc"});
+        assert_eq!(absolutize_share_urls(sparse, "http://x")["token"], "ds_abc");
+        let arr = json!([1, 2]);
+        assert!(absolutize_share_urls(arr, "http://x").is_array());
     }
 }

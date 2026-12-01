@@ -39,6 +39,7 @@ pub async fn update_retention(
     interval_hours: u64,
     default_retention: Option<u64>,
     image_retention: Option<u64>,
+    system_metrics_retention: Option<u64>,
 ) -> Result<CliResponse> {
     let mut body = json!({
         "enabled": enabled,
@@ -49,6 +50,9 @@ pub async fn update_retention(
     }
     if let Some(i) = image_retention {
         body["image_retention"] = json!(i);
+    }
+    if let Some(s) = system_metrics_retention {
+        body["system_metrics_retention"] = json!(s);
     }
     let data = client.put("/settings/retention", &body).await?;
     Ok(CliResponse::success(data, "Retention settings updated"))

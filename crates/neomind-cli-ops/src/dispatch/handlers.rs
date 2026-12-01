@@ -359,6 +359,8 @@ pub async fn run_device_cmd_with_context(
             metric,
             value,
             timestamp,
+            source,
+            unit,
         } => {
             // Try parsing value as number, bool, then fallback to string
             let value_json = if let Ok(n) = value.parse::<f64>() {
@@ -369,7 +371,16 @@ pub async fn run_device_cmd_with_context(
                 serde_json::json!(value)
             };
             (
-                write_metric(&client, &id, &metric, value_json, timestamp).await?,
+                write_metric_with_options(
+                    &client,
+                    &id,
+                    &metric,
+                    value_json,
+                    timestamp,
+                    source.as_deref(),
+                    unit.as_deref(),
+                )
+                .await?,
                 base_format,
             )
         }
@@ -539,6 +550,7 @@ pub async fn run_dashboard_cmd_with_context(
         DashboardCommand::Create {
             name,
             description,
+            template,
             layout,
             components,
         } => {
@@ -556,6 +568,7 @@ pub async fn run_dashboard_cmd_with_context(
                 &client,
                 &name,
                 description.as_deref(),
+                template.as_deref(),
                 layout_json,
                 components_json,
             )
@@ -1439,6 +1452,81 @@ pub async fn run_data_cmd_with_context(
                 base_format,
             )
         }
+        DataCommand::Query {
+            source,
+            metric,
+            hours,
+            start,
+            end,
+            limit,
+            bucketed,
+            aggregate,
+        } => {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_secs() as i64)
+                .unwrap_or(0);
+            let effective_end = end.unwrap_or(now);
+            let effective_start =
+                start.or_else(|| hours.map(|h| effective_end.saturating_sub(h.max(0) * 3600)));
+
+            let encode_val = |s: &str| -> String {
+                let mut out = String::with_capacity(s.len());
+                for b in s.bytes() {
+                    if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+                        out.push(b as char);
+                    } else {
+                        out.push_str(&format!("%{:02X}", b));
+                    }
+                }
+                out
+            };
+
+            let mut params = vec![
+                format!("source={}", encode_val(&source)),
+                format!("metric={}", encode_val(&metric)),
+            ];
+            if let Some(s) = effective_start {
+                params.push(format!("start={}", s));
+            }
+            if end.is_some() || effective_start.is_some() {
+                params.push(format!("end={}", effective_end));
+            }
+            if let Some(l) = limit {
+                params.push(format!("limit={}", l));
+            }
+            if bucketed {
+                params.push("bucketed=true".to_string());
+            }
+            if let Some(ref agg) = aggregate {
+                params.push(format!("aggregate={}", encode_val(agg)));
+            }
+
+            let path = format!("/telemetry?{}", params.join("&"));
+            let data = client.get(&path).await?;
+            let msg = if let Some(ref agg) = aggregate {
+                let val = data
+                    .get("value")
+                    .map(|v| v.to_string())
+                    .unwrap_or_else(|| "null".to_string());
+                let count = data.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
+                format!(
+                    "{}:{} {} = {} ({} points)",
+                    source, metric, agg, val, count
+                )
+            } else {
+                let count = data.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
+                let total = data
+                    .get("total_count")
+                    .and_then(|c| c.as_u64())
+                    .unwrap_or(count);
+                format!(
+                    "{}:{}: {} point(s) (total {})",
+                    source, metric, count, total
+                )
+            };
+            (CliResponse::success(data, msg), base_format)
+        }
     };
     Ok(result)
 }
@@ -1515,6 +1603,7 @@ pub async fn run_settings_cmd_with_context(
             interval_hours,
             default_retention,
             image_retention,
+            system_metrics_retention,
         } => {
             let resp = crate::settings::update_retention(
                 &client,
@@ -1522,6 +1611,7 @@ pub async fn run_settings_cmd_with_context(
                 interval_hours,
                 default_retention,
                 image_retention,
+                system_metrics_retention,
             )
             .await?;
             (resp, base_format)

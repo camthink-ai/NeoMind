@@ -182,7 +182,7 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             | SystemCommand::Stats { .. } => ProvenReadOnly,
         },
         Command::Data { data_cmd } => match data_cmd {
-            DataCommand::List { .. } => ProvenReadOnly,
+            DataCommand::List { .. } | DataCommand::Query { .. } => ProvenReadOnly,
         },
         Command::Config { config_cmd } => match config_cmd {
             ConfigCommand::Export { .. } | ConfigCommand::Validate { .. } => ProvenReadOnly,

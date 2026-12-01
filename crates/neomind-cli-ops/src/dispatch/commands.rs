@@ -941,21 +941,22 @@ pub enum DeviceCommand {
     },
     /// Write a metric data point.
     ///
-    /// Manually push a metric value to a device. Useful for testing or
-    /// feeding data from custom sources. The metric name must match the
-    /// device type definition.
+    /// Manually push a metric value to a device, or write an AI/virtual derived metric.
+    /// When `--source ai` or `--source virtual` is set, free-named new metrics are
+    /// accepted with provenance metadata without altering device online heartbeat.
     ///
     /// Workflow:
-    ///   1. `device types get <type>` — check valid metric names
+    ///   1. `device types get <type>` — check existing template metric names
     ///   2. `device write-metric <ID> --metric temp --value 23.5`
-    ///   3. `device get <ID>` — verify the value was recorded
+    ///   3. `device write-metric <ID> --metric person_count --value 3 --source ai --unit 人`
+    ///   4. `device get <ID>` — verify the value was recorded
     ///
     /// Example: `neomind device write-metric <ID> --metric temperature --value 25.5`
     WriteMetric {
         /// Device ID.
         #[arg(required = true)]
         id: String,
-        /// Metric name (must match device type definition).
+        /// Metric name (template metric, or any free-named derived metric when `--source ai|virtual`).
         #[arg(long)]
         metric: String,
         /// Value (number, string, or "true"/"false"; supports negative numbers like -20).
@@ -965,6 +966,12 @@ pub enum DeviceCommand {
         /// Timestamp in milliseconds (defaults to now).
         #[arg(long)]
         timestamp: Option<i64>,
+        /// Optional origin tag (`ai` or `virtual`) for AI-computed / derived device metrics.
+        #[arg(long)]
+        source: Option<String>,
+        /// Optional display unit for newly defined metrics.
+        #[arg(long)]
+        unit: Option<String>,
     },
     /// Get webhook URL for a device.
     ///
@@ -1202,10 +1209,13 @@ pub enum DashboardCommand {
     /// `dashboard add-components` (append mode).
     ///
     /// Workflow:
-    ///   1. `neomind dashboard create --name "My Dashboard"` (optionally `--components '[...]'`)
-    ///   2. `neomind widget list` — see all built-in, extension, and installed custom/market widgets
-    ///   3. `neomind widget get <type>` — get `config_schema` and a copy-ready `usage_example`
-    ///   4. `neomind dashboard add-components <ID> --components '[...]'` — add widgets later
+    ///   1. Custom dashboards (DEFAULT): `neomind dashboard create --name "My Dashboard"`
+    ///      then `neomind dashboard add-components <ID> --components '[...]'`
+    ///   2. Default host/process monitor ONLY when explicitly requested:
+    ///      `neomind dashboard create --name "System Monitor" --template system-health`
+    ///      (built-in templates: `system-health`, `blank`; never combine `--template` with `--components`)
+    ///   3. `neomind widget list` — see all built-in, extension, and installed custom/market widgets
+    ///   4. `neomind widget get <type>` — get `config_schema` and a copy-ready `usage_example`
     Create {
         /// Dashboard name.
         #[arg(short, long)]
@@ -1213,6 +1223,11 @@ pub enum DashboardCommand {
         /// Dashboard description.
         #[arg(short, long)]
         description: Option<String>,
+        /// Optional built-in template ID (`system-health`, `blank`). Use `system-health` ONLY
+        /// when the user explicitly wants a default host/system monitor; omit for custom dashboards
+        /// and never combine with `--components`.
+        #[arg(long)]
+        template: Option<String>,
         /// Layout configuration JSON (optional, auto-generated if omitted).
         #[arg(short, long)]
         layout: Option<String>,
@@ -1331,6 +1346,8 @@ pub enum DashboardCommand {
     ///
     /// Generates a shareable link for the dashboard (`share_url`) AND a public
     /// live image URL (`snapshot_url`) suitable for E-ink screens or AI inspection.
+    /// Both are returned as absolute, device-reachable URLs — hand them to the
+    /// user verbatim (do not invent a host).
     /// Use --public=true for interactive access or --expires to set a time-limited link.
     /// Defaults to read-only (--public=false).
     /// Example: `neomind dashboard share dash-001 --public=false --expires 7d`
@@ -2739,9 +2756,52 @@ pub enum DataCommand {
     ///
     /// Example: `neomind data list --source-type device`
     List {
-        /// Filter by source type: device | extension | transform | system.
+        /// Filter by source type: device | extension | transform | ai | system.
         #[arg(long)]
         source_type: Option<String>,
+    },
+    /// Query historical telemetry or aggregated statistics for any data source.
+    ///
+    /// Supports device (`device:<id>`), extension (`extension:<id>`),
+    /// transform (`transform:<id>`), AI (`ai:<id>`), and persistent system
+    /// telemetry (`system:host` and `system:neomind`).
+    ///
+    /// System metrics (`system:host`): cpu_usage, memory_percent, used_memory_gb,
+    /// available_memory_gb, free_memory_gb, disk_usage_percent, disk_used_gb,
+    /// disk_free_gb, net_rx_kbps, net_tx_kbps, cpu_temp_c, gpu_usage,
+    /// gpu_memory_percent.
+    /// System metrics (`system:neomind`): process_cpu_percent, process_memory_mb,
+    /// data_dir_mb, uptime_secs, devices_total, devices_online,
+    /// devices_offline, active_alerts, rules_triggered_today.
+    ///
+    /// Examples:
+    ///   `neomind data query --source system:host --metric cpu_usage --hours 24 --bucketed`
+    ///   `neomind data query --source system:host --metric memory_percent --hours 168 --aggregate avg`
+    Query {
+        /// Data source identifier (e.g. `system:host`, `system:neomind`, `device:sensor1`, `extension:weather`).
+        #[arg(long, required = true)]
+        source: String,
+        /// Metric field name (e.g. `cpu_usage`, `memory_percent`, `devices_online`, `temperature`).
+        #[arg(long, required = true)]
+        metric: String,
+        /// Lookback window in hours when `--start` is omitted (e.g. 1, 24, 168, 336).
+        #[arg(long)]
+        hours: Option<i64>,
+        /// Start Unix epoch timestamp in seconds.
+        #[arg(long)]
+        start: Option<i64>,
+        /// End Unix epoch timestamp in seconds (defaults to now).
+        #[arg(long)]
+        end: Option<i64>,
+        /// Maximum number of points to return (default 100, max 5000).
+        #[arg(long)]
+        limit: Option<usize>,
+        /// Use server-side time-bucket downsampling.
+        #[arg(long, default_value_t = false)]
+        bucketed: bool,
+        /// Aggregate over window instead of raw points: avg | min | max | sum | count.
+        #[arg(long)]
+        aggregate: Option<String>,
     },
 }
 
@@ -2829,6 +2889,9 @@ pub enum SettingsCommand {
         /// Retention limit in hours for image data.
         #[arg(long)]
         image_retention: Option<u64>,
+        /// Retention limit in hours for system metrics (`system:*`; 0 = disable persistence, e.g. 168=7d, 336=14d, 720=30d).
+        #[arg(long)]
+        system_metrics_retention: Option<u64>,
     },
     /// Trigger a manual data cleanup now.
     ///
