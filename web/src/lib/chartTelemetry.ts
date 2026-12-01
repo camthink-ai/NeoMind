@@ -60,6 +60,89 @@ export function toTelemetrySource(
     }
   }
 
+  // AI & Transform telemetry sources (`ai:{id}` / `transform:{id}`) — preserve source namespace
+  if (
+    dataSource.source === 'ai' ||
+    dataSource.source === 'transform' ||
+    dataSource.type === 'transform'
+  ) {
+    const src = dataSource.source === 'ai' ? ('ai' as const) : ('transform' as const)
+    const id = getUnifiedId(dataSource) ?? ''
+    const field = getUnifiedField(dataSource) ?? 'value'
+    const prefixed = id && !id.startsWith(`${src}:`) ? `${src}:${id}` : id
+    return {
+      ...dataSource,
+      type: 'transform',
+      source: src,
+      id,
+      ...(src === 'transform' && id ? { transformId: dataSource.transformId ?? id } : {}),
+      sourceId: dataSource.sourceId ?? (prefixed || id),
+      field,
+      property: field,
+      metricId: field,
+      mode: 'timeseries',
+      limit: dataSource.limit ?? limit,
+      timeRange: dataSource.timeRange ?? timeWindowToHours(effectiveTimeWindow.type),
+      timeWindow: effectiveTimeWindow,
+      aggregate: 'raw',
+      params: {
+        ...dataSource.params,
+        includeRawPoints: true,
+      },
+      transform: 'raw',
+    }
+  }
+
+  // Extension metric telemetry sources — preserve source: 'extension' & extensionId/extensionMetric
+  if (
+    dataSource.source === 'extension' ||
+    dataSource.type === 'extension' ||
+    dataSource.type === 'extension-metric'
+  ) {
+    const id = dataSource.extensionId ?? getUnifiedId(dataSource) ?? ''
+    const field = getUnifiedField(dataSource) ?? dataSource.extensionMetric ?? 'value'
+    return {
+      ...dataSource,
+      type: 'extension',
+      source: 'extension',
+      id,
+      extensionId: id,
+      sourceId: dataSource.sourceId ?? id,
+      field,
+      property: field,
+      extensionMetric: dataSource.extensionMetric ?? field,
+      metricId: dataSource.metricId ?? field,
+      mode: 'timeseries',
+      limit: dataSource.limit ?? limit,
+      timeRange: dataSource.timeRange ?? timeWindowToHours(effectiveTimeWindow.type),
+      timeWindow: effectiveTimeWindow,
+      aggregate: 'raw',
+      params: {
+        ...dataSource.params,
+        includeRawPoints: true,
+      },
+      transform: 'raw',
+    }
+  }
+
+  // Expression data sources — preserve inline expr formula in timeseries mode
+  if (dataSource.source === 'expression') {
+    return {
+      ...dataSource,
+      source: 'expression',
+      mode: 'timeseries',
+      limit: dataSource.limit ?? limit,
+      timeRange: dataSource.timeRange ?? timeWindowToHours(effectiveTimeWindow.type),
+      timeWindow: effectiveTimeWindow,
+      aggregate: 'raw',
+      params: {
+        ...dataSource.params,
+        includeRawPoints: true,
+      },
+      transform: 'raw',
+    }
+  }
+
   if (dataSource.type === 'telemetry' || dataSource.mode === 'timeseries') {
     return {
       ...dataSource,

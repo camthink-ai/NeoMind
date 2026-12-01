@@ -26,6 +26,73 @@ describe('chartTelemetry & timeRange pipeline', () => {
     expect(getEventDeviceId(converted!)).toBe('system:host')
   })
 
+  it('preserves ai, transform, extension, and expression latest-mode sources instead of rewriting to device', () => {
+    const aiConverted = toTelemetrySource(
+      {
+        type: 'transform',
+        source: 'ai',
+        id: 'agt_123',
+        sourceId: 'ai:agt_123',
+        field: 'person_count',
+        mode: 'latest',
+      },
+      80,
+    )
+    expect(aiConverted?.source).toBe('ai')
+    expect(aiConverted?.type).toBe('transform')
+    expect(aiConverted?.id).toBe('agt_123')
+    expect(aiConverted?.sourceId).toBe('ai:agt_123')
+    expect(aiConverted?.field).toBe('person_count')
+    expect(aiConverted?.mode).toBe('timeseries')
+    expect(getEventDeviceId(aiConverted!)).toBe('ai:agt_123')
+
+    const trConverted = toTelemetrySource(
+      {
+        type: 'transform',
+        source: 'transform',
+        id: 'tr_1',
+        sourceId: 'transform:tr_1',
+        field: 'avg_temp',
+        mode: 'latest',
+      },
+      80,
+    )
+    expect(trConverted?.source).toBe('transform')
+    expect(trConverted?.type).toBe('transform')
+    expect(trConverted?.sourceId).toBe('transform:tr_1')
+    expect(trConverted?.mode).toBe('timeseries')
+    expect(getEventDeviceId(trConverted!)).toBe('transform:tr_1')
+
+    const extConverted = toTelemetrySource(
+      {
+        type: 'extension',
+        source: 'extension',
+        id: 'weather',
+        extensionId: 'weather',
+        field: 'produce:temp',
+        mode: 'latest',
+      },
+      80,
+    )
+    expect(extConverted?.source).toBe('extension')
+    expect(extConverted?.type).toBe('extension')
+    expect(extConverted?.extensionId).toBe('weather')
+    expect(extConverted?.mode).toBe('timeseries')
+
+    const exprConverted = toTelemetrySource(
+      {
+        type: 'telemetry',
+        source: 'expression',
+        mode: 'latest',
+        expr: 'dev_a.temp + dev_b.temp',
+      },
+      80,
+    )
+    expect(exprConverted?.source).toBe('expression')
+    expect(exprConverted?.mode).toBe('timeseries')
+    expect(exprConverted?.expr).toBe('dev_a.temp + dev_b.temp')
+  })
+
   it('maps legacy systemMetric aliases and infers scope', () => {
     const legacyHost = resolveDataSource({
       type: 'system',
