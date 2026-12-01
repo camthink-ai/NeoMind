@@ -1,9 +1,11 @@
 /**
- * Create Dashboard Dialog (v1.4.3)
+ * Create Dashboard Dialog (v1.4.3 FullScreenDialog)
  *
- * Refined dual-mode modal supporting:
- * - Visual template cards with miniature layout previews (`system-health`, `blank`)
- * - Drag-and-drop JSON upload + live validation breakdown preview
+ * Unified full-screen creation workspace aligned with ComponentConfigDialog and
+ * ChannelEditorDialog:
+ * - Left sidebar: mode switcher (From Template / Import JSON)
+ * - Right canvas: scalable multi-column template gallery (`h-32` wireframes)
+ *   with automatic category filtering for future templates, or spacious JSON import.
  */
 
 import { useState, useEffect, useMemo, useRef } from 'react'
@@ -28,18 +30,19 @@ import { Label } from '@/components/ui/label'
 import { Textarea } from '@/components/ui/textarea'
 import { Badge } from '@/components/ui/badge'
 import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
+  FullScreenDialog,
+  FullScreenDialogHeader,
+  FullScreenDialogContent,
+  FullScreenDialogSidebar,
+  FullScreenDialogMain,
+  FullScreenDialogFooter,
+} from '@/components/automation/dialog'
 import {
   BUILTIN_DASHBOARD_TEMPLATES,
   buildDashboardFromTemplate,
 } from '@/lib/dashboardTemplates'
 import { parseImportedDashboardJson } from '@/lib/dashboardExportImport'
+import { useIsMobile } from '@/hooks/useMobile'
 import type { Dashboard } from '@/types/dashboard'
 
 export interface CreateDashboardDialogProps {
@@ -53,30 +56,27 @@ export interface CreateDashboardDialogProps {
 
 function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) {
   if (id === 'system-health') {
-    const tone = selected ? 'bg-primary/20 border-primary/30' : 'bg-card border-border/80'
+    const tone = selected ? 'bg-primary/15 border-primary/35' : 'bg-card border-border/80'
     return (
       <div
         aria-hidden="true"
-        className="h-24 w-full rounded-lg border border-border/80 bg-muted/40 p-2 flex flex-col gap-1.5 overflow-hidden"
+        className="h-32 w-full rounded-lg border border-border/80 bg-muted/40 p-2.5 flex flex-col gap-1.5 overflow-hidden"
       >
-        {/* Top live banner */}
-        <div className={cn('h-2.5 w-full rounded-sm border flex items-center justify-between px-1.5', tone)}>
-          <div className="flex items-center gap-1">
-            <span className="h-1 w-1 rounded-full bg-success" />
-            <span className="h-1 w-8 rounded-full bg-foreground/25" />
-          </div>
-          <span className="h-1 w-5 rounded-full bg-foreground/15" />
+        {/* Top live banner (clean — no green status dot) */}
+        <div className={cn('h-3 w-full rounded-sm border flex items-center justify-between px-1.5', tone)}>
+          <span className="h-1 w-10 rounded-full bg-foreground/25" />
+          <span className="h-1 w-6 rounded-full bg-foreground/15" />
         </div>
         {/* Row 1: 3 gauges + 6-tile KPI grid */}
-        <div className="grid grid-cols-12 gap-1 flex-1 min-h-0">
+        <div className="grid grid-cols-12 gap-1.5 flex-1 min-h-0">
           <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-3.5 w-3.5 rounded-full border-2 border-primary/50 border-b-transparent" />
+            <div className="h-4 w-4 rounded-full border-2 border-primary/50 border-b-transparent" />
           </div>
           <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-3.5 w-3.5 rounded-full border-2 border-success/60 border-b-transparent" />
+            <div className="h-4 w-4 rounded-full border-2 border-success/60 border-b-transparent" />
           </div>
           <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-3.5 w-3.5 rounded-full border-2 border-warning/60 border-b-transparent" />
+            <div className="h-4 w-4 rounded-full border-2 border-warning/60 border-b-transparent" />
           </div>
           <div className={cn('col-span-6 rounded-sm border p-1 grid grid-cols-3 gap-0.5', tone)}>
             <span className="rounded-[2px] bg-muted/80" />
@@ -88,30 +88,30 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
           </div>
         </div>
         {/* Row 2: 2 trend charts */}
-        <div className="grid grid-cols-12 gap-1 h-4">
+        <div className="grid grid-cols-12 gap-1.5 h-5">
           <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary/35" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/45" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary/30" />
-            <span className="h-3 flex-1 rounded-t-[1px] bg-primary/50" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-primary/35" />
+            <span className="h-3.5 flex-1 rounded-t-[1px] bg-primary/45" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/30" />
+            <span className="h-4 flex-1 rounded-t-[1px] bg-primary/50" />
           </div>
           <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-2 flex-1 rounded-t-[1px] bg-success/35" />
-            <span className="h-1.5 flex-1 rounded-t-[1px] bg-success/45" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success/40" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-success/30" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success/35" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-success/45" />
+            <span className="h-3.5 flex-1 rounded-t-[1px] bg-success/40" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success/30" />
           </div>
         </div>
         {/* Row 3: telemetry matrix + process trend */}
-        <div className="grid grid-cols-12 gap-1 h-4">
+        <div className="grid grid-cols-12 gap-1.5 h-5">
           <div className={cn('col-span-7 rounded-sm border p-1 flex flex-col justify-between', tone)}>
             <span className="h-0.5 w-full rounded-full bg-foreground/15" />
             <span className="h-0.5 w-4/5 rounded-full bg-foreground/15" />
           </div>
           <div className={cn('col-span-5 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary/30" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/40" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary/35" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/30" />
+            <span className="h-3.5 flex-1 rounded-t-[1px] bg-primary/40" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/35" />
           </div>
         </div>
       </div>
@@ -122,19 +122,19 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
     <div
       aria-hidden="true"
       className={cn(
-        'h-24 w-full rounded-lg border border-dashed p-3 flex items-center justify-center',
+        'h-32 w-full rounded-lg border border-dashed p-4 flex items-center justify-center',
         selected ? 'border-primary/40 bg-primary/5' : 'border-border bg-muted/30',
       )}
     >
-      <div className="flex flex-col items-center gap-1.5 text-muted-foreground">
-        <div className="h-7 w-7 rounded-full border border-dashed border-border flex items-center justify-center bg-card/80">
-          <Plus className="h-3.5 w-3.5" />
+      <div className="flex flex-col items-center gap-2 text-muted-foreground">
+        <div className="h-8 w-8 rounded-full border border-dashed border-border flex items-center justify-center bg-card/80">
+          <Plus className="h-4 w-4" />
         </div>
         <div className="grid grid-cols-4 gap-1 opacity-50">
-          <span className="h-1.5 w-5 rounded-full bg-muted-foreground/30" />
-          <span className="h-1.5 w-5 rounded-full bg-muted-foreground/30" />
-          <span className="h-1.5 w-5 rounded-full bg-muted-foreground/30" />
-          <span className="h-1.5 w-5 rounded-full bg-muted-foreground/30" />
+          <span className="h-1.5 w-6 rounded-full bg-muted-foreground/30" />
+          <span className="h-1.5 w-6 rounded-full bg-muted-foreground/30" />
+          <span className="h-1.5 w-6 rounded-full bg-muted-foreground/30" />
+          <span className="h-1.5 w-6 rounded-full bg-muted-foreground/30" />
         </div>
       </div>
     </div>
@@ -148,10 +148,12 @@ export function CreateDashboardDialog({
   onCreateDashboard,
 }: CreateDashboardDialogProps) {
   const { t } = useTranslation('dashboardComponents')
+  const isMobile = useIsMobile()
   const fileInputRef = useRef<HTMLInputElement>(null)
 
   const [activeTab, setActiveTab] = useState<'template' | 'import'>(initialTab)
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>('system-health')
+  const [selectedCategory, setSelectedCategory] = useState<string>('all')
   const [customName, setCustomName] = useState<string>('')
   const [rawJson, setRawJson] = useState<string>('')
   const [uploadedFileName, setUploadedFileName] = useState<string>('')
@@ -163,6 +165,7 @@ export function CreateDashboardDialog({
     if (open) {
       setActiveTab(initialTab)
       setSelectedTemplateId('system-health')
+      setSelectedCategory('all')
       setCustomName('')
       setRawJson('')
       setUploadedFileName('')
@@ -171,6 +174,19 @@ export function CreateDashboardDialog({
       setSubmitting(false)
     }
   }, [open, initialTab])
+
+  const templateCategories = useMemo(() => {
+    const unique = new Set<string>()
+    for (const tpl of BUILTIN_DASHBOARD_TEMPLATES) {
+      if (tpl.category) unique.add(tpl.category)
+    }
+    return Array.from(unique)
+  }, [])
+
+  const filteredTemplates = useMemo(() => {
+    if (selectedCategory === 'all') return BUILTIN_DASHBOARD_TEMPLATES
+    return BUILTIN_DASHBOARD_TEMPLATES.filter((tpl) => tpl.category === selectedCategory)
+  }, [selectedCategory])
 
   const selectedTemplate = useMemo(
     () =>
@@ -270,359 +286,434 @@ export function CreateDashboardDialog({
     }
   }
 
+  if (!open) return null
+
+  const modeItems = [
+    {
+      id: 'template' as const,
+      icon: Sparkles,
+      label: t('visualDashboard.createDialog.tabTemplate'),
+      count: BUILTIN_DASHBOARD_TEMPLATES.length,
+    },
+    {
+      id: 'import' as const,
+      icon: FileJson,
+      label: t('visualDashboard.createDialog.tabImport'),
+    },
+  ]
+
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="sm:max-w-2xl p-0 gap-0 overflow-hidden flex flex-col">
-        {/* Clean Framed Header */}
-        <div className="px-6 pt-5 pb-4 border-b border-border space-y-3.5 shrink-0">
-          <DialogHeader className="p-0">
-            <DialogTitle className="text-base font-semibold">
-              {t('visualDashboard.createDialog.title')}
-            </DialogTitle>
-            <DialogDescription className="text-xs">
-              {t('visualDashboard.createDialog.subtitle')}
-            </DialogDescription>
-          </DialogHeader>
+    <FullScreenDialog open={open} onOpenChange={onOpenChange}>
+      <FullScreenDialogHeader
+        title={t('visualDashboard.createDialog.title')}
+        onClose={() => onOpenChange(false)}
+      />
 
-          {/* Segmented Mode Switcher */}
-          <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
-            <button
-              type="button"
-              onClick={() => setActiveTab('template')}
-              className={cn(
-                'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
-                activeTab === 'template'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              {t('visualDashboard.createDialog.tabTemplate')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setActiveTab('import')}
-              className={cn(
-                'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
-                activeTab === 'import'
-                  ? 'bg-background text-foreground shadow-xs'
-                  : 'text-muted-foreground hover:text-foreground',
-              )}
-            >
-              <FileJson className="h-3.5 w-3.5" />
-              {t('visualDashboard.createDialog.tabImport')}
-            </button>
-          </div>
-        </div>
+      <form
+        onSubmit={(e) => {
+          e.preventDefault()
+          if (activeTab === 'template') {
+            void handleSubmitTemplate()
+          } else {
+            void handleSubmitImport()
+          }
+        }}
+        className="flex min-h-0 flex-1 flex-col"
+      >
+        <FullScreenDialogContent>
+          {/* Left mode sidebar — hidden on mobile */}
+          <FullScreenDialogSidebar className="w-[220px] md:w-[240px]">
+            <div className="p-3 space-y-1">
+              {modeItems.map((item) => {
+                const Icon = item.icon
+                const isActive = activeTab === item.id
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => setActiveTab(item.id)}
+                    className={cn(
+                      'w-full flex items-center justify-between gap-2.5 px-3 py-2.5 rounded-lg text-sm transition-colors text-left',
+                      isActive
+                        ? 'bg-primary-light text-primary font-medium'
+                        : 'text-muted-foreground hover:bg-muted-50 hover:text-foreground',
+                    )}
+                  >
+                    <span className="flex items-center gap-2.5 min-w-0">
+                      <Icon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{item.label}</span>
+                    </span>
+                    {typeof item.count === 'number' && (
+                      <span className="rounded-full bg-background/80 border border-border px-1.5 py-0.5 text-[11px] font-medium tabular-nums text-muted-foreground">
+                        {item.count}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          </FullScreenDialogSidebar>
 
-        {activeTab === 'template' ? (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void handleSubmitTemplate()
-            }}
-            className="flex flex-col flex-1 min-h-0"
-          >
-            <div className="px-6 py-4 space-y-4 overflow-y-auto flex-1 min-h-0">
-              <div className="space-y-1.5">
-                <Label htmlFor="create-dashboard-name" className="text-xs font-medium">
-                  {t('visualDashboard.createDialog.nameLabel')}
-                </Label>
-                <Input
-                  id="create-dashboard-name"
-                  value={customName}
-                  onChange={(e) => setCustomName(e.target.value)}
-                  placeholder={getTemplateTitle(selectedTemplate.id, selectedTemplate.name)}
-                  autoFocus
-                  className="h-9"
-                />
-              </div>
-
-              <div className="space-y-2">
-                <Label className="text-xs font-medium">
-                  {t('visualDashboard.createDialog.chooseTemplate')}
-                </Label>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {BUILTIN_DASHBOARD_TEMPLATES.map((tpl) => {
-                    const Icon = getTemplateIcon(tpl.id)
-                    const isSelected = tpl.id === selectedTemplateId
+          <div className="flex-1 flex flex-col min-w-0">
+            {/* Mobile compact mode switcher */}
+            {isMobile && (
+              <div className="shrink-0 px-4 pt-3 pb-2 border-b border-border bg-background">
+                <div className="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+                  {modeItems.map((item) => {
+                    const Icon = item.icon
+                    const isActive = activeTab === item.id
                     return (
                       <button
-                        key={tpl.id}
+                        key={item.id}
                         type="button"
-                        onClick={() => setSelectedTemplateId(tpl.id)}
-                        onDoubleClick={() => {
-                          setSelectedTemplateId(tpl.id)
-                          void handleSubmitTemplate(tpl.id)
-                        }}
+                        onClick={() => setActiveTab(item.id)}
                         className={cn(
-                          'group relative flex flex-col gap-2.5 rounded-xl border p-3 text-left transition-all',
-                          'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
-                          isSelected
-                            ? 'border-primary bg-card ring-2 ring-primary/20 shadow-xs'
-                            : 'border-border bg-card/70 hover:bg-card hover:border-foreground/25',
+                          'flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-all',
+                          isActive
+                            ? 'bg-background text-foreground shadow-xs'
+                            : 'text-muted-foreground hover:text-foreground',
                         )}
                       >
-                        <span
-                          className={cn(
-                            'absolute top-2.5 right-2.5 flex h-5 w-5 items-center justify-center rounded-full border transition-all',
-                            isSelected
-                              ? 'border-primary bg-primary text-primary-foreground'
-                              : 'border-border bg-background/80 text-transparent group-hover:border-muted-foreground/40',
-                          )}
-                        >
-                          <Check className="h-3 w-3" />
-                        </span>
-
-                        <TemplateThumbnail id={tpl.id} selected={isSelected} />
-
-                        <div className="space-y-1">
-                          <div className="flex items-center gap-1.5 pr-6">
-                            <Icon
-                              className={cn(
-                                'h-3.5 w-3.5 shrink-0',
-                                isSelected ? 'text-primary' : 'text-muted-foreground',
-                              )}
-                            />
-                            <span className="text-sm font-semibold text-foreground truncate">
-                              {getTemplateTitle(tpl.id, tpl.name)}
-                            </span>
-                          </div>
-                          <p className="text-xs text-muted-foreground leading-snug line-clamp-2 min-h-[2.25em]">
-                            {getTemplateDesc(tpl.id, tpl.description)}
-                          </p>
-                        </div>
-
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          {tpl.id === 'system-health' && (
-                            <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-5 bg-success-light text-success border-0">
-                              {t('visualDashboard.templates.recommendedBadge')}
-                            </Badge>
-                          )}
-                          {tpl.components.length > 0 && (
-                            <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-5">
-                              {t('visualDashboard.templates.widgetCountBadge').replace(
-                                '{{count}}',
-                                String(tpl.components.length),
-                              )}
-                            </Badge>
-                          )}
-                        </div>
+                        <Icon className="h-3.5 w-3.5" />
+                        <span>{item.label}</span>
                       </button>
                     )
                   })}
                 </div>
               </div>
-            </div>
+            )}
 
-            <DialogFooter className="px-6 py-3.5 border-t border-border bg-muted/30 flex items-center justify-between gap-3 shrink-0 mt-0">
-              <span className="text-[11px] text-muted-foreground hidden sm:inline truncate">
-                {t('visualDashboard.createDialog.doubleClickHint')}
-              </span>
-              <div className="flex items-center gap-2 ml-auto">
-                <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-                  {t('common.cancel')}
-                </Button>
-                <Button type="submit" size="sm" disabled={submitting} className="min-w-[110px]">
-                  {submitting ? (
-                    <>
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      {t('visualDashboard.createDialog.creating')}
-                    </>
-                  ) : (
-                    t('visualDashboard.createDialog.createButton')
-                  )}
-                </Button>
-              </div>
-            </DialogFooter>
-          </form>
-        ) : (
-          <form
-            onSubmit={(e) => {
-              e.preventDefault()
-              void handleSubmitImport()
-            }}
-            className="flex flex-col flex-1 min-h-0"
-          >
-            <div className="px-6 py-4 space-y-3.5 overflow-y-auto flex-1 min-h-0">
-              {/* Drag & Drop File Dropzone */}
-              <div
-                onDragOver={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setIsDragging(true)
-                }}
-                onDragLeave={(e) => {
-                  e.preventDefault()
-                  e.stopPropagation()
-                  setIsDragging(false)
-                }}
-                onDrop={handleDrop}
-                onClick={() => fileInputRef.current?.click()}
-                role="button"
-                tabIndex={0}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' || e.key === ' ') {
-                    e.preventDefault()
-                    fileInputRef.current?.click()
-                  }
-                }}
-                className={cn(
-                  'rounded-xl border border-dashed px-4 py-4 cursor-pointer transition-all flex items-center justify-between gap-3',
-                  isDragging
-                    ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
-                    : 'border-border bg-muted/30 hover:border-foreground/30 hover:bg-muted/50',
-                )}
-              >
-                <input
-                  ref={fileInputRef}
-                  type="file"
-                  accept=".json,application/json"
-                  className="hidden"
-                  onChange={handleFileChange}
-                />
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-card border border-border text-primary">
-                    <Upload className="h-4 w-4" />
+            <FullScreenDialogMain className="p-5 md:p-8 bg-background">
+              {activeTab === 'template' ? (
+                <div className="max-w-5xl mx-auto space-y-6">
+                  <p className="text-sm text-muted-foreground">
+                    {t('visualDashboard.createDialog.subtitle')}
+                  </p>
+
+                  <div className="max-w-md space-y-1.5">
+                    <Label htmlFor="create-dashboard-name" className="text-sm font-medium">
+                      {t('visualDashboard.createDialog.nameLabel')}
+                    </Label>
+                    <Input
+                      id="create-dashboard-name"
+                      value={customName}
+                      onChange={(e) => setCustomName(e.target.value)}
+                      placeholder={getTemplateTitle(selectedTemplate.id, selectedTemplate.name)}
+                      autoFocus
+                      className="h-10"
+                    />
                   </div>
-                  <div className="min-w-0">
-                    <div className="text-xs font-medium text-foreground truncate">
-                      {uploadedFileName || t('visualDashboard.createDialog.dropzoneTitle')}
+
+                  <div className="space-y-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <Label className="text-sm font-medium">
+                        {t('visualDashboard.createDialog.chooseTemplate')}
+                      </Label>
+                      {templateCategories.length > 1 && (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedCategory('all')}
+                            className={cn(
+                              'rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors',
+                              selectedCategory === 'all'
+                                ? 'border-foreground bg-foreground text-background'
+                                : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                            )}
+                          >
+                            {t('visualDashboard.severityAll')}
+                          </button>
+                          {templateCategories.map((cat) => (
+                            <button
+                              key={cat}
+                              type="button"
+                              onClick={() => setSelectedCategory(cat)}
+                              className={cn(
+                                'rounded-full border px-2.5 py-0.5 text-xs font-medium capitalize transition-colors',
+                                selectedCategory === cat
+                                  ? 'border-foreground bg-foreground text-background'
+                                  : 'border-border bg-card text-muted-foreground hover:text-foreground',
+                              )}
+                            >
+                              {cat}
+                            </button>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <div className="text-[11px] text-muted-foreground truncate mt-0.5">
-                      {t('visualDashboard.createDialog.dropzoneHint')}
+
+                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                      {filteredTemplates.map((tpl) => {
+                        const Icon = getTemplateIcon(tpl.id)
+                        const isSelected = tpl.id === selectedTemplateId
+                        return (
+                          <button
+                            key={tpl.id}
+                            type="button"
+                            onClick={() => setSelectedTemplateId(tpl.id)}
+                            onDoubleClick={() => {
+                              setSelectedTemplateId(tpl.id)
+                              void handleSubmitTemplate(tpl.id)
+                            }}
+                            className={cn(
+                              'group relative flex flex-col gap-3 rounded-xl border p-3.5 text-left transition-all',
+                              'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1',
+                              isSelected
+                                ? 'border-primary bg-card ring-2 ring-primary/20 shadow-sm'
+                                : 'border-border bg-card/70 hover:bg-card hover:border-foreground/25',
+                            )}
+                          >
+                            <span
+                              className={cn(
+                                'absolute top-3 right-3 flex h-5 w-5 items-center justify-center rounded-full border transition-all',
+                                isSelected
+                                  ? 'border-primary bg-primary text-primary-foreground'
+                                  : 'border-border bg-background/80 text-transparent group-hover:border-muted-foreground/40',
+                              )}
+                            >
+                              <Check className="h-3 w-3" />
+                            </span>
+
+                            <TemplateThumbnail id={tpl.id} selected={isSelected} />
+
+                            <div className="space-y-1">
+                              <div className="flex items-center gap-1.5 pr-6">
+                                <Icon
+                                  className={cn(
+                                    'h-4 w-4 shrink-0',
+                                    isSelected ? 'text-primary' : 'text-muted-foreground',
+                                  )}
+                                />
+                                <span className="text-sm font-semibold text-foreground truncate">
+                                  {getTemplateTitle(tpl.id, tpl.name)}
+                                </span>
+                              </div>
+                              <p className="text-xs text-muted-foreground leading-snug line-clamp-2 min-h-[2.4em]">
+                                {getTemplateDesc(tpl.id, tpl.description)}
+                              </p>
+                            </div>
+
+                            <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                              {tpl.id === 'system-health' && (
+                                <Badge variant="secondary" className="text-[10px] px-1.5 py-0 h-5 bg-success-light text-success border-0">
+                                  {t('visualDashboard.templates.recommendedBadge')}
+                                </Badge>
+                              )}
+                              {tpl.components.length > 0 && (
+                                <Badge variant="outline" className="text-[10px] px-1.5 py-0 h-5">
+                                  {t('visualDashboard.templates.widgetCountBadge').replace(
+                                    '{{count}}',
+                                    String(tpl.components.length),
+                                  )}
+                                </Badge>
+                              )}
+                            </div>
+                          </button>
+                        )
+                      })}
                     </div>
                   </div>
                 </div>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  className="shrink-0 h-7 text-xs"
-                  onClick={(e) => {
-                    e.stopPropagation()
-                    fileInputRef.current?.click()
-                  }}
-                >
-                  {t('visualDashboard.createDialog.uploadFile')}
-                </Button>
-              </div>
+              ) : (
+                <div className="max-w-4xl mx-auto space-y-5">
+                  <p className="text-sm text-muted-foreground">
+                    {t('visualDashboard.createDialog.subtitle')}
+                  </p>
 
-              {/* Paste JSON input */}
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <Label htmlFor="import-dashboard-json" className="text-xs font-medium">
-                    {t('visualDashboard.createDialog.orPasteJson')}
-                  </Label>
-                  {rawJson && (
-                    <button
+                  {/* Drag & Drop File Dropzone */}
+                  <div
+                    onDragOver={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setIsDragging(true)
+                    }}
+                    onDragLeave={(e) => {
+                      e.preventDefault()
+                      e.stopPropagation()
+                      setIsDragging(false)
+                    }}
+                    onDrop={handleDrop}
+                    onClick={() => fileInputRef.current?.click()}
+                    role="button"
+                    tabIndex={0}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault()
+                        fileInputRef.current?.click()
+                      }
+                    }}
+                    className={cn(
+                      'rounded-xl border border-dashed px-5 py-6 cursor-pointer transition-all flex items-center justify-between gap-4',
+                      isDragging
+                        ? 'border-primary bg-primary/5 ring-2 ring-primary/20'
+                        : 'border-border bg-muted/30 hover:border-foreground/30 hover:bg-muted/50',
+                    )}
+                  >
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept=".json,application/json"
+                      className="hidden"
+                      onChange={handleFileChange}
+                    />
+                    <div className="flex items-center gap-3.5 min-w-0">
+                      <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-card border border-border text-primary">
+                        <Upload className="h-4 w-4" />
+                      </div>
+                      <div className="min-w-0">
+                        <div className="text-sm font-medium text-foreground truncate">
+                          {uploadedFileName || t('visualDashboard.createDialog.dropzoneTitle')}
+                        </div>
+                        <div className="text-xs text-muted-foreground truncate mt-0.5">
+                          {t('visualDashboard.createDialog.dropzoneHint')}
+                        </div>
+                      </div>
+                    </div>
+                    <Button
                       type="button"
-                      onClick={() => {
-                        setRawJson('')
-                        setUploadedFileName('')
+                      variant="outline"
+                      size="sm"
+                      className="shrink-0 h-8 text-xs"
+                      onClick={(e) => {
+                        e.stopPropagation()
+                        fileInputRef.current?.click()
                       }}
-                      className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground transition-colors"
                     >
-                      <X className="h-3 w-3" />
-                      {t('visualDashboard.createDialog.clearJson')}
-                    </button>
-                  )}
-                </div>
-                <Textarea
-                  id="import-dashboard-json"
-                  value={rawJson}
-                  onChange={(e) => setRawJson(e.target.value)}
-                  placeholder={t('visualDashboard.createDialog.jsonPlaceholder')}
-                  className="min-h-[108px] max-h-[168px] font-mono text-xs resize-y"
-                />
-              </div>
-
-              {parsedImport && !parsedImport.ok && (
-                <div className="flex items-start gap-2 rounded-lg border border-error/40 bg-error-light p-2.5 text-xs text-error">
-                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
-                  <span className="break-words">{parsedImport.error}</span>
-                </div>
-              )}
-
-              {parsedImport && parsedImport.ok && (
-                <div className="space-y-2.5 rounded-xl border border-border bg-muted/25 p-3">
-                  <div className="flex items-center gap-2 text-xs font-medium text-success">
-                    <CheckCircle2 className="h-4 w-4 shrink-0" />
-                    <span>
-                      {t('visualDashboard.createDialog.importValidSummary')
-                        .replace('{{name}}', parsedImport.dashboard.name)
-                        .replace('{{count}}', String(parsedImport.dashboard.components.length))}
-                    </span>
+                      {t('visualDashboard.createDialog.uploadFile')}
+                    </Button>
                   </div>
 
-                  {componentTypeBreakdown.length > 0 && (
-                    <div className="flex flex-wrap gap-1.5">
-                      {componentTypeBreakdown.map(([type, count]) => (
-                        <Badge
-                          key={type}
-                          variant="outline"
-                          className="text-[10px] font-mono px-1.5 py-0 h-5 bg-card"
+                  {/* Paste JSON input */}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <Label htmlFor="import-dashboard-json" className="text-sm font-medium">
+                        {t('visualDashboard.createDialog.orPasteJson')}
+                      </Label>
+                      {rawJson && (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setRawJson('')
+                            setUploadedFileName('')
+                          }}
+                          className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
                         >
-                          {count}× {type}
-                        </Badge>
-                      ))}
+                          <X className="h-3.5 w-3.5" />
+                          {t('visualDashboard.createDialog.clearJson')}
+                        </button>
+                      )}
+                    </div>
+                    <Textarea
+                      id="import-dashboard-json"
+                      value={rawJson}
+                      onChange={(e) => setRawJson(e.target.value)}
+                      placeholder={t('visualDashboard.createDialog.jsonPlaceholder')}
+                      className="min-h-[200px] max-h-[340px] font-mono text-xs resize-y"
+                    />
+                  </div>
+
+                  {parsedImport && !parsedImport.ok && (
+                    <div className="flex items-start gap-2 rounded-lg border border-error/40 bg-error-light p-3 text-xs text-error">
+                      <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                      <span className="break-words">{parsedImport.error}</span>
                     </div>
                   )}
 
-                  {parsedImport.warnings.length > 0 && (
-                    <div className="flex items-start gap-2 rounded-md bg-warning-light p-2 text-xs text-warning">
-                      <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-                      <div className="space-y-0.5">
-                        <p className="font-medium">{t('visualDashboard.createDialog.unknownTypesTitle')}</p>
-                        <p className="font-mono text-[11px]">{parsedImport.warnings.join(', ')}</p>
+                  {parsedImport && parsedImport.ok && (
+                    <div className="space-y-3 rounded-xl border border-border bg-muted/25 p-4">
+                      <div className="flex items-center gap-2 text-sm font-medium text-success">
+                        <CheckCircle2 className="h-4 w-4 shrink-0" />
+                        <span>
+                          {t('visualDashboard.createDialog.importValidSummary')
+                            .replace('{{name}}', parsedImport.dashboard.name)
+                            .replace('{{count}}', String(parsedImport.dashboard.components.length))}
+                        </span>
+                      </div>
+
+                      {componentTypeBreakdown.length > 0 && (
+                        <div className="flex flex-wrap gap-1.5">
+                          {componentTypeBreakdown.map(([type, count]) => (
+                            <Badge
+                              key={type}
+                              variant="outline"
+                              className="text-[11px] font-mono px-2 py-0.5 bg-card"
+                            >
+                              {count}× {type}
+                            </Badge>
+                          ))}
+                        </div>
+                      )}
+
+                      {parsedImport.warnings.length > 0 && (
+                        <div className="flex items-start gap-2 rounded-md bg-warning-light p-2.5 text-xs text-warning">
+                          <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                          <div className="space-y-0.5">
+                            <p className="font-medium">{t('visualDashboard.createDialog.unknownTypesTitle')}</p>
+                            <p className="font-mono text-[11px]">{parsedImport.warnings.join(', ')}</p>
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="space-y-1.5 pt-0.5 max-w-md">
+                        <Label htmlFor="import-dashboard-name-override" className="text-xs font-medium">
+                          {t('visualDashboard.createDialog.nameOverrideLabel')}
+                        </Label>
+                        <Input
+                          id="import-dashboard-name-override"
+                          value={importNameOverride}
+                          onChange={(e) => setImportNameOverride(e.target.value)}
+                          placeholder={parsedImport.dashboard.name}
+                          className="h-9 text-sm bg-card"
+                        />
                       </div>
                     </div>
                   )}
-
-                  <div className="space-y-1 pt-0.5">
-                    <Label htmlFor="import-dashboard-name-override" className="text-xs font-medium">
-                      {t('visualDashboard.createDialog.nameOverrideLabel')}
-                    </Label>
-                    <Input
-                      id="import-dashboard-name-override"
-                      value={importNameOverride}
-                      onChange={(e) => setImportNameOverride(e.target.value)}
-                      placeholder={parsedImport.dashboard.name}
-                      className="h-8 text-xs bg-card"
-                    />
-                  </div>
                 </div>
               )}
-            </div>
+            </FullScreenDialogMain>
+          </div>
+        </FullScreenDialogContent>
 
-            <DialogFooter className="px-6 py-3.5 border-t border-border bg-muted/30 flex items-center justify-between gap-3 shrink-0 mt-0">
-              <span className="text-[11px] text-muted-foreground hidden sm:inline truncate">
-                {parsedImport?.ok ? t('visualDashboard.createDialog.readyHint') : ''}
-              </span>
-              <div className="flex items-center gap-2 ml-auto">
-                <Button type="button" variant="outline" size="sm" onClick={() => onOpenChange(false)}>
-                  {t('common.cancel')}
-                </Button>
-                <Button
-                  type="submit"
-                  size="sm"
-                  disabled={submitting || !parsedImport || !parsedImport.ok}
-                  className="min-w-[110px]"
-                >
-                  {submitting ? (
-                    <>
-                      <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      {t('visualDashboard.createDialog.creating')}
-                    </>
-                  ) : (
-                    t('visualDashboard.createDialog.importButton')
-                  )}
-                </Button>
-              </div>
-            </DialogFooter>
-          </form>
-        )}
-      </DialogContent>
-    </Dialog>
+        <FullScreenDialogFooter>
+          <span className="mr-auto text-xs text-muted-foreground hidden sm:inline truncate">
+            {activeTab === 'template'
+              ? t('visualDashboard.createDialog.doubleClickHint')
+              : parsedImport?.ok
+                ? t('visualDashboard.createDialog.readyHint')
+                : ''}
+          </span>
+          <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>
+            {t('common.cancel')}
+          </Button>
+          {activeTab === 'template' ? (
+            <Button type="submit" disabled={submitting} className="min-w-[120px]">
+              {submitting ? (
+                <>
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  {t('visualDashboard.createDialog.creating')}
+                </>
+              ) : (
+                t('visualDashboard.createDialog.createButton')
+              )}
+            </Button>
+          ) : (
+            <Button
+              type="submit"
+              disabled={submitting || !parsedImport || !parsedImport.ok}
+              className="min-w-[120px]"
+            >
+              {submitting ? (
+                <>
+                  <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />
+                  {t('visualDashboard.createDialog.creating')}
+                </>
+              ) : (
+                t('visualDashboard.createDialog.importButton')
+              )}
+            </Button>
+          )}
+        </FullScreenDialogFooter>
+      </form>
+    </FullScreenDialog>
   )
 }

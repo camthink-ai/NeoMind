@@ -67,4 +67,30 @@ describe('CreateDashboardDialog', () => {
     expect(onCreateDashboard.mock.calls[0][0].name).toBe('Imported Copy')
     expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(9)
   })
+
+  it('supports switching to Blank Canvas and toggling sidebar mode tabs cleanly', async () => {
+    const onCreateDashboard = vi.fn().mockResolvedValue(undefined)
+    const onOpenChange = vi.fn()
+
+    render(
+      <CreateDashboardDialog
+        open
+        onOpenChange={onOpenChange}
+        onCreateDashboard={onCreateDashboard}
+      />,
+    )
+
+    // Switch sidebar to Import and back to Template
+    fireEvent.click(screen.getByText('visualDashboard.createDialog.tabImport'))
+    expect(screen.getByLabelText('visualDashboard.createDialog.orPasteJson')).toBeInTheDocument()
+
+    fireEvent.click(screen.getByText('visualDashboard.createDialog.tabTemplate'))
+    fireEvent.click(screen.getByText('visualDashboard.templates.blankName'))
+    fireEvent.click(screen.getByText('visualDashboard.createDialog.createButton'))
+
+    await waitFor(() => {
+      expect(onCreateDashboard).toHaveBeenCalledTimes(1)
+    })
+    expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(0)
+  })
 })
