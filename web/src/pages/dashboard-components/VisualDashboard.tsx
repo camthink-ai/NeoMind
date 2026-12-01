@@ -35,6 +35,7 @@ import {
   Settings2,
   Sparkles,
   ChevronRight,
+  Upload,
 } from 'lucide-react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { Button } from '@/components/ui/button'
@@ -1034,9 +1035,8 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       )
     }
 
-    // No dashboard found - guided empty state: manual create is primary,
-    // "let AI build it" opens the in-page side chat panel (the floating
-    // button's panel) instead of navigating away to /chat.
+    // No dashboard found - guided empty state: unified CreateDashboardDialog
+    // (Template / Import) as primary/secondary actions, plus in-page AI panel.
     return (
       <div className="flex h-full flex-col bg-background">
         {isMobile && <MobilePageHeader title={t('common:nav.visual-dashboard')} />}
@@ -1047,69 +1047,65 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
             isMobile && "pb-[calc(6rem+env(safe-area-inset-bottom,0px))]",
           )}
         >
-        <div className="max-w-md text-center">
-          <div className="mx-auto mb-5 hidden size-14 items-center justify-center rounded-xl bg-primary-light text-primary sm:flex">
-            <LayoutDashboard className="size-7" />
-          </div>
-          <h2 className="mb-2 text-lg font-semibold tracking-tight">
-            {t('visualDashboard.noDashboardFound')}
-          </h2>
-          <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
-            {t('visualDashboard.emptyGuideDesc')}
-          </p>
-          <div className="flex flex-col flex-wrap items-stretch justify-center gap-2 sm:flex-row sm:items-center sm:gap-2.5">
-            <Button
-              className="h-11 sm:h-10"
-              onClick={() => {
-                const payload = buildDashboardFromTemplate(
-                  'system-health',
-                  t('visualDashboard.templates.systemHealthName'),
-                )
-                handleCreateDashboardPayload(payload).catch((err) => {
-                  console.error('[VisualDashboard] Failed to create dashboard:', err)
-                })
-              }}
-            >
-              <Plus className="h-4 w-4 mr-1" />
-              {t('visualDashboard.createDashboard')}
-            </Button>
-            <Button
-              variant="outline"
-              className="h-11 sm:h-10"
-              onClick={() => {
-                setCreateDialogInitialTab('template')
-                setCreateDialogOpen(true)
-              }}
-            >
-              {t('visualDashboard.createDialog.title')}
-            </Button>
-            <Button
-              variant="secondary"
-              className="h-11 sm:h-10 gap-2"
-              onClick={() => useStore.getState().openChatPanel()}
-            >
-              <Sparkles className="h-4 w-4" />
-              {t('visualDashboard.emptyAskAi')}
-            </Button>
-          </div>
-          {/* Three-step path so a first-time user knows what "building a
-              dashboard" involves before clicking. */}
-          <div className="mt-6 hidden items-center justify-center gap-x-2 text-xs text-muted-foreground sm:flex">
-            {[
-              t('visualDashboard.emptyStep1'),
-              t('visualDashboard.emptyStep2'),
-              t('visualDashboard.emptyStep3'),
-            ].map((label, i) => (
-              <span key={label} className="flex items-center gap-1.5 whitespace-nowrap">
-                {i > 0 && <ChevronRight className="size-3 opacity-50 mr-1" />}
-                <span className="flex size-4 items-center justify-center rounded-full bg-muted text-nano font-medium">
-                  {i + 1}
+          <div className="max-w-lg w-full text-center">
+            <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-xl border border-border bg-card shadow-sm text-foreground">
+              <LayoutDashboard className="size-6" />
+            </div>
+            <h2 className="mb-2 text-lg font-semibold tracking-tight text-foreground">
+              {t('visualDashboard.noDashboardFound')}
+            </h2>
+            <p className="text-sm text-muted-foreground mb-6 leading-relaxed">
+              {t('visualDashboard.emptyGuideDesc')}
+            </p>
+            <div className="flex flex-col sm:flex-row flex-wrap items-stretch sm:items-center justify-center gap-2.5">
+              <Button
+                className="h-10 sm:h-9 px-4"
+                onClick={() => {
+                  setCreateDialogInitialTab('template')
+                  setCreateDialogOpen(true)
+                }}
+              >
+                <Plus className="h-4 w-4 mr-1.5" />
+                {t('visualDashboard.createDashboard')}
+              </Button>
+              <Button
+                variant="outline"
+                className="h-10 sm:h-9 px-3.5"
+                onClick={() => {
+                  setCreateDialogInitialTab('import')
+                  setCreateDialogOpen(true)
+                }}
+              >
+                <Upload className="h-4 w-4 mr-1.5" />
+                {t('visualDashboard.jsonIO.importJson')}
+              </Button>
+              <Button
+                variant="secondary"
+                className="h-10 sm:h-9 px-3.5 gap-1.5"
+                onClick={() => useStore.getState().openChatPanel()}
+              >
+                <Sparkles className="h-4 w-4" />
+                {t('visualDashboard.emptyAskAi')}
+              </Button>
+            </div>
+            {/* Three-step path so a first-time user knows what building a
+                dashboard involves before clicking. */}
+            <div className="mt-7 flex flex-wrap items-center justify-center gap-x-2.5 gap-y-2 rounded-xl border border-border/70 bg-card/60 px-4 py-3 text-xs text-muted-foreground">
+              {[
+                t('visualDashboard.emptyStep1'),
+                t('visualDashboard.emptyStep2'),
+                t('visualDashboard.emptyStep3'),
+              ].map((label, i) => (
+                <span key={label} className="flex items-center gap-1.5 whitespace-nowrap">
+                  {i > 0 && <ChevronRight className="size-3 opacity-50 mr-1" />}
+                  <span className="flex size-4 items-center justify-center rounded-full bg-muted text-nano font-medium text-foreground">
+                    {i + 1}
+                  </span>
+                  {label}
                 </span>
-                {label}
-              </span>
-            ))}
+              ))}
+            </div>
           </div>
-        </div>
         </div>
         <CreateDashboardDialog
           open={createDialogOpen}

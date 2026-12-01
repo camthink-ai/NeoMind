@@ -308,19 +308,16 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
   const assistant = useMemo(() => {
     if (!baseAssistant) return null
-    // Dashboard-aware bucket: /visual-dashboard/:id gets its OWN session key
-    // derived from the ROUTE PARAM (store-independent), plus a suffix naming
-    // the open dashboard + a component snapshot when it's loaded. The
-    // snapshot is a creation-time bonus baked into the session prompt — the
-    // suffix also tells the agent to fetch live truth via `dashboard get`.
-    // It is NEVER part of the validity fingerprint.
+    // Unified dashboard domain bucket (`visual-dashboard`) across both
+    // `/visual-dashboard` and `/visual-dashboard/:id`, so creating, switching,
+    // or deleting all dashboards never drops or resets the floating chat
+    // session. When on `/visual-dashboard/:id`, enrich the creation-time
+    // system prompt suffix with the open dashboard snapshot.
     const m = location.pathname.match(/^\/visual-dashboard\/([^/]+)/)
     if (baseAssistant.key === "visual-dashboard" && m) {
       const dash = dashboards.find((d) => d.id === m[1])
       if (!dash) {
-        // Dashboards still loading — same per-dashboard bucket (URL-derived),
-        // base profile only.
-        return { ...baseAssistant, key: `visual-dashboard:${m[1]}` }
+        return baseAssistant
       }
       const comps = dash.components
         .slice(0, 12)
@@ -328,7 +325,6 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         .join("\n")
       return {
         ...baseAssistant,
-        key: `visual-dashboard:${dash.id}`,
         systemPromptSuffix:
           baseAssistant.systemPromptSuffix +
           `\n\n## 当前打开的看板\n「${dash.name}」(id: ${dash.id}),${dash.components.length} 个组件:\n${comps}\n组件清单是会话建立时的快照——操作前先用 \`neomind dashboard get ${dash.id}\` 获取实时状态。用户说「这个看板/这里」时指的就是它。`,
@@ -336,9 +332,11 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     }
     return baseAssistant
   }, [baseAssistant, location.pathname, dashboards])
-  // Current page bucket ('devices' | … | 'default') — drives the per-page
-  // session key. Kept in a ref for stable callbacks.
-  const currentPageKeyRef = useRef(assistant?.key ?? "default")
+  // Current page bucket ('devices' | 'visual-dashboard' | 'default') — drives
+  // the per-page session key. Derived outside effects so intra-domain route
+  // transitions (/visual-dashboard/:id <-> /visual-dashboard) preserve the session.
+  const pageKey = assistant?.key ?? "default"
+  const currentPageKeyRef = useRef(pageKey)
   // Skill ids matched for the current page (refreshed on page change)
   const matchedSkillIdsRef = useRef<string[]>([])
 
@@ -471,13 +469,13 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     return null
   }, [assistant, baseAssistant])
 
-  // Initialize/re-init the panel for the current page. Runs on mount AND on
-  // route change — each page bucket has its own session (own system prompt
-  // and tools), so switching pages switches the conversation.
+  // Initialize/re-init the panel ONLY when switching domain buckets (`pageKey`)
+  // or base profile fingerprint (e.g. language change). Intra-domain route
+  // transitions (/visual-dashboard/:id <-> /visual-dashboard) keep the active
+  // conversation uninterrupted.
   useEffect(() => {
     loadBackends()
 
-    const pageKey = assistant?.key ?? "default"
     currentPageKeyRef.current = pageKey
     matchedSkillIdsRef.current = []
 
@@ -564,7 +562,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       }).catch(() => { /* skills stay unpinned */ })
     }
     return () => { initCancelled = true }
-  }, [location.pathname]) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [pageKey, sessionFingerprint]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Consume attachments/prompts queued when opening the panel from another view
   // (e.g., Dashboard toolbar "Send to AI" screenshot). Runs after page-init so
