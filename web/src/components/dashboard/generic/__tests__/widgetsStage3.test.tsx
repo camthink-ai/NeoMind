@@ -8,6 +8,7 @@ import { StatusTable } from '../StatusTable'
 import { CommandButton } from '../CommandButton'
 import { AlertFeed } from '../AlertFeed'
 import { ClockBanner } from '../ClockBanner'
+import { MarkdownDisplay } from '../MarkdownDisplay'
 import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
 import { useStore } from '@/store'
 import { indicatorColors } from '@/design-system/tokens/indicator'
@@ -334,5 +335,42 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('NOC Wall')).toBeInTheDocument()
     expect(screen.getByText(/1\/2 visualDashboard\.onlineDevices/)).toBeInTheDocument()
     expect(screen.getByText(/1 visualDashboard\.activeAlerts/)).toBeInTheDocument()
+  })
+
+  it('CommandButton dialog & slider modes use redesigned controls without corner warning dots', () => {
+    const ds = {
+      type: 'command',
+      source: 'device',
+      id: 'dev-1',
+      sourceId: 'dev-1',
+      command: 'setTarget',
+      field: 'setTarget',
+    } as any
+
+    const sliderView = render(
+      <CommandButton
+        dataSource={ds}
+        title="Target Humidity"
+        controlMode="slider"
+        min={0}
+        max={100}
+        unit="%"
+      />
+    )
+    expect(sliderView.container.querySelector('.bg-warning')).toBeNull()
+    expect(screen.getByRole('slider')).toBeInTheDocument()
+    sliderView.unmount()
+
+    const dialogView = render(
+      <CommandButton dataSource={ds} title="Reboot Device" label="Reboot Now" />
+    )
+    expect(dialogView.container.querySelector('.bg-warning')).toBeNull()
+    expect(screen.getByRole('button', { name: /Reboot Device/ })).toBeInTheDocument()
+  })
+
+  it('MarkdownDisplay renders optional title header inside WidgetCardFrame', () => {
+    render(<MarkdownDisplay title="Release Notes" content={'- Ready'} />)
+    expect(screen.getByText('Release Notes')).toBeInTheDocument()
+    expect(screen.getByText('Ready')).toBeInTheDocument()
   })
 })

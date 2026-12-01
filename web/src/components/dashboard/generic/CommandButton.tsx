@@ -28,6 +28,7 @@ import {
 } from '@/components/devices/commandParams'
 import { mapJsonSchemaType } from '@/components/devices/parameterOptions'
 import { Switch } from '@/components/ui/switch'
+import { Slider } from '@/components/ui/slider'
 import { useToast } from '@/hooks/use-toast'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
@@ -363,14 +364,15 @@ export function CommandButton({
     ]
   }, [presets])
 
+  const padClass = size === 'lg' ? 'px-3.5 py-2.5' : 'px-3 py-2'
+
   if (controlMode === 'switch') {
     return (
       <div
         className={cn(
           dashboardCardBase,
-          'flex-row items-center justify-between',
-          config.contentGap,
-          config.padding,
+          'flex-row items-center justify-between gap-2.5',
+          padClass,
           (disabled || !hasCommand || isReadOnly) && 'opacity-70',
           className
         )}
@@ -378,26 +380,35 @@ export function CommandButton({
         <div className="flex items-center gap-2.5 min-w-0">
           <div
             className={cn(
-              'flex items-center justify-center shrink-0 rounded-full',
-              config.iconContainer,
-              localBoolState ? 'bg-primary text-primary-foreground' : 'bg-muted text-muted-foreground'
+              'flex h-8 w-8 items-center justify-center shrink-0 rounded-lg transition-colors',
+              localBoolState ? 'bg-primary text-primary-foreground' : 'bg-muted-50 text-muted-foreground'
             )}
           >
-            {sending ? <Loader2 className={cn(config.iconSize, 'animate-spin')} /> : <Icon className={config.iconSize} />}
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Icon className="h-4 w-4" />}
           </div>
           <div className="min-w-0">
-            <div className={cn('font-medium text-foreground truncate', config.titleText)}>{buttonLabel}</div>
-            <div className={cn('text-muted-foreground truncate', config.labelText)}>{buttonSubtext}</div>
+            <div className="text-body font-medium text-foreground truncate">{buttonLabel}</div>
+            <div className="text-mini text-muted-foreground truncate">{buttonSubtext}</div>
           </div>
         </div>
-        <Switch
-          aria-label={buttonLabel}
-          checked={localBoolState}
-          disabled={isDisabled}
-          onCheckedChange={(checked) => {
-            void handleDirectSwitchToggle(checked)
-          }}
-        />
+        <div className="flex items-center gap-2 shrink-0">
+          <span
+            className={cn(
+              'text-nano font-semibold uppercase tracking-wide tabular-nums',
+              localBoolState ? 'text-primary' : 'text-muted-foreground'
+            )}
+          >
+            {localBoolState ? 'ON' : 'OFF'}
+          </span>
+          <Switch
+            aria-label={buttonLabel}
+            checked={localBoolState}
+            disabled={isDisabled}
+            onCheckedChange={(checked) => {
+              void handleDirectSwitchToggle(checked)
+            }}
+          />
+        </div>
       </div>
     )
   }
@@ -408,31 +419,37 @@ export function CommandButton({
         className={cn(
           dashboardCardBase,
           'flex-col justify-center gap-2',
-          config.padding,
+          padClass,
           (disabled || !hasCommand || isReadOnly) && 'opacity-70',
           className
         )}
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <span className={cn('font-medium text-foreground truncate', config.titleText)}>{buttonLabel}</span>
-          <span className="text-xs font-semibold tabular-nums text-primary shrink-0">
-            {sliderValue}
-            {unit ? ` ${unit}` : ''}
-          </span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Icon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="text-body font-medium text-foreground truncate">{buttonLabel}</span>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {sending && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />}
+            <span className="rounded-md bg-muted-50 px-1.5 py-0.5 text-mini font-semibold tabular-nums text-foreground">
+              {sliderValue}
+              {unit ? ` ${unit}` : ''}
+            </span>
+          </div>
         </div>
-        <input
-          type="range"
+        <Slider
           aria-label={buttonLabel}
           min={min}
           max={max}
           step={step}
-          value={sliderValue}
+          value={[sliderValue]}
           disabled={isDisabled}
-          onChange={(e) => setSliderValue(Number(e.target.value))}
-          onMouseUp={() => { void handleSliderCommit(sliderValue) }}
-          onTouchEnd={() => { void handleSliderCommit(sliderValue) }}
-          onKeyUp={() => { void handleSliderCommit(sliderValue) }}
-          className="w-full accent-primary cursor-pointer disabled:cursor-not-allowed"
+          onValueChange={([v]) => {
+            if (typeof v === 'number') setSliderValue(v)
+          }}
+          onValueCommit={([v]) => {
+            if (typeof v === 'number') void handleSliderCommit(v)
+          }}
         />
       </div>
     )
@@ -443,17 +460,23 @@ export function CommandButton({
       <div
         className={cn(
           dashboardCardBase,
-          'flex-col justify-center gap-2',
-          config.padding,
+          'flex-col justify-center gap-1.5',
+          padClass,
           (disabled || !hasCommand || isReadOnly) && 'opacity-70',
           className
         )}
       >
         <div className="flex items-center justify-between gap-2 min-w-0">
-          <span className={cn('font-medium text-foreground truncate', config.titleText)}>{buttonLabel}</span>
+          <div className="flex items-center gap-1.5 min-w-0">
+            <Icon className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+            <span className="text-body font-medium text-foreground truncate">{buttonLabel}</span>
+          </div>
           {sending && <Loader2 className="h-3.5 w-3.5 animate-spin text-muted-foreground shrink-0" />}
         </div>
-        <div className="grid gap-1" style={{ gridTemplateColumns: `repeat(${presetList.length}, minmax(0, 1fr))` }}>
+        <div
+          className="grid gap-0.5 rounded-lg border border-border bg-muted-50 p-0.5"
+          style={{ gridTemplateColumns: `repeat(${presetList.length}, minmax(0, 1fr))` }}
+        >
           {presetList.map((preset) => {
             const active = activePreset === preset.value
             return (
@@ -465,10 +488,10 @@ export function CommandButton({
                   void handlePresetClick(preset.value)
                 }}
                 className={cn(
-                  'rounded-md border px-2 py-1 text-xs font-medium truncate transition-colors',
+                  'rounded-md px-2 py-1 text-mini truncate transition-all duration-fast',
                   active
-                    ? 'border-primary bg-primary text-primary-foreground'
-                    : 'border-border bg-muted text-foreground hover:bg-accent',
+                    ? 'bg-card text-foreground shadow-xs font-medium'
+                    : 'text-muted-foreground hover:text-foreground',
                   isDisabled && 'cursor-not-allowed opacity-60'
                 )}
               >
@@ -485,50 +508,53 @@ export function CommandButton({
   return (
     <>
       <button
+        type="button"
         onClick={handleClick}
         disabled={isDisabled}
         className={cn(
           dashboardCardBase,
-          'flex-row items-center',
-          config.contentGap,
-          config.padding,
-          'transition-all duration-normal',
-          'relative overflow-hidden group',
-          !isDisabled && 'hover:shadow-md hover:bg-accent',
-          isDisabled && 'opacity-50 cursor-not-allowed',
+          'flex-row items-center justify-between gap-2.5',
+          padClass,
+          'transition-all duration-fast group text-left',
+          !isDisabled && 'hover:border-border-hover hover:shadow-sm active:scale-[0.99]',
+          !hasCommand && !disabled && !isReadOnly && 'opacity-75',
+          (disabled || isReadOnly) && 'opacity-50 cursor-not-allowed',
           editMode && 'pointer-events-none',
           className
         )}
       >
-        <div className={cn(
-          'flex items-center justify-center shrink-0 rounded-full transition-all duration-slow',
-          config.iconContainer,
-          'bg-primary text-primary-foreground shadow-md',
-        )}>
-          <Play className={cn(config.iconSize, 'fill-current')} />
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          <div
+            className={cn(
+              'flex h-8 w-8 items-center justify-center shrink-0 rounded-lg transition-colors',
+              hasCommand ? 'bg-primary-light text-primary' : 'bg-muted-50 text-muted-foreground'
+            )}
+          >
+            {sending ? <Loader2 className="h-4 w-4 animate-spin" /> : <Icon className="h-4 w-4" />}
+          </div>
+
+          <div className="flex flex-col min-w-0 flex-1">
+            <span className="text-body font-medium text-foreground truncate">
+              {buttonLabel}
+            </span>
+            <span className="text-mini text-muted-foreground truncate">
+              {buttonSubtext}
+            </span>
+          </div>
         </div>
 
-        <div className="flex flex-col min-w-0 flex-1 text-left">
-          <span className={cn('font-medium text-foreground truncate', config.titleText)}>
-            {buttonLabel}
-          </span>
-          <span className={cn('text-muted-foreground', config.labelText)}>
-            {buttonSubtext}
-          </span>
-        </div>
-
-        <ChevronRight className={cn(
-          'h-4 w-4 text-muted-foreground transition-transform duration-normal',
-          !isDisabled && 'group-hover:translate-x-0.5'
-        )} />
-
-        {sending && (
-          <span className="absolute top-3 right-3 w-2 h-2 rounded-full bg-warning animate-pulse" />
-        )}
-
-        {!hasCommand && (
-          <span className="absolute top-3 right-3 w-2 h-2 rounded-full bg-warning" title={t('commandButton.noCommandConfig')} />
-        )}
+        <span
+          className={cn(
+            'inline-flex items-center justify-center rounded-md border border-border bg-muted-30 px-2 py-1 text-mini font-medium text-foreground shrink-0 transition-colors',
+            !isDisabled && 'group-hover:bg-primary group-hover:text-primary-foreground group-hover:border-primary'
+          )}
+        >
+          {size === 'sm' ? (
+            <ChevronRight className="h-3.5 w-3.5" />
+          ) : (
+            <Play className="h-3 w-3 fill-current" />
+          )}
+        </span>
       </button>
 
       <UnifiedFormDialog
