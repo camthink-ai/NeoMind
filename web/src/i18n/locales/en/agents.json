@@ -120,6 +120,8 @@
     "toolsParamRequired": "required",
     "toolsFilterAllSources": "All sources",
     "outputFields": "Output fields",
+    "outputWriteTo": "Write to",
+    "triggerDevice": "Trigger device",
     "viewEvidence": "See what it read",
     "evidenceBrowseHint": "Open a run to browse what it read, what it wrote, and how actions were delivered.",
     "outputFieldsHint": "Each field is a platform data source (ai:{agent}:{field}) — bind it on dashboards, rules and data-push.",
@@ -1146,7 +1148,13 @@
       "descPlaceholder": "Description (injected into prompt)",
       "publish": "Publish as platform data sources",
       "publishHint": "Expose each field as ai:{agent}:{field} for dashboards, rules, and upstream agents.",
-      "dependsOn": "Depends on inputs"
+      "dependsOn": "Depends on inputs",
+      "writeTargets": "Write back to devices",
+      "writeTargetsAdd": "Add target device",
+      "triggerDevice": "Trigger device",
+      "targetDevicePlaceholder": "Select target device",
+      "targetMetricPlaceholder": "Metric name (default: field)",
+      "targetUnitPlaceholder": "Unit"
     },
     "flow": {
       "stepWhat": "1. Mission & Data Sources",

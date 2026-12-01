@@ -859,6 +859,8 @@
     "realtimeMetrics": "实时指标",
     "virtualMetrics": "虚拟指标",
     "virtual": "虚拟",
+    "aiMetric": "AI",
+    "aiSourceTooltip": "由 AI 智能体写入：{{name}}",
     "commandControl": "命令控制",
     "timeLabel": "时间",
     "valueLabel": "值",

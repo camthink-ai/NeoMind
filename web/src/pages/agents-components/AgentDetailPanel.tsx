@@ -40,6 +40,7 @@ import {
   Zap,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { visualCharWidth } from "./structuredOutputUtils"
 import { formatRelativeTime, formatTimestamp } from "@/lib/utils/format"
 import { useIsMobile } from "@/hooks/useMobile"
 import { api } from "@/lib/api"
@@ -682,32 +683,41 @@ export function AgentDetailPanel({
                                   : typeof latest === 'object'
                                     ? JSON.stringify(latest)
                                     : String(latest)
-                              const isLongValue = latestText.length > 28 || latestText.includes('\n')
+                              const isLongValue =
+                                latestText.includes('\n') ||
+                                visualCharWidth(latestText) > 20 ||
+                                visualCharWidth(f.name) + visualCharWidth(latestText) > 34
                               return (
                                 <div key={f.name} className="min-w-0 rounded-lg bg-muted-20 px-3 py-2">
                                   {isLongValue ? (
                                     <div className="min-w-0 space-y-1">
-                                      <div className="flex min-w-0 items-baseline gap-2">
-                                        <span className="max-w-full truncate font-mono text-xs font-medium text-foreground">{f.name}</span>
-                                        {f.description && (
-                                          <span className="min-w-0 truncate text-xs text-muted-foreground">{f.description}</span>
-                                        )}
+                                      <div className="truncate font-mono text-xs font-medium text-foreground">
+                                        {f.name}
                                       </div>
-                                      <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-foreground">
+                                      {f.description && (
+                                        <p className="text-xs leading-snug text-muted-foreground break-words">
+                                          {f.description}
+                                        </p>
+                                      )}
+                                      <div className="mt-1 whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-foreground">
                                         {latestText}
                                       </div>
                                     </div>
                                   ) : (
-                                    <div className="flex min-w-0 items-start justify-between gap-3">
-                                      <div className="flex min-w-0 items-baseline gap-2">
-                                        <span className="truncate font-mono text-xs font-medium text-foreground">{f.name}</span>
-                                        {f.description && (
-                                          <span className="min-w-0 truncate text-xs text-muted-foreground">{f.description}</span>
-                                        )}
+                                    <div className="min-w-0">
+                                      <div className="flex min-w-0 items-baseline justify-between gap-3">
+                                        <span className="truncate font-mono text-xs font-medium text-foreground">
+                                          {f.name}
+                                        </span>
+                                        <span className="shrink-0 whitespace-nowrap text-right text-xs font-semibold tabular-nums text-foreground">
+                                          {latestText}
+                                        </span>
                                       </div>
-                                      <span className="min-w-0 break-words [overflow-wrap:anywhere] text-right text-xs font-semibold tabular-nums text-foreground">
-                                        {latestText}
-                                      </span>
+                                      {f.description && (
+                                        <p className="mt-0.5 text-xs leading-snug text-muted-foreground break-words">
+                                          {f.description}
+                                        </p>
+                                      )}
                                     </div>
                                   )}
                                   {((f.depends_on && f.depends_on.length > 0) || latest !== undefined) && (
@@ -729,6 +739,29 @@ export function AgentDetailPanel({
                                           <ChevronRight className="h-3 w-3" />
                                         </button>
                                       )}
+                                    </div>
+                                  )}
+                                  {f.write_targets && f.write_targets.length > 0 && (
+                                    <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
+                                      {f.write_targets.map((wt, wtIdx) => {
+                                        const targetLabel =
+                                          wt.target.kind === 'trigger_device'
+                                            ? t('agents:detail.triggerDevice')
+                                            : wt.target.device_id
+                                        const metricLabel = wt.metric?.trim() || f.name
+                                        return (
+                                          <span
+                                            key={wtIdx}
+                                            className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-nano font-mono text-muted-foreground"
+                                          >
+                                            <span>{t('agents:detail.outputWriteTo')}</span>
+                                            <span className="font-medium text-foreground">{targetLabel}</span>
+                                            <span>·</span>
+                                            <span>{metricLabel}</span>
+                                            {wt.unit && <span>({wt.unit})</span>}
+                                          </span>
+                                        )
+                                      })}
                                     </div>
                                   )}
                                 </div>
@@ -793,23 +826,23 @@ export function AgentDetailPanel({
                         {trigger.kind === 'manual' && (
                           <InfoRow label={t('agents:detail.schedule')} value={t('agents:detail.manualOnly')} />
                         )}
+                        {hasPacingSettings(agent.pacing) && (
+                          <>
+                            {agent.pacing?.burst_merge_secs != null && (
+                              <InfoRow label={t('agents:detail.burstMerge')} value={`${agent.pacing.burst_merge_secs}s`} />
+                            )}
+                            {agent.pacing?.min_interval_secs != null && (
+                              <InfoRow label={t('agents:detail.minInterval')} value={`${agent.pacing.min_interval_secs}s`} />
+                            )}
+                            {agent.pacing?.max_runs_per_day != null && (
+                              <InfoRow label={t('agents:detail.maxRunsPerDay')} value={agent.pacing.max_runs_per_day} />
+                            )}
+                            {agent.pacing?.failure_threshold != null && (
+                              <InfoRow label={t('agents:detail.failureThreshold')} value={agent.pacing.failure_threshold} />
+                            )}
+                          </>
+                        )}
                       </div>
-                      {hasPacingSettings(agent.pacing) && (
-                        <div className="space-y-0.5 pt-1.5">
-                          {agent.pacing?.burst_merge_secs != null && (
-                            <InfoRow label={t('agents:detail.burstMerge')} value={`${agent.pacing.burst_merge_secs}s`} />
-                          )}
-                          {agent.pacing?.min_interval_secs != null && (
-                            <InfoRow label={t('agents:detail.minInterval')} value={`${agent.pacing.min_interval_secs}s`} />
-                          )}
-                          {agent.pacing?.max_runs_per_day != null && (
-                            <InfoRow label={t('agents:detail.maxRunsPerDay')} value={agent.pacing.max_runs_per_day} />
-                          )}
-                          {agent.pacing?.failure_threshold != null && (
-                            <InfoRow label={t('agents:detail.failureThreshold')} value={agent.pacing.failure_threshold} />
-                          )}
-                        </div>
-                      )}
                     </div>
 
                     {/* Card 2: Model & Tool Policy */}
@@ -841,8 +874,6 @@ export function AgentDetailPanel({
                             />
                           )
                         })()}
-                      </div>
-                      <div className="space-y-0.5 pt-1.5">
                         <InfoRow label={t('agents:detail.toolPolicy')} value={toolPolicyInfo.label} />
                         {toolPolicyInfo.allowedTools.length > 0 && (
                           <InfoRow

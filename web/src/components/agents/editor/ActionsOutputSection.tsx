@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, Link2, Plus, Trash2, Zap } from 'lucide-react'
+import { Check, ChevronDown, Cpu, Link2, Plus, Trash2, Zap } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -25,6 +25,7 @@ import type {
   AgentToolCatalogItem,
   ControlledAction,
   Device,
+  DeviceMetricTarget,
   DeviceType,
   OutputContract,
   OutputFieldV2,
@@ -130,6 +131,7 @@ export function ActionsOutputSection({
   const safePolicy = normalizeToolPolicy(toolPolicy)
   const [openActionDeps, setOpenActionDeps] = useState<Record<number, boolean>>({})
   const [openFieldDeps, setOpenFieldDeps] = useState<Record<number, boolean>>({})
+  const [openFieldTargets, setOpenFieldTargets] = useState<Record<number, boolean>>({})
   const policyMode: 'disabled' | 'scoped' | 'unrestricted' =
     safePolicy === 'disabled'
       ? 'disabled'
@@ -281,6 +283,32 @@ export function ActionsOutputSection({
       ? current.filter((k) => k !== key)
       : [...current, key]
     updateOutputField(index, { depends_on: next })
+  }
+
+  const addWriteTarget = (fieldIndex: number) => {
+    const current = outputContract.fields[fieldIndex]?.write_targets ?? []
+    const defaultTarget: DeviceMetricTarget = devices[0]
+      ? { target: { kind: 'device', device_id: devices[0].id }, metric: '', unit: '' }
+      : { target: { kind: 'trigger_device' }, metric: '', unit: '' }
+    updateOutputField(fieldIndex, { write_targets: [...current, defaultTarget] })
+    setOpenFieldTargets((prev) => ({ ...prev, [fieldIndex]: true }))
+  }
+
+  const updateWriteTarget = (
+    fieldIndex: number,
+    targetIndex: number,
+    patch: Partial<DeviceMetricTarget>,
+  ) => {
+    const current = outputContract.fields[fieldIndex]?.write_targets ?? []
+    const next = current.map((wt, i) => (i === targetIndex ? { ...wt, ...patch } : wt))
+    updateOutputField(fieldIndex, { write_targets: next })
+  }
+
+  const removeWriteTarget = (fieldIndex: number, targetIndex: number) => {
+    const current = outputContract.fields[fieldIndex]?.write_targets ?? []
+    updateOutputField(fieldIndex, {
+      write_targets: current.filter((_, i) => i !== targetIndex),
+    })
   }
 
   return (
@@ -544,6 +572,32 @@ export function ActionsOutputSection({
                         className="h-9 text-xs"
                       />
                     </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setOpenFieldTargets((prev) => ({ ...prev, [index]: !prev[index] }))
+                      }
+                      aria-expanded={Boolean(openFieldTargets[index])}
+                      aria-label={t('editorV2.output.writeTargets')}
+                      title={t('editorV2.output.writeTargets')}
+                      className={cn(
+                        'inline-flex h-8 shrink-0 items-center gap-1 rounded-md border px-2 text-nano transition-colors',
+                        openFieldTargets[index] || (field.write_targets?.length ?? 0) > 0
+                          ? 'border-primary bg-primary-light text-primary font-medium'
+                          : 'border-transparent text-muted-foreground hover:bg-muted-30 hover:text-foreground',
+                      )}
+                    >
+                      <Cpu className="h-3.5 w-3.5" />
+                      {(field.write_targets?.length ?? 0) > 0 && (
+                        <span className="font-mono">{field.write_targets!.length}</span>
+                      )}
+                      <ChevronDown
+                        className={cn(
+                          'h-3 w-3 transition-transform',
+                          openFieldTargets[index] && 'rotate-180',
+                        )}
+                      />
+                    </button>
                     {inputKeys.length > 0 && (
                       <DependsOnToggleButton
                         open={Boolean(openFieldDeps[index])}
@@ -563,12 +617,94 @@ export function ActionsOutputSection({
                           fields: outputContract.fields.filter((_, i) => i !== index),
                         })
                         setOpenFieldDeps((prev) => reindexOpenMap(prev, index))
+                        setOpenFieldTargets((prev) => reindexOpenMap(prev, index))
                       }}
                       aria-label={t('editorV2.output.remove')}
                     >
                       <Trash2 className="h-4 w-4" />
                     </IconButton>
                   </div>
+                  {(openFieldTargets[index] || (field.write_targets?.length ?? 0) > 0) && (
+                    <div className="space-y-2 rounded-md bg-muted-20 px-2.5 py-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-nano font-medium text-muted-foreground">
+                          {t('editorV2.output.writeTargets')}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => addWriteTarget(index)}
+                          className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-nano font-medium text-primary hover:bg-muted transition-colors"
+                        >
+                          <Plus className="h-3 w-3" />
+                          {t('editorV2.output.writeTargetsAdd')}
+                        </button>
+                      </div>
+                      {(field.write_targets ?? []).map((wt, wtIdx) => {
+                        const selectVal =
+                          wt.target.kind === 'trigger_device'
+                            ? '__trigger_device__'
+                            : wt.target.device_id
+                        return (
+                          <div key={wtIdx} className="flex flex-wrap items-center gap-1.5">
+                            <Select
+                              value={selectVal}
+                              onValueChange={(val) =>
+                                updateWriteTarget(index, wtIdx, {
+                                  target:
+                                    val === '__trigger_device__'
+                                      ? { kind: 'trigger_device' }
+                                      : { kind: 'device', device_id: val },
+                                })
+                              }
+                            >
+                              <SelectTrigger className="h-8 w-[11rem] text-xs">
+                                <SelectValue
+                                  placeholder={t('editorV2.output.targetDevicePlaceholder')}
+                                />
+                              </SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="__trigger_device__">
+                                  {t('editorV2.output.triggerDevice')}
+                                </SelectItem>
+                                {devices.map((d) => (
+                                  <SelectItem key={d.id} value={d.id}>
+                                    {d.name || d.id}
+                                  </SelectItem>
+                                ))}
+                              </SelectContent>
+                            </Select>
+                            <Input
+                              value={wt.metric ?? ''}
+                              onChange={(e) =>
+                                updateWriteTarget(index, wtIdx, { metric: e.target.value })
+                              }
+                              placeholder={
+                                field.name || t('editorV2.output.targetMetricPlaceholder')
+                              }
+                              className="h-8 min-w-[7rem] flex-1 font-mono text-xs"
+                            />
+                            <Input
+                              value={wt.unit ?? ''}
+                              onChange={(e) =>
+                                updateWriteTarget(index, wtIdx, { unit: e.target.value })
+                              }
+                              placeholder={t('editorV2.output.targetUnitPlaceholder')}
+                              className="h-8 w-20 text-xs"
+                            />
+                            <IconButton
+                              type="button"
+                              size="sm"
+                              className="h-8 w-8 shrink-0 text-muted-foreground hover:text-error"
+                              onClick={() => removeWriteTarget(index, wtIdx)}
+                              aria-label={t('editorV2.output.remove')}
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </IconButton>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  )}
                   {inputKeys.length > 0 && openFieldDeps[index] && (
                     <DependsOnDrawer
                       selected={field.depends_on ?? []}

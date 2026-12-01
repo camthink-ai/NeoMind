@@ -27,6 +27,7 @@ import {
   Maximize2,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { visualCharWidth } from "./structuredOutputUtils"
 import { textNano, textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp } from "@/lib/utils/format"
 import { api } from "@/lib/api"
@@ -555,7 +556,10 @@ export function AgentExecutionTimeline({
                                             typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean'
                                               ? String(val)
                                               : JSON.stringify(val)
-                                          const isLong = text.length > 36 || text.includes('\n')
+                                          const isLong =
+                                            text.includes('\n') ||
+                                            visualCharWidth(text) > 26 ||
+                                            visualCharWidth(key) + visualCharWidth(text) > 44
                                           return isLong ? (
                                             <div
                                               key={key}
@@ -564,7 +568,7 @@ export function AgentExecutionTimeline({
                                               <div className="font-mono text-xs font-medium text-muted-foreground">
                                                 {key}
                                               </div>
-                                              <div className="whitespace-pre-wrap break-words text-xs font-medium leading-relaxed text-foreground">
+                                              <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] text-xs font-medium leading-relaxed text-foreground">
                                                 {text}
                                               </div>
                                             </div>
@@ -576,7 +580,7 @@ export function AgentExecutionTimeline({
                                               <span className="shrink-0 font-mono text-xs font-medium text-muted-foreground">
                                                 {key}
                                               </span>
-                                              <span className="min-w-0 break-words text-right text-xs font-medium text-foreground">
+                                              <span className="shrink-0 whitespace-nowrap text-right text-xs font-medium text-foreground">
                                                 {text}
                                               </span>
                                             </div>

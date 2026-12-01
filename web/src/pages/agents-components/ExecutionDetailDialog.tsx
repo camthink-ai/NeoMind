@@ -20,6 +20,7 @@ import { resolveImageSrc } from "@/lib/imageUtils"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { formatTimestamp } from "@/lib/utils/format"
 import { cn } from "@/lib/utils"
+import { visualCharWidth } from "./structuredOutputUtils"
 import { MarkdownMessage } from "@/components/chat/MarkdownMessage"
 import { textMicro, badgeSize, textNano } from "@/design-system/tokens/typography"
 import type { AgentExecutionDetail, DataCollected, DeliveryState } from "@/types"
@@ -344,14 +345,28 @@ export function ExecutionDetailDialog({
                 collapsible
               >
                 <div className="space-y-0.5">
-                  {Object.entries(execution.structured_result).map(([key, value]) => (
-                    <div key={key} className="flex items-baseline justify-between gap-3 border-b border-glass-border py-1.5 last:border-0">
-                      <span className="font-mono text-xs text-muted-foreground shrink-0">{key}</span>
-                      <span className="text-xs font-medium font-mono break-all text-right">
-                        {formatValue(value)}
-                      </span>
-                    </div>
-                  ))}
+                  {Object.entries(execution.structured_result).map(([key, value]) => {
+                    const text = formatValue(value)
+                    const isLong =
+                      text.includes('\n') ||
+                      visualCharWidth(text) > 28 ||
+                      visualCharWidth(key) + visualCharWidth(text) > 46
+                    return isLong ? (
+                      <div key={key} className="space-y-1 border-b border-glass-border py-2 last:border-0">
+                        <div className="font-mono text-xs text-muted-foreground">{key}</div>
+                        <div className="whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-xs font-medium leading-relaxed text-foreground">
+                          {text}
+                        </div>
+                      </div>
+                    ) : (
+                      <div key={key} className="flex items-baseline justify-between gap-3 border-b border-glass-border py-1.5 last:border-0">
+                        <span className="font-mono text-xs text-muted-foreground shrink-0">{key}</span>
+                        <span className="shrink-0 whitespace-nowrap text-xs font-medium font-mono text-right">
+                          {text}
+                        </span>
+                      </div>
+                    )
+                  })}
                 </div>
               </FormSection>
             </FormSectionGroup>

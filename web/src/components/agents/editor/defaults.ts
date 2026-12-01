@@ -274,6 +274,21 @@ function normalizeOutput(
         name: typeof f?.name === 'string' ? f.name : '',
         description: f?.description,
         depends_on: Array.isArray(f?.depends_on) ? [...f.depends_on] : [],
+        ...(Array.isArray(f?.write_targets) && f.write_targets.length > 0
+          ? {
+              write_targets: f.write_targets.map((wt) => ({
+                target:
+                  wt?.target?.kind === 'trigger_device'
+                    ? { kind: 'trigger_device' as const }
+                    : {
+                        kind: 'device' as const,
+                        device_id: wt?.target?.kind === 'device' ? wt.target.device_id : '',
+                      },
+                ...(wt?.metric !== undefined ? { metric: wt.metric } : {}),
+                ...(wt?.unit !== undefined ? { unit: wt.unit } : {}),
+              })),
+            }
+          : {}),
       })),
       publish: Boolean(output.publish),
     }

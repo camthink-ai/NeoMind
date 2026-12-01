@@ -19,7 +19,7 @@ import {
 } from "@/components/ui/dialog"
 import { ResponsiveTable, type TableColumn, EmptyState, Pagination } from "@/components/shared"
 import { DeviceStatusBadge } from "@/components/shared/DeviceStatusBadge"
-import { ChevronLeft, Send, Clock, Zap, Settings, Info, ChevronRight, X, Image as ImageIcon, Database, Download } from "lucide-react"
+import { ChevronLeft, Send, Clock, Zap, Sparkles, Settings, Info, ChevronRight, X, Image as ImageIcon, Database, Download } from "lucide-react"
 import { toast } from "@/components/ui/use-toast"
 import { formatTimestamp } from "@/lib/utils/format"
 import { useServerUrl } from "@/lib/server-url"
@@ -666,7 +666,12 @@ export function DeviceDetail({
                       }
                     }
 
-                    const isVirtual = metricsMap[metricDef.name]?.is_virtual || false
+                    const metricMeta = metricsMap[metricDef.name]
+                    const isVirtual = metricMeta?.is_virtual || false
+                    const isAiMetric = metricMeta?.source === 'ai'
+                    const aiTooltip = metricMeta?.source_agent_name
+                      ? t('devices:detailPage.aiSourceTooltip').replace('{{name}}', metricMeta.source_agent_name)
+                      : t('devices:detailPage.aiMetric')
                     const hasImage = isMetricImage(value)
                     return (
                       <button
@@ -686,11 +691,19 @@ export function DeviceDetail({
                               <p className="text-sm text-muted-foreground truncate">
                                 {metricDef.display_name || metricDef.name}
                               </p>
-                              {isVirtual && (
+                              {isAiMetric ? (
+                                <span
+                                  title={aiTooltip}
+                                  className="inline-flex shrink-0 items-center gap-0.5 rounded-md bg-primary-light px-1.5 py-0.5 text-[10px] font-medium text-primary"
+                                >
+                                  <Sparkles className="h-2.5 w-2.5" />
+                                  {t('devices:detailPage.aiMetric')}
+                                </span>
+                              ) : isVirtual ? (
                                 <span className="inline-flex shrink-0 items-center rounded-md border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
                                   {t('devices:detailPage.virtual')}
                                 </span>
-                              )}
+                              ) : null}
                             </div>
                             <div className="text-sm break-all leading-relaxed overflow-hidden line-clamp-3" title={typeof value === 'string' ? value : JSON.stringify(value)}>
                               {renderMetricValue(value, (src) => {
@@ -699,7 +712,9 @@ export function DeviceDetail({
                               }, true, 40, t)}
                             </div>
                           </div>
-                          {isVirtual ? (
+                          {isAiMetric ? (
+                            <Sparkles className="h-4 w-4 text-primary transition-colors shrink-0 ml-2" strokeWidth={1.75} />
+                          ) : isVirtual ? (
                             <Zap className="h-4 w-4 text-muted-foreground group-hover:text-foreground transition-colors shrink-0 ml-2" strokeWidth={1.75} />
                           ) : hasImage ? (
                             <ImageIcon className="h-4 w-4 text-muted-foreground group-hover:text-foreground transition-colors shrink-0 ml-2" strokeWidth={1.75} />

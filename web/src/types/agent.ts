@@ -826,10 +826,21 @@ export type ToolPolicy =
   | 'unrestricted'
   | { scoped: { allowed_tools: string[]; allowed_commands?: string[] } }
 
+export type DeviceTargetRef =
+  | { kind: 'device'; device_id: string }
+  | { kind: 'trigger_device' }
+
+export interface DeviceMetricTarget {
+  target: DeviceTargetRef
+  metric?: string
+  unit?: string
+}
+
 export interface OutputFieldV2 {
   name: string
   depends_on?: string[]
   description?: string
+  write_targets?: DeviceMetricTarget[]
 }
 
 export interface OutputContract {

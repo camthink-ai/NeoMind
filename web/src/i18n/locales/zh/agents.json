@@ -120,6 +120,8 @@
     "toolsParamRequired": "必填",
     "toolsFilterAllSources": "全部来源",
     "outputFields": "输出字段",
+    "outputWriteTo": "写入",
+    "triggerDevice": "触发源设备",
     "viewEvidence": "查看依据",
     "evidenceBrowseHint": "打开某次执行可浏览它读了什么、写了什么，以及动作投递结果。",
     "outputFieldsHint": "每个字段都是平台数据源（ai:{agent}:{field}）——可在仪表盘、规则、数据推送中绑定使用。",
@@ -1146,7 +1148,13 @@
       "descPlaceholder": "字段含义（会注入提示词）",
       "publish": "发布为平台数据源",
       "publishHint": "将每个字段发布为 ai:{agent}:{field}，供仪表盘、规则及下游智能体订阅。",
-      "dependsOn": "依赖输入键"
+      "dependsOn": "依赖输入键",
+      "writeTargets": "回写到设备指标",
+      "writeTargetsAdd": "添加目标设备",
+      "triggerDevice": "触发源设备",
+      "targetDevicePlaceholder": "选择目标设备",
+      "targetMetricPlaceholder": "指标名（默认同字段名）",
+      "targetUnitPlaceholder": "单位"
     },
     "flow": {
       "stepWhat": "1. 做什么与看什么",
