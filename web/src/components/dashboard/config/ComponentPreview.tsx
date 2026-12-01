@@ -2,22 +2,78 @@
  * Component Preview
  *
  * Shows a live preview of a dashboard component with real-time data.
- * Used in the configuration dialog to visualize changes as they are made.
- * Auto-scales content proportionally to fit within container.
+ * Renders the widget at its true dashboard grid pixel size (`naturalW x naturalH`)
+ * and uniformly scales it to fit the available preview stage without compression.
  */
 
-import { memo, useRef, useEffect, useState, useCallback } from 'react'
+import { memo, useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Skeleton } from '@/components/ui/skeleton'
-import { Eye, AlertCircle, Loader2 } from 'lucide-react'
+import { Eye, Loader2 } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { useDataSource } from '@/hooks/useDataSource'
 import ComponentRenderer from '@/components/dashboard/registry/ComponentRenderer'
 import { getComponentMeta } from '@/components/dashboard/registry/registry'
 import type { DashboardComponent, DataSource, ImplementedComponentType } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { createStableKey } from '@/lib/stable-key'
 import { responsiveCols } from '@/design-system/tokens/size'
+
+// Match DashboardGrid's exact grid geometry
+const GRID_ROW_HEIGHT = 60
+const GRID_PADDING = 4
+const GRID_COLS = responsiveCols.lg // 12
+
+export const PREVIEW_DENSITY_MARGINS: Record<'compact' | 'normal' | 'spacious', number> = {
+  compact: 6,
+  normal: 12,
+  spacious: 16,
+}
+
+export interface PreviewFrame {
+  naturalW: number
+  naturalH: number
+  displayW: number
+  displayH: number
+  scale: number
+}
+
+/**
+ * Computes true-pixel dashboard dimensions and uniform fit scale (`<= 1`)
+ * so any grid aspect ratio (e.g. 12x1 banner, 3x6 tall card, 8x6 map)
+ * previews strictly proportionally without squash or distortion.
+ */
+export function computePreviewFrame(params: {
+  gridW: number
+  gridH: number
+  availW: number
+  availH: number
+  dashboardWidth?: number
+  density?: 'compact' | 'normal' | 'spacious'
+}): PreviewFrame {
+  const safeGridW = Math.max(1, params.gridW)
+  const safeGridH = Math.max(1, params.gridH)
+  const margin = params.density ? PREVIEW_DENSITY_MARGINS[params.density] : 12
+  const refWidth =
+    params.dashboardWidth && params.dashboardWidth >= 600
+      ? params.dashboardWidth
+      : 1200
+
+  const colWidth = (refWidth - margin * (GRID_COLS - 1) - GRID_PADDING * 2) / GRID_COLS
+  const naturalW = Math.max(80, Math.round(colWidth * safeGridW + Math.max(0, safeGridW - 1) * margin))
+  const naturalH = Math.max(48, Math.round(GRID_ROW_HEIGHT * safeGridH + Math.max(0, safeGridH - 1) * margin))
+
+  const safeAvailW = Math.max(120, params.availW)
+  const safeAvailH = Math.max(80, params.availH)
+  const rawScale = Math.min(1, safeAvailW / naturalW, safeAvailH / naturalH)
+  const scale = Math.max(0.15, Math.round(rawScale * 10000) / 10000)
+
+  return {
+    naturalW,
+    naturalH,
+    displayW: Math.max(1, Math.round(naturalW * scale)),
+    displayH: Math.max(1, Math.round(naturalH * scale)),
+    scale,
+  }
+}
 
 /**
  * Create a simple key to detect dataSource changes
@@ -47,15 +103,13 @@ export interface ComponentPreviewProps {
   gridW?: number
   /** Override grid height (in grid units) for aspect ratio calculation */
   gridH?: number
+  /** Dashboard grid density margin matching the parent dashboard */
+  density?: 'compact' | 'normal' | 'spacious'
+  /** Parent dashboard pixel width for 1:1 grid column width parity */
+  dashboardWidth?: number
 }
 
-// Match DashboardGrid's exact rendering configuration
-const GRID_ROW_HEIGHT = 60
-const GRID_MARGIN: [number, number] = [4, 4]
-const GRID_CONTAINER_PADDING: [number, number] = [4, 4]
-const GRID_COLS = responsiveCols.lg  // 12
-
-// Variant-aware height overrides for components whose variants need different sizes
+// Variant-aware height fallback only when caller didn't supply an explicit grid height
 function getVariantAwareHeight(componentType: string, config: Record<string, unknown>, baseH: number): number {
   if (componentType === 'progress-bar') {
     const variant = config.variant as string
@@ -75,103 +129,59 @@ export const ComponentPreview = memo(function ComponentPreview({
   fillContainer = false,
   gridW: overrideGridW,
   gridH: overrideGridH,
+  density,
+  dashboardWidth,
 }: ComponentPreviewProps) {
   const { t } = useTranslation('dashboardComponents')
   const meta = getComponentMeta(componentType as ImplementedComponentType)
 
-  // Track data source changes to show transition
   const [prevDataSourceKey, setPrevDataSourceKey] = useState<string>(() => createDataSourceKey(dataSource))
-  const [isTransitioning, setIsTransitioning] = useState(false)
-
-  // Track config changes for components with static content
   const [prevConfigKey, setPrevConfigKey] = useState<string>(() => createStableKey(config))
-
-  // Use ref to track the active timer for cleanup
+  const [isTransitioning, setIsTransitioning] = useState(false)
   const transitionTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  // Refs for auto-scaling — we use a simpler approach: render the component
-  // at the container's actual size with correct aspect ratio, no CSS transform scale.
-  // This is critical for chart components that use ResponsiveContainer, since
-  // transform:scale doesn't change getBoundingClientRect() measurements.
   const containerRef = useRef<HTMLDivElement>(null)
-  const [containerSize, setContainerSize] = useState<{ width: number; height: number } | null>(null)
+  const [stageSize, setStageSize] = useState<{ availW: number; availH: number } | null>(null)
 
-  // Detect dataSource changes
   useEffect(() => {
     const newKey = createDataSourceKey(dataSource)
     if (newKey !== prevDataSourceKey) {
-      if (transitionTimerRef.current) {
-        clearTimeout(transitionTimerRef.current)
-      }
-
+      if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
       setIsTransitioning(true)
-
       transitionTimerRef.current = setTimeout(() => {
         setIsTransitioning(false)
         transitionTimerRef.current = null
       }, 200)
-
       setPrevDataSourceKey(newKey)
     }
   }, [dataSource, prevDataSourceKey])
 
-  // Detect config changes
   useEffect(() => {
     const newKey = createStableKey(config)
     if (newKey !== prevConfigKey) {
-      if (transitionTimerRef.current) {
-        clearTimeout(transitionTimerRef.current)
-      }
-
+      if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
       setIsTransitioning(true)
-
       transitionTimerRef.current = setTimeout(() => {
         setIsTransitioning(false)
         transitionTimerRef.current = null
       }, 150)
-
       setPrevConfigKey(newKey)
     }
   }, [config, prevConfigKey])
 
-  // Cleanup timer on unmount
   useEffect(() => {
     return () => {
-      if (transitionTimerRef.current) {
-        clearTimeout(transitionTimerRef.current)
-      }
+      if (transitionTimerRef.current) clearTimeout(transitionTimerRef.current)
     }
   }, [])
 
-  // Track previous data to show during loading (prevents flicker)
-  const prevDataRef = useRef<any>(null)
-  const hasLoadedOnceRef = useRef(false)
+  const defaultW = overrideGridW ?? meta?.sizeConstraints.defaultW ?? 4
+  const baseH = meta?.sizeConstraints.defaultH ?? 3
+  const defaultH = overrideGridH ?? getVariantAwareHeight(componentType, config, baseH)
 
-  // Try to fetch real data for preview
-  const { data, loading, error } = useDataSource(dataSource, {
-    enabled: !!dataSource && meta?.hasDataSource,
-  })
+  const componentDisplayTitle = title ?? (config.title as string) ?? (config.label as string) ?? ''
 
-  // Update prevDataRef when we successfully get data
-  useEffect(() => {
-    if (!loading && !error) {
-      if (data !== null && data !== undefined) {
-        prevDataRef.current = data
-      }
-      hasLoadedOnceRef.current = true
-    }
-  }, [data, loading, error])
-
-  // Use component's size from props or registry defaults (with variant-aware height)
-  const baseW = overrideGridW ?? meta?.sizeConstraints.defaultW ?? 4
-  const baseH = overrideGridH ?? meta?.sizeConstraints.defaultH ?? 3
-  const defaultH = getVariantAwareHeight(componentType, config, baseH)
-  const defaultW = baseW
-
-  // Build a mock component for rendering with actual size
-  const componentDisplayTitle = title || (config.label as string) || (config.title as string) || ''
-
-  const mockComponent: DashboardComponent = {
+  const mockComponent: DashboardComponent = useMemo(() => ({
     id: 'preview',
     type: componentType as ImplementedComponentType,
     position: { x: 0, y: 0, w: defaultW, h: defaultH },
@@ -181,130 +191,109 @@ export const ComponentPreview = memo(function ComponentPreview({
       editMode: true,
     },
     dataSource,
-  }
+  }), [componentType, defaultW, defaultH, componentDisplayTitle, config, dataSource])
 
-  const updateContainerSize = useCallback(() => {
-    if (!containerRef.current) return
+  const measureStage = useCallback(() => {
+    const el = containerRef.current
+    if (!el) return
+    const pad = fillContainer ? 32 : 16
+    const availW = el.clientWidth - pad
+    const availH = el.clientHeight - pad
+    if (availW <= 0 || availH <= 0) return
+    setStageSize((prev) => {
+      if (prev && prev.availW === availW && prev.availH === availH) return prev
+      return { availW, availH }
+    })
+  }, [fillContainer])
 
-    const containerWidth = containerRef.current.clientWidth
-    const containerHeight = containerRef.current.clientHeight
-
-    if (containerWidth <= 0 || containerHeight <= 0) return
-
-    // Use the actual dashboard width (viewport width) as reference,
-    // not the preview container width — the preview is narrow but the
-    // dashboard is wide, so using the preview width would give wrong proportions.
-    const dashboardWidth = typeof window !== 'undefined' ? window.innerWidth : 1200
-
-    // Match react-grid-layout's exact pixel calculation:
-    //   colWidth = (containerWidth - margin*(cols-1) - padding*2) / cols
-    //   itemWidth = colWidth * w + (w-1) * margin
-    //   itemHeight = rowHeight * h + (h-1) * margin
-    const colWidth = (dashboardWidth - GRID_MARGIN[0] * (GRID_COLS - 1) - GRID_CONTAINER_PADDING[0] * 2) / GRID_COLS
-    const pixelW = colWidth * defaultW + Math.max(0, defaultW - 1) * GRID_MARGIN[0]
-    const pixelH = GRID_ROW_HEIGHT * defaultH + Math.max(0, defaultH - 1) * GRID_MARGIN[1]
-    const aspectRatio = pixelW / pixelH
-
-    // Fit component proportion into preview container
-    const fitWidth = Math.min(containerWidth, containerHeight * aspectRatio)
-    const fitHeight = fitWidth / aspectRatio
-
-    setContainerSize({ width: Math.round(fitWidth), height: Math.round(fitHeight) })
-  }, [defaultW, defaultH])
-
-  // Update size on mount and when container/props change
   useEffect(() => {
-    const timer = requestAnimationFrame(() => {
-      updateContainerSize()
-    })
-
-    const resizeObserver = new ResizeObserver(() => {
-      updateContainerSize()
-    })
-
+    const rafId = requestAnimationFrame(measureStage)
+    const resizeObserver = new ResizeObserver(measureStage)
     if (containerRef.current) {
       resizeObserver.observe(containerRef.current)
     }
-
     return () => {
-      cancelAnimationFrame(timer)
+      cancelAnimationFrame(rafId)
       resizeObserver.disconnect()
     }
-  }, [updateContainerSize])
+  }, [measureStage])
 
-  // Show previous data during loading (except on first load)
-  const showLoading = loading && !hasLoadedOnceRef.current
-  const hasError = !!error
+  const effectiveAvail = stageSize ?? {
+    availW: fillContainer ? 520 : 320,
+    availH: fillContainer ? 420 : Math.max(100, maxContentHeight - 16),
+  }
+
+  const frame = useMemo(
+    () =>
+      computePreviewFrame({
+        gridW: defaultW,
+        gridH: defaultH,
+        availW: effectiveAvail.availW,
+        availH: effectiveAvail.availH,
+        dashboardWidth,
+        density,
+      }),
+    [defaultW, defaultH, effectiveAvail.availW, effectiveAvail.availH, dashboardWidth, density]
+  )
 
   return (
     <div className={cn('flex flex-col overflow-hidden', fillContainer && 'h-full', className)}>
-      {/* Header */}
       {showHeader && (
         <div className="flex items-center justify-between px-3 py-2 border-b bg-muted-30 shrink-0">
           <div className="flex items-center gap-2">
             <Eye className="h-4 w-4 text-muted-foreground" />
             <span className="text-sm font-medium">{t('componentPreview.title')}</span>
-            {(loading || isTransitioning) && (
+            {isTransitioning && (
               <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
             )}
           </div>
         </div>
       )}
 
-      {/* Preview area — outer container fills space, inner is proportionally sized */}
+      {/* Stage area: renders true dashboard pixel size with uniform CSS scale */}
       <div
         ref={containerRef}
         className={cn(
-          'w-full bg-muted overflow-hidden relative',
-          'flex items-center justify-center',
-          'transition-opacity duration-normal',
-          isTransitioning && 'opacity-60',
-          fillContainer ? 'flex-1 min-h-0' : ''
+          'w-full bg-muted/35 overflow-hidden relative flex items-center justify-center transition-opacity duration-normal',
+          isTransitioning && 'opacity-70',
+          fillContainer ? 'flex-1 min-h-0 p-4' : 'p-2'
         )}
         style={!fillContainer ? { height: `${maxContentHeight}px` } : undefined}
       >
-        {showLoading ? (
-          <div className="w-full h-full flex items-center justify-center">
-            <Skeleton className="w-full h-full" />
-          </div>
-        ) : hasError ? (
-          <div className="w-full h-full flex flex-col items-center justify-center text-muted-foreground p-4 text-center">
-            <AlertCircle className="h-8 w-8 text-error mb-2" />
-            <p className="text-sm">{t('componentPreview.loadingFailed')}</p>
-            <p className="text-xs text-muted-foreground mt-1">{t('componentPreview.usingStaticData')}</p>
-          </div>
-        ) : (
+        <div
+          className={cn(
+            'relative shrink-0 rounded-lg overflow-hidden shadow-sm transition-[opacity,filter] duration-normal ease-out',
+            isTransitioning && 'blur-[0.5px]'
+          )}
+          style={{
+            width: frame.displayW,
+            height: frame.displayH,
+          }}
+        >
           <div
-            className={cn(
-              'transition-all duration-normal ease-out',
-              isTransitioning && 'blur-[1px]'
-            )}
-            style={containerSize ? {
-              width: containerSize.width,
-              height: containerSize.height,
-            } : undefined}
+            style={{
+              width: frame.naturalW,
+              height: frame.naturalH,
+              transform: frame.scale < 1 ? `scale(${frame.scale})` : undefined,
+              transformOrigin: 'top left',
+            }}
           >
             <ComponentRenderer
-              key={`preview-${componentType}-${(config.backgroundType as string) || 'default'}`}
+              key={`preview-${componentType}-${defaultW}x${defaultH}-${(config.backgroundType as string) || 'default'}`}
               component={mockComponent}
             />
           </div>
-        )}
+        </div>
       </div>
 
-      {/* Footer with component info */}
-      <div className="px-3 py-1.5 border-t shrink-0">
+      {/* Footer with grid units, natural pixels & scale percentage */}
+      <div className="px-3 py-1.5 border-t shrink-0 bg-background">
         <div className="flex items-center justify-between text-xs text-muted-foreground">
-          <span>{meta?.name || componentType}</span>
-          <div className="flex items-center gap-2">
-            {containerSize && (
-              <span className="text-muted-foreground tabular-nums">
-                {containerSize.width}×{containerSize.height}
-              </span>
-            )}
-            <span className="text-muted-foreground">
-              {defaultW}×{defaultH}
-            </span>
+          <span className="truncate">{meta?.name || componentType}</span>
+          <div className="flex items-center gap-2.5 shrink-0 tabular-nums">
+            <span>{defaultW}×{defaultH}</span>
+            <span>{frame.naturalW}×{frame.naturalH}px</span>
+            <span>{Math.round(frame.scale * 100)}%</span>
           </div>
         </div>
       </div>
@@ -319,11 +308,14 @@ export const ComponentPreview = memo(function ComponentPreview({
   return (
     prevProps.componentType === nextProps.componentType &&
     prevProps.title === nextProps.title &&
+    prevProps.showHeader === nextProps.showHeader &&
     prevConfigKey === nextConfigKey &&
     prevDsKey === nextDsKey &&
     prevProps.maxContentHeight === nextProps.maxContentHeight &&
     prevProps.fillContainer === nextProps.fillContainer &&
     prevProps.gridW === nextProps.gridW &&
-    prevProps.gridH === nextProps.gridH
+    prevProps.gridH === nextProps.gridH &&
+    prevProps.density === nextProps.density &&
+    prevProps.dashboardWidth === nextProps.dashboardWidth
   )
 })

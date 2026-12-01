@@ -1398,6 +1398,8 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         previewConfig={componentConfig}
         showTitleInDisplay={isTitleInDisplayComponent(selectedComponent?.type)}
         position={selectedComponent?.position}
+        density={density}
+        dashboardWidth={dashboardCaptureRef.current?.clientWidth || undefined}
       />
 
       {/* Map Editor Dialog */}

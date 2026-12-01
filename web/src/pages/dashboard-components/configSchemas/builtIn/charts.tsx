@@ -53,6 +53,34 @@ function renderTimeSeriesStyleFields(config: any, ctx: SchemaContext, u: Updater
         />
       </div>
 
+      <div className="flex flex-wrap items-center gap-4">
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.smooth ?? true}
+            onCheckedChange={(checked) => updateConfig('smooth')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.smoothCurve')}</span>
+        </label>
+
+        {includeFillArea && (
+          <label className="flex items-center gap-2 cursor-pointer">
+            <Checkbox
+              checked={config.fillArea ?? false}
+              onCheckedChange={(checked) => updateConfig('fillArea')(!!checked)}
+            />
+            <span className="text-sm">{t('visualDashboard.fillArea')}</span>
+          </label>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function renderTimeSeriesDisplayFields(config: any, ctx: SchemaContext, u: Updaters) {
+  const { t } = ctx
+  const { updateConfig } = u
+  return (
+    <div className="space-y-3">
       <div className="grid grid-cols-3 gap-2">
         <Field>
           <Label>{t('visualDashboard.unit')}</Label>
@@ -106,70 +134,44 @@ function renderTimeSeriesStyleFields(config: any, ctx: SchemaContext, u: Updater
       <div className="flex flex-wrap items-center gap-4">
         <label className="flex items-center gap-2 cursor-pointer">
           <Checkbox
-            checked={config.smooth ?? true}
-            onCheckedChange={(checked) => updateConfig('smooth')(!!checked)}
+            checked={config.showGrid ?? true}
+            onCheckedChange={(checked) => updateConfig('showGrid')(!!checked)}
           />
-          <span className="text-sm">{t('visualDashboard.smoothCurve')}</span>
+          <span className="text-sm">{t('visualDashboard.showGrid')}</span>
         </label>
 
-        {includeFillArea && (
-          <label className="flex items-center gap-2 cursor-pointer">
-            <Checkbox
-              checked={config.fillArea ?? false}
-              onCheckedChange={(checked) => updateConfig('fillArea')(!!checked)}
-            />
-            <span className="text-sm">{t('visualDashboard.fillArea')}</span>
-          </label>
-        )}
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.showLegend ?? false}
+            onCheckedChange={(checked) => updateConfig('showLegend')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.showLegend')}</span>
+        </label>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.showTooltip ?? true}
+            onCheckedChange={(checked) => updateConfig('showTooltip')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.showTooltip')}</span>
+        </label>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.showSummary ?? false}
+            onCheckedChange={(checked) => updateConfig('showSummary')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.showSummary')}</span>
+        </label>
+
+        <label className="flex items-center gap-2 cursor-pointer">
+          <Checkbox
+            checked={config.showPoints ?? false}
+            onCheckedChange={(checked) => updateConfig('showPoints')(!!checked)}
+          />
+          <span className="text-sm">{t('visualDashboard.showPoints')}</span>
+        </label>
       </div>
-    </div>
-  )
-}
-
-function renderTimeSeriesDisplayFields(config: any, ctx: SchemaContext, u: Updaters) {
-  const { t } = ctx
-  const { updateConfig } = u
-  return (
-    <div className="flex flex-wrap items-center gap-4">
-      <label className="flex items-center gap-2 cursor-pointer">
-        <Checkbox
-          checked={config.showGrid ?? true}
-          onCheckedChange={(checked) => updateConfig('showGrid')(!!checked)}
-        />
-        <span className="text-sm">{t('visualDashboard.showGrid')}</span>
-      </label>
-
-      <label className="flex items-center gap-2 cursor-pointer">
-        <Checkbox
-          checked={config.showLegend ?? false}
-          onCheckedChange={(checked) => updateConfig('showLegend')(!!checked)}
-        />
-        <span className="text-sm">{t('visualDashboard.showLegend')}</span>
-      </label>
-
-      <label className="flex items-center gap-2 cursor-pointer">
-        <Checkbox
-          checked={config.showTooltip ?? true}
-          onCheckedChange={(checked) => updateConfig('showTooltip')(!!checked)}
-        />
-        <span className="text-sm">{t('visualDashboard.showTooltip')}</span>
-      </label>
-
-      <label className="flex items-center gap-2 cursor-pointer">
-        <Checkbox
-          checked={config.showSummary ?? false}
-          onCheckedChange={(checked) => updateConfig('showSummary')(!!checked)}
-        />
-        <span className="text-sm">{t('visualDashboard.showSummary')}</span>
-      </label>
-
-      <label className="flex items-center gap-2 cursor-pointer">
-        <Checkbox
-          checked={config.showPoints ?? false}
-          onCheckedChange={(checked) => updateConfig('showPoints')(!!checked)}
-        />
-        <span className="text-sm">{t('visualDashboard.showPoints')}</span>
-      </label>
     </div>
   )
 }
@@ -292,7 +294,7 @@ export function getBarChartSchema(config: any, ctx: SchemaContext, u: Updaters):
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-wrap items-center gap-4">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <Checkbox
                         checked={config.stacked ?? false}
@@ -374,27 +376,27 @@ export function getPieChartSchema(config: any, ctx: SchemaContext, u: Updaters):
                     ]}
                   />
 
-                  {config.variant === 'donut' && (
+                  {(config.variant || 'donut') === 'donut' && (
                     <Field>
                       <Label>{t('visualDashboard.innerRadius')}</Label>
-                      <input
+                      <Input
                         type="text"
                         value={config.innerRadius || '60%'}
                         onChange={(e) => updateConfig('innerRadius')(e.target.value)}
                         placeholder="60% or 60"
-                        className="w-full h-9 px-3 rounded-md border border-input bg-card text-sm"
+                        className="h-9"
                       />
                     </Field>
                   )}
 
                   <Field>
                     <Label>{t('visualDashboard.outerRadius')}</Label>
-                    <input
+                    <Input
                       type="text"
                       value={config.outerRadius || '80%'}
                       onChange={(e) => updateConfig('outerRadius')(e.target.value)}
                       placeholder="80% or 80"
-                      className="w-full h-9 px-3 rounded-md border border-input bg-card text-sm"
+                      className="h-9"
                     />
                   </Field>
                 </div>
@@ -406,7 +408,7 @@ export function getPieChartSchema(config: any, ctx: SchemaContext, u: Updaters):
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
-                  <div className="flex items-center gap-4">
+                  <div className="flex flex-wrap items-center gap-4">
                     <label className="flex items-center gap-2 cursor-pointer">
                       <Checkbox
                         checked={config.showLegend ?? false}

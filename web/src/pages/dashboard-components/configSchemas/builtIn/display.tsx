@@ -2,13 +2,6 @@ import React from 'react'
 import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { IconPicker } from '@/components/ui/icon-picker'
@@ -101,16 +94,6 @@ export function getImageDisplaySchema(config: any, ctx: SchemaContext, u: Update
                   </Field>
 
                   <Field>
-                    <Label>{t('visualDashboard.title')}</Label>
-                    <Input
-                      value={config.title || ''}
-                      onChange={(e) => updateConfig('title')(e.target.value)}
-                      placeholder={t('placeholders.imageTitle')}
-                      className="h-9"
-                    />
-                  </Field>
-
-                  <Field>
                     <Label>{t('imageDisplay.caption', 'Caption')}</Label>
                     <Input
                       value={config.caption || ''}
@@ -167,6 +150,25 @@ export function getImageHistorySchema(config: any, ctx: SchemaContext, u: Update
                       { value: 'scale-down', label: t('visualDashboard.fitScaleDown') },
                     ]}
                   />
+                  <div className="flex flex-wrap items-center gap-3">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.rounded ?? true}
+                        onCheckedChange={(checked) => updateConfig('rounded')(!!checked)}
+                      />
+                      <span className="text-xs">{t('visualDashboard.rounded')}</span>
+                    </label>
+                  </div>
+                </div>
+              ),
+            },
+          ],
+          displaySections: [
+            {
+              type: 'custom' as const,
+              render: () => (
+                <div className="space-y-3">
+                  {/* Only fields the component actually consumes (slider viewer, not carousel). */}
                   <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
                     <Field>
                       <Label>{t('visualDashboard.maxImages')}</Label>
@@ -207,37 +209,6 @@ export function getImageHistorySchema(config: any, ctx: SchemaContext, u: Update
                       />
                     </Field>
                   </div>
-                  <div className="flex flex-wrap items-center gap-3">
-                    <label className="flex items-center gap-2">
-                      <Checkbox
-                        checked={config.rounded ?? true}
-                        onCheckedChange={(checked) => updateConfig('rounded')(!!checked)}
-                      />
-                      <span className="text-xs">{t('visualDashboard.rounded')}</span>
-                    </label>
-                  </div>
-                </div>
-              ),
-            },
-          ],
-          displaySections: [
-            {
-              type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  {/* Only fields the component actually consumes. The old
-                      alt / showNavigation / showDots / autoPlay(+interval)
-                      controls wrote keys ImageHistory never read — the
-                      component is a slider viewer, not a carousel. */}
-                  <Field>
-                    <Label>{t('visualDashboard.title')}</Label>
-                    <Input
-                      value={config.title || ''}
-                      onChange={(e) => updateConfig('title')(e.target.value)}
-                      placeholder={t('placeholders.galleryTitle')}
-                      className="h-9"
-                    />
-                  </Field>
                 </div>
               ),
             },
@@ -270,16 +241,9 @@ export function getWebDisplaySchema(config: any, ctx: SchemaContext, u: Updaters
             {
               type: 'custom' as const,
               render: () => (
-                <div className="space-y-4">
-                  <div className="flex items-center gap-4">
-                    <label className="flex items-center gap-2">
-                      <Checkbox
-                        checked={config.sandbox ?? true}
-                        onCheckedChange={(checked) => updateConfig('sandbox')(!!checked)}
-                      />
-                      <span className="text-sm">{t('visualDashboard.sandboxIsolation')}</span>
-                    </label>
-                    <label className="flex items-center gap-2">
+                <div className="space-y-3">
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
                       <Checkbox
                         checked={config.showHeader ?? true}
                         onCheckedChange={(checked) => updateConfig('showHeader')(!!checked)}
@@ -296,26 +260,25 @@ export function getWebDisplaySchema(config: any, ctx: SchemaContext, u: Updaters
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
-                  <Field>
-                    <Label>{t('visualDashboard.title')}</Label>
-                    <Input
-                      value={config.title || ''}
-                      onChange={(e) => updateConfig('title')(e.target.value)}
-                      placeholder={t('placeholders.websiteTitle')}
-                      className="h-9"
-                    />
-                  </Field>
-
-                  <label className="flex items-center gap-2 cursor-pointer">
-                    <Checkbox
-                      /* Reads the legacy misspelled key (allowFullScreen) for
-                         configs saved before the rename — the component prop
-                         is allowFullscreen, the old key never reached it. */
-                      checked={config.allowFullscreen ?? config.allowFullScreen ?? true}
-                      onCheckedChange={(checked) => updateConfig('allowFullscreen')(!!checked)}
-                    />
-                    <span className="text-sm">{t('webDisplay.allowFullscreen', 'Allow Fullscreen')}</span>
-                  </label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.sandbox ?? true}
+                        onCheckedChange={(checked) => updateConfig('sandbox')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.sandboxIsolation')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        /* Reads the legacy misspelled key (allowFullScreen) for
+                           configs saved before the rename — the component prop
+                           is allowFullscreen, the old key never reached it. */
+                        checked={config.allowFullscreen ?? config.allowFullScreen ?? true}
+                        onCheckedChange={(checked) => updateConfig('allowFullscreen')(!!checked)}
+                      />
+                      <span className="text-sm">{t('webDisplay.allowFullscreen', 'Allow Fullscreen')}</span>
+                    </label>
+                  </div>
                 </div>
               ),
             },
@@ -360,24 +323,6 @@ export function getMarkdownDisplaySchema(config: any, ctx: SchemaContext, u: Upd
                       { value: 'minimal', label: t('visualDashboard.minimal') },
                     ]}
                   />
-                </div>
-              ),
-            },
-          ],
-          displaySections: [
-            {
-              type: 'custom' as const,
-              render: () => (
-                <div className="space-y-3">
-                  <Field>
-                    <Label>{t('visualDashboard.title')}</Label>
-                    <Input
-                      value={config.title || ''}
-                      onChange={(e) => updateConfig('title')(e.target.value)}
-                      placeholder={t('placeholders.contentTitle')}
-                      className="h-9"
-                    />
-                  </Field>
                 </div>
               ),
             },
@@ -449,88 +394,6 @@ export function getVideoDisplaySchema(config: any, ctx: SchemaContext, u: Update
                       { value: 'fill', label: t('visualDashboard.fitStretch') },
                     ]}
                   />
-
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                    <Field>
-                      <Label>{t('visualDashboard.autoPlay')}</Label>
-                      <Select
-                        value={String(config.autoplay ?? false)}
-                        onValueChange={(value) => updateConfig('autoplay')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="false">{t('visualDashboard.off')}</SelectItem>
-                          <SelectItem value="true">{t('visualDashboard.on')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field>
-                      <Label>{t('visualDashboard.muted')}</Label>
-                      <Select
-                        value={String(config.muted ?? true)}
-                        onValueChange={(value) => updateConfig('muted')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.muted')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.unmuted')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
-
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                    <Field>
-                      <Label>{t('visualDashboard.showControls')}</Label>
-                      <Select
-                        value={String(config.controls ?? true)}
-                        onValueChange={(value) => updateConfig('controls')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field>
-                      <Label>{t('visualDashboard.loop')}</Label>
-                      <Select
-                        value={String(config.loop ?? false)}
-                        onValueChange={(value) => updateConfig('loop')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="false">{t('visualDashboard.off')}</SelectItem>
-                          <SelectItem value="true">{t('visualDashboard.on')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
-
-                  <Field>
-                    <Label>{t('visualDashboard.fullscreenButton')}</Label>
-                    <Select
-                      value={String(config.showFullscreen ?? true)}
-                      onValueChange={(value) => updateConfig('showFullscreen')(value === 'true')}
-                    >
-                      <SelectTrigger className="w-full h-9">
-                        <SelectValue />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                        <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                      </SelectContent>
-                    </Select>
-                  </Field>
                 </div>
               ),
             },
@@ -553,15 +416,43 @@ export function getVideoDisplaySchema(config: any, ctx: SchemaContext, u: Update
                     </p>
                   </Field>
 
-                  <Field>
-                    <Label>{t('visualDashboard.title')}</Label>
-                    <Input
-                      value={config.title || ''}
-                      onChange={(e) => updateConfig('title')(e.target.value)}
-                      placeholder={t('placeholders.videoTitle')}
-                      className="h-9"
-                    />
-                  </Field>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.autoplay ?? false}
+                        onCheckedChange={(checked) => updateConfig('autoplay')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.autoPlay')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.muted ?? true}
+                        onCheckedChange={(checked) => updateConfig('muted')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.muted')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.controls ?? true}
+                        onCheckedChange={(checked) => updateConfig('controls')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.showControls')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.loop ?? false}
+                        onCheckedChange={(checked) => updateConfig('loop')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.loop')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.showFullscreen ?? true}
+                        onCheckedChange={(checked) => updateConfig('showFullscreen')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.fullscreenButton')}</span>
+                    </label>
+                  </div>
                 </div>
               ),
             },
@@ -662,9 +553,16 @@ export function getStatusTableSchema(config: any, ctx: SchemaContext, u: Updater
                 ]}
               />
             </div>
-
-            {tableMode === 'metrics' && (
-              <>
+          </div>
+        ),
+      },
+    ],
+    displaySections: tableMode === 'metrics'
+      ? [
+          {
+            type: 'custom' as const,
+            render: () => (
+              <div className="space-y-3">
                 <div className="grid grid-cols-2 gap-2">
                   <Field>
                     <Label>{t('visualDashboard.warningThreshold')}</Label>
@@ -692,12 +590,11 @@ export function getStatusTableSchema(config: any, ctx: SchemaContext, u: Updater
                   />
                   <span className="text-sm">{t('visualDashboard.showSparkline')}</span>
                 </label>
-              </>
-            )}
-          </div>
-        ),
-      },
-    ],
+              </div>
+            ),
+          },
+        ]
+      : undefined,
     dataSourceSections: tableMode === 'metrics'
       ? [
           {
@@ -724,27 +621,34 @@ export function getClockBannerSchema(config: any, ctx: SchemaContext, u: Updater
         type: 'custom' as const,
         render: () => (
           <div className="space-y-3">
-            <div className="grid grid-cols-2 gap-3">
-              <SelectField
-                label={t('visualDashboard.hourFormat')}
-                value={config.hourFormat || '24h'}
-                onChange={updateConfig('hourFormat')}
-                options={[
-                  { value: '24h', label: '24h' },
-                  { value: '12h', label: '12h' },
-                ]}
-              />
-              <SelectField
-                label={t('visualDashboard.cardStyle')}
-                value={config.cardStyle || 'default'}
-                onChange={updateConfig('cardStyle')}
-                options={[
-                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
-                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
-                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
-                ]}
-              />
-            </div>
+            <SelectField
+              label={t('visualDashboard.cardStyle')}
+              value={config.cardStyle || 'default'}
+              onChange={updateConfig('cardStyle')}
+              options={[
+                { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+              ]}
+            />
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
+            <SelectField
+              label={t('visualDashboard.hourFormat')}
+              value={config.hourFormat || '24h'}
+              onChange={updateConfig('hourFormat')}
+              options={[
+                { value: '24h', label: '24h' },
+                { value: '12h', label: '12h' },
+              ]}
+            />
 
             <Field>
               <Label>{t('visualDashboard.subtitle')}</Label>

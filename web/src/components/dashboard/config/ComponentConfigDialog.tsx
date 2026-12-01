@@ -1,12 +1,10 @@
 /**
  * ComponentConfigDialog Component
  *
- * Full-screen dialog for configuring dashboard components.
+ * Unified full-screen dialog for configuring dashboard components.
  * Layout:
- * - Desktop: Left = Preview (full height), Right = Style | Display | Data Source | Transform tabs
- * - Mobile: Full-screen with scrollable tiled sections
- *
- * Fully responsive with touch-friendly controls and safe area support.
+ * - Desktop: Left = proportional ComponentPreview, Right = Config (Title / Style / Display) | Data Source | Transform | Advanced tabs
+ * - Mobile: Full-screen with scrollable accordions mirroring the same standard structure
  */
 
 import { getPortalRoot } from '@/lib/portal'
@@ -36,14 +34,13 @@ import {
 } from '@/components/automation/dialog'
 import { ConfigRenderer } from './ConfigRenderer'
 import { ComponentPreview } from './ComponentPreview'
-import ComponentRenderer from '@/components/dashboard/registry/ComponentRenderer'
 import { UnifiedDataSourceConfig } from './UnifiedDataSourceConfig'
 import { DataTransformConfig } from './DataTransformConfig'
 import { getComponentMeta } from '@/components/dashboard/registry/registry'
 import type { ComponentConfigSchema } from './ComponentConfigBuilder'
-import type { DataSource, DataSourceOrList, DataSourceMode, ComponentPosition, ImplementedComponentType, DashboardComponent } from '@/types/dashboard'
+import type { DataSource, DataSourceOrList, DataSourceMode, ComponentPosition, ImplementedComponentType } from '@/types/dashboard'
 import { normalizeDataSource, getSourceId } from '@/types/dashboard'
-import { dialogHeader, responsiveCols } from '@/design-system/tokens/size'
+import { dialogHeader } from '@/design-system/tokens/size'
 import { useIsMobile, useSafeAreaInsets } from '@/hooks/useMobile'
 import { useMobileBodyScrollLock } from '@/hooks/useBodyScrollLock'
 
@@ -58,10 +55,46 @@ export interface ComponentConfigDialogProps {
   // Preview props
   previewDataSource?: DataSource
   previewConfig?: Record<string, unknown>
-  // Show title in display section instead of separate input
+  // Show title in config tab
   showTitleInDisplay?: boolean
-  // Component position for preview sizing
+  // Component position & parent grid geometry for 1:1 proportional preview
   position?: ComponentPosition
+  density?: 'compact' | 'normal' | 'spacious'
+  dashboardWidth?: number
+}
+
+type ConfigTabValue = 'config' | 'datasource' | 'transform' | 'advanced'
+type TransformChartType = 'pie' | 'bar' | 'line' | 'area' | 'card' | 'sparkline' | 'led' | 'progress'
+
+function toTransformChartType(componentType: string): TransformChartType | undefined {
+  switch (componentType) {
+    case 'line-chart': return 'line'
+    case 'area-chart': return 'area'
+    case 'bar-chart': return 'bar'
+    case 'pie-chart': return 'pie'
+    case 'sparkline': return 'sparkline'
+    case 'value-card': return 'card'
+    case 'progress-bar': return 'progress'
+    case 'led-indicator': return 'led'
+    default: return undefined
+  }
+}
+
+function ConfigSubsection({
+  title,
+  children,
+}: {
+  title: string
+  children: React.ReactNode
+}) {
+  return (
+    <div className="border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
+      <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
+        {title}
+      </div>
+      {children}
+    </div>
+  )
 }
 
 export function ComponentConfigDialog({
@@ -76,6 +109,8 @@ export function ComponentConfigDialog({
   previewConfig = {},
   showTitleInDisplay = true,
   position,
+  density,
+  dashboardWidth,
 }: ComponentConfigDialogProps) {
   const { t } = useTranslation('dashboardComponents')
   const isMobile = useIsMobile()
@@ -88,13 +123,17 @@ export function ComponentConfigDialog({
   const displaySections = configSchema?.displaySections ?? []
   const advancedSections = configSchema?.advancedSections ?? []
   const allSections = configSchema?.sections ?? []
+  const legacyOtherSections = useMemo(
+    () => allSections.filter((s) => s.type !== 'data-source'),
+    [allSections]
+  )
 
-  const hasDataSource = dataSourceSections.length > 0 || allSections.some(s => s.type === 'data-source')
+  const hasDataSource = dataSourceSections.length > 0 || allSections.some((s) => s.type === 'data-source')
   const hasStyleConfig = styleSections.length > 0
-  const hasDisplayConfig = showTitleInDisplay || displaySections.length > 0 || allSections.some(s => s.type !== 'data-source')
+  const hasDisplayConfig = displaySections.length > 0
+  const hasLegacyConfig = !hasStyleConfig && !hasDisplayConfig && legacyOtherSections.length > 0
   const hasAdvancedConfig = advancedSections.length > 0
 
-  // Desktop preview: build mock component for direct rendering
   const meta = getComponentMeta(componentType as ImplementedComponentType)
 
   // Compute suggestedMode for DataSource config based on component type
@@ -109,66 +148,38 @@ export function ComponentConfigDialog({
     if (infoTypes.includes(componentType)) return 'info'
     return undefined
   }, [componentType])
+
   const previewGridW = position?.w ?? meta?.sizeConstraints.defaultW ?? 4
   const previewGridH = position?.h ?? meta?.sizeConstraints.defaultH ?? 3
 
-  const previewMockComponent = useMemo((): DashboardComponent => ({
-    id: 'preview',
-    type: componentType as ImplementedComponentType,
-    position: { x: 0, y: 0, w: previewGridW, h: previewGridH },
-    title: title || (previewConfig?.label as string) || (previewConfig?.title as string) || '',
-    config: { ...previewConfig, editMode: true },
-    dataSource: previewDataSource,
-  }), [componentType, previewGridW, previewGridH, title, previewConfig, previewDataSource])
-
-  // Calculate the pixel-based aspect ratio matching react-grid-layout's actual rendering.
-  // Grid unit ratio (4/3) is wrong because width scales with container width while height is fixed.
-  const previewPixelAspectRatio = useMemo(() => {
-    const GRID_ROW_HEIGHT = 60
-    const MARGIN = 4
-    const PADDING = 4
-    const COLS = responsiveCols.lg  // 12
-    const dashboardWidth = typeof window !== 'undefined' ? window.innerWidth : 1200
-    const colWidth = (dashboardWidth - MARGIN * (COLS - 1) - PADDING * 2) / COLS
-    const pixelW = colWidth * previewGridW + Math.max(0, previewGridW - 1) * MARGIN
-    const pixelH = GRID_ROW_HEIGHT * previewGridH + Math.max(0, previewGridH - 1) * MARGIN
-    return pixelW / pixelH
-  }, [previewGridW, previewGridH])
-
   // Tab states
   const [mobileDataSourceTab, setMobileDataSourceTab] = useState<'datasource' | 'transform'>('datasource')
-  const [configTabValue, setConfigTabValue] = useState<'style' | 'display' | 'datasource' | 'transform' | 'advanced'>('display')
-
-  // Mobile collapsible sections state
-  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['dataSource', 'display']))
+  const [configTabValue, setConfigTabValue] = useState<ConfigTabValue>('config')
+  const [expandedSections, setExpandedSections] = useState<Set<string>>(new Set(['config', 'dataSource']))
 
   // Reset state when dialog opens
   useEffect(() => {
     if (open) {
       setMobileDataSourceTab('datasource')
-      setConfigTabValue(hasStyleConfig ? 'style' : 'display')
-      setExpandedSections(new Set(['dataSource', 'display']))
+      setConfigTabValue('config')
+      setExpandedSections(new Set(['config', 'dataSource']))
     }
-  }, [open, hasStyleConfig])
-
-  // Toggle mobile section expansion
-  const toggleSection = useCallback((sectionKey: string) => {
-    setExpandedSections(prev => {
-      const newSet = new Set(prev)
-      if (newSet.has(sectionKey)) {
-        newSet.delete(sectionKey)
-      } else {
-        newSet.add(sectionKey)
-      }
-      return newSet
-    })
-  }, [])
+  }, [open, componentType])
 
   // Lock body scroll when mobile dialog is open to prevent layout shift
   useMobileBodyScrollLock(isMobile && open)
 
+  const toggleSection = useCallback((sectionKey: string) => {
+    setExpandedSections((prev) => {
+      const next = new Set(prev)
+      if (next.has(sectionKey)) next.delete(sectionKey)
+      else next.add(sectionKey)
+      return next
+    })
+  }, [])
+
   // Extract data source section props
-  const dataSourceSection = [...dataSourceSections, ...allSections].find(s => s.type === 'data-source')
+  const dataSourceSection = [...dataSourceSections, ...allSections].find((s) => s.type === 'data-source')
   const dataSourceProps = dataSourceSection?.type === 'data-source' ? dataSourceSection.props : null
   const multiple = dataSourceProps?.multiple ?? false
   const maxSources = dataSourceProps?.maxSources
@@ -188,8 +199,25 @@ export function ComponentConfigDialog({
 
   const shouldShowDataTransform = hasConfiguredDataSource && supportsDataTransform && !hasDeviceInfoOnly
 
+  // Recover safely to 'config' tab when a conditional tab disappears (e.g. status-table -> devices)
+  useEffect(() => {
+    if (configTabValue === 'datasource' && !hasDataSource) {
+      setConfigTabValue('config')
+    } else if (configTabValue === 'transform' && !shouldShowDataTransform) {
+      setConfigTabValue('config')
+    } else if (configTabValue === 'advanced' && !hasAdvancedConfig) {
+      setConfigTabValue('config')
+    }
+  }, [configTabValue, hasDataSource, shouldShowDataTransform, hasAdvancedConfig])
+
+  useEffect(() => {
+    if (mobileDataSourceTab === 'transform' && !shouldShowDataTransform) {
+      setMobileDataSourceTab('datasource')
+    }
+  }, [mobileDataSourceTab, shouldShowDataTransform])
+
   const handleDataSourceChange = (dataSource: DataSourceOrList | DataSource | undefined) => {
-    dataSourceProps?.onChange(dataSource as any)
+    dataSourceProps?.onChange(dataSource as DataSourceOrList | undefined)
   }
 
   // Preview key
@@ -197,10 +225,12 @@ export function ComponentConfigDialog({
   const coreIdentifier = useMemo(() => {
     if (!previewDataSource) return 'preview-no-ds'
     const sources = normalizeDataSource(previewDataSource)
-    return sources.map(s => {
-      const tw = s.timeWindow ? `${s.timeWindow.type}:${s.timeWindow.startTime ?? ''}:${s.timeWindow.endTime ?? ''}` : ''
-      return `${s.type}:${getSourceId(s) || ''}:${s.metricId || s.property || s.infoProperty || ''}:${s.command || ''}:${s.aggregateExt ?? ''}:${tw}:${s.limit ?? ''}`
-    }).join('|')
+    return sources
+      .map((s) => {
+        const tw = s.timeWindow ? `${s.timeWindow.type}:${s.timeWindow.startTime ?? ''}:${s.timeWindow.endTime ?? ''}` : ''
+        return `${s.type}:${getSourceId(s) || ''}:${s.metricId || s.property || s.infoProperty || ''}:${s.command || ''}:${s.aggregateExt ?? ''}:${tw}:${s.limit ?? ''}`
+      })
+      .join('|')
   }, [previewDataSource])
 
   useEffect(() => {
@@ -210,54 +240,69 @@ export function ComponentConfigDialog({
   const handleDataTransformChange = (updates: Partial<DataSource>) => {
     if (!previewDataSource) return
     const sources = normalizeDataSource(previewDataSource)
-    const updatedSources = sources.map(source => ({ ...source, ...updates }))
+    const updatedSources = sources.map((source) => ({ ...source, ...updates }))
     const result = Array.isArray(previewDataSource) ? updatedSources : updatedSources[0]
-    dataSourceProps?.onChange(result as any)
+    dataSourceProps?.onChange(result as DataSourceOrList)
   }
-
-  // Sections
-  const filteredStyleSections = styleSections.length > 0 ? styleSections : allSections.filter(s => s.type !== 'data-source')
 
   const livePreviewConfig = useMemo(() => ({ ...previewConfig, title }), [previewConfig, title])
   const livePreviewDataSource = useMemo(() => previewDataSource, [previewDataSource])
 
-  const titleSection = useMemo(() => showTitleInDisplay ? [{
-    type: 'custom' as const,
-    render: () => (
-      <Field>
-        <Label htmlFor="component-title-display">{t('componentConfig.displayTitle')}</Label>
-        <Input
-          id="component-title-display"
-          value={title}
-          onChange={(e) => onTitleChange(e.target.value)}
-          placeholder={t('componentConfig.titlePlaceholder')}
-          className="h-10"
-        />
-      </Field>
-    ),
-  }] : [], [showTitleInDisplay, title, onTitleChange, t])
+  // Render unified Config tab body (Title + Style + Display / Legacy)
+  const renderUnifiedConfigSections = () => (
+    <div className="space-y-4">
+      {showTitleInDisplay && (
+        <div className="pb-1">
+          <Field>
+            <Label htmlFor="component-title-display">{t('componentConfig.displayTitle')}</Label>
+            <Input
+              id="component-title-display"
+              value={title}
+              onChange={(e) => onTitleChange(e.target.value)}
+              placeholder={t('componentConfig.titlePlaceholder')}
+              className="h-9"
+            />
+          </Field>
+        </div>
+      )}
 
-  const enhancedDisplaySections = useMemo(() => {
-    if (showTitleInDisplay && displaySections.length > 0) {
-      return [...titleSection, ...displaySections]
+      {hasStyleConfig && (
+        <ConfigSubsection title={t('componentConfig.style')}>
+          <ConfigRenderer sections={styleSections} />
+        </ConfigSubsection>
+      )}
+
+      {hasDisplayConfig && (
+        <ConfigSubsection title={t('componentConfig.display')}>
+          <ConfigRenderer sections={displaySections} />
+        </ConfigSubsection>
+      )}
+
+      {hasLegacyConfig && (
+        <ConfigSubsection title={t('componentConfig.configOptions')}>
+          <ConfigRenderer sections={legacyOtherSections} />
+        </ConfigSubsection>
+      )}
+    </div>
+  )
+
+  const handleSaveClick = async () => {
+    setSaving(true)
+    try {
+      await onSave()
+    } finally {
+      setSaving(false)
     }
-    return displaySections
-  }, [showTitleInDisplay, titleSection, displaySections])
+  }
 
-  const finalDisplaySections = showTitleInDisplay ? enhancedDisplaySections : displaySections
-
-  // For mobile: render full-screen portal
+  // Mobile layout
   if (isMobile) {
     return createPortal(
       <>
         {open && (
           <div className="fixed inset-0 z-[100] bg-background animate-in fade-in duration-normal">
             <div className="flex h-full w-full flex-col">
-              {/* Header */}
               <div
-                // Body is bg-background (page chrome); override dialogHeader's
-                // bg-popover so the notch/status band matches dark page tokens
-                // (#4 contract for full-bleed mobile surfaces).
                 className={cn(dialogHeader, 'bg-background')}
                 style={{ paddingTop: `calc(1rem + ${insets.top}px)` }}
               >
@@ -266,7 +311,7 @@ export function ComponentConfigDialog({
                   <div className="min-w-0 flex-1">
                     <h1 className="text-base font-semibold truncate">{t('componentConfig.editComponent')}</h1>
                     <p className="text-xs text-muted-foreground truncate">
-                      {componentType.replace(/-/g, ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                      {componentType.replace(/-/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase())}
                     </p>
                   </div>
                 </div>
@@ -275,16 +320,15 @@ export function ComponentConfigDialog({
                 </Button>
               </div>
 
-              {/* Scrollable Content */}
               <div className="flex-1 overflow-y-auto overflow-x-hidden">
                 <div className="p-4 space-y-4">
-                  {/* Preview Card */}
+                  {/* Preview */}
                   <MobileConfigCard
                     title={t('componentConfig.preview')}
                     isExpanded={expandedSections.has('preview')}
                     onToggle={() => toggleSection('preview')}
                   >
-                    <div className="rounded-lg border p-4">
+                    <div className="rounded-lg border overflow-hidden">
                       <ComponentPreview
                         key={previewKey}
                         componentType={componentType}
@@ -292,12 +336,25 @@ export function ComponentConfigDialog({
                         dataSource={livePreviewDataSource}
                         title={title}
                         showHeader={true}
-                        maxContentHeight={280}
+                        maxContentHeight={240}
+                        gridW={previewGridW}
+                        gridH={previewGridH}
+                        density={density}
+                        dashboardWidth={dashboardWidth}
                       />
                     </div>
                   </MobileConfigCard>
 
-                  {/* Data Source Card */}
+                  {/* Unified Config */}
+                  <MobileConfigCard
+                    title={t('componentConfig.config')}
+                    isExpanded={expandedSections.has('config')}
+                    onToggle={() => toggleSection('config')}
+                  >
+                    {renderUnifiedConfigSections()}
+                  </MobileConfigCard>
+
+                  {/* Data Source & Transform */}
                   {hasDataSource && (
                     <MobileConfigCard
                       title={t('componentConfig.dataSource')}
@@ -305,10 +362,8 @@ export function ComponentConfigDialog({
                       onToggle={() => toggleSection('dataSource')}
                     >
                       {dataSourceSection ? (
-                        // Legacy: has a proper data-source section
                         shouldShowDataTransform ? (
                           <div className="space-y-3">
-                            {/* Inner tabs */}
                             <div className="flex gap-2 p-1 bg-muted rounded-lg">
                               <button
                                 onClick={() => setMobileDataSourceTab('datasource')}
@@ -333,68 +388,55 @@ export function ComponentConfigDialog({
                             </div>
 
                             {mobileDataSourceTab === 'datasource' && (
-                              <UnifiedDataSourceConfig
-                                value={previewDataSource}
-                                onChange={handleDataSourceChange}
-                                allowedTypes={dataSourceProps?.allowedTypes}
-                                multiple={multiple}
-                                maxSources={maxSources}
-                                suggestedMode={suggestedMode}
-                              />
+                              <>
+                                <UnifiedDataSourceConfig
+                                  value={previewDataSource}
+                                  onChange={handleDataSourceChange}
+                                  allowedTypes={dataSourceProps?.allowedTypes}
+                                  multiple={multiple}
+                                  maxSources={maxSources}
+                                  suggestedMode={suggestedMode}
+                                />
+                                {dataSourceSections.length > 1 && (
+                                  <div className="pt-3 border-t">
+                                    <ConfigRenderer sections={dataSourceSections.slice(1)} />
+                                  </div>
+                                )}
+                              </>
                             )}
 
                             {mobileDataSourceTab === 'transform' && (
                               <DataTransformConfig
                                 dataSource={previewDataSource}
                                 onChange={handleDataTransformChange}
-                                chartType={componentType.replace(/-chart$/, '') as any}
+                                chartType={toTransformChartType(componentType)}
                               />
                             )}
                           </div>
                         ) : (
-                          <UnifiedDataSourceConfig
-                            value={previewDataSource}
-                            onChange={handleDataSourceChange}
-                            allowedTypes={dataSourceProps?.allowedTypes}
-                            multiple={multiple}
-                            maxSources={maxSources}
-                            suggestedMode={suggestedMode}
-                          />
+                          <>
+                            <UnifiedDataSourceConfig
+                              value={previewDataSource}
+                              onChange={handleDataSourceChange}
+                              allowedTypes={dataSourceProps?.allowedTypes}
+                              multiple={multiple}
+                              maxSources={maxSources}
+                              suggestedMode={suggestedMode}
+                            />
+                            {dataSourceSections.length > 1 && (
+                              <div className="pt-3 border-t">
+                                <ConfigRenderer sections={dataSourceSections.slice(1)} />
+                              </div>
+                            )}
+                          </>
                         )
                       ) : (
-                        // New: custom dataSourceSections (e.g., DualModeSourceField)
                         <ConfigRenderer sections={dataSourceSections} />
                       )}
                     </MobileConfigCard>
                   )}
 
-                  {/* Transform Card (separate) */}
-                  {shouldShowDataTransform && !hasDataSource && (
-                    <MobileConfigCard
-                      title={t('componentConfig.transform')}
-                      isExpanded={expandedSections.has('transform')}
-                      onToggle={() => toggleSection('transform')}
-                    >
-                      <DataTransformConfig
-                        dataSource={previewDataSource}
-                        onChange={handleDataTransformChange}
-                        chartType={componentType.replace(/-chart$/, '') as any}
-                      />
-                    </MobileConfigCard>
-                  )}
-
-                  {/* Style Card */}
-                  {hasStyleConfig && (
-                    <MobileConfigCard
-                      title={t('componentConfig.style')}
-                      isExpanded={expandedSections.has('style')}
-                      onToggle={() => toggleSection('style')}
-                    >
-                      <ConfigRenderer sections={filteredStyleSections} />
-                    </MobileConfigCard>
-                  )}
-
-                  {/* Advanced Card */}
+                  {/* Advanced */}
                   {hasAdvancedConfig && (
                     <MobileConfigCard
                       title={t('componentConfig.advanced', 'Advanced')}
@@ -404,32 +446,9 @@ export function ComponentConfigDialog({
                       <ConfigRenderer sections={advancedSections} />
                     </MobileConfigCard>
                   )}
-
-                  {/* Display Card */}
-                  {hasDisplayConfig && (
-                    <MobileConfigCard
-                      title={t('componentConfig.display')}
-                      isExpanded={expandedSections.has('display')}
-                      onToggle={() => toggleSection('display')}
-                    >
-                      <ConfigRenderer sections={finalDisplaySections} />
-                    </MobileConfigCard>
-                  )}
-
-                  {/* Legacy fallback */}
-                  {!hasDataSource && !hasStyleConfig && !displaySections.length && allSections.length > 0 && (
-                    <MobileConfigCard
-                      title={t('componentConfig.configOptions')}
-                      isExpanded={true}
-                      onToggle={() => {}}
-                    >
-                      <ConfigRenderer sections={allSections} />
-                    </MobileConfigCard>
-                  )}
                 </div>
               </div>
 
-              {/* Footer */}
               <div
                 className="flex items-center justify-end gap-3 px-4 py-4 border-t shrink-0"
                 style={{ paddingBottom: `calc(1rem + ${insets.bottom}px)` }}
@@ -437,7 +456,7 @@ export function ComponentConfigDialog({
                 <Button variant="outline" onClick={onClose} className="min-w-[80px]">
                   {t('common.cancel')}
                 </Button>
-                <Button onClick={async () => { setSaving(true); try { await onSave() } finally { setSaving(false) } }} className="min-w-[80px]" disabled={saving}>
+                <Button onClick={handleSaveClick} className="min-w-[80px]" disabled={saving}>
                   {saving && <Loader2 className="h-4 w-4 mr-1.5 animate-spin" />}
                   {t('common.saveChanges')}
                 </Button>
@@ -445,14 +464,14 @@ export function ComponentConfigDialog({
             </div>
           </div>
         )}
-      </>, getPortalRoot()
+      </>,
+      getPortalRoot()
     )
   }
 
-  // For desktop: use FullScreenDialog
+  // Desktop FullScreenDialog
   return (
-    <FullScreenDialog open={open} onOpenChange={(open) => !open && onClose()}>
-      {/* Header */}
+    <FullScreenDialog open={open} onOpenChange={(nextOpen) => !nextOpen && onClose()}>
       <FullScreenDialogHeader
         icon={<Settings className="h-5 w-5" />}
         iconBg="bg-muted"
@@ -461,129 +480,108 @@ export function ComponentConfigDialog({
         onClose={onClose}
       />
 
-      {/* Content Area */}
       <FullScreenDialogContent className="!p-0">
         <div className="h-full w-full flex">
-          {/* Left: Preview */}
+          {/* Left: Proportional True-Pixel Preview */}
           <div className="flex-1 flex flex-col overflow-hidden min-w-0 border-r border-border">
-            <div className="flex-1 flex items-center justify-center p-4 min-h-0">
-              <div
-                className="rounded-lg overflow-hidden border bg-background shadow-sm max-w-lg max-h-full"
-                style={{ aspectRatio: `${previewPixelAspectRatio}`, width: '100%' }}
-              >
-                <ComponentRenderer
-                  key={`${previewKey}-${previewGridW}x${previewGridH}`}
-                  component={previewMockComponent}
-                />
-              </div>
-            </div>
+            <ComponentPreview
+              key={previewKey}
+              componentType={componentType}
+              config={livePreviewConfig}
+              dataSource={livePreviewDataSource}
+              title={title}
+              showHeader={true}
+              fillContainer={true}
+              gridW={previewGridW}
+              gridH={previewGridH}
+              density={density}
+              dashboardWidth={dashboardWidth}
+            />
           </div>
 
-          {/* Right: Config tabs */}
-          <div className="flex-1 flex flex-col overflow-hidden min-w-0">
-            {(hasStyleConfig || hasDisplayConfig || hasDataSource) ? (
-              <Tabs value={configTabValue} onValueChange={(v) => setConfigTabValue(v as typeof configTabValue)} className="flex-1 flex flex-col min-h-0">
-                <TabsList className="w-full justify-start px-4 h-12 shrink-0 border-b rounded-none bg-transparent">
-                  {hasStyleConfig && (
-                    <TabsTrigger value="style" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
-                      {t('componentConfig.style')}
-                    </TabsTrigger>
-                  )}
-                  {hasDisplayConfig && (
-                    <TabsTrigger value="display" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
-                      {t('componentConfig.display')}
-                    </TabsTrigger>
-                  )}
-                  {hasDataSource && (
-                    <TabsTrigger value="datasource" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
-                      {t('componentConfig.dataSource')}
-                    </TabsTrigger>
-                  )}
-                  {hasAdvancedConfig && (
-                    <TabsTrigger value="advanced" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
-                      {t('componentConfig.advanced', 'Advanced')}
-                    </TabsTrigger>
-                  )}
-                  {shouldShowDataTransform && (
-                    <TabsTrigger value="transform" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
-                      {t('componentConfig.transform')}
-                    </TabsTrigger>
-                  )}
-                </TabsList>
-
-                {hasStyleConfig && (
-                  <TabsContent value="style" className="flex-1 min-h-0 overflow-y-auto p-4">
-                    <ConfigRenderer sections={filteredStyleSections} />
-                  </TabsContent>
-                )}
-
-                {hasDisplayConfig && (
-                  <TabsContent value="display" className="flex-1 min-h-0 overflow-y-auto p-4">
-                    <ConfigRenderer sections={finalDisplaySections} />
-                  </TabsContent>
-                )}
-
+          {/* Right: Standardized Tabs */}
+          <div className="w-1/2 lg:w-[460px] xl:w-[500px] shrink-0 flex flex-col overflow-hidden min-w-0 bg-background">
+            <Tabs
+              value={configTabValue}
+              onValueChange={(v) => setConfigTabValue(v as ConfigTabValue)}
+              className="flex-1 flex flex-col min-h-0"
+            >
+              <TabsList className="w-full justify-start px-4 h-12 shrink-0 border-b rounded-none bg-transparent gap-1">
+                <TabsTrigger value="config" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
+                  {t('componentConfig.config')}
+                </TabsTrigger>
                 {hasDataSource && (
-                  <TabsContent value="datasource" className="flex-1 min-h-0 overflow-y-auto">
-                    {dataSourceSection ? (
-                      // Legacy: first section is a data-source type → render UnifiedDataSourceConfig
-                      <>
-                        <UnifiedDataSourceConfig
-                          value={previewDataSource}
-                          onChange={handleDataSourceChange}
-                          allowedTypes={dataSourceProps?.allowedTypes}
-                          multiple={multiple}
-                          maxSources={maxSources}
-                          suggestedMode={suggestedMode}
-                        />
-                        {dataSourceSections.length > 1 && (
-                          <div className="px-5 py-3 border-t">
-                            <ConfigRenderer sections={dataSourceSections.slice(1)} />
-                          </div>
-                        )}
-                      </>
-                    ) : (
-                      // New: custom dataSourceSections (e.g., DualModeSourceField)
-                      <div className="p-4">
-                        <ConfigRenderer sections={dataSourceSections} />
-                      </div>
-                    )}
-                  </TabsContent>
+                  <TabsTrigger value="datasource" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
+                    {t('componentConfig.dataSource')}
+                  </TabsTrigger>
                 )}
-
-                {hasAdvancedConfig && (
-                  <TabsContent value="advanced" className="flex-1 min-h-0 overflow-y-auto p-4">
-                    <ConfigRenderer sections={advancedSections} />
-                  </TabsContent>
-                )}
-
                 {shouldShowDataTransform && (
-                  <TabsContent value="transform" className="flex-1 min-h-0 overflow-y-auto p-4">
-                    <DataTransformConfig
-                      dataSource={previewDataSource}
-                      onChange={handleDataTransformChange}
-                      chartType={componentType.replace(/-chart$/, '') as any}
-                    />
-                  </TabsContent>
+                  <TabsTrigger value="transform" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
+                    {t('componentConfig.transform')}
+                  </TabsTrigger>
                 )}
-              </Tabs>
-            ) : (
-              !hasStyleConfig && !hasDisplayConfig && allSections.length > 0 && (
-                <div className="flex-1 overflow-y-auto p-4">
-                  <ConfigRenderer sections={allSections} />
-                </div>
-              )
-            )}
+                {hasAdvancedConfig && (
+                  <TabsTrigger value="advanced" className="data-[state=active]:bg-card data-[state=active]:shadow-sm rounded-lg">
+                    {t('componentConfig.advanced', 'Advanced')}
+                  </TabsTrigger>
+                )}
+              </TabsList>
+
+              <TabsContent value="config" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
+                {renderUnifiedConfigSections()}
+              </TabsContent>
+
+              {hasDataSource && (
+                <TabsContent value="datasource" className="flex-1 min-h-0 overflow-y-auto mt-0">
+                  {dataSourceSection ? (
+                    <>
+                      <UnifiedDataSourceConfig
+                        value={previewDataSource}
+                        onChange={handleDataSourceChange}
+                        allowedTypes={dataSourceProps?.allowedTypes}
+                        multiple={multiple}
+                        maxSources={maxSources}
+                        suggestedMode={suggestedMode}
+                      />
+                      {dataSourceSections.length > 1 && (
+                        <div className="px-5 py-3 border-t">
+                          <ConfigRenderer sections={dataSourceSections.slice(1)} />
+                        </div>
+                      )}
+                    </>
+                  ) : (
+                    <div className="p-4">
+                      <ConfigRenderer sections={dataSourceSections} />
+                    </div>
+                  )}
+                </TabsContent>
+              )}
+
+              {shouldShowDataTransform && (
+                <TabsContent value="transform" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
+                  <DataTransformConfig
+                    dataSource={previewDataSource}
+                    onChange={handleDataTransformChange}
+                    chartType={toTransformChartType(componentType)}
+                  />
+                </TabsContent>
+              )}
+
+              {hasAdvancedConfig && (
+                <TabsContent value="advanced" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
+                  <ConfigRenderer sections={advancedSections} />
+                </TabsContent>
+              )}
+            </Tabs>
           </div>
         </div>
       </FullScreenDialogContent>
 
-      {/* Footer */}
       <FullScreenDialogFooter>
         <Button variant="outline" onClick={onClose}>
           {t('common.cancel')}
         </Button>
-        <Button onClick={async () => { setSaving(true); try { await onSave() } finally { setSaving(false) } }} disabled={saving}>
+        <Button onClick={handleSaveClick} disabled={saving}>
           {saving ? <Loader2 className="h-4 w-4 mr-2 animate-spin" /> : <Sparkles className="h-4 w-4 mr-2" />}
           {t('common.saveChanges')}
         </Button>
@@ -592,12 +590,6 @@ export function ComponentConfigDialog({
   )
 }
 
-/**
- * MobileConfigCard Component
- *
- * A card-style collapsible section for mobile configuration.
- * Optimized for touch with smooth animations.
- */
 interface MobileConfigCardProps {
   title: string
   icon?: React.ComponentType<{ className?: string }>

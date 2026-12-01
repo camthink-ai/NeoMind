@@ -270,6 +270,11 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
 
       // Remove runtime-only fields that should never be persisted
       delete (mergedConfig as Record<string, unknown>).editMode
+      if (configTitle) {
+        ;(mergedConfig as Record<string, unknown>).title = configTitle
+      } else {
+        delete (mergedConfig as Record<string, unknown>).title
+      }
 
       // Update the component in the store
       // CRITICAL: dataSource must be saved as a separate property, not inside config
@@ -414,9 +419,10 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
     setCenterPickerOpen(false)
   }
 
-  // Handle title change (local state only — store updated via debounced live preview)
+  // Handle title change — sync both local title & config so live preview matches saved value
   const handleTitleChange = (newTitle: string) => {
     setConfigTitle(newTitle)
+    setComponentConfig(prev => ({ ...prev, title: newTitle }))
   }
 
   return {

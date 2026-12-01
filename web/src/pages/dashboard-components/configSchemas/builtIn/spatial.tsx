@@ -4,13 +4,8 @@ import { chartColorsHex } from '@/design-system/tokens/color'
 import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+import { Checkbox } from '@/components/ui/checkbox'
+import { ColorPicker } from '@/components/ui/color-picker'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
@@ -47,8 +42,34 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
   const { t, setCenterPickerOpen, setMapEditorBindings, setMapEditorOpen, currentDashboard: _currentDashboard, selectedComponent } = ctx
   const { updateConfig, updateDataSource, updateDataMapping: _updateDataMapping, updateNestedConfig: _updateNestedConfig } = u
   return {
-          dataSourceSections: [],
           styleSections: [
+            {
+              type: 'custom' as const,
+              render: () => (
+                <div className="space-y-3">
+                  <SelectField
+                    label={t('visualDashboard.mapLayer')}
+                    value={config.tileLayer || 'osm'}
+                    onChange={updateConfig('tileLayer')}
+                    options={[
+                      { value: 'osm', label: 'OpenStreetMap' },
+                      { value: 'satellite', label: t('visualDashboard.satellite') },
+                      { value: 'dark', label: t('visualDashboard.darkMode') },
+                      { value: 'terrain', label: t('visualDashboard.terrain') },
+                    ]}
+                  />
+
+                  <ColorPicker
+                    value={config.markerColor || chartColorsHex[0]}
+                    onChange={(color) => updateConfig('markerColor')(color)}
+                    label={t('visualDashboard.markerColor')}
+                    presets="primary"
+                  />
+                </div>
+              ),
+            },
+          ],
+          displaySections: [
             {
               type: 'custom' as const,
               render: () => (
@@ -102,7 +123,7 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
                       />
                     </Field>
                     <Field>
-                      <Label>{t('visualDashboard.maxZoom')}</Label>
+                      <Label>{t('visualDashboard.minZoom')}</Label>
                       <Input
                         type="number"
                         min={1}
@@ -125,88 +146,38 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
                     </Field>
                   </div>
 
-                  <SelectField
-                    label={t('visualDashboard.mapLayer')}
-                    value={config.tileLayer || 'osm'}
-                    onChange={updateConfig('tileLayer')}
-                    options={[
-                      { value: 'osm', label: 'OpenStreetMap' },
-                      { value: 'satellite', label: t('visualDashboard.satellite') },
-                      { value: 'dark', label: t('visualDashboard.darkMode') },
-                      { value: 'terrain', label: t('visualDashboard.terrain') },
-                    ]}
-                  />
-
-                  <Field>
-                    <Label>{t('visualDashboard.markerColor')}</Label>
-                    <Input
-                      type="color"
-                      value={config.markerColor || chartColorsHex[0]}
-                      onChange={(e) => updateConfig('markerColor')(e.target.value)}
-                      className="h-9 w-full"
-                    />
-                  </Field>
-
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                    <Field>
-                      <Label>{t('visualDashboard.showControlBar')}</Label>
-                      <Select
-                        value={String(config.showControls ?? true)}
-                        onValueChange={(value) => updateConfig('showControls')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
-
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                    <Field>
-                      <Label>{t('visualDashboard.interactive')}</Label>
-                      <Select
-                        value={String(config.interactive ?? true)}
-                        onValueChange={(value) => updateConfig('interactive')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.yes')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.no')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field>
-                      <Label>{t('visualDashboard.fullscreenButton')}</Label>
-                      <Select
-                        value={String(config.showFullscreen ?? true)}
-                        onValueChange={(value) => updateConfig('showFullscreen')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
+                  <div className="flex flex-wrap items-center gap-4">
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.showControls ?? true}
+                        onCheckedChange={(checked) => updateConfig('showControls')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.showControlBar')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.interactive ?? true}
+                        onCheckedChange={(checked) => updateConfig('interactive')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.interactive')}</span>
+                    </label>
+                    <label className="flex items-center gap-2 cursor-pointer">
+                      <Checkbox
+                        checked={config.showFullscreen ?? true}
+                        onCheckedChange={(checked) => updateConfig('showFullscreen')(!!checked)}
+                      />
+                      <span className="text-sm">{t('visualDashboard.fullscreenButton')}</span>
+                    </label>
                   </div>
                 </div>
               ),
             },
           ],
-          displaySections: [
+          dataSourceSections: [
             {
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-4">
-                  {/* Data source selection — merged from Data Source tab */}
                   <BindingDataSourceSelector
                     dataSource={config.dataSource}
                     onConfirm={(newSource) => {
@@ -507,7 +478,6 @@ export function getCustomLayerSchema// eslint-disable-next-line @typescript-esli
   const { t, setLayerEditorBindings, setLayerEditorOpen, currentDashboard: _currentDashboard, selectedComponent } = ctx
   const { updateConfig, updateDataSource: _updateDataSource, updateDataMapping: _updateDataMapping, updateNestedConfig: _updateNestedConfig } = u
   return {
-          dataSourceSections: [],
           styleSections: [
             {
               type: 'custom' as const,
@@ -526,15 +496,12 @@ export function getCustomLayerSchema// eslint-disable-next-line @typescript-esli
                   />
 
                   {config.backgroundType === 'color' && (
-                    <Field>
-                      <Label>{t('visualDashboard.backgroundColor')}</Label>
-                      <Input
-                        type="color"
-                        value={config.backgroundColor || '#e5e5e5'}
-                        onChange={(e) => updateConfig('backgroundColor')(e.target.value)}
-                        className="h-9 w-full"
-                      />
-                    </Field>
+                    <ColorPicker
+                      value={config.backgroundColor || '#e5e5e5'}
+                      onChange={(color) => updateConfig('backgroundColor')(color)}
+                      label={t('visualDashboard.backgroundColor')}
+                      presets="neutral"
+                    />
                   )}
 
                   {config.backgroundType === 'image' && (
@@ -610,39 +577,6 @@ export function getCustomLayerSchema// eslint-disable-next-line @typescript-esli
                       />
                     </Field>
                   )}
-
-                  <div className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)] gap-3">
-                    <Field>
-                      <Label>{t('visualDashboard.showControlBar')}</Label>
-                      <Select
-                        value={String(config.showControls ?? true)}
-                        onValueChange={(value) => updateConfig('showControls')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                    <Field>
-                      <Label>{t('visualDashboard.showFullscreenButton')}</Label>
-                      <Select
-                        value={String(config.showFullscreen ?? true)}
-                        onValueChange={(value) => updateConfig('showFullscreen')(value === 'true')}
-                      >
-                        <SelectTrigger className="w-full h-9">
-                          <SelectValue />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value="true">{t('visualDashboard.showCard')}</SelectItem>
-                          <SelectItem value="false">{t('visualDashboard.hide')}</SelectItem>
-                        </SelectContent>
-                      </Select>
-                    </Field>
-                  </div>
                 </div>
               ),
             },
@@ -651,8 +585,30 @@ export function getCustomLayerSchema// eslint-disable-next-line @typescript-esli
             {
               type: 'custom' as const,
               render: () => (
+                <div className="flex flex-wrap items-center gap-4">
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={config.showControls ?? true}
+                      onCheckedChange={(checked) => updateConfig('showControls')(!!checked)}
+                    />
+                    <span className="text-sm">{t('visualDashboard.showControlBar')}</span>
+                  </label>
+                  <label className="flex items-center gap-2 cursor-pointer">
+                    <Checkbox
+                      checked={config.showFullscreen ?? true}
+                      onCheckedChange={(checked) => updateConfig('showFullscreen')(!!checked)}
+                    />
+                    <span className="text-sm">{t('visualDashboard.showFullscreenButton')}</span>
+                  </label>
+                </div>
+              ),
+            },
+          ],
+          dataSourceSections: [
+            {
+              type: 'custom' as const,
+              render: () => (
                 <div className="space-y-4">
-                  {/* Data source selection — merged from Data Source tab */}
                   <BindingDataSourceSelector
                     dataSource={config.bindings as never}
                     onConfirm={(newDataSources) => {

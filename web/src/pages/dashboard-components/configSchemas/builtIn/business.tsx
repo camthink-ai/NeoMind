@@ -19,7 +19,7 @@ export function getAgentMonitorSchema(config: any, ctx: SchemaContext, u: Update
   const { t, agents, agentsLoading } = ctx
   const { updateConfig: _updateConfig, updateDataSource } = u
   return {
-          displaySections: [
+          dataSourceSections: [
             {
               type: 'custom' as const,
               render: () => {
@@ -165,6 +165,15 @@ export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters
                 { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
               ]}
             />
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
             <label className="flex items-center gap-2 cursor-pointer">
               <Checkbox
                 checked={config.showLastSeen ?? true}
@@ -198,6 +207,25 @@ export function getAlertFeedSchema(config: any, ctx: SchemaContext, u: Updaters)
         type: 'custom' as const,
         render: () => (
           <div className="space-y-3">
+            <SelectField
+              label={t('visualDashboard.cardStyle')}
+              value={config.cardStyle || 'default'}
+              onChange={updateConfig('cardStyle')}
+              options={[
+                { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+              ]}
+            />
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <SelectField
                 label={t('visualDashboard.severityFilter')}
@@ -211,29 +239,18 @@ export function getAlertFeedSchema(config: any, ctx: SchemaContext, u: Updaters)
                   { value: 'emergency', label: t('visualDashboard.severityEmergency') },
                 ]}
               />
-              <SelectField
-                label={t('visualDashboard.cardStyle')}
-                value={config.cardStyle || 'default'}
-                onChange={updateConfig('cardStyle')}
-                options={[
-                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
-                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
-                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
-                ]}
-              />
+              <Field>
+                <Label>{t('visualDashboard.maxItems')}</Label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={50}
+                  value={config.maxItems ?? 10}
+                  onChange={(e) => updateConfig('maxItems')(Number(e.target.value) || 10)}
+                  className="h-9"
+                />
+              </Field>
             </div>
-
-            <Field>
-              <Label>{t('visualDashboard.maxItems')}</Label>
-              <Input
-                type="number"
-                min={1}
-                max={50}
-                value={config.maxItems ?? 10}
-                onChange={(e) => updateConfig('maxItems')(Number(e.target.value) || 10)}
-                className="h-9"
-              />
-            </Field>
 
             <label className="flex items-center gap-2 cursor-pointer">
               <Checkbox

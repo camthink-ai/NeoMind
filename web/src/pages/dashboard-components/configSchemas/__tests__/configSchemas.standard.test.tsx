@@ -1,0 +1,240 @@
+import { describe, it, expect, beforeAll, vi } from 'vitest'
+import { render, screen, fireEvent } from '@testing-library/react'
+import { generateConfigSchema } from '../index'
+import type { SchemaContext } from '../types'
+import { ComponentConfigDialog } from '@/components/dashboard/config/ComponentConfigDialog'
+import type { TFunction } from 'i18next'
+
+vi.mock('@/hooks/useMobile', () => ({
+  useIsMobile: () => false,
+  useSafeAreaInsets: () => ({ top: 0, right: 0, bottom: 0, left: 0 }),
+}))
+
+vi.mock('@/hooks/useDataSource', () => ({
+  useDataSource: () => ({
+    data: null,
+    sources: [],
+    loading: false,
+    error: null,
+    dataType: 'telemetry',
+  }),
+}))
+
+vi.mock('@/components/dashboard/registry/ComponentRenderer', () => ({
+  default: ({ component }: { component: { type: string } }) => (
+    <div data-testid="mock-component-renderer">{component.type}</div>
+  ),
+}))
+
+vi.mock('@/components/dashboard/config/UnifiedDataSourceConfig', () => ({
+  UnifiedDataSourceConfig: () => <div data-testid="mock-unified-datasource" />,
+}))
+
+vi.mock('@/store', () => {
+  const state = {
+    devices: [],
+    deviceTypes: [],
+    extensions: [],
+    agents: [],
+    transforms: [],
+    rules: [],
+    currentDashboard: null,
+    deviceTelemetry: {},
+    fetchDevices: vi.fn().mockResolvedValue(undefined),
+    fetchDeviceTypes: vi.fn().mockResolvedValue(undefined),
+    fetchExtensions: vi.fn().mockResolvedValue(undefined),
+    fetchAgents: vi.fn().mockResolvedValue(undefined),
+    fetchTransforms: vi.fn().mockResolvedValue(undefined),
+    fetchRules: vi.fn().mockResolvedValue(undefined),
+  }
+  const useStore = (selector?: (s: typeof state) => unknown) =>
+    selector ? selector(state) : state
+  useStore.getState = () => state
+  return { useStore }
+})
+
+beforeAll(() => {
+  if (typeof globalThis.ResizeObserver === 'undefined') {
+    globalThis.ResizeObserver = class {
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+  }
+})
+
+function makeCtx(): SchemaContext {
+  return {
+    setConfigTitle: vi.fn(),
+    selectedComponent: null,
+    updateComponent: vi.fn(),
+    setComponentConfig: vi.fn(),
+    t: ((key: string) => key) as unknown as TFunction,
+    agents: [{ id: 'a1', name: 'Agent 1', status: 'idle' }],
+    currentDashboard: null,
+    setCenterPickerOpen: vi.fn(),
+    setMapEditorBindings: vi.fn(),
+    setMapEditorOpen: vi.fn(),
+    setLayerEditorBindings: vi.fn(),
+    setLayerEditorOpen: vi.fn(),
+    agentsLoading: false,
+    visionModels: [],
+    visionModelsLoading: false,
+  }
+}
+
+const ALL_BUILT_IN_TYPES = [
+  'value-card',
+  'counter',
+  'metric-card',
+  'sparkline',
+  'progress-bar',
+  'led-indicator',
+  'gauge',
+  'kpi-group',
+  'line-chart',
+  'area-chart',
+  'bar-chart',
+  'pie-chart',
+  'toggle-switch',
+  'image-display',
+  'image-history',
+  'web-display',
+  'markdown-display',
+  'video-display',
+  'section-header',
+  'status-table',
+  'clock-banner',
+  'map-display',
+  'custom-layer',
+  'agent-monitor-widget',
+  'ai-analyst',
+  'device-card',
+  'alert-feed',
+] as const
+
+const DATA_BOUND_TYPES = ALL_BUILT_IN_TYPES.filter(
+  (t) => t !== 'section-header' && t !== 'clock-banner' && t !== 'alert-feed'
+)
+
+describe('Standardized Component Config Schemas & Dialog', () => {
+  it('generates schemas for all built-in registry entries', () => {
+    const ctx = makeCtx()
+    for (const type of ALL_BUILT_IN_TYPES) {
+      const schema = generateConfigSchema(type, {}, ctx)
+      expect(schema, `schema missing for ${type}`).not.toBeNull()
+    }
+  })
+
+  it('provides dataSourceSections for every data-bound widget including spatial and agent monitor', () => {
+    const ctx = makeCtx()
+    for (const type of DATA_BOUND_TYPES) {
+      const schema = generateConfigSchema(type, {}, ctx)
+      expect(schema?.dataSourceSections?.length ?? 0, `dataSourceSections missing for ${type}`).toBeGreaterThan(0)
+    }
+  })
+
+  it('renders unified Config tab with exactly one Title input and no duplicate/missing title fields across widgets', () => {
+    const ctx = makeCtx()
+    const representativeTypes = [
+      'gauge',
+      'value-card',
+      'clock-banner',
+      'agent-monitor-widget',
+      'image-display',
+      'image-history',
+      'web-display',
+      'markdown-display',
+      'video-display',
+      'map-display',
+      'custom-layer',
+      'status-table',
+      'device-card',
+      'alert-feed',
+    ]
+
+    for (const type of representativeTypes) {
+      const schema = generateConfigSchema(type, { title: 'Sample Title' }, ctx)
+      const { unmount } = render(
+        <ComponentConfigDialog
+          open={true}
+          onClose={vi.fn()}
+          onSave={vi.fn()}
+          title="Sample Title"
+          onTitleChange={vi.fn()}
+          configSchema={schema}
+          componentType={type}
+          previewConfig={{ title: 'Sample Title' }}
+          showTitleInDisplay={true}
+        />
+      )
+
+      const tabs = screen.getAllByRole('tab')
+      const tabLabels = tabs.map((tab) => tab.textContent)
+      expect(tabLabels[0], `${type} first tab`).toBe('componentConfig.config')
+      expect(tabs[0].getAttribute('data-state'), `${type} active tab`).toBe('active')
+      expect(tabLabels, `${type} should not split Style/Display into separate tabs`).not.toContain('componentConfig.style')
+      expect(tabLabels, `${type} should not split Style/Display into separate tabs`).not.toContain('componentConfig.display')
+
+      if (DATA_BOUND_TYPES.includes(type as any)) {
+        expect(tabLabels, `${type} should expose Data Source tab`).toContain('componentConfig.dataSource')
+      }
+
+      const titleInputs = document.querySelectorAll('#component-title-display')
+      expect(titleInputs.length, `${type} primary title input count`).toBe(1)
+
+      // Media schemas must not emit a duplicate config.title input inside Display subsection
+      const duplicateLabels = screen.queryAllByText('visualDashboard.title')
+      expect(duplicateLabels.length, `${type} duplicate title input`).toBe(0)
+
+      if (type === 'map-display') {
+        expect(screen.getByText('visualDashboard.minZoom')).toBeTruthy()
+        expect(screen.getAllByText('visualDashboard.maxZoom').length).toBe(1)
+      }
+
+      unmount()
+    }
+  })
+
+  it('recovers active tab back to config when conditional datasource tab disappears (status-table metrics -> devices)', () => {
+    const ctx = makeCtx()
+    const metricsSchema = generateConfigSchema('status-table', { tableMode: 'metrics' }, ctx)
+
+    const { rerender } = render(
+      <ComponentConfigDialog
+        open={true}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        title="Status"
+        onTitleChange={vi.fn()}
+        configSchema={metricsSchema}
+        componentType="status-table"
+        previewConfig={{ tableMode: 'metrics' }}
+        showTitleInDisplay={true}
+      />
+    )
+
+    const dsTab = screen.getByRole('tab', { name: 'componentConfig.dataSource' })
+    fireEvent.mouseDown(dsTab)
+    fireEvent.click(dsTab)
+
+    const devicesSchema = generateConfigSchema('status-table', { tableMode: 'devices' }, ctx)
+    rerender(
+      <ComponentConfigDialog
+        open={true}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        title="Status"
+        onTitleChange={vi.fn()}
+        configSchema={devicesSchema}
+        componentType="status-table"
+        previewConfig={{ tableMode: 'devices' }}
+        showTitleInDisplay={true}
+      />
+    )
+
+    expect(screen.queryByRole('tab', { name: 'componentConfig.dataSource' })).toBeNull()
+    const configTab = screen.getByRole('tab', { name: 'componentConfig.config' })
+    expect(configTab.getAttribute('data-state')).toBe('active')
+  })
+})

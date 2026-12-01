@@ -233,17 +233,6 @@ export function getSparklineSchema(config: any, ctx: SchemaContext, u: Updaters)
                   )}
 
                   <Field>
-                    <Label>{t('visualDashboard.maxValue')}</Label>
-                    <Input
-                      type="number"
-                      value={config.maxValue || 100}
-                      onChange={(e) => updateConfig('maxValue')(Number(e.target.value))}
-                      min={1}
-                      className="h-9"
-                    />
-                  </Field>
-
-                  <Field>
                     <Label>{t('visualDashboard.lineWidth')}</Label>
                     <Input
                       type="number"
@@ -279,6 +268,17 @@ export function getSparklineSchema(config: any, ctx: SchemaContext, u: Updaters)
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
+                  <Field>
+                    <Label>{t('visualDashboard.maxValue')}</Label>
+                    <Input
+                      type="number"
+                      value={config.maxValue || 100}
+                      onChange={(e) => updateConfig('maxValue')(Number(e.target.value))}
+                      min={1}
+                      className="h-9"
+                    />
+                  </Field>
+
                   <label className="flex items-center gap-2 cursor-pointer">
                     <Checkbox
                       checked={config.showValue ?? true}
@@ -400,7 +400,7 @@ export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updater
                     ]}
                   />
 
-                  <label className="flex items-center gap-2 cursor-pointer">
+                  <div className="flex items-center gap-2">
                     <Checkbox
                       id="showCard"
                       checked={config.showCard ?? true}
@@ -409,7 +409,7 @@ export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updater
                     <label htmlFor="showCard" className="text-sm cursor-pointer">
                       {t('visualDashboard.showCard')}
                     </label>
-                  </label>
+                  </div>
                 </div>
               ),
             },
@@ -525,7 +525,7 @@ export function getLEDIndicatorSchema(config: any, ctx: SchemaContext, u: Update
                     ]}
                   />
 
-                  <div className="flex items-center gap-6">
+                  <div className="flex flex-wrap items-center gap-4">
                     <div className="flex items-center gap-2">
                       <Checkbox
                         id="showGlow"
@@ -648,6 +648,22 @@ export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): Co
               />
             </div>
 
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.showNeedle ?? false}
+                onCheckedChange={(checked) => updateConfig('showNeedle')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.showNeedle')}</span>
+            </label>
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
             <div className="grid grid-cols-3 gap-2">
               <Field>
                 <Label>{t('visualDashboard.minValue')}</Label>
@@ -695,14 +711,6 @@ export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): Co
                 />
               </Field>
             </div>
-
-            <label className="flex items-center gap-2 cursor-pointer">
-              <Checkbox
-                checked={config.showNeedle ?? false}
-                onCheckedChange={(checked) => updateConfig('showNeedle')(!!checked)}
-              />
-              <span className="text-sm">{t('visualDashboard.showNeedle')}</span>
-            </label>
           </div>
         ),
       },
@@ -752,7 +760,15 @@ export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters):
                 ]}
               />
             </div>
-
+          </div>
+        ),
+      },
+    ],
+    displaySections: [
+      {
+        type: 'custom' as const,
+        render: () => (
+          <div className="space-y-3">
             <label className="flex items-center gap-2 cursor-pointer">
               <Checkbox
                 checked={config.showTrend ?? true}
