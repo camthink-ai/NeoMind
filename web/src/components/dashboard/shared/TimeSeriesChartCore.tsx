@@ -531,28 +531,30 @@ export function TimeSeriesChartCore({
       size={size}
       title={title}
       accentColor={color}
+      headerRight={
+        summary ? (
+          <div className="flex items-center gap-2 text-[11px] text-muted-foreground tabular-nums">
+            <span>
+              {t('visualDashboard.summaryLatest')}{' '}
+              <strong className="text-foreground font-semibold">{formatSummaryStat(summary.latest, unit)}</strong>
+            </span>
+            <span className="hidden sm:inline">
+              {t('visualDashboard.summaryMax')}{' '}
+              <strong className="text-foreground font-medium">{formatSummaryStat(summary.max, unit)}</strong>
+            </span>
+            <span className="hidden lg:inline">
+              {t('visualDashboard.summaryMin')}{' '}
+              <strong className="text-foreground font-medium">{formatSummaryStat(summary.min, unit)}</strong>
+            </span>
+            <span className="hidden xl:inline">
+              {t('visualDashboard.summaryAvg')}{' '}
+              <strong className="text-foreground font-medium">{formatSummaryStat(summary.avg, unit)}</strong>
+            </span>
+          </div>
+        ) : undefined
+      }
       className={className}
     >
-      {summary && (
-        <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-muted-foreground tabular-nums shrink-0">
-          <span>
-            {t('visualDashboard.summaryLatest')}{' '}
-            <strong className="text-foreground font-semibold">{formatSummaryStat(summary.latest, unit)}</strong>
-          </span>
-          <span>
-            {t('visualDashboard.summaryMax')}{' '}
-            <strong className="text-foreground font-medium">{formatSummaryStat(summary.max, unit)}</strong>
-          </span>
-          <span>
-            {t('visualDashboard.summaryMin')}{' '}
-            <strong className="text-foreground font-medium">{formatSummaryStat(summary.min, unit)}</strong>
-          </span>
-          <span>
-            {t('visualDashboard.summaryAvg')}{' '}
-            <strong className="text-foreground font-medium">{formatSummaryStat(summary.avg, unit)}</strong>
-          </span>
-        </div>
-      )}
       <ChartContainer>
         <ChartWithDimensions
           mode={mode}

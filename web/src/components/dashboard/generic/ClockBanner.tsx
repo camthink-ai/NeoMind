@@ -1,8 +1,9 @@
 /**
  * Clock Banner Component
  *
- * Live clock and date banner with optional system & device fleet summary pills.
- * Lightweight SVG/DOM rendering designed for both desktop walls and static/e-ink snapshots.
+ * Compact single-row live clock, date, title, and system fleet health strip.
+ * Engineered to fit comfortably inside `h=1` (60px) dashboard banner rows
+ * without vertical overflow or clipping.
  */
 
 import { useState, useEffect, memo } from 'react'
@@ -10,7 +11,8 @@ import { useTranslation } from 'react-i18next'
 import { Clock as ClockIcon, Cpu, Bell } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useStore } from '@/store'
-import { WidgetCardFrame, type WidgetCardStyle } from '../shared'
+import { dashboardCardBase } from '@/design-system/tokens/size'
+import type { WidgetCardStyle } from '../shared'
 
 export interface ClockBannerProps {
   title?: string
@@ -68,66 +70,95 @@ export const ClockBanner = memo(function ClockBanner({
     : null
 
   const timeTextClass =
-    size === 'sm' ? 'text-xl' : size === 'lg' ? 'text-3xl' : 'text-2xl'
+    size === 'sm' ? 'text-base sm:text-lg' : size === 'lg' ? 'text-xl sm:text-2xl' : 'text-lg sm:text-xl'
+
+  const frameClass =
+    cardStyle === 'minimal'
+      ? 'flex items-center justify-between gap-3 h-full w-full rounded-xl bg-transparent px-2 py-1 overflow-hidden'
+      : cn(
+          dashboardCardBase,
+          'flex-row items-center justify-between gap-3 px-3.5 py-1.5',
+        )
+
+  const accentStyle =
+    cardStyle === 'accent'
+      ? {
+          borderTopWidth: '2px',
+          borderTopStyle: 'solid' as const,
+          borderTopColor: 'var(--primary)',
+        }
+      : undefined
 
   return (
-    <WidgetCardFrame cardStyle={cardStyle} size={size} className={className}>
-      <div className="flex flex-wrap items-center justify-between gap-3 h-full min-h-0">
-        <div className="flex items-center gap-3 min-w-0">
-          <div
-            className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg text-primary"
-            style={{ backgroundColor: 'color-mix(in oklch, var(--primary) 12%, transparent)' }}
-          >
-            <ClockIcon className="h-4 w-4" />
-          </div>
-          <div className="min-w-0">
-            <div className="flex items-baseline gap-2.5 flex-wrap">
-              <span className={cn('font-semibold tracking-tight tabular-nums text-foreground', timeTextClass)}>
-                {timeString}
-              </span>
-              {dateString && (
-                <span className="text-xs font-medium text-muted-foreground whitespace-nowrap">
-                  {dateString}
-                </span>
-              )}
-            </div>
-            {(title || subtitle) && (
-              <div className="flex items-center gap-1.5 truncate text-xs text-muted-foreground mt-0.5">
-                {title && <span className="font-medium text-foreground truncate">{title}</span>}
-                {title && subtitle && <span aria-hidden="true">·</span>}
-                {subtitle && <span className="truncate">{subtitle}</span>}
-              </div>
-            )}
-          </div>
+    <div className={cn(frameClass, className)} style={accentStyle}>
+      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+        <div
+          className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-primary"
+          style={{ backgroundColor: 'color-mix(in oklch, var(--primary) 12%, transparent)' }}
+        >
+          <ClockIcon className="h-3.5 w-3.5" />
+          <span
+            aria-hidden="true"
+            className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-success ring-2 ring-card"
+          />
         </div>
 
-        {showSystemSummary && (totalDevices > 0 || activeAlerts > 0) && (
-          <div className="flex items-center gap-2 shrink-0">
-            {totalDevices > 0 && (
-              <div
-                className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs font-medium tabular-nums"
-                style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 40%, transparent)' }}
-              >
-                <Cpu className="h-3.5 w-3.5 text-success" />
-                <span>
-                  {onlineDevices}/{totalDevices} {t('visualDashboard.onlineDevices')}
-                </span>
-              </div>
-            )}
-            {activeAlerts > 0 && (
-              <div
-                className="inline-flex items-center gap-1.5 rounded-full border border-border px-2.5 py-1 text-xs font-medium tabular-nums text-warning"
-                style={{ backgroundColor: 'color-mix(in oklch, var(--warning) 12%, transparent)' }}
-              >
-                <Bell className="h-3.5 w-3.5" />
-                <span>
-                  {activeAlerts} {t('visualDashboard.activeAlerts')}
-                </span>
-              </div>
-            )}
-          </div>
+        <span
+          className={cn(
+            'font-semibold tracking-tight tabular-nums text-foreground leading-none whitespace-nowrap',
+            timeTextClass,
+          )}
+        >
+          {timeString}
+        </span>
+
+        {dateString && (
+          <>
+            <span className="h-3.5 w-px bg-border shrink-0 hidden sm:inline-block" aria-hidden="true" />
+            <span className="text-xs font-medium text-muted-foreground whitespace-nowrap hidden sm:inline truncate">
+              {dateString}
+            </span>
+          </>
+        )}
+
+        {(title || subtitle) && (
+          <>
+            <span className="h-3.5 w-px bg-border shrink-0 hidden md:inline-block" aria-hidden="true" />
+            <div className="hidden md:flex items-center gap-1.5 min-w-0 truncate text-xs text-muted-foreground">
+              {title && <span className="font-medium text-foreground truncate">{title}</span>}
+              {title && subtitle && <span aria-hidden="true">·</span>}
+              {subtitle && <span className="truncate">{subtitle}</span>}
+            </div>
+          </>
         )}
       </div>
-    </WidgetCardFrame>
+
+      {showSystemSummary && (totalDevices > 0 || activeAlerts > 0) && (
+        <div className="flex items-center gap-1.5 shrink-0">
+          {totalDevices > 0 && (
+            <div
+              className="inline-flex items-center gap-1 rounded-full border border-border h-6 px-2.5 text-[11px] font-medium tabular-nums whitespace-nowrap"
+              style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 40%, transparent)' }}
+            >
+              <Cpu className="h-3 w-3 text-success shrink-0" />
+              <span>
+                {onlineDevices}/{totalDevices} {t('visualDashboard.onlineDevices')}
+              </span>
+            </div>
+          )}
+          {activeAlerts > 0 && (
+            <div
+              className="inline-flex items-center gap-1 rounded-full border border-border h-6 px-2.5 text-[11px] font-medium tabular-nums text-warning whitespace-nowrap"
+              style={{ backgroundColor: 'color-mix(in oklch, var(--warning) 12%, transparent)' }}
+            >
+              <Bell className="h-3 w-3 shrink-0" />
+              <span>
+                {activeAlerts} {t('visualDashboard.activeAlerts')}
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+    </div>
   )
 })

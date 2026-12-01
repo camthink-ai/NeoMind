@@ -2,7 +2,8 @@
  * KPI Group Card Component
  *
  * Displays 2 to 6 metrics in an aligned multi-column KPI grid inside a single card.
- * Supports single or multi-source bindings (device-metric, system, extension, transform, ai).
+ * Automatically resolves human labels, canonical units, duration formatting, and
+ * threshold highlights for built-in system metrics.
  */
 
 import { useMemo, memo } from 'react'
@@ -13,8 +14,8 @@ import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
-import type { DataSource, DataSourceOrList } from '@/types/dashboard'
-import { normalizeDataSource } from '@/types/dashboard'
+import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
+import { getUnifiedField, type DataSource, type DataSourceOrList, normalizeDataSource } from '@/types/dashboard'
 import { ErrorState, WidgetCardFrame, type WidgetCardStyle } from '../shared'
 
 export interface KpiItemConfig {
@@ -76,7 +77,12 @@ function extractLatestAndPrev(raw: unknown): { current: unknown; prev: number | 
 
 function formatKpiNumber(val: unknown, decimals?: number): { text: string; num: number | null } {
   if (val === null || val === undefined || val === '-') return { text: '--', num: null }
-  const num = typeof val === 'number' ? val : typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim()) ? Number(val) : NaN
+  const num =
+    typeof val === 'number'
+      ? val
+      : typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim())
+        ? Number(val)
+        : NaN
   if (!Number.isFinite(num)) return { text: String(val), num: null }
   const formatted =
     decimals !== undefined
@@ -97,7 +103,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   size = 'md',
   className,
 }: KpiGroupCardProps) {
-  const { t } = useTranslation('dashboardComponents')
+  const { t, i18n } = useTranslation('dashboardComponents')
 
   const sources: DataSource[] = useMemo(() => {
     if (!dataSource) return []
@@ -121,22 +127,34 @@ export const KpiGroupCard = memo(function KpiGroupCard({
           getDeviceName: (id) => getDeviceName(id, t),
           getPropertyDisplayName: (prop) => getPropertyDisplayName(prop, t),
           t,
+          language: i18n.language,
         })
       const { current, prev } = extractLatestAndPrev(rawList[idx])
-      const { text, num } = formatKpiNumber(current, itemCfg.decimals)
+      const field = getUnifiedField(ds)
+      const isSystem = ds.source === 'system' || ds.type === 'system'
+      const sysMeta = isSystem ? getSystemMetricMeta(field) : undefined
+
+      const sysFormatted = sysMeta ? formatSystemMetricValue(field, current, itemCfg.decimals) : null
+      const formatted = sysFormatted ?? formatKpiNumber(current, itemCfg.decimals)
+      const text = formatted.text
+      const num = formatted.num
+      const effectiveUnit: string | undefined = itemCfg.unit ?? sysFormatted?.unit
+
+      const warnThresh = itemCfg.warningThreshold ?? sysMeta?.warningThreshold
+      const dangerThresh = itemCfg.dangerThreshold ?? sysMeta?.dangerThreshold
 
       let colorClass = 'text-foreground'
       if (num !== null) {
-        if (itemCfg.dangerThreshold !== undefined && num >= itemCfg.dangerThreshold) {
+        if (dangerThresh !== undefined && num >= dangerThresh) {
           colorClass = 'text-error'
-        } else if (itemCfg.warningThreshold !== undefined && num >= itemCfg.warningThreshold) {
+        } else if (warnThresh !== undefined && num >= warnThresh) {
           colorClass = 'text-warning'
         }
       }
 
       let deltaText: string | undefined
       let deltaPositive: boolean | undefined
-      if (showTrend && num !== null && prev !== null && prev !== 0) {
+      if (showTrend && sysMeta?.kind !== 'duration' && num !== null && prev !== null && prev !== 0) {
         const pct = ((num - prev) / Math.abs(prev)) * 100
         if (Math.abs(pct) >= 0.1) {
           deltaPositive = pct > 0
@@ -147,13 +165,13 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       return {
         label,
         valueText: text,
-        unit: itemCfg.unit,
+        unit: effectiveUnit,
         colorClass,
         deltaText,
         deltaPositive,
       }
     })
-  }, [sources, data, items, showTrend, t])
+  }, [sources, data, items, showTrend, t, i18n.language])
 
   const colCount = useMemo(() => {
     if (columns !== 'auto') return Number(columns)
@@ -169,9 +187,9 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   if (loading && !data && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
-        <div className={cn('grid gap-2.5 flex-1 min-h-0', gridColsClass)}>
+        <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
           {Array.from({ length: Math.min(sources.length || 3, 6) }).map((_, i) => (
-            <Skeleton key={i} className="h-12 w-full rounded-lg" />
+            <Skeleton key={i} className="h-full min-h-[44px] w-full rounded-lg" />
           ))}
         </div>
       </WidgetCardFrame>
@@ -190,28 +208,28 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       accentColor={indicatorColors.primary.base}
       className={className}
     >
-      <div className={cn('grid gap-2.5 flex-1 min-h-0 items-center', gridColsClass)}>
+      <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
         {cells.map((cell, i) => (
           <div
             key={`${cell.label}-${i}`}
-            className="flex flex-col justify-center rounded-lg border border-border px-3 py-2 min-w-0"
-            style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 30%, transparent)' }}
+            className="flex flex-col justify-between rounded-lg border border-border/75 px-2.5 py-1.5 min-w-0"
+            style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 32%, transparent)' }}
           >
-            <span className="truncate text-[11px] font-medium text-muted-foreground">
+            <span className="truncate text-[11px] font-medium text-muted-foreground leading-tight">
               {cell.label}
             </span>
-            <div className="mt-0.5 flex items-baseline gap-1 min-w-0">
-              <span className={cn(indicatorFontWeight.value, 'tabular-nums text-lg leading-tight truncate', cell.colorClass)}>
+            <div className="mt-1 flex items-baseline gap-1 min-w-0">
+              <span className={cn(indicatorFontWeight.value, 'tabular-nums text-base sm:text-lg leading-none truncate', cell.colorClass)}>
                 {cell.valueText}
               </span>
               {cell.unit && (
-                <span className="text-[11px] text-muted-foreground shrink-0">{cell.unit}</span>
+                <span className="text-[11px] text-muted-foreground shrink-0 leading-none">{cell.unit}</span>
               )}
               {cell.deltaText && (
                 <span
                   className={cn(
-                    'ml-auto text-[10px] font-medium tabular-nums shrink-0',
-                    cell.deltaPositive ? 'text-success' : 'text-error'
+                    'ml-auto text-[10px] font-medium tabular-nums shrink-0 leading-none',
+                    cell.deltaPositive ? 'text-success' : 'text-error',
                   )}
                 >
                   {cell.deltaText}

@@ -25,6 +25,12 @@ export interface WidgetCardFrameProps {
   children: ReactNode
 }
 
+const FRAME_PADDING: Record<'sm' | 'md' | 'lg', string> = {
+  sm: 'p-2.5',
+  md: 'p-3',
+  lg: 'p-4',
+}
+
 export function WidgetCardFrame({
   cardStyle = 'default',
   size = 'md',
@@ -54,19 +60,19 @@ export function WidgetCardFrame({
       : undefined
 
   return (
-    <div className={cn(frameClass, sizeConfig.padding, className)} style={accentStyle}>
+    <div className={cn(frameClass, FRAME_PADDING[size] ?? sizeConfig.padding, className)} style={accentStyle}>
       {hasHeader && (
-        <div className="mb-2.5 flex items-start justify-between gap-2 shrink-0 min-w-0">
-          <div className="flex items-center gap-2 min-w-0">
+        <div className="mb-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0">
+          <div className="flex items-center gap-1.5 min-w-0">
             {icon && <div className="shrink-0 flex items-center">{icon}</div>}
             <div className="min-w-0">
               {title && (
-                <div className={cn('truncate', indicatorFontWeight.title, sizeConfig.titleText)}>
+                <div className={cn('truncate leading-tight text-[13px]', indicatorFontWeight.title)}>
                   {title}
                 </div>
               )}
               {subtitle && (
-                <div className="truncate text-[11px] text-muted-foreground mt-0.5">
+                <div className="truncate text-[11px] text-muted-foreground mt-0.5 leading-tight">
                   {subtitle}
                 </div>
               )}

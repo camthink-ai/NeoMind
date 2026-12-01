@@ -138,12 +138,12 @@ export const GaugeChart = memo(function GaugeChart({
     if (variant === 'ring') {
       const cx = 80
       const cy = 80
-      const r = 58
+      const r = 56
       const strokeWidth = 10
       const circumference = 2 * Math.PI * r
       const offset = circumference * (1 - ratio)
       return (
-        <svg viewBox="0 0 160 160" className="w-full h-full max-h-44 overflow-visible">
+        <svg viewBox="0 0 160 160" className="w-full h-full max-h-40 overflow-visible">
           <circle
             cx={cx}
             cy={cy}
@@ -187,9 +187,9 @@ export const GaugeChart = memo(function GaugeChart({
     const startAngle = isSemi ? 180 : 150
     const endAngle = isSemi ? 360 : 390
     const cx = 100
-    const cy = isSemi ? 98 : 84
-    const r = isSemi ? 72 : 64
-    const strokeWidth = 11
+    const cy = isSemi ? 96 : 80
+    const r = isSemi ? 70 : 62
+    const strokeWidth = 10
     const activeAngle = startAngle + (endAngle - startAngle) * ratio
     const trackPath = describeArc(cx, cy, r, startAngle, endAngle)
     const valuePath = ratio > 0.002 ? describeArc(cx, cy, r, startAngle, activeAngle) : ''
@@ -197,13 +197,13 @@ export const GaugeChart = memo(function GaugeChart({
 
     return (
       <svg
-        viewBox={isSemi ? '0 0 200 120' : '0 0 200 140'}
-        className="w-full h-full max-h-48 overflow-visible"
+        viewBox={isSemi ? '0 0 200 120' : '0 0 200 132'}
+        className="w-full h-full max-h-40 overflow-visible"
       >
         <path
           d={trackPath}
           fill="none"
-          stroke="color-mix(in oklch, var(--muted) 70%, transparent)"
+          stroke="color-mix(in oklch, var(--muted) 75%, transparent)"
           strokeWidth={strokeWidth}
           strokeLinecap="round"
         />
@@ -233,7 +233,7 @@ export const GaugeChart = memo(function GaugeChart({
         )}
         <text
           x={cx}
-          y={isSemi ? cy - 8 : cy + (showNeedle ? 24 : 8)}
+          y={isSemi ? cy - 8 : cy + (showNeedle ? 24 : 6)}
           textAnchor="middle"
           className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
         >
@@ -244,10 +244,10 @@ export const GaugeChart = memo(function GaugeChart({
             </tspan>
           )}
         </text>
-        <text x={polarToCartesian(cx, cy, r, startAngle).x} y={cy + (isSemi ? 14 : 44)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
+        <text x={polarToCartesian(cx, cy, r, startAngle).x} y={cy + (isSemi ? 14 : 42)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
           {min}
         </text>
-        <text x={polarToCartesian(cx, cy, r, endAngle).x} y={cy + (isSemi ? 14 : 44)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
+        <text x={polarToCartesian(cx, cy, r, endAngle).x} y={cy + (isSemi ? 14 : 42)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
           {max}
         </text>
       </svg>
@@ -260,6 +260,13 @@ export const GaugeChart = memo(function GaugeChart({
       size={size}
       title={title}
       accentColor={activeColor}
+      headerRight={
+        <span
+          aria-hidden="true"
+          className="h-2 w-2 rounded-full"
+          style={{ backgroundColor: activeColor }}
+        />
+      }
       className={className}
     >
       <div className="flex-1 min-h-0 flex items-center justify-center">

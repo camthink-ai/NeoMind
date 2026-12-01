@@ -117,7 +117,7 @@ export function useChartPipeline<T = unknown>(
     preserveMultiple = true,
   } = options
 
-  const { t } = useTranslation('dashboardComponents')
+  const { t, i18n } = useTranslation('dashboardComponents')
 
   // Always normalize through toTelemetrySource so timeseries/system/device sources
   // carry params.includeRawPoints = true, transform = 'raw', and effective timeWindow.
@@ -156,8 +156,8 @@ export function useChartPipeline<T = unknown>(
   const getDeviceName = useCallback((deviceId?: string): string => _getDeviceName(deviceId, t), [t])
   const getPropertyDisplayName = useCallback((property?: string): string => _getPropertyDisplayName(property, t), [t])
   const getSeriesName = useCallback((ds: DataSource, idx: number): string => {
-    return _getSeriesName(ds, idx, { getDeviceName, getPropertyDisplayName, t })
-  }, [getDeviceName, getPropertyDisplayName, t])
+    return _getSeriesName(ds, idx, { getDeviceName, getPropertyDisplayName, t, language: i18n.language })
+  }, [getDeviceName, getPropertyDisplayName, t, i18n.language])
 
   return {
     sources,

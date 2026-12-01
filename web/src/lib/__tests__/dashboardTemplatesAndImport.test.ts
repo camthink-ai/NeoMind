@@ -16,17 +16,17 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(ids).toEqual(['system-health', 'blank'])
 
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
-    expect(sysHealth.components).toHaveLength(8)
+    expect(sysHealth.components).toHaveLength(9)
     expect(sysHealth.requiredResources?.devices).toBe(0)
   })
 
   it('builds system-health dashboard with fresh unique component IDs and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
-    expect(built.components).toHaveLength(8)
+    expect(built.components).toHaveLength(9)
 
     const ids = new Set(built.components.map((c) => c.id))
-    expect(ids.size).toBe(8)
+    expect(ids.size).toBe(9)
 
     const cpuGauge = built.components.find((c) => c.type === 'gauge') as GenericComponent
     expect(cpuGauge).toBeDefined()
@@ -51,8 +51,9 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
   it('aliases legacy "overview" template id to "system-health"', () => {
     const overviewBuilt = buildDashboardFromTemplate('overview', 'Legacy Overview')
-    expect(overviewBuilt.components).toHaveLength(8)
+    expect(overviewBuilt.components).toHaveLength(9)
     expect(overviewBuilt.components.some((c) => c.type === 'gauge')).toBe(true)
+    expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 10)).toBe(true)
   })
 
   it('falls back to blank canvas for unknown template ids', () => {
@@ -93,7 +94,7 @@ describe('Dashboard JSON Export & Import', () => {
 
     expect(imported.warnings).toEqual([])
     expect(imported.dashboard.name).toBe('Exportable Monitor')
-    expect(imported.dashboard.components).toHaveLength(8)
+    expect(imported.dashboard.components).toHaveLength(9)
     expect(imported.dashboard.settings?.density).toBe('compact')
 
     const originalIds = new Set(dashboard.components.map((c) => c.id))

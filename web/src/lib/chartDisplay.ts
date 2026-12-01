@@ -3,7 +3,8 @@
  */
 
 import type { DataSource } from '@/types/dashboard'
-import { getSourceId } from '@/types/dashboard'
+import { getSourceId, getUnifiedField } from '@/types/dashboard'
+import { getSystemMetricLabel, getSystemMetricMeta } from '@/lib/systemMetricMeta'
 
 /**
  * Format a device ID into a human-readable name.
@@ -38,9 +39,17 @@ export function getSeriesName(
     getDeviceName: (id: string | undefined) => string
     getPropertyDisplayName: (prop: string | undefined) => string
     t: (key: string, params?: Record<string, unknown>) => string
+    language?: string
   }
 ): string {
-  const { getDeviceName: _getDeviceName, getPropertyDisplayName: _getPropName, t } = deps
+  const { getDeviceName: _getDeviceName, getPropertyDisplayName: _getPropName, t, language } = deps
+
+  if (ds.source === 'system' || ds.type === 'system') {
+    const field = getUnifiedField(ds)
+    if (field && getSystemMetricMeta(field)) {
+      return getSystemMetricLabel(field, language)
+    }
+  }
 
   if (ds.type === 'extension' || ds.type === 'extension-metric') {
     const extName = ds.extensionDisplayName || ds.extensionId || ''
