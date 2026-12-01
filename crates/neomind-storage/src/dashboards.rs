@@ -293,7 +293,7 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                         "title": "CPU",
                         "position": { "x": 0, "y": 1, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "cpu_usage"),
-                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90, "cardStyle": "accent" }
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90 }
                     }),
                     serde_json::json!({
                         "id": "sys-mem-gauge",
@@ -301,7 +301,7 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                         "title": "Memory",
                         "position": { "x": 2, "y": 1, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "memory_percent"),
-                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90, "cardStyle": "accent" }
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90 }
                     }),
                     serde_json::json!({
                         "id": "sys-disk-gauge",
@@ -309,7 +309,7 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                         "title": "Disk",
                         "position": { "x": 4, "y": 1, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "disk_usage_percent"),
-                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 80, "dangerThreshold": 95, "cardStyle": "accent" }
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 80, "dangerThreshold": 95 }
                     }),
                     serde_json::json!({
                         "id": "sys-runtime-kpis",
