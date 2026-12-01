@@ -355,14 +355,15 @@ export function useStoreSource<T = unknown>(
     }
     if (!enabled) { finishStore(); return }
 
-    // Only create a store subscription when there are device-mode sources
-    // (latest/command/info). Telemetry-only components get their data via
-    // useTelemetrySource + WS event processing; subscribing to the store
-    // would fire on every unrelated device telemetry update.
+    // Subscribe to the store when any source reads live store state (device
+    // latest/command/info, derived ai/transform latest, or expression latest).
     const hasDeviceModeSources = dataSources.some(ds => {
       const mode = getUnifiedMode(ds)
       const source = getUnifiedSource(ds)
-      return source === 'device' && (mode === 'latest' || mode === 'command' || mode === 'info')
+      return (
+        (source === 'device' && (mode === 'latest' || mode === 'command' || mode === 'info')) ||
+        (mode === 'latest' && (source === 'ai' || source === 'transform' || source === 'expression'))
+      )
     })
     if (!hasDeviceModeSources) {
       readDataFromStore()

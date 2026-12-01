@@ -37,6 +37,16 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       sourceId: 'host',
       field: 'cpu_usage',
     })
+    for (const c of built.components) {
+      const ds = (c as GenericComponent).dataSource
+      const list = Array.isArray(ds) ? ds : ds ? [ds] : []
+      for (const item of list) {
+        if (typeof item.refresh === 'number') {
+          expect(item.refresh).toBeGreaterThan(0)
+          expect(item.refresh).toBeLessThanOrEqual(60)
+        }
+      }
+    }
   })
 
   it('aliases legacy "overview" template id to "system-health"', () => {

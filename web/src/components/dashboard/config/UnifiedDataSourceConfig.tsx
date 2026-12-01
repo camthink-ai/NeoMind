@@ -7,7 +7,7 @@
 
 import { useState, useMemo, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Search, Check, Server, Zap, Info, X, ChevronRight, Loader2, Database, MapPin, Activity, Puzzle, Workflow } from 'lucide-react'
+import { Search, Check, Server, Zap, Info, X, ChevronRight, Loader2, Database, MapPin, Activity, Puzzle, Workflow, Sparkles } from 'lucide-react'
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -117,14 +117,15 @@ function createTransformDS(transformId: string, field: string): DataSource {
   }
 }
 
-function createAiDS(agentId: string, field: string): DataSource {
-  // Structured (L0) agent field, published under the `ai:{agentId}` telemetry
-  // namespace — same fetch shape as a transform output (timeseries read).
+function createAiDS(agentId: string, field: string, suggestedMode?: DataSourceMode): DataSource {
+  // Structured (L0) agent field, published under the `ai:{agentId}` telemetry namespace.
+  const mode: DataSourceMode = suggestedMode === 'latest' ? 'latest' : 'timeseries'
   return {
     type: 'transform', sourceId: `ai:${agentId}`, metricId: field,
-    timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE,
-    params: { includeRawPoints: true }, transform: 'raw',
-    source: 'ai', id: agentId, field, mode: 'timeseries',
+    ...(mode === 'timeseries'
+      ? { timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE, params: { includeRawPoints: true }, transform: 'raw' as const }
+      : {}),
+    source: 'ai', id: agentId, field, property: field, mode,
   }
 }
 
@@ -1340,7 +1341,7 @@ export function UnifiedDataSourceConfig({
                   <button
                     key={source.id}
                     type="button"
-                    onClick={() => handleSelectItem(createAiDS(source.source_name, source.field))}
+                    onClick={() => handleSelectItem(createAiDS(source.source_name, source.field, suggestedMode))}
                     className={cn(
                       'w-full flex items-center gap-3 px-3 py-2.5 rounded-lg border text-left transition-all duration-fast',
                       tfIsSelected
@@ -1454,6 +1455,9 @@ export function UnifiedDataSourceConfig({
               } else if (ds.type === 'extension-command') {
                 TypeIcon = Zap
                 iconColor = 'text-accent-orange'
+              } else if (source === 'ai') {
+                TypeIcon = Sparkles
+                iconColor = 'text-accent-indigo'
               } else if (ds.type === 'transform') {
                 TypeIcon = Workflow
                 iconColor = 'text-accent-indigo'

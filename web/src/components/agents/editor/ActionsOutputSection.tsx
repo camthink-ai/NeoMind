@@ -288,8 +288,8 @@ export function ActionsOutputSection({
   const addWriteTarget = (fieldIndex: number) => {
     const current = outputContract.fields[fieldIndex]?.write_targets ?? []
     const defaultTarget: DeviceMetricTarget = devices[0]
-      ? { target: { kind: 'device', device_id: devices[0].id }, metric: '', unit: '' }
-      : { target: { kind: 'trigger_device' }, metric: '', unit: '' }
+      ? { target: { kind: 'device', device_id: devices[0].id } }
+      : { target: { kind: 'trigger_device' } }
     updateOutputField(fieldIndex, { write_targets: [...current, defaultTarget] })
     setOpenFieldTargets((prev) => ({ ...prev, [fieldIndex]: true }))
   }
@@ -306,8 +306,9 @@ export function ActionsOutputSection({
 
   const removeWriteTarget = (fieldIndex: number, targetIndex: number) => {
     const current = outputContract.fields[fieldIndex]?.write_targets ?? []
+    const next = current.filter((_, i) => i !== targetIndex)
     updateOutputField(fieldIndex, {
-      write_targets: current.filter((_, i) => i !== targetIndex),
+      write_targets: next.length > 0 ? next : undefined,
     })
   }
 
@@ -676,7 +677,7 @@ export function ActionsOutputSection({
                             <Input
                               value={wt.metric ?? ''}
                               onChange={(e) =>
-                                updateWriteTarget(index, wtIdx, { metric: e.target.value })
+                                updateWriteTarget(index, wtIdx, { metric: e.target.value || undefined })
                               }
                               placeholder={
                                 field.name || t('editorV2.output.targetMetricPlaceholder')
@@ -686,7 +687,7 @@ export function ActionsOutputSection({
                             <Input
                               value={wt.unit ?? ''}
                               onChange={(e) =>
-                                updateWriteTarget(index, wtIdx, { unit: e.target.value })
+                                updateWriteTarget(index, wtIdx, { unit: e.target.value || undefined })
                               }
                               placeholder={t('editorV2.output.targetUnitPlaceholder')}
                               className="h-8 w-20 text-xs"

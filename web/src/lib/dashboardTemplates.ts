@@ -30,7 +30,7 @@ function sysLatest(scope: 'host' | 'neomind', metric: string): DataSource {
     metricId: metric,
     systemMetric: metric as DataSource['systemMetric'],
     mode: 'latest',
-    refresh: 5000,
+    refresh: 5,
   } as DataSource
 }
 
@@ -47,7 +47,7 @@ function sysSeries(scope: 'host' | 'neomind', metric: string): DataSource {
     mode: 'timeseries',
     limit: 120,
     timeWindow: { type: 'last_1hour' },
-    refresh: 15000,
+    refresh: 15,
   } as DataSource
 }
 

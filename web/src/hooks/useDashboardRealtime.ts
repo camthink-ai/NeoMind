@@ -110,9 +110,11 @@ export function useDashboardRealtime(params: UseDashboardRealtimeParams): void {
           }
         }
       }
-      // Device-bound community/extension components (e.g. NE101 camera)
+      // Device-bound community/extension components (e.g. NE101 camera) & DeviceCard config.deviceId
       const deviceBindingId = (genericComponent.config as any)?.deviceBinding?.deviceId as string | undefined
       if (deviceBindingId) deviceIds.add(deviceBindingId)
+      const directConfigDeviceId = (genericComponent.config as any)?.deviceId as string | undefined
+      if (directConfigDeviceId) deviceIds.add(directConfigDeviceId)
       if (genericComponent.type === 'map-display') {
         const bindings = (genericComponent.config as any)?.bindings as MapBinding[] || []
         for (const binding of bindings) {

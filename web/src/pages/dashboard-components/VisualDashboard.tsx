@@ -535,7 +535,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       // Hash dataSource identity
       const ds = gc.dataSource
       const dsKeyOf = (d: DataSource) =>
-        `${d.type}:${d.sourceId ?? d.extensionId ?? ''}:${d.metricId ?? d.field ?? ''}:${d.timeWindow?.type ?? ''}:${d.limit ?? ''}`
+        `${d.type}:${d.source ?? ''}:${d.mode ?? ''}:${d.id ?? ''}:${d.sourceId ?? d.extensionId ?? ''}:${d.metricId ?? d.field ?? ''}:${d.aggregateExt ?? d.aggregate ?? ''}:${d.timeWindow?.type ?? ''}:${d.timeWindow?.startTime ?? ''}:${d.timeWindow?.endTime ?? ''}:${d.limit ?? ''}:${d.expr ?? ''}:${d.refresh ?? ''}:${d.lockTimeWindow ? 1 : 0}:${d.params ? JSON.stringify(d.params) : ''}`
       const dsKey = ds
         ? (Array.isArray(ds) ? ds.map(dsKeyOf).join(',') : dsKeyOf(ds))
         : ''

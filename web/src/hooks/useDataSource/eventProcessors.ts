@@ -12,6 +12,7 @@ import {
   isDuplicatePoint, sortAndDedup, normalizeImageValue,
   findDevice, resolveDeviceInfoValue, insertAndMaintain,
 } from './helpers'
+import { parseExprRefs, refParts, evalExpression } from '@/lib/expressionSource'
 import { timeWindowToHours } from '@/lib/telemetryTransform'
 
 // ============================================================================
@@ -261,6 +262,44 @@ export function processNonTelemetryEvent(
         result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
       }
       result = safeExtractValue(result, '-')
+    } else if (mode === 'latest' && (source === 'ai' || source === 'transform')) {
+      const sourceKey = getEventDeviceId(ds)
+      if (!sourceKey) { setData(() => transform ? transform(fallback) : fallback); setLastUpdate(Date.now()); return }
+      const property = getUnifiedField(ds) as string | undefined
+      if (!property) {
+        result = currentTelemetry[sourceKey] ?? null
+      } else if (isDeviceMetricEvent && eventData.device_id === sourceKey) {
+        const metricMatches = eventMetric === property || eventMetricMatches(eventMetric, property)
+        if ('metric' in eventData && 'value' in eventData && metricMatches) { result = eventData.value }
+        else if (!eventMetric) { const extracted = extractValueFromData(eventData, property); if (extracted !== undefined) result = extracted }
+        if (result === undefined) {
+          const cv = currentTelemetry[sourceKey]
+          result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
+        }
+      } else {
+        const cv = currentTelemetry[sourceKey]
+        result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
+      }
+      result = safeExtractValue(result, '-')
+    } else if (mode === 'latest' && source === 'expression') {
+      const expr = ds.expr ?? ''
+      if (!expr) { result = fallback ?? '-' }
+      else {
+        const values: Record<string, number> = {}
+        for (const ref of parseExprRefs(expr)) {
+          const parts = refParts(ref)
+          if (!parts) continue
+          const isEventMatch = isDeviceMetricEvent && eventData.device_id === parts.id &&
+            ('metric' in eventData && 'value' in eventData && eventMetricMatches(eventMetric, parts.field))
+          const raw = isEventMatch
+            ? eventData.value
+            : extractValueFromData(currentTelemetry[parts.id], parts.field)
+          const num = typeof raw === 'number' ? raw : Number(raw)
+          if (Number.isFinite(num)) values[ref] = num
+        }
+        const evaluated = evalExpression(expr, values)
+        result = evaluated.value !== null ? evaluated.value : (fallback ?? '-')
+      }
     } else if (mode === 'command' && source === 'device') {
       const deviceId = getUnifiedId(ds)
       if (!deviceId) { setData(() => transform ? transform(fallback ?? false) : fallback ?? false); setLastUpdate(Date.now()); return }
@@ -327,6 +366,51 @@ export function processNonTelemetryEvent(
         }
         result = safeExtractValue(result, '-')
         return result
+      }
+
+      if (mode === 'latest' && (source === 'ai' || source === 'transform')) {
+        const sourceKey = getEventDeviceId(ds)
+        if (!sourceKey) return fallback
+        const property = getUnifiedField(ds) as string | undefined
+        if (!property) {
+          result = currentTelemetry[sourceKey] ?? null
+        } else if (isDeviceMetricEvent && eventData.device_id === sourceKey) {
+          const metricMatches = eventMetric === property || eventMetricMatches(eventMetric, property)
+          if ('metric' in eventData && 'value' in eventData && metricMatches) { result = eventData.value }
+          else if (!eventMetric) { const extracted = extractValueFromData(eventData, property); if (extracted !== undefined) result = extracted }
+          if (result === undefined) {
+            const cv = currentTelemetry[sourceKey]
+            result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
+          }
+        } else {
+          const cv = currentTelemetry[sourceKey]
+          result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
+        }
+        result = safeExtractValue(result, '-')
+        return result
+      }
+
+      if (mode === 'latest' && source === 'expression') {
+        const expr = ds.expr ?? ''
+        if (!expr) return fallback ?? '-'
+        const values: Record<string, number> = {}
+        for (const ref of parseExprRefs(expr)) {
+          const parts = refParts(ref)
+          if (!parts) continue
+          const isEventMatch = isDeviceMetricEvent && eventData.device_id === parts.id &&
+            ('metric' in eventData && 'value' in eventData && eventMetricMatches(eventMetric, parts.field))
+          const raw = isEventMatch
+            ? eventData.value
+            : extractValueFromData(currentTelemetry[parts.id], parts.field)
+          const num = typeof raw === 'number' ? raw : Number(raw)
+          if (Number.isFinite(num)) values[ref] = num
+        }
+        const evaluated = evalExpression(expr, values)
+        if (evaluated.value !== null) return evaluated.value
+        if (Array.isArray(prevData) && (prevData as unknown[])[index] !== undefined) {
+          return dataSources.length > 1 ? (prevData as unknown[])[index] : prevData
+        }
+        return fallback ?? '-'
       }
 
       if (mode === 'command' && source === 'device') {

@@ -705,11 +705,16 @@ export function DeviceDetail({
                                 </span>
                               ) : null}
                             </div>
-                            <div className="text-sm break-all leading-relaxed overflow-hidden line-clamp-3" title={typeof value === 'string' ? value : JSON.stringify(value)}>
-                              {renderMetricValue(value, (src) => {
-                                setPreviewImageSrc(src)
-                                setImagePreviewOpen(true)
-                              }, true, 40, t)}
+                            <div className="text-sm break-all leading-relaxed overflow-hidden line-clamp-3 flex items-baseline gap-1.5 flex-wrap" title={typeof value === 'string' ? value : JSON.stringify(value)}>
+                              <span>
+                                {renderMetricValue(value, (src) => {
+                                  setPreviewImageSrc(src)
+                                  setImagePreviewOpen(true)
+                                }, true, 40, t)}
+                              </span>
+                              {metricDef.unit && metricDef.unit !== '-' && value !== null && value !== undefined && (
+                                <span className="text-xs text-muted-foreground shrink-0">{metricDef.unit}</span>
+                              )}
                             </div>
                           </div>
                           {isAiMetric ? (

@@ -488,5 +488,15 @@ export function latestValueSourceTransform(ds: DataSource): DataSource | undefin
       field: property,
     }
   }
+  if (ds.mode === 'timeseries' && (ds.source === 'ai' || ds.source === 'transform')) {
+    const property = ds.field ?? ds.metricId ?? 'value'
+    return {
+      ...ds,
+      mode: 'latest',
+      field: property,
+      property,
+      metricId: property,
+    }
+  }
   return ds
 }

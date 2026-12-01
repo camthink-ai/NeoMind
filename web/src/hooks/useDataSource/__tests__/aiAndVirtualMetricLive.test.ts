@@ -3,6 +3,8 @@ import { useStore } from '@/store'
 import { api } from '@/lib/api'
 import { fetchDerivedMetricLatest } from '../fetch'
 import { extractValueFromData } from '../helpers'
+import { processNonTelemetryEvent } from '../eventProcessors'
+import type { DataSource } from '@/types/dashboard'
 
 const flushRaf = () => new Promise<void>((resolve) => setTimeout(resolve, 25))
 
@@ -81,5 +83,60 @@ describe('ai & virtual metric live store updates', () => {
 
     expect(querySpy).toHaveBeenCalledTimes(1)
     expect(extractValueFromData(useStore.getState().deviceTelemetry['ai:agt_1a1ef357'], 'service')).toBe('NEXT DAY SERVICE')
+  })
+
+  it('processes WS DeviceMetric events for ai and transform latest-mode bindings', () => {
+    const aiDs = {
+      type: 'transform',
+      source: 'ai',
+      id: 'agt_1a1ef357',
+      sourceId: 'ai:agt_1a1ef357',
+      field: 'carrier',
+      metricId: 'carrier',
+      mode: 'latest',
+    } as DataSource
+
+    let latestValue: unknown
+    const setData = (updater: (prev: unknown) => unknown) => {
+      latestValue = updater(latestValue)
+    }
+    processNonTelemetryEvent(
+      { device_id: 'ai:agt_1a1ef357', metric: 'carrier', value: 'DPD', is_virtual: true },
+      'DeviceMetric',
+      true,
+      'carrier',
+      true,
+      [aiDs],
+      false,
+      undefined,
+      '-',
+      setData,
+      () => {},
+    )
+    expect(latestValue).toBe('DPD')
+
+    const trDs = {
+      type: 'transform',
+      source: 'transform',
+      id: 'tr_1',
+      sourceId: 'transform:tr_1',
+      field: 'avg_temp',
+      metricId: 'avg_temp',
+      mode: 'latest',
+    } as DataSource
+    processNonTelemetryEvent(
+      { device_id: 'transform:tr_1', metric: 'avg_temp', value: 26.4, is_virtual: true },
+      'DeviceMetric',
+      true,
+      'avg_temp',
+      true,
+      [trDs],
+      false,
+      undefined,
+      '-',
+      setData,
+      () => {},
+    )
+    expect(latestValue).toBe(26.4)
   })
 })

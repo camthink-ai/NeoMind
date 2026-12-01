@@ -16,6 +16,7 @@ import { useToast } from '@/hooks/use-toast'
 import { useStore } from '@/store'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
 import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { extractValueFromData } from '@/hooks/useDataSource/helpers'
 import { Button } from '@/components/ui/button'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import type { DataSourceOrList } from '@/types/dashboard'
@@ -128,7 +129,8 @@ export const DeviceCard = memo(function DeviceCard({
     if (selectedMetrics && selectedMetrics.length > 0) {
       for (const key of selectedMetrics.slice(0, 6)) {
         const def = metricDefs[key]
-        const raw = key in liveValues ? liveValues[key] : def?.value
+        const liveRaw = extractValueFromData(liveValues, key)
+        const raw = liveRaw !== undefined ? liveRaw : def?.value
         entries.push({
           key,
           label: def?.display_name || key,
@@ -141,7 +143,8 @@ export const DeviceCard = memo(function DeviceCard({
     const seen = new Set<string>()
     for (const [key, def] of Object.entries(metricDefs)) {
       if (def.data_type === 'binary') continue
-      const raw = key in liveValues ? liveValues[key] : def.value
+      const liveRaw = extractValueFromData(liveValues, key)
+      const raw = liveRaw !== undefined ? liveRaw : def.value
       if (!isRenderableMetricValue(raw)) continue
       seen.add(key)
       entries.push({
