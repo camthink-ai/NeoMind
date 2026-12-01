@@ -108,9 +108,16 @@ pub async fn list_all_data_sources_handler(
     let need_extension = filter_type.is_none() || filter_type == Some("extension");
     let need_transform = filter_type.is_none() || filter_type == Some("transform");
     let need_ai = filter_type.is_none() || filter_type == Some("ai");
+    let need_system = filter_type.is_none() || filter_type == Some("system");
 
     // Collect sources from all needed types in parallel
-    let (mut device_sources, mut extension_sources, mut transform_sources, mut ai_sources) = tokio::join!(
+    let (
+        mut device_sources,
+        mut extension_sources,
+        mut transform_sources,
+        mut ai_sources,
+        mut system_sources,
+    ) = tokio::join!(
         async {
             if need_device {
                 collect_device_sources_parallel(&state).await
@@ -139,11 +146,19 @@ pub async fn list_all_data_sources_handler(
                 vec![]
             }
         },
+        async {
+            if need_system {
+                collect_system_sources()
+            } else {
+                vec![]
+            }
+        },
     );
     sources.append(&mut device_sources);
     sources.append(&mut extension_sources);
     sources.append(&mut transform_sources);
     sources.append(&mut ai_sources);
+    sources.append(&mut system_sources);
 
     // Sort by id for consistent ordering
     sources.sort_by(|a, b| a.id.cmp(&b.id));
@@ -334,6 +349,27 @@ async fn collect_ai_sources_parallel(state: &ServerState) -> Vec<UnifiedDataSour
     let mut sources = Vec::new();
     collect_ai_sources(state, &mut sources).await;
     sources
+}
+
+/// Collect system host & NeoMind telemetry data sources.
+fn collect_system_sources() -> Vec<UnifiedDataSourceInfo> {
+    crate::server::system_metrics::SYSTEM_METRIC_SPECS
+        .iter()
+        .map(|spec| UnifiedDataSourceInfo {
+            id: spec.storage_key(),
+            source_type: "system".to_string(),
+            source_name: spec.scope.to_string(),
+            source_display_name: spec.scope_display_name.to_string(),
+            field: spec.metric.to_string(),
+            field_display_name: spec.display_name.to_string(),
+            data_type: spec.data_type.to_string(),
+            unit: (!spec.unit.is_empty()).then(|| spec.unit.to_string()),
+            description: Some(spec.description.to_string()),
+            current_value: None,
+            last_update: None,
+            quality: None,
+        })
+        .collect()
 }
 
 async fn collect_transform_sources_parallel(state: &ServerState) -> Vec<UnifiedDataSourceInfo> {
@@ -644,6 +680,7 @@ pub async fn query_telemetry_handler(
                 "extension" => Some(DataSourceId::extension(parts[1], metric)),
                 "transform" => Some(DataSourceId::transform(parts[1], metric)),
                 "ai" => Some(DataSourceId::ai(parts[1], metric)),
+                "system" => Some(DataSourceId::system(parts[1], metric)),
                 _ => None,
             }
         } else {
@@ -734,6 +771,17 @@ pub async fn query_telemetry_handler(
         })
         .collect();
 
+    let latest_timestamp: Option<i64> = if data.is_empty() {
+        telemetry
+            .latest(&source_part, metric_part)
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.timestamp)
+    } else {
+        None
+    };
+
     ok(serde_json::json!({
         "source_id": ds_id.storage_key(),
         "source": source,
@@ -742,6 +790,7 @@ pub async fn query_telemetry_handler(
         "end": end,
         "count": data.len(),
         "total_count": total_count,
+        "latest_timestamp": latest_timestamp,
         "data": data,
     }))
 }

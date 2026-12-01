@@ -407,6 +407,12 @@ pub struct RetentionConfig {
     /// long-lived edge boxes. Default OFF: never surprise-delete history.
     #[serde(default)]
     pub session_retention_hours: Option<u64>,
+
+    /// Retention period in hours for system telemetry metrics (`system:*`).
+    /// Default 336 hours (14 days). `Some(0)` disables persistence and prunes
+    /// stored system points on cleanup; `None` keeps forever.
+    #[serde(default = "default_retention_system_metrics")]
+    pub system_metrics_retention: Option<u64>,
 }
 
 /// Agent execution defaults (configurable via /api/settings/agent).
@@ -553,6 +559,10 @@ fn default_retention_image() -> Option<u64> {
     Some(72) // 3 days
 }
 
+fn default_retention_system_metrics() -> Option<u64> {
+    Some(336) // 14 days
+}
+
 impl Default for RetentionConfig {
     fn default() -> Self {
         Self {
@@ -561,6 +571,7 @@ impl Default for RetentionConfig {
             default_retention: default_retention_default(),
             image_retention: default_retention_image(),
             session_retention_hours: None, // sessions keep forever unless opted in
+            system_metrics_retention: default_retention_system_metrics(),
         }
     }
 }
@@ -575,6 +586,15 @@ impl RetentionConfig {
         // `__webhook_image`, `detection_frame`, etc. without registering
         // every alias explicitly.
         policy.set_image_retention(self.image_retention);
+        let sys_retention = match std::env::var("NEOMIND_SYSTEM_METRICS_RETENTION_DAYS")
+            .ok()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+        {
+            Some(0) => Some(0),
+            Some(days) => Some(days.saturating_mul(24)),
+            None => self.system_metrics_retention,
+        };
+        policy.set_system_metrics_retention(sys_retention);
         policy
     }
 }
@@ -1812,5 +1832,22 @@ mod broker_security_tests {
             "no-auth must warn Low"
         );
         let _ = levels(&warnings);
+    }
+
+    #[test]
+    fn retention_config_backward_compat_defaults_system_metrics_to_14_days() {
+        let legacy_json = r#"{
+            "enabled": true,
+            "interval_hours": 1,
+            "default_retention": 720,
+            "image_retention": 72,
+            "session_retention_hours": null
+        }"#;
+        let parsed: RetentionConfig = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(parsed.system_metrics_retention, Some(336));
+        assert_eq!(
+            parsed.to_retention_policy().system_metrics_retention_hours,
+            Some(336)
+        );
     }
 }

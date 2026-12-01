@@ -114,6 +114,21 @@ impl ExtensionMetricsStorage {
             .map_err(|e| format!("Storage query latest failed: {}", e))
     }
 
+    /// Query time-bucketed downsampled points for a metric.
+    pub async fn query_bucketed(
+        &self,
+        source_id: &str,
+        metric: &str,
+        start: i64,
+        end: i64,
+        target_count: usize,
+    ) -> Result<(Vec<neomind_devices::telemetry::DataPoint>, Option<usize>), String> {
+        self.inner
+            .query_bucketed(source_id, metric, start, end, target_count)
+            .await
+            .map_err(|e| format!("Storage bucketed query failed: {}", e))
+    }
+
     /// Get available metrics for a device/extension.
     pub async fn list_metrics(&self, source_id: &str) -> Result<Vec<String>, String> {
         self.inner

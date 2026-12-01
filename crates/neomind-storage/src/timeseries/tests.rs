@@ -233,6 +233,65 @@ async fn test_apply_retention_concurrent_dedup() {
     );
 }
 
+#[tokio::test]
+async fn test_apply_retention_system_metrics_independent() {
+    let store = TimeSeriesStore::memory().unwrap();
+    let now = Utc::now().timestamp();
+    let ten_days_ago = now - 10 * 86400;
+    let one_hour_ago = now - 3600;
+
+    store
+        .write("system:host", "cpu_usage", DataPoint::new(ten_days_ago, 42.0))
+        .await
+        .unwrap();
+    store
+        .write("system:host", "cpu_usage", DataPoint::new(one_hour_ago, 55.0))
+        .await
+        .unwrap();
+    store
+        .write("device:dev1", "temp", DataPoint::new(ten_days_ago, 23.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    // System retention = 7 days (168h), device default retention = 30 days (720h)
+    let mut policy = RetentionPolicy::new(Some(720));
+    policy.set_system_metrics_retention(Some(168));
+    store.set_retention_policy(policy).await;
+
+    let res = store.apply_retention().await.unwrap();
+    assert_eq!(res.points_removed, 1);
+
+    let sys_points = store
+        .query_range("system:host", "cpu_usage", 0, now + 10, None)
+        .await
+        .unwrap();
+    assert_eq!(sys_points.points.len(), 1);
+    assert_eq!(sys_points.points[0].timestamp, one_hour_ago);
+
+    let dev_points = store
+        .query_range("device:dev1", "temp", 0, now + 10, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        dev_points.points.len(),
+        1,
+        "device points older than 7d but within 30d must remain"
+    );
+
+    // System retention = Some(0) prunes all system points
+    let mut disable_policy = RetentionPolicy::new(Some(720));
+    disable_policy.set_system_metrics_retention(Some(0));
+    store.set_retention_policy(disable_policy).await;
+    let res2 = store.apply_retention().await.unwrap();
+    assert_eq!(res2.points_removed, 1);
+    let sys_after = store
+        .query_range("system:host", "cpu_usage", 0, now + 10, None)
+        .await
+        .unwrap();
+    assert!(sys_after.points.is_empty());
+}
+
 /// v0.9.6 regression guard: with default_retention=None but
 /// image_retention=Some(short), image rows must STILL be purged.
 #[tokio::test]
@@ -1234,4 +1293,55 @@ async fn same_second_frames_collapse_to_one_point() {
         .await
         .unwrap();
     assert_eq!(result.points.len(), 2, "distinct seconds keep both points");
+}
+
+#[tokio::test]
+async fn list_metrics_returns_buffered_writes_before_flush() {
+    let dir = tempfile::tempdir().unwrap();
+    let store =
+        TimeSeriesStore::with_config(dir.path().join("ts.redb"), TimeSeriesConfig::default())
+            .unwrap();
+
+    // 1. Brand-new store: write first metric WITHOUT flushing.
+    store
+        .write(
+            "device:cam-1",
+            "image",
+            DataPoint {
+                timestamp: 1_700_000_000,
+                value: serde_json::json!("frame.jpg"),
+                quality: None,
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+    let immediate = store.list_metrics("device:cam-1").await.unwrap();
+    assert_eq!(immediate, vec!["image".to_string()]);
+
+    // 2. Flush first metric so metrics_info is non-empty, then write a NEW metric WITHOUT flushing.
+    store.flush().unwrap();
+    store
+        .write(
+            "device:cam-1",
+            "crowd_risk",
+            DataPoint {
+                timestamp: 1_700_000_005,
+                value: serde_json::json!("low"),
+                quality: None,
+                metadata: None,
+            },
+        )
+        .await
+        .unwrap();
+    let after_second = store.list_metrics("device:cam-1").await.unwrap();
+    assert_eq!(
+        after_second,
+        vec!["crowd_risk".to_string(), "image".to_string()]
+    );
+
+    let grouped = store.list_all_metrics_grouped().await.unwrap();
+    let cam_metrics = grouped.get("device:cam-1").expect("device:cam-1 group");
+    assert!(cam_metrics.contains("image"));
+    assert!(cam_metrics.contains("crowd_risk"));
 }

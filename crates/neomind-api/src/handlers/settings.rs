@@ -323,6 +323,7 @@ pub async fn get_retention_config(
         "default_retention": config.default_retention,
         "image_retention": config.image_retention,
         "session_retention_hours": config.session_retention_hours,
+        "system_metrics_retention": config.system_metrics_retention,
     }))
 }
 
@@ -337,7 +338,7 @@ pub async fn get_retention_config(
     )
 )]
 pub async fn update_retention_config(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
     Json(req): Json<RetentionConfigRequest>,
 ) -> HandlerResult<serde_json::Value> {
     use neomind_storage::SettingsStore;
@@ -358,11 +359,24 @@ pub async fn update_retention_config(
         default_retention: req.default_retention,
         image_retention: req.image_retention,
         session_retention_hours: req.session_retention_hours,
+        system_metrics_retention: req.system_metrics_retention,
     };
 
     settings_store
         .save_retention_config(&config)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save retention config: {}", e)))?;
+
+    state
+        .system_metrics
+        .set_persistence_enabled(config.system_metrics_retention != Some(0));
+
+    if let Ok(ts_store) =
+        neomind_storage::TimeSeriesStore::open(neomind_core::paths::store_path("telemetry.redb"))
+    {
+        ts_store
+            .set_retention_policy(config.to_retention_policy())
+            .await;
+    }
 
     tracing::info!(
         enabled = config.enabled,
@@ -370,6 +384,7 @@ pub async fn update_retention_config(
         default_h = ?config.default_retention,
         image_h = ?config.image_retention,
         session_h = ?config.session_retention_hours,
+        system_metrics_h = ?config.system_metrics_retention,
         "Retention configuration updated"
     );
 
@@ -379,6 +394,7 @@ pub async fn update_retention_config(
         "default_retention": config.default_retention,
         "image_retention": config.image_retention,
         "session_retention_hours": config.session_retention_hours,
+        "system_metrics_retention": config.system_metrics_retention,
     }))
 }
 
@@ -673,6 +689,10 @@ pub async fn trigger_retention_cleanup(
     }))
 }
 
+fn default_req_system_metrics_retention() -> Option<u64> {
+    Some(336)
+}
+
 /// Request body for updating retention configuration.
 #[derive(utoipa::ToSchema, serde::Deserialize)]
 pub struct RetentionConfigRequest {
@@ -682,6 +702,9 @@ pub struct RetentionConfigRequest {
     pub image_retention: Option<u64>,
     /// Chat-session retention in hours (None = keep forever).
     pub session_retention_hours: Option<u64>,
+    /// System metrics retention in hours (Some(0) = disable persistence, None = keep forever, default 336 = 14d).
+    #[serde(default = "default_req_system_metrics_retention")]
+    pub system_metrics_retention: Option<u64>,
 }
 
 /// Trigger an immediate data-directory backup (admin only).

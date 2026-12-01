@@ -21,8 +21,9 @@ use crate::rate_limit::{RateLimitConfig, RateLimitExceeded, RateLimiter};
 use neomind_core::event::NeoMindEvent;
 use neomind_storage::dashboards::{
     default_templates, Dashboard as StoredDashboard, DashboardComponent as StoredComponent,
-    DashboardLayout as StoredLayout, DashboardTemplate as StoredTemplate,
-    SharePermissions as StoredSharePermissions, ShareToken as StoredShareToken,
+    DashboardLayout as StoredLayout, DashboardSettings as StoredSettings,
+    DashboardTemplate as StoredTemplate, SharePermissions as StoredSharePermissions,
+    ShareToken as StoredShareToken,
 };
 
 /// Reject ephemeral static payload keys that serde would silently drop.
@@ -259,6 +260,41 @@ pub struct DashboardComponent {
     pub actions: Option<serde_json::Value>,
 }
 
+/// Persistent dashboard-level preferences.
+#[derive(utoipa::ToSchema, Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardSettingsDTO {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_time_window: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_interval: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_override: Option<String>,
+}
+
+impl From<StoredSettings> for DashboardSettingsDTO {
+    fn from(s: StoredSettings) -> Self {
+        Self {
+            default_time_window: s.default_time_window,
+            density: s.density,
+            refresh_interval: s.refresh_interval,
+            theme_override: s.theme_override,
+        }
+    }
+}
+
+impl From<DashboardSettingsDTO> for StoredSettings {
+    fn from(s: DashboardSettingsDTO) -> Self {
+        Self {
+            default_time_window: s.default_time_window,
+            density: s.density,
+            refresh_interval: s.refresh_interval,
+            theme_override: s.theme_override,
+        }
+    }
+}
+
 /// Dashboard
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dashboard {
@@ -285,6 +321,8 @@ pub struct Dashboard {
         rename = "sort_order"
     )]
     pub sort_order: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<DashboardSettingsDTO>,
 }
 
 /// Request to create a dashboard
@@ -297,6 +335,10 @@ pub struct CreateDashboardRequest {
     pub layout: DashboardLayout,
     #[serde(default)]
     pub components: Vec<CreateDashboardComponent>,
+    #[serde(default)]
+    pub settings: Option<DashboardSettingsDTO>,
+    #[serde(default)]
+    pub template: Option<String>,
 }
 
 #[derive(utoipa::ToSchema, Debug, Clone, Serialize, Deserialize)]
@@ -356,6 +398,8 @@ pub struct UpdateDashboardRequest {
     pub layout: Option<DashboardLayout>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub components: Option<Vec<serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<DashboardSettingsDTO>,
 }
 
 /// Dashboard template
@@ -421,6 +465,7 @@ fn stored_to_api(dashboard: &StoredDashboard) -> Dashboard {
         updated_at: dashboard.updated_at,
         is_default: dashboard.is_default,
         sort_order: dashboard.sort_order,
+        settings: dashboard.settings.clone().map(Into::into),
     }
 }
 
@@ -537,6 +582,99 @@ fn normalize_single_data_source(
         }
     }
 
+    // 2b. System source normalization (both legacy `{ systemMetric: "used_memory" }`
+    //     and unified `{ source: "system", id: "host"|"neomind", property: "..." }`).
+    let is_system_source = obj.get("source").and_then(|v| v.as_str()) == Some("system")
+        || obj.get("type").and_then(|v| v.as_str()) == Some("system")
+        || obj.contains_key("systemMetric");
+    if is_system_source {
+        let raw_metric = obj
+            .get("metricId")
+            .or_else(|| obj.get("property"))
+            .or_else(|| obj.get("systemMetric"))
+            .or_else(|| obj.get("metric"))
+            .or_else(|| obj.get("metric_id"))
+            .or_else(|| obj.get("metricName"))
+            .or_else(|| obj.get("metric_name"))
+            .or_else(|| obj.get("field"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("cpu_usage");
+
+        let mapped_metric = match raw_metric {
+            "used_memory" => "used_memory_gb",
+            "free_memory" => "free_memory_gb",
+            "available_memory" => "available_memory_gb",
+            "total_memory" => "total_memory_gb",
+            "uptime" => "uptime_secs",
+            "device_count" => "devices_total",
+            "online_devices" => "devices_online",
+            "offline_devices" => "devices_offline",
+            other => other,
+        }
+        .to_string();
+
+        let existing_scope = obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| matches!(*s, "host" | "neomind"))
+            .map(str::to_string);
+        let scope = existing_scope.unwrap_or_else(|| {
+            if matches!(
+                mapped_metric.as_str(),
+                "process_cpu_percent"
+                    | "process_memory_mb"
+                    | "data_dir_mb"
+                    | "uptime_secs"
+                    | "devices_total"
+                    | "devices_online"
+                    | "devices_offline"
+                    | "active_alerts"
+                    | "rules_triggered_today"
+                    | "version"
+            ) {
+                "neomind".to_string()
+            } else {
+                "host".to_string()
+            }
+        });
+
+        obj.insert(
+            "source".to_string(),
+            serde_json::Value::String("system".to_string()),
+        );
+        obj.insert("id".to_string(), serde_json::Value::String(scope));
+        obj.insert(
+            "type".to_string(),
+            serde_json::Value::String("system".to_string()),
+        );
+        obj.insert(
+            "metricId".to_string(),
+            serde_json::Value::String(mapped_metric.clone()),
+        );
+        obj.insert(
+            "property".to_string(),
+            serde_json::Value::String(mapped_metric.clone()),
+        );
+        obj.insert(
+            "field".to_string(),
+            serde_json::Value::String(mapped_metric),
+        );
+        if !obj.contains_key("mode") {
+            let mode = if is_timeseries_widget(component_type) {
+                "timeseries"
+            } else {
+                "latest"
+            };
+            obj.insert(
+                "mode".to_string(),
+                serde_json::Value::String(mode.to_string()),
+            );
+        }
+        return;
+    }
+
     // 3. Infer `type` if omitted when a source identifier is present
     if !obj.contains_key("type") {
         let inferred = if obj.contains_key("extensionId") {
@@ -588,7 +726,7 @@ fn normalize_single_data_source(
         .map(str::to_string);
 
     if let Some(m) = metric_val {
-        if component_type != "map-display"
+        if !matches!(component_type, "map-display" | "device-card")
             && obj.get("type").and_then(|v| v.as_str()) == Some("device")
         {
             obj.insert(
@@ -1079,6 +1217,26 @@ pub async fn list_dashboards_handler(
     })
 }
 
+fn resolve_builtin_template(id: &str) -> Option<&'static StoredTemplate> {
+    let target = if id == "overview" { "system-health" } else { id };
+    default_templates().iter().find(|t| t.id == target)
+}
+
+fn template_components_to_create(
+    template: &StoredTemplate,
+) -> Result<Vec<CreateDashboardComponent>, ErrorResponse> {
+    template
+        .components
+        .iter()
+        .cloned()
+        .map(|val| {
+            serde_json::from_value::<CreateDashboardComponent>(val).map_err(|e| {
+                ErrorResponse::internal(format!("Invalid built-in template component: {}", e))
+            })
+        })
+        .collect()
+}
+
 /// Get a dashboard by ID
 #[utoipa::path(
     get,
@@ -1096,28 +1254,6 @@ pub async fn get_dashboard_handler(
     State(state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<Dashboard> {
-    // Special handling for "overview" and "blank" template IDs
-    if id == "overview" || id == "blank" {
-        let templates = default_templates();
-        let template = templates
-            .iter()
-            .find(|t| t.id == id)
-            .ok_or_else(|| ErrorResponse::not_found(format!("Template '{}' not found", id)))?;
-
-        let now = chrono::Utc::now().timestamp();
-        return ok(Dashboard {
-            id: template.id.clone(),
-            name: template.name.clone(),
-            description: Some(template.description.clone()),
-            layout: convert_layout(&template.layout),
-            components: vec![],
-            created_at: now,
-            updated_at: now,
-            is_default: Some(id == "overview"),
-            sort_order: None,
-        });
-    }
-
     let dashboard = resolve_dashboard(&state, &id)?;
 
     ok(stored_to_api(&dashboard))
@@ -1146,9 +1282,25 @@ pub async fn create_dashboard_handler(
         .map_err(|e| ErrorResponse::internal(format!("Failed to compute sort order: {}", e)))?
         + 1;
 
+    let mut req_components = req.components;
+    let mut description = req.description;
+    if let Some(template_id) = req.template.as_deref() {
+        if !req_components.is_empty() {
+            return Err(ErrorResponse::bad_request(
+                "Cannot specify both 'template' and non-empty 'components'; create from a template first and then call add-components, or omit 'template' when passing custom components.",
+            ));
+        }
+        let template = resolve_builtin_template(template_id).ok_or_else(|| {
+            ErrorResponse::bad_request(format!("Unknown dashboard template '{}'", template_id))
+        })?;
+        req_components = template_components_to_create(template)?;
+        if description.is_none() {
+            description = Some(template.description.clone());
+        }
+    }
+
     let stored_layout = api_to_stored_layout(&req.layout);
-    let mut staged: Vec<(StoredComponent, bool)> = req
-        .components
+    let mut staged: Vec<(StoredComponent, bool)> = req_components
         .iter()
         .enumerate()
         .map(|(i, c)| {
@@ -1165,13 +1317,14 @@ pub async fn create_dashboard_handler(
     let stored_dashboard = StoredDashboard {
         id: id.clone(),
         name: req.name.clone(),
-        description: req.description,
+        description,
         layout: stored_layout,
         components,
         created_at: now,
         updated_at: now,
         is_default: None,
         sort_order: Some(next_order),
+        settings: req.settings.map(Into::into),
     };
 
     state
@@ -1261,6 +1414,9 @@ pub async fn update_dashboard_handler(
             }
             if let Some(parsed_components) = parsed_components {
                 dashboard.components = parsed_components;
+            }
+            if let Some(settings) = req.settings {
+                dashboard.settings = Some(settings.into());
             }
             dashboard.updated_at = chrono::Utc::now().timestamp();
             Ok(dashboard.clone())
@@ -1804,10 +1960,7 @@ pub async fn get_template_handler(
     State(_state): State<ServerState>,
     Path(id): Path<String>,
 ) -> HandlerResult<DashboardTemplate> {
-    let templates = default_templates();
-    let template = templates
-        .iter()
-        .find(|t| t.id == id)
+    let template = resolve_builtin_template(&id)
         .ok_or_else(|| ErrorResponse::not_found(format!("Template '{}' not found", id)))?;
 
     ok(stored_template_to_api(template))
@@ -2145,6 +2298,7 @@ pub async fn share_proxy_handler(
     //       for bound agents so AgentMonitorWidget hint input works when interactive is enabled.
     let mut redact_shared_agent_detail = false;
     let mut redact_shared_agent_execution = false;
+    let redact_shared_system_stats = path_str == "stats/system";
     if path_str == "agents" || path_str.starts_with("agents/") {
         let segs: Vec<&str> = path_str.split('/').filter(|s| !s.is_empty()).collect();
         let allowed_agent_subpath = match segs.as_slice() {
@@ -2274,33 +2428,17 @@ pub async fn share_proxy_handler(
                 .unwrap_or("application/json")
                 .to_string();
             let mut body_bytes = resp.bytes().await.unwrap_or_default();
-            if redact_shared_agent_detail || redact_shared_agent_execution {
+            if redact_shared_agent_detail
+                || redact_shared_agent_execution
+                || redact_shared_system_stats
+            {
                 if let Ok(mut json_val) = serde_json::from_slice::<serde_json::Value>(&body_bytes) {
-                    if let Some(data_obj) = json_val.get_mut("data").and_then(|d| d.as_object_mut())
-                    {
-                        if redact_shared_agent_detail {
-                            data_obj.remove("user_prompt");
-                            data_obj.remove("system_prompt");
-                        }
-                        if redact_shared_agent_execution {
-                            strip_sensitive_execution_fields(data_obj);
-                            if let Some(exec_obj) = data_obj
-                                .get_mut("execution")
-                                .and_then(|e| e.as_object_mut())
-                            {
-                                strip_sensitive_execution_fields(exec_obj);
-                            }
-                            if let Some(details_map) =
-                                data_obj.get_mut("details").and_then(|d| d.as_object_mut())
-                            {
-                                for entry in details_map.values_mut() {
-                                    if let Some(eo) = entry.as_object_mut() {
-                                        strip_sensitive_execution_fields(eo);
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    redact_share_proxy_payload(
+                        &mut json_val,
+                        redact_shared_agent_detail,
+                        redact_shared_agent_execution,
+                        redact_shared_system_stats,
+                    );
                     if let Ok(redacted) = serde_json::to_vec(&json_val) {
                         body_bytes = redacted.into();
                     }
@@ -2448,6 +2586,51 @@ fn build_verified_share_proxy_url(
     Ok(parsed)
 }
 
+fn redact_share_proxy_payload(
+    json_val: &mut serde_json::Value,
+    redact_shared_agent_detail: bool,
+    redact_shared_agent_execution: bool,
+    redact_shared_system_stats: bool,
+) {
+    if let Some(data_obj) = json_val.get_mut("data").and_then(|d| d.as_object_mut()) {
+        if redact_shared_agent_detail {
+            data_obj.remove("user_prompt");
+            data_obj.remove("system_prompt");
+        }
+        if redact_shared_agent_execution {
+            strip_sensitive_execution_fields(data_obj);
+            if let Some(exec_obj) = data_obj
+                .get_mut("execution")
+                .and_then(|e| e.as_object_mut())
+            {
+                strip_sensitive_execution_fields(exec_obj);
+            }
+            if let Some(details_map) =
+                data_obj.get_mut("details").and_then(|d| d.as_object_mut())
+            {
+                for entry in details_map.values_mut() {
+                    if let Some(eo) = entry.as_object_mut() {
+                        strip_sensitive_execution_fields(eo);
+                    }
+                }
+            }
+        }
+        if redact_shared_system_stats {
+            if let Some(dd) = data_obj.get_mut("data_dir").and_then(|d| d.as_object_mut()) {
+                dd.remove("path");
+            }
+            if let Some(dd) = data_obj
+                .get_mut("stats")
+                .and_then(|s| s.get_mut("system"))
+                .and_then(|sys| sys.get_mut("data_dir"))
+                .and_then(|d| d.as_object_mut())
+            {
+                dd.remove("path");
+            }
+        }
+    }
+}
+
 fn is_share_proxy_path_allowed(path: &str) -> bool {
     if !is_safe_share_proxy_path(path) {
         return false;
@@ -2464,13 +2647,18 @@ fn is_share_proxy_path_allowed(path: &str) -> bool {
         "data-sources",
         "messages", // alerts shown on dashboard (list + detail); channel mutation blocked by method
         "frontend-components", // community widget manifests + bundles (GET only; install/uninstall blocked by method check)
+        "stats/system", // system KPI widgets in shared dashboards (GET only; host data_dir.path redacted)
     ];
 
     // Exact segment boundary match: prevents `devices-admin` or `extensions_evil`
-    // from passing via a loose `starts_with` check.
-    let prefix_allowed = ALLOWED_PREFIXES
-        .iter()
-        .any(|p| path == *p || path.starts_with(&format!("{p}/")));
+    // from passing via a loose `starts_with` check. `stats/system` only permits exact path.
+    let prefix_allowed = ALLOWED_PREFIXES.iter().any(|p| {
+        if *p == "stats/system" {
+            path == *p
+        } else {
+            path == *p || path.starts_with(&format!("{p}/"))
+        }
+    });
     if !prefix_allowed {
         return false;
     }
@@ -2678,6 +2866,7 @@ fn build_duplicate_dashboard(
         updated_at: now,
         is_default: None,
         sort_order: Some(max_sort_order + 1),
+        settings: source.settings.clone(),
     };
 
     DuplicateBuild {
@@ -3304,6 +3493,7 @@ mod tests {
             updated_at: 200,
             is_default: Some(true),
             sort_order: Some(3),
+            settings: None,
         };
 
         let result = build_duplicate_dashboard(&src_dashboard, vec![src_transform], 10);
@@ -3361,6 +3551,7 @@ mod tests {
             updated_at: 0,
             is_default: None,
             sort_order: None,
+            settings: None,
         };
         let result = build_duplicate_dashboard(&src, vec![], 0);
         assert_eq!(result.dashboard.name, "X (copy) (copy)");
@@ -3435,6 +3626,12 @@ mod dto_contract_tests {
             updated_at: 1_700_000_001,
             is_default: Some(true),
             sort_order: Some(2),
+            settings: Some(DashboardSettingsDTO {
+                default_time_window: Some("last_24hours".into()),
+                density: Some("normal".into()),
+                refresh_interval: Some(30),
+                theme_override: Some("auto".into()),
+            }),
         }
     }
 
@@ -3493,7 +3690,8 @@ mod dto_contract_tests {
                 "created_at",
                 "updated_at",
                 "is_default",
-                "sort_order"
+                "sort_order",
+                "settings"
             ]
             .into_iter()
             .map(str::to_string)
@@ -3752,5 +3950,90 @@ mod dto_contract_tests {
         )];
         auto_layout_components(&existing, &mut colliding, 12);
         assert_eq!(colliding[0].0.position.y, 6);
+    }
+
+    #[test]
+    fn normalize_single_data_source_handles_system_and_legacy_aliases() {
+        let mut legacy = serde_json::json!({ "systemMetric": "used_memory" });
+        normalize_single_data_source(legacy.as_object_mut().unwrap(), "value-card");
+        assert_eq!(legacy["source"], "system");
+        assert_eq!(legacy["id"], "host");
+        assert_eq!(legacy["type"], "system");
+        assert_eq!(legacy["metricId"], "used_memory_gb");
+        assert_eq!(legacy["property"], "used_memory_gb");
+        assert_eq!(legacy["mode"], "latest");
+
+        let mut neomind_chart = serde_json::json!({
+            "source": "system",
+            "property": "uptime"
+        });
+        normalize_single_data_source(neomind_chart.as_object_mut().unwrap(), "line-chart");
+        assert_eq!(neomind_chart["id"], "neomind");
+        assert_eq!(neomind_chart["metricId"], "uptime_secs");
+        assert_eq!(neomind_chart["mode"], "timeseries");
+
+        let mut dev_card = serde_json::json!({
+            "type": "device",
+            "sourceId": "sensor-1",
+            "metric": "temp"
+        });
+        normalize_single_data_source(dev_card.as_object_mut().unwrap(), "device-card");
+        assert_eq!(dev_card["type"], "device");
+
+        let mut gauge_sys = serde_json::json!({
+            "source": "system",
+            "property": "cpu_usage"
+        });
+        normalize_single_data_source(gauge_sys.as_object_mut().unwrap(), "gauge");
+        assert_eq!(gauge_sys["source"], "system");
+        assert_eq!(gauge_sys["id"], "host");
+        assert_eq!(gauge_sys["metricId"], "cpu_usage");
+        assert_eq!(gauge_sys["mode"], "latest");
+
+        let mut kpi_dev = serde_json::json!({
+            "deviceId": "dev-1",
+            "metric": "humidity"
+        });
+        normalize_single_data_source(kpi_dev.as_object_mut().unwrap(), "kpi-group");
+        assert_eq!(kpi_dev["source"], "device");
+        assert_eq!(kpi_dev["id"], "dev-1");
+        assert_eq!(kpi_dev["metricId"], "humidity");
+        assert_eq!(kpi_dev["mode"], "latest");
+    }
+
+    #[test]
+    fn share_proxy_allows_stats_system_and_redacts_data_dir_path() {
+        assert!(is_share_proxy_path_allowed("stats/system"));
+        assert!(!is_share_proxy_path_allowed("stats/devices"));
+        assert!(!is_share_proxy_path_allowed("stats/system/extra"));
+
+        let mut payload = serde_json::json!({
+            "success": true,
+            "data": {
+                "cpu_usage": 25.0,
+                "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 },
+                "stats": {
+                    "system": {
+                        "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 }
+                    }
+                }
+            }
+        });
+        super::redact_share_proxy_payload(&mut payload, false, false, true);
+        assert!(payload["data"]["data_dir"].get("path").is_none());
+        assert_eq!(payload["data"]["data_dir"]["bytes"], 1024);
+        assert!(payload["data"]["stats"]["system"]["data_dir"]
+            .get("path")
+            .is_none());
+    }
+
+    #[test]
+    fn resolve_builtin_template_supports_system_health_and_overview_alias() {
+        let sys = super::resolve_builtin_template("system-health").expect("system-health template");
+        assert_eq!(sys.components.len(), 8);
+        let overview = super::resolve_builtin_template("overview").expect("overview alias");
+        assert_eq!(overview.id, "system-health");
+        assert!(super::resolve_builtin_template("iot-overview").is_none());
+        assert!(super::resolve_builtin_template("blank").is_some());
     }
 }

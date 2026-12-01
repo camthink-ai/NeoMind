@@ -95,6 +95,7 @@ impl UnifiedValueProvider {
             DataSourceType::Extension => "extension",
             DataSourceType::Transform => "transform",
             DataSourceType::Ai => "ai",
+            DataSourceType::System => "system",
         };
         let cache = self.cache.read();
         cache
@@ -179,6 +180,7 @@ impl UnifiedValueProvider {
             DataSourceType::Extension => "extension",
             DataSourceType::Transform => "transform",
             DataSourceType::Ai => "ai",
+            DataSourceType::System => "system",
         };
         self.update_value(
             source_type,
@@ -200,6 +202,7 @@ impl UnifiedValueProvider {
             DataSourceType::Extension => "extension",
             DataSourceType::Transform => "transform",
             DataSourceType::Ai => "ai",
+            DataSourceType::System => "system",
         };
         self.update_string_value(
             source_type,
@@ -267,6 +270,7 @@ impl ValueProvider for UnifiedValueProvider {
             DataSourceType::Extension => "extension",
             DataSourceType::Transform => "transform",
             DataSourceType::Ai => "ai",
+            DataSourceType::System => "system",
         };
         // [contention-safe] parking_lot read — the old tokio try_read treated
         // lock contention as "no value", so rule conditions evaluated as

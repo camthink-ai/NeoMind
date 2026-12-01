@@ -60,6 +60,16 @@ pub const BUILTIN_WIDGET_TYPES: &[BuiltinWidgetType] = &[
         display_name: "Progress Bar",
         category: "indicator",
     },
+    BuiltinWidgetType {
+        type_id: "gauge",
+        display_name: "Gauge",
+        category: "indicator",
+    },
+    BuiltinWidgetType {
+        type_id: "kpi-group",
+        display_name: "KPI Group",
+        category: "indicator",
+    },
     // Charts — time-series / categorical
     BuiltinWidgetType {
         type_id: "line-chart",
@@ -108,6 +118,21 @@ pub const BUILTIN_WIDGET_TYPES: &[BuiltinWidgetType] = &[
         display_name: "Markdown Display",
         category: "display",
     },
+    BuiltinWidgetType {
+        type_id: "section-header",
+        display_name: "Section Header",
+        category: "display",
+    },
+    BuiltinWidgetType {
+        type_id: "status-table",
+        display_name: "Status Table",
+        category: "display",
+    },
+    BuiltinWidgetType {
+        type_id: "clock-banner",
+        display_name: "Clock Banner",
+        category: "display",
+    },
     // Spatial — geographic / video
     BuiltinWidgetType {
         type_id: "map-display",
@@ -134,6 +159,16 @@ pub const BUILTIN_WIDGET_TYPES: &[BuiltinWidgetType] = &[
     BuiltinWidgetType {
         type_id: "ai-analyst",
         display_name: "AI Analyst",
+        category: "business",
+    },
+    BuiltinWidgetType {
+        type_id: "device-card",
+        display_name: "Device Card",
+        category: "business",
+    },
+    BuiltinWidgetType {
+        type_id: "alert-feed",
+        display_name: "Alert Feed",
         category: "business",
     },
 ];

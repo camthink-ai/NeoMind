@@ -780,58 +780,82 @@ impl TimeSeriesStore {
 
     /// Get all metrics for a device.
     pub async fn list_metrics(&self, source_id: &str) -> Result<Vec<String>, Error> {
-        // Fast path: extract from metrics_info DashMap (populated on every write).
+        let mut metrics = std::collections::HashSet::new();
+        let mut found_in_fast_path = false;
+        // Fast path: extract from metrics_info DashMap (populated on every flush).
         // This avoids a range scan over all data points for the device.
         if !self.metrics_info.is_empty() {
-            let mut metrics = Vec::new();
             let prefix = format!("{}:", source_id);
             for entry in self.metrics_info.iter() {
                 if let Some(metric) = entry.key().strip_prefix(&prefix) {
-                    metrics.push(metric.to_string());
+                    metrics.insert(metric.to_string());
+                    found_in_fast_path = true;
                 }
             }
-            if !metrics.is_empty() {
-                metrics.sort();
-                return Ok(metrics);
+        }
+
+        if !found_in_fast_path {
+            // Cold-start fallback: range scan from database.
+            // (No metrics_initialized guard: the first call after server restart
+            // with existing data must always reach this scan. We cache the result
+            // in the fast path for subsequent calls.)
+            let read_txn = self.db.begin_read()?;
+
+            match read_txn.open_table(TIMESERIES_TABLE) {
+                Ok(table) => {
+                    for result in table.range((source_id, "", i64::MIN)..)? {
+                        let (key, _value) = result?;
+                        let (sid, metric, _) = key.value();
+                        if sid != source_id {
+                            break;
+                        }
+                        metrics.insert(metric.to_string());
+                    }
+                    // Mark as initialized so future calls use the fast path
+                    self.metrics_initialized.store(true, Ordering::Release);
+                }
+                Err(redb::TableError::TableDoesNotExist(_)) => {
+                    tracing::debug!(
+                        "list_metrics: table 'timeseries' does not exist yet for source_id={}",
+                        source_id
+                    );
+                }
+                Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
             }
         }
 
-        // Cold-start fallback: range scan from database.
-        // (No metrics_initialized guard: the first call after server restart
-        // with existing data must always reach this scan. We cache the result
-        // in the fast path for subsequent calls.)
-        let read_txn = self.db.begin_read()?;
-
-        // Handle case where table doesn't exist yet (no data has been written)
-        let table = match read_txn.open_table(TIMESERIES_TABLE) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => {
-                tracing::debug!(
-                    "list_metrics: table 'timeseries' does not exist yet, returning empty list for source_id={}",
-                    source_id
-                );
-                return Ok(Vec::new());
+        // Union buffered writes and latest_cache entries so newly defined metrics
+        // are visible immediately before the 500ms background flush commits them.
+        for metric in self.write_buffer.pending_metrics_for(source_id) {
+            metrics.insert(metric);
+        }
+        for (entry_key, _) in self.latest_cache.iter() {
+            if entry_key.0 == source_id {
+                metrics.insert(entry_key.1.clone());
             }
-            Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
-        };
-
-        let mut metrics = std::collections::HashSet::new();
-        for result in table.range((source_id, "", i64::MIN)..)? {
-            let (key, _value) = result?;
-            let (sid, metric, _) = key.value();
-            if sid != source_id {
-                break;
-            }
-            metrics.insert(metric.to_string());
         }
 
-        // Mark as initialized so future calls use the fast path
-        self.metrics_initialized.store(true, Ordering::Release);
-
-        Ok(metrics.into_iter().collect())
+        let mut list: Vec<String> = metrics.into_iter().collect();
+        list.sort();
+        Ok(list)
     }
 }
 impl TimeSeriesStore {
+    fn merge_pending_grouped(
+        &self,
+        grouped: &mut std::collections::HashMap<String, std::collections::HashSet<String>>,
+    ) {
+        for (source_id, metric) in self.write_buffer.pending_metrics_all() {
+            grouped.entry(source_id).or_default().insert(metric);
+        }
+        for (entry_key, _) in self.latest_cache.iter() {
+            grouped
+                .entry(entry_key.0.clone())
+                .or_default()
+                .insert(entry_key.1.clone());
+        }
+    }
+
     /// Get all metrics for ALL sources in a single table scan.
     /// Returns a map of source_id → set of metric names.
     /// Much faster than calling list_metrics() per source when you need all sources.
@@ -865,6 +889,7 @@ impl TimeSeriesStore {
                 }
             }
 
+            self.merge_pending_grouped(&mut grouped);
             return Ok(grouped);
         }
 
@@ -880,7 +905,7 @@ impl TimeSeriesStore {
         // blocking pool; the DashMap population is sync and rides along,
         // only the result crosses back.
         let db = Arc::clone(&self.db);
-        let (grouped, metric_last_ts): (
+        let (mut grouped, metric_last_ts): (
             std::collections::HashMap<String, std::collections::HashSet<String>>,
             std::collections::HashMap<String, i64>,
         ) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
@@ -943,6 +968,7 @@ impl TimeSeriesStore {
         // Mark metrics as initialized so list_metrics() can use the fast path
         self.metrics_initialized.store(true, Ordering::Release);
 
+        self.merge_pending_grouped(&mut grouped);
         Ok(grouped)
     }
 }

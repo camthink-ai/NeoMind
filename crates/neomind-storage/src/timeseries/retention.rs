@@ -124,7 +124,9 @@ impl TimeSeriesStore {
             // is None — gating on .is_some() would skip this branch so image
             // rows never purge here while image_cleanup deletes their files
             // → dangling 404 URLs forever.
-            let effective_hours = if explicit_hours == policy.default_hours {
+            let effective_hours = if source_id.starts_with("system:") {
+                policy.system_metrics_retention_hours
+            } else if explicit_hours == policy.default_hours {
                 // No explicit override — fell through to default. Check
                 // whether this metric actually carries image data, and if
                 // so, apply image_retention instead.
@@ -158,8 +160,12 @@ impl TimeSeriesStore {
             };
 
             if let Some(hours) = effective_hours {
-                let cutoff = now - (hours as i64 * 3600);
-                if cutoff < now {
+                let cutoff = if hours == 0 {
+                    now
+                } else {
+                    now - (hours as i64 * 3600)
+                };
+                if hours == 0 || cutoff < now {
                     let removed = self
                         .delete_range(source_id, metric, i64::MIN, cutoff)
                         .await?;

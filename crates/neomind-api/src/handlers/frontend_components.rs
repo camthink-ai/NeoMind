@@ -1436,7 +1436,16 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "controlMode": {"type": "string", "enum": ["dialog", "switch", "slider", "segmented"], "default": "dialog", "description": "Interaction mode (dialog form or direct inline control)"},
+                    "paramName": {"type": "string", "description": "Parameter name for direct switch/slider/segmented control"},
+                    "onValue": {"description": "Payload value sent when switch turns on"},
+                    "offValue": {"description": "Payload value sent when switch turns off"},
+                    "min": {"type": "number", "description": "Slider minimum"},
+                    "max": {"type": "number", "description": "Slider maximum"},
+                    "step": {"type": "number", "description": "Slider step"},
+                    "unit": {"type": "string", "description": "Slider value unit"},
+                    "presets": {"type": "array", "description": "Preset choices [{label, value}] for segmented mode"}
                 }
             }
         })),
@@ -1905,6 +1914,294 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         source: None,
     };
 
+    let gauge = ComponentManifest {
+        id: "gauge".into(),
+        name: json!("Gauge"),
+        description: json!("Responsive SVG arc, semi-circle, or ring gauge with threshold zones"),
+        icon: "gauge".into(),
+        category: "indicators".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(2, 2, 4, 3, 8, 6),
+        has_data_source: true,
+        max_data_sources: Some(1),
+        has_display_config: true,
+        has_actions: false,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {
+                "type": "object",
+                "properties": {
+                    "unit": {"type": "string", "description": "Display unit"},
+                    "decimals": {"type": "integer", "description": "Decimal places"},
+                    "color": {"type": "string", "description": "Accent color"}
+                }
+            },
+            "config": {
+                "type": "object",
+                "properties": {
+                    "variant": {"type": "string", "enum": ["arc", "semi", "ring"], "default": "arc"},
+                    "min": {"type": "number", "default": 0},
+                    "max": {"type": "number", "default": 100},
+                    "warningThreshold": {"type": "number", "default": 70},
+                    "dangerThreshold": {"type": "number", "default": 90},
+                    "showNeedle": {"type": "boolean", "default": false},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "variant": "arc", "min": 0, "max": 100, "warningThreshold": 70, "dangerThreshold": 90 }
+        })),
+        variants: Some(vec!["arc".into(), "semi".into(), "ring".into()]),
+        global_name: "gauge".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let kpi_group = ComponentManifest {
+        id: "kpi-group".into(),
+        name: json!("KPI Group"),
+        description: json!("Multi-metric KPI summary grid displaying 2 to 6 metrics in one aligned card"),
+        icon: "layout-grid".into(),
+        category: "indicators".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(3, 2, 6, 2, 12, 4),
+        has_data_source: true,
+        max_data_sources: Some(6),
+        has_display_config: true,
+        has_actions: false,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {
+                "type": "object",
+                "properties": {
+                    "showTrend": {"type": "boolean", "default": true}
+                }
+            },
+            "config": {
+                "type": "object",
+                "properties": {
+                    "columns": {"type": "string", "enum": ["auto", "2", "3", "4"], "default": "auto"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "display": { "showTrend": true },
+            "config": { "columns": "auto", "cardStyle": "default" }
+        })),
+        variants: None,
+        global_name: "kpi_group".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let section_header = ComponentManifest {
+        id: "section-header".into(),
+        name: json!("Section Header"),
+        description: json!("Visual section divider and group heading for organizing dashboards"),
+        icon: "heading".into(),
+        category: "display".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(2, 1, 12, 1, 12, 2),
+        has_data_source: false,
+        max_data_sources: Some(1),
+        has_display_config: true,
+        has_actions: false,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {"type": "object", "properties": {}},
+            "config": {
+                "type": "object",
+                "properties": {
+                    "variant": {"type": "string", "enum": ["bar", "divider", "banner"], "default": "bar"},
+                    "subtitle": {"type": "string"},
+                    "icon": {"type": "string"},
+                    "accentColor": {"type": "string"},
+                    "badgeText": {"type": "string"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "variant": "bar" }
+        })),
+        variants: Some(vec!["bar".into(), "divider".into(), "banner".into()]),
+        global_name: "section_header".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let status_table = ComponentManifest {
+        id: "status-table".into(),
+        name: json!("Status Table"),
+        description: json!("Dense status table for multi-metric monitoring or device fleet overview"),
+        icon: "table".into(),
+        category: "display".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(3, 2, 6, 4, 12, 8),
+        has_data_source: true,
+        max_data_sources: Some(20),
+        has_display_config: true,
+        has_actions: false,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {"type": "object", "properties": {}},
+            "config": {
+                "type": "object",
+                "properties": {
+                    "tableMode": {"type": "string", "enum": ["metrics", "devices"], "default": "metrics"},
+                    "showSparkline": {"type": "boolean", "default": true},
+                    "warningThreshold": {"type": "number"},
+                    "dangerThreshold": {"type": "number"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "tableMode": "metrics", "showSparkline": true }
+        })),
+        variants: None,
+        global_name: "status_table".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let clock_banner = ComponentManifest {
+        id: "clock-banner".into(),
+        name: json!("Clock Banner"),
+        description: json!("Live digital clock and date banner with optional system/device summary pills"),
+        icon: "clock".into(),
+        category: "display".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(2, 1, 12, 1, 12, 3),
+        has_data_source: false,
+        max_data_sources: Some(0),
+        has_display_config: true,
+        has_actions: false,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {"type": "object", "properties": {}},
+            "config": {
+                "type": "object",
+                "properties": {
+                    "hourFormat": {"type": "string", "enum": ["24h", "12h"], "default": "24h"},
+                    "showSeconds": {"type": "boolean", "default": true},
+                    "showDate": {"type": "boolean", "default": true},
+                    "showSystemSummary": {"type": "boolean", "default": true},
+                    "subtitle": {"type": "string"},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "hourFormat": "24h", "showSeconds": true, "showDate": true, "showSystemSummary": true }
+        })),
+        variants: None,
+        global_name: "clock_banner".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let device_card = ComponentManifest {
+        id: "device-card".into(),
+        name: json!("Device Card"),
+        description: json!("All-in-one device card showing online status, key metrics, and quick commands"),
+        icon: "cpu".into(),
+        category: "business".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(3, 2, 4, 3, 8, 6),
+        has_data_source: true,
+        max_data_sources: Some(1),
+        has_display_config: true,
+        has_actions: true,
+        has_device_binding: true,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "data_source": {
+                "type": "object",
+                "description": "Bind a whole device via type='device', id='<device-id>'",
+                "properties": {
+                    "type": {"type": "string", "enum": ["device"]},
+                    "id": {"type": "string", "description": "Device ID"},
+                    "sourceId": {"type": "string", "description": "Device ID"}
+                },
+                "required": ["type", "id"]
+            },
+            "display": {"type": "object", "properties": {}},
+            "config": {
+                "type": "object",
+                "properties": {
+                    "selectedMetrics": {"type": "array", "items": {"type": "string"}, "description": "Subset of metric names to display"},
+                    "quickCommands": {"type": "array", "items": {"type": "string"}, "description": "Quick command button names"},
+                    "showLastSeen": {"type": "boolean", "default": true},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "showLastSeen": true, "cardStyle": "default" }
+        })),
+        variants: None,
+        global_name: "device_card".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
+    let alert_feed = ComponentManifest {
+        id: "alert-feed".into(),
+        name: json!("Alert Feed"),
+        description: json!("Live operations feed of system alerts and rule notifications with acknowledge action"),
+        icon: "bell".into(),
+        category: "business".into(),
+        version: "1.0.0".into(),
+        author: Some("NeoMind".into()),
+        size_constraints: sc(3, 3, 6, 4, 12, 8),
+        has_data_source: false,
+        max_data_sources: Some(0),
+        has_display_config: true,
+        has_actions: true,
+        has_device_binding: false,
+        device_type_filter: vec![],
+        config_schema: Some(json!({
+            "display": {"type": "object", "properties": {}},
+            "config": {
+                "type": "object",
+                "properties": {
+                    "maxItems": {"type": "integer", "default": 10},
+                    "severityFilter": {"type": "string", "enum": ["all", "info", "warning", "critical", "emergency"], "default": "all"},
+                    "deviceId": {"type": "string"},
+                    "activeOnly": {"type": "boolean", "default": true},
+                    "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
+                }
+            }
+        })),
+        default_config: Some(json!({
+            "config": { "maxItems": 10, "severityFilter": "all", "activeOnly": true }
+        })),
+        variants: None,
+        global_name: "alert_feed".into(),
+        export_name: None,
+        installed_at: 0,
+        source: None,
+    };
+
     vec![
         value_card,
         counter,
@@ -1912,6 +2209,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         led_indicator,
         sparkline,
         progress_bar,
+        gauge,
+        kpi_group,
         line_chart,
         area_chart,
         bar_chart,
@@ -1921,11 +2220,16 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         image_display,
         image_history,
         web_display,
+        section_header,
+        status_table,
+        clock_banner,
         map_display,
         video_display,
         custom_layer,
         agent_monitor_widget,
         ai_analyst,
+        device_card,
+        alert_feed,
     ]
 }
 

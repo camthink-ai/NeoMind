@@ -210,6 +210,9 @@ pub struct RetentionPolicy {
     /// like `image_data`, `__webhook_image`, `detection_frame` automatically
     /// pick up the shorter image retention without registering every alias.
     pub image_retention_hours: Option<u64>,
+    /// Retention period in hours for system telemetry metrics (`system:*`).
+    /// `Some(0)` prunes all system metrics; `None` keeps forever.
+    pub system_metrics_retention_hours: Option<u64>,
 }
 
 impl RetentionPolicy {
@@ -220,6 +223,7 @@ impl RetentionPolicy {
             metric_overrides: std::collections::HashMap::with_capacity(16), // Pre-allocate for typical use
             device_type_overrides: std::collections::HashMap::with_capacity(8), // Pre-allocate for typical use
             image_retention_hours: None,
+            system_metrics_retention_hours: Some(336),
         }
     }
 
@@ -258,6 +262,11 @@ impl RetentionPolicy {
     /// explicitly overridden via `set_metric_retention`.
     pub fn set_image_retention(&mut self, hours: Option<u64>) {
         self.image_retention_hours = hours;
+    }
+
+    /// Set retention period (hours) for `system:*` telemetry metrics.
+    pub fn set_system_metrics_retention(&mut self, hours: Option<u64>) {
+        self.system_metrics_retention_hours = hours;
     }
 
     /// Calculate the cutoff timestamp for data retention.
@@ -578,6 +587,25 @@ impl WriteBuffer {
     fn drain(&self) -> Vec<BufferedWrite> {
         let mut pending = self.pending.lock();
         std::mem::take(&mut *pending)
+    }
+
+    /// Snapshot metric names currently buffered for `source_id` before flush.
+    pub(crate) fn pending_metrics_for(&self, source_id: &str) -> Vec<String> {
+        let pending = self.pending.lock();
+        pending
+            .iter()
+            .filter(|w| w.source_id == source_id)
+            .map(|w| w.metric.clone())
+            .collect()
+    }
+
+    /// Snapshot all `(source_id, metric)` pairs currently buffered before flush.
+    pub(crate) fn pending_metrics_all(&self) -> Vec<(String, String)> {
+        let pending = self.pending.lock();
+        pending
+            .iter()
+            .map(|w| (w.source_id.clone(), w.metric.clone()))
+            .collect()
     }
 
     /// Re-queue writes whose batch failed to flush, so the next flush retries

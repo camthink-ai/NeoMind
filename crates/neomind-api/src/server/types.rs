@@ -229,6 +229,9 @@ pub struct ServerState {
     /// Cached GPU information (detected once at startup).
     pub gpu_info: Arc<std::sync::OnceLock<Vec<crate::handlers::stats::GpuInfo>>>,
 
+    /// Persistent host + NeoMind system metrics sampler & virtual telemetry publisher.
+    pub system_metrics: Arc<crate::server::system_metrics::SystemMetricsService>,
+
     /// Flag to track if agent events have been initialized (prevents duplicate subscribers).
     agent_events_initialized: Arc<std::sync::atomic::AtomicBool>,
 
@@ -1340,6 +1343,37 @@ impl ServerState {
             });
         }
 
+        let system_metrics_retention = neomind_storage::SettingsStore::open_default()
+            .map(|s| s.get_retention_config().system_metrics_retention)
+            .unwrap_or(Some(336));
+        let system_metrics = Arc::new(
+            crate::server::system_metrics::SystemMetricsService::new(
+                gpu_info.clone(),
+                system_metrics_retention,
+            ),
+        );
+        {
+            let publisher = core.event_bus.as_ref().map(|bus| {
+                Arc::new(crate::automation::metric_publish::VirtualMetricPublisher {
+                    event_bus: bus.clone(),
+                    time_series: devices.telemetry.clone(),
+                    value_provider: automation.value_provider.clone(),
+                    rule_engine: automation.rule_engine.clone(),
+                })
+            });
+            system_metrics.clone().spawn_background_loop(
+                crate::server::system_metrics::SystemMetricsPublishDeps {
+                    device_service: devices.service.clone(),
+                    rule_engine: automation.rule_engine.clone(),
+                    rule_store: automation.rule_store.clone(),
+                    message_manager: core.message_manager.clone(),
+                    gpu_info: gpu_info.clone(),
+                    publisher,
+                    started_at,
+                },
+            );
+        }
+
         Self {
             core,
             devices,
@@ -1355,6 +1389,7 @@ impl ServerState {
             frontend_component_store,
             started_at,
             gpu_info,
+            system_metrics,
             agent_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rule_engine_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             extension_event_subscription_initialized: Arc::new(std::sync::atomic::AtomicBool::new(
@@ -1613,6 +1648,9 @@ impl ServerState {
 
         // Empty GPU info for testing
         let gpu_info = Arc::new(std::sync::OnceLock::from(vec![]));
+        let system_metrics = Arc::new(
+            crate::server::system_metrics::SystemMetricsService::new(gpu_info.clone(), Some(0)),
+        );
         let data_push_telemetry = time_series_storage.clone();
 
         Self {
@@ -1630,6 +1668,7 @@ impl ServerState {
             frontend_component_store,
             started_at,
             gpu_info,
+            system_metrics,
             agent_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rule_engine_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             extension_event_subscription_initialized: Arc::new(std::sync::atomic::AtomicBool::new(

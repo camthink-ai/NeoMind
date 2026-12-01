@@ -93,6 +93,23 @@ pub struct DashboardComponent {
     pub actions: Option<serde_json::Value>,
 }
 
+/// Persistent dashboard-level view and layout preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DashboardSettings {
+    /// Global default time window: "component" (follow widget) | "last_15min" | "last_1hour" | ...
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_time_window: Option<String>,
+    /// Grid spacing density: "compact" | "normal" | "spacious"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub density: Option<String>,
+    /// Auto-refresh interval in seconds (0 = realtime events only)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refresh_interval: Option<u32>,
+    /// Dashboard theme override: "auto" | "light" | "dark"
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub theme_override: Option<String>,
+}
+
 /// Dashboard.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Dashboard {
@@ -115,6 +132,9 @@ pub struct Dashboard {
     /// of the list via `i32::MAX` tiebreak at the API layer.
     #[serde(skip_serializing_if = "Option::is_none", alias = "sort_order")]
     pub sort_order: Option<i32>,
+    /// Persistent canvas preferences (time window, density, refresh, theme).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings: Option<DashboardSettings>,
 }
 
 /// Dashboard template.
@@ -157,6 +177,7 @@ impl Dashboard {
             updated_at: now,
             is_default: None,
             sort_order: None,
+            settings: None,
         }
     }
 
@@ -219,18 +240,128 @@ static TEMPLATES_CACHE: OnceLock<Vec<DashboardTemplate>> = OnceLock::new();
 /// Templates are created only once on first access and cached for lifetime of process.
 pub fn default_templates() -> &'static Vec<DashboardTemplate> {
     TEMPLATES_CACHE.get_or_init(|| {
+        let sys_latest = |id: &str, metric: &str| {
+            serde_json::json!({
+                "type": "system",
+                "source": "system",
+                "id": id,
+                "sourceId": id,
+                "field": metric,
+                "property": metric,
+                "metricId": metric,
+                "systemMetric": metric,
+                "mode": "latest"
+            })
+        };
+        let sys_series = |id: &str, metric: &str| {
+            serde_json::json!({
+                "type": "system",
+                "source": "system",
+                "id": id,
+                "sourceId": id,
+                "field": metric,
+                "property": metric,
+                "metricId": metric,
+                "systemMetric": metric,
+                "mode": "timeseries",
+                "limit": 120,
+                "timeWindow": { "type": "last_1hour" }
+            })
+        };
+
         vec![
             DashboardTemplate {
-                id: "overview".to_string(),
-                name: "Overview".to_string(),
-                description: "System overview with devices, agents, and events".to_string(),
+                id: "system-health".to_string(),
+                name: "Host & System Monitor".to_string(),
+                description: "Zero-device edge host CPU, memory, disk, network, and NeoMind runtime monitor".to_string(),
                 category: "overview".to_string(),
-                icon: Some("LayoutDashboard".to_string()),
+                icon: Some("Activity".to_string()),
                 layout: DashboardLayout::default_layout(),
-                components: Vec::new(),
+                components: vec![
+                    serde_json::json!({
+                        "id": "sys-clock",
+                        "type": "clock-banner",
+                        "title": "System Overview",
+                        "position": { "x": 0, "y": 0, "w": 12, "h": 1 },
+                        "config": { "hourFormat": "24h", "showSeconds": true, "showDate": true, "showSystemSummary": true }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-section",
+                        "type": "section-header",
+                        "title": "Host & Runtime Resources",
+                        "position": { "x": 0, "y": 1, "w": 12, "h": 1 },
+                        "config": { "variant": "bar" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-cpu-gauge",
+                        "type": "gauge",
+                        "title": "CPU Usage",
+                        "position": { "x": 0, "y": 2, "w": 3, "h": 3 },
+                        "data_source": sys_latest("host", "cpu_usage"),
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90 }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-mem-gauge",
+                        "type": "gauge",
+                        "title": "Memory Usage",
+                        "position": { "x": 3, "y": 2, "w": 3, "h": 3 },
+                        "data_source": sys_latest("host", "memory_percent"),
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90 }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-runtime-kpis",
+                        "type": "kpi-group",
+                        "title": "Runtime Summary",
+                        "position": { "x": 6, "y": 2, "w": 6, "h": 3 },
+                        "data_source": [
+                            sys_latest("host", "disk_usage_percent"),
+                            sys_latest("neomind", "process_memory_mb"),
+                            sys_latest("neomind", "process_cpu_percent"),
+                            sys_latest("neomind", "uptime_secs")
+                        ],
+                        "config": { "columns": 2, "showTrend": true }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-cpu-mem-trend",
+                        "type": "line-chart",
+                        "title": "CPU & Memory Trend",
+                        "position": { "x": 0, "y": 5, "w": 6, "h": 4 },
+                        "data_source": [
+                            sys_series("host", "cpu_usage"),
+                            sys_series("host", "memory_percent")
+                        ],
+                        "config": { "unit": "%", "showLegend": true, "showSummary": true, "showGrid": true }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-net-trend",
+                        "type": "line-chart",
+                        "title": "Network Throughput",
+                        "position": { "x": 6, "y": 5, "w": 6, "h": 4 },
+                        "data_source": [
+                            sys_series("host", "net_rx_kbps"),
+                            sys_series("host", "net_tx_kbps")
+                        ],
+                        "config": { "unit": "KB/s", "showLegend": true, "showGrid": true }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-metrics-table",
+                        "type": "status-table",
+                        "title": "System Metrics",
+                        "position": { "x": 0, "y": 9, "w": 12, "h": 4 },
+                        "data_source": [
+                            sys_series("host", "cpu_usage"),
+                            sys_series("host", "memory_percent"),
+                            sys_series("host", "disk_usage_percent"),
+                            sys_series("neomind", "process_cpu_percent"),
+                            sys_series("neomind", "process_memory_mb"),
+                            sys_series("neomind", "uptime_secs")
+                        ],
+                        "config": { "tableMode": "metrics", "showSparkline": true }
+                    }),
+                ],
                 required_resources: Some(RequiredResources {
-                    devices: Some(1),
-                    agents: Some(1),
+                    devices: Some(0),
+                    agents: Some(0),
                     rules: Some(0),
                 }),
             },
@@ -916,6 +1047,12 @@ mod tests {
             updated_at: 12346,
             is_default: Some(true),
             sort_order: Some(0),
+            settings: Some(DashboardSettings {
+                default_time_window: Some("last_6hours".to_string()),
+                density: Some("compact".to_string()),
+                refresh_interval: Some(30),
+                theme_override: Some("auto".to_string()),
+            }),
         };
 
         let serialized = serde_json::to_string(&dashboard).unwrap();
@@ -925,6 +1062,26 @@ mod tests {
         assert_eq!(deserialized.name, "Test Dashboard");
         assert_eq!(deserialized.layout.columns, 12);
         assert_eq!(deserialized.is_default, Some(true));
+        assert_eq!(
+            deserialized.settings.as_ref().and_then(|s| s.density.as_deref()),
+            Some("compact")
+        );
+
+        // Legacy JSON without `settings` still deserializes cleanly.
+        let legacy_json = r#"{
+            "id": "legacy",
+            "name": "Legacy",
+            "layout": {
+                "columns": 12,
+                "rows": "auto",
+                "breakpoints": { "lg": 1200, "md": 996, "sm": 768, "xs": 480 }
+            },
+            "components": [],
+            "created_at": 1,
+            "updated_at": 2
+        }"#;
+        let legacy: Dashboard = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.settings, None);
     }
 
     #[test]
@@ -986,5 +1143,28 @@ mod tests {
 
         // Empty input is a no-op success.
         assert!(store.set_sort_orders(&[]).is_ok());
+    }
+
+    #[test]
+    fn test_default_templates_zero_device_ready() {
+        let templates = default_templates();
+        let ids: Vec<&str> = templates.iter().map(|t| t.id.as_str()).collect();
+        assert_eq!(ids, vec!["system-health", "blank"]);
+
+        let sys = &templates[0];
+        assert_eq!(sys.components.len(), 8);
+        for comp in &sys.components {
+            if let Some(ds) = comp.get("data_source") {
+                if let Some(arr) = ds.as_array() {
+                    for entry in arr {
+                        assert_eq!(entry["source"], "system");
+                    }
+                } else {
+                    assert_eq!(ds["source"], "system");
+                }
+            }
+        }
+
+        assert!(templates[1].components.is_empty());
     }
 }

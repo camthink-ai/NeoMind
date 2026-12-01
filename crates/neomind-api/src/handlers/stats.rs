@@ -148,6 +148,22 @@ pub struct SystemInfo {
     pub available_memory: u64,
     /// Global CPU usage (0..100), sampled over a short interval
     pub cpu_usage: f32,
+    /// SoC / CPU thermal sensor temperature in °C (if reported)
+    pub cpu_temp_c: Option<f32>,
+    /// Host aggregate non-loopback network download rate (KB/s)
+    pub net_rx_kbps: Option<f64>,
+    /// Host aggregate non-loopback network upload rate (KB/s)
+    pub net_tx_kbps: Option<f64>,
+    /// Primary data disk usage percentage (0..100)
+    pub disk_usage_percent: Option<f64>,
+    /// Primary data disk used capacity in GiB
+    pub disk_used_gb: Option<f64>,
+    /// Primary data disk free capacity in GiB
+    pub disk_free_gb: Option<f64>,
+    /// NVIDIA GPU compute utilization percentage (if available)
+    pub gpu_usage: Option<f64>,
+    /// NVIDIA GPU VRAM utilization percentage (if available)
+    pub gpu_memory_percent: Option<f64>,
     /// GPU information (if detected)
     pub gpus: Vec<GpuInfo>,
     /// Mounted filesystems (storage usage)
@@ -206,6 +222,16 @@ fn cached_data_dir_usage() -> Option<DataDirInfo> {
     DATA_DIR_USAGE.lock().ok()?.clone()
 }
 
+/// Kick off at most one background data-directory walk if empty and return the cached value.
+pub(crate) fn kick_and_get_data_dir_usage() -> Option<DataDirInfo> {
+    if cached_data_dir_usage().is_none()
+        && !DATA_DIR_KICKED.swap(true, std::sync::atomic::Ordering::Relaxed)
+    {
+        tokio::spawn(refresh_data_dir_usage());
+    }
+    cached_data_dir_usage()
+}
+
 /// Sum regular-file sizes under the data directory. Deliberately dumb DFS:
 /// `read_dir`'s `file_type` never follows symlinks, so symlinked dirs can't
 /// cause cycles or double counting. Runs on the blocking pool (caller's job).
@@ -255,8 +281,6 @@ async fn refresh_data_dir_usage() -> std::io::Result<DataDirInfo> {
 pub async fn get_system_stats_handler(
     State(state): State<ServerState>,
 ) -> HandlerResult<serde_json::Value> {
-    use std::time::Duration;
-
     // Try to get from cache first (5 second TTL)
     let cache_key = "stats:system";
     if let Some(cached) = state.response_cache.get(cache_key) {
@@ -376,112 +400,8 @@ pub async fn get_system_stats_handler(
     let platform = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
 
-    // Get CPU count
-    let cpu_count = std::thread::available_parallelism()
-        .map(|c| c.get())
-        .unwrap_or(1);
-
-    // Get memory + CPU info using sysinfo. CPU usage needs two samples spaced
-    // in time (first refresh establishes a baseline; the value is meaningful on
-    // the next refresh), so take a ~200ms sample. The 5s response cache means
-    // this only runs once per cache window.
-    let (total_memory, used_memory, free_memory, available_memory, cpu_usage) = {
-        let mut sys = sysinfo::System::new();
-        sys.refresh_memory();
-        sys.refresh_cpu_usage();
-        tokio::time::sleep(Duration::from_millis(200)).await;
-        sys.refresh_cpu_usage();
-        (
-            sys.total_memory(),
-            sys.used_memory(),
-            sys.free_memory(),
-            sys.available_memory(),
-            sys.global_cpu_usage(),
-        )
-    };
-
-    // Our own process, from a sampler that outlives this call — see
-    // `ProcessSampler` for why one that does not cannot work.
-    let process = PROCESS_SAMPLER
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .sample();
-
-    // Mounted filesystems (storage usage)
-    let disks: Vec<DiskInfo> = {
-        let dl = sysinfo::Disks::new_with_refreshed_list();
-        // macOS APFS surfaces the same container at multiple mount points
-        // (e.g. "/" and "/System/Volumes/Data"); dedup by (total, used).
-        let mut seen = std::collections::HashSet::new();
-        dl.iter()
-            .filter_map(|d| {
-                let total = d.total_space();
-                let available = d.available_space();
-                let used = total.saturating_sub(available);
-                if !seen.insert((total, used)) {
-                    return None;
-                }
-                Some(DiskInfo {
-                    name: d.name().to_string_lossy().to_string(),
-                    mount: d.mount_point().to_string_lossy().to_string(),
-                    total,
-                    used,
-                    available,
-                })
-            })
-            .collect()
-    };
-
-    // Network interfaces (traffic). Skip loopback.
-    let networks: Vec<NetInfo> = {
-        let nets = sysinfo::Networks::new_with_refreshed_list();
-        nets.iter()
-            .filter_map(|(name, net)| {
-                if name.starts_with("lo") {
-                    return None;
-                }
-                // Only include interfaces with a routable IPv4 address — skips
-                // macOS's many IPv6 link-local / virtual interfaces (utun*, awdl*,
-                // llw*, bridge*, stf*, etc.) so the panel shows real connections.
-                let ip = net
-                    .ip_networks()
-                    .iter()
-                    .find(|n| n.addr.is_ipv4())
-                    .map(|n| n.addr.to_string())?;
-                Some(NetInfo {
-                    name: name.to_string(),
-                    ip,
-                    mac: net.mac_address().to_string(),
-                    rx_bytes: net.total_received(),
-                    tx_bytes: net.total_transmitted(),
-                })
-            })
-            .collect()
-    };
-
-    // Detect GPUs (lazy: first call triggers detection, subsequent calls use cache)
-    let gpus = match state.gpu_info.get() {
-        Some(gpus) => gpus.clone(),
-        None => {
-            let gpus = detect_gpus();
-            // Another request may have already populated it — set() is fine to ignore
-            let _ = state.gpu_info.set(gpus.clone());
-            tracing::info!("GPU information cached: {} GPU(s) detected", gpus.len());
-            gpus
-        }
-    };
-
-    // Data-directory footprint. Never walked inline here: if it has never
-    // been computed, kick ONE background walk and let this response report
-    // None — the value lands in the cache and shows up on the next poll.
-    // Recompute (including retry after failure) happens only via the manual
-    // refresh endpoint.
-    if cached_data_dir_usage().is_none()
-        && !DATA_DIR_KICKED.swap(true, std::sync::atomic::Ordering::Relaxed)
-    {
-        tokio::spawn(refresh_data_dir_usage());
-    }
-    let data_dir = cached_data_dir_usage();
+    // Read persistent sampler's latest snapshot (<15s TTL, zero 200ms sleep)
+    let host = state.system_metrics.get_host_snapshot().await;
 
     // Version from env or default
     let version = env!("CARGO_PKG_VERSION");
@@ -491,17 +411,25 @@ pub async fn get_system_stats_handler(
         uptime,
         platform,
         arch,
-        cpu_count,
-        total_memory,
-        used_memory,
-        free_memory,
-        available_memory,
-        cpu_usage,
-        gpus,
-        disks,
-        networks,
-        process,
-        data_dir,
+        cpu_count: host.cpu_count,
+        total_memory: host.total_memory,
+        used_memory: host.used_memory,
+        free_memory: host.free_memory,
+        available_memory: host.available_memory,
+        cpu_usage: host.cpu_usage,
+        cpu_temp_c: host.cpu_temp_c,
+        net_rx_kbps: host.net_rx_kbps,
+        net_tx_kbps: host.net_tx_kbps,
+        disk_usage_percent: host.disk_usage_percent,
+        disk_used_gb: host.disk_used_gb,
+        disk_free_gb: host.disk_free_gb,
+        gpu_usage: host.gpu_usage,
+        gpu_memory_percent: host.gpu_memory_percent,
+        gpus: host.gpus,
+        disks: host.disks,
+        networks: host.networks,
+        process: host.process,
+        data_dir: host.data_dir,
     };
 
     let stats = SystemStats {
@@ -523,6 +451,14 @@ pub async fn get_system_stats_handler(
         "free_memory": system_info.free_memory,
         "available_memory": system_info.available_memory,
         "cpu_usage": system_info.cpu_usage,
+        "cpu_temp_c": system_info.cpu_temp_c,
+        "net_rx_kbps": system_info.net_rx_kbps,
+        "net_tx_kbps": system_info.net_tx_kbps,
+        "disk_usage_percent": system_info.disk_usage_percent,
+        "disk_used_gb": system_info.disk_used_gb,
+        "disk_free_gb": system_info.disk_free_gb,
+        "gpu_usage": system_info.gpu_usage,
+        "gpu_memory_percent": system_info.gpu_memory_percent,
         "gpus": system_info.gpus,
         "disks": system_info.disks,
         "networks": system_info.networks,
@@ -537,7 +473,7 @@ pub async fn get_system_stats_handler(
             body: serde_json::to_string(&response.0.data).unwrap_or_default(),
             content_type: "application/json".to_string(),
         },
-        Some(Duration::from_secs(5)),
+        Some(std::time::Duration::from_secs(5)),
     );
 
     Ok(response)
@@ -554,9 +490,12 @@ pub async fn get_system_stats_handler(
 /// call after boot has no previous sample and says so, every call after that is
 /// real, and the About tab polls on a five-second cache so the second call is
 /// never far off.
+#[cfg(test)]
+#[allow(dead_code)]
 static PROCESS_SAMPLER: std::sync::LazyLock<std::sync::Mutex<ProcessSampler>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(ProcessSampler::new()));
 
+#[cfg(test)]
 struct ProcessSampler {
     sys: sysinfo::System,
     me: sysinfo::Pid,
@@ -565,6 +504,7 @@ struct ProcessSampler {
     baseline: bool,
 }
 
+#[cfg(test)]
 impl ProcessSampler {
     fn new() -> Self {
         let mut sys = sysinfo::System::new();
@@ -884,6 +824,14 @@ mod tests {
                 available_memory: 8_000_000_000,
                 gpus: vec![],
                 cpu_usage: 42.0,
+                cpu_temp_c: None,
+                net_rx_kbps: None,
+                net_tx_kbps: None,
+                disk_usage_percent: None,
+                disk_used_gb: None,
+                disk_free_gb: None,
+                gpu_usage: None,
+                gpu_memory_percent: None,
                 disks: vec![],
                 networks: vec![],
                 process: None,

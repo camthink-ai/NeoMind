@@ -59,22 +59,38 @@ pub async fn query_extension_metric_data_handler(
     // Use typed DataSourceId
     let source_id = DataSourceId::extension(&extension_id, &metric);
 
-    // Query from extension metrics storage using DataSourceId parts
-    let points = state
-        .extensions
-        .metrics_storage
-        .query(
-            &source_id.source_part(),
-            source_id.metric_part(),
-            start,
-            end,
-        )
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to query metric: {:?}", e)))?;
-
     // Cap the limit to prevent memory exhaustion
     const MAX_METRIC_QUERY_LIMIT: usize = 10000;
     let effective_limit = query.limit.unwrap_or(1000).min(MAX_METRIC_QUERY_LIMIT);
+
+    // Query from extension metrics storage using DataSourceId parts
+    let points = if query.bucketed.unwrap_or(false) {
+        let (bucketed_pts, _total) = state
+            .extensions
+            .metrics_storage
+            .query_bucketed(
+                &source_id.source_part(),
+                source_id.metric_part(),
+                start,
+                end,
+                effective_limit,
+            )
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to query metric: {:?}", e)))?;
+        bucketed_pts
+    } else {
+        state
+            .extensions
+            .metrics_storage
+            .query(
+                &source_id.source_part(),
+                source_id.metric_part(),
+                start,
+                end,
+            )
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to query metric: {:?}", e)))?
+    };
 
     // Keep the NEWEST `limit` points, not the oldest: points come back in
     // chronological order, so `.take(limit)` truncates from the front —
@@ -104,6 +120,19 @@ pub async fn query_extension_metric_data_handler(
         })
         .collect();
 
+    let latest_timestamp: Option<i64> = if data_points.is_empty() {
+        state
+            .extensions
+            .metrics_storage
+            .query_latest(&source_id.source_part(), source_id.metric_part())
+            .await
+            .ok()
+            .flatten()
+            .map(|p| p.timestamp)
+    } else {
+        None
+    };
+
     ok(json!({
         "source_id": source_id.storage_key(),
         "extension_id": extension_id,
@@ -111,6 +140,7 @@ pub async fn query_extension_metric_data_handler(
         "start": start,
         "end": end,
         "count": data_points.len(),
+        "latest_timestamp": latest_timestamp,
         "data": data_points,
     }))
 }

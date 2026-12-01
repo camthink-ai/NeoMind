@@ -44,6 +44,9 @@ pub enum DataSourceType {
     /// do to a device metric. Namespace `ai:{agent_id}`, field = metric.
     #[serde(rename = "ai")]
     Ai,
+    /// Host / platform system telemetry (`system:host:*`, `system:neomind:*`).
+    #[serde(rename = "system")]
+    System,
 }
 
 impl DataSourceId {
@@ -91,6 +94,15 @@ impl DataSourceId {
         }
     }
 
+    /// Create a system data source ID (`system:{scope}:{metric}`, e.g. `system:host:cpu_usage`).
+    pub fn system(scope: &str, metric: &str) -> Self {
+        Self {
+            source_type: DataSourceType::System,
+            source_id: scope.to_string(),
+            field_path: metric.to_string(),
+        }
+    }
+
     /// Parse from string representation
     ///
     /// Expected format: "type:id:field" (3 parts, unified)
@@ -105,6 +117,7 @@ impl DataSourceId {
             "extension" => DataSourceType::Extension,
             "transform" => DataSourceType::Transform,
             "ai" => DataSourceType::Ai,
+            "system" => DataSourceType::System,
             _ => return None,
         };
 
@@ -128,6 +141,7 @@ impl DataSourceId {
                 format!("transform:{}:{}", self.source_id, self.field_path)
             }
             DataSourceType::Ai => format!("ai:{}:{}", self.source_id, self.field_path),
+            DataSourceType::System => format!("system:{}:{}", self.source_id, self.field_path),
         }
     }
 
@@ -142,6 +156,7 @@ impl DataSourceId {
                 format!("Transform {} / {}", self.source_id, self.field_path)
             }
             DataSourceType::Ai => format!("AI {} / {}", self.source_id, self.field_path),
+            DataSourceType::System => format!("System {} / {}", self.source_id, self.field_path),
         }
     }
 
@@ -151,12 +166,14 @@ impl DataSourceId {
     /// - Devices: "device:{device_id}"
     /// - Extensions: "extension:{extension_id}"
     /// - Transforms: "transform:{transform_id}"
+    /// - System: "system:{scope}"
     pub fn source_part(&self) -> String {
         match &self.source_type {
             DataSourceType::Device => format!("device:{}", self.source_id),
             DataSourceType::Extension => format!("extension:{}", self.source_id),
             DataSourceType::Transform => format!("transform:{}", self.source_id),
             DataSourceType::Ai => format!("ai:{}", self.source_id),
+            DataSourceType::System => format!("system:{}", self.source_id),
         }
     }
 
@@ -359,6 +376,24 @@ mod tests {
         let id = DataSourceId::transform("processor", "output");
         assert_eq!(id.source_part(), "transform:processor");
         assert_eq!(id.metric_part(), "output");
+    }
+
+    #[test]
+    fn test_data_source_id_system() {
+        let id = DataSourceId::system("host", "cpu_usage");
+        assert_eq!(id.source_type, DataSourceType::System);
+        assert_eq!(id.source_id, "host");
+        assert_eq!(id.field_path, "cpu_usage");
+        assert_eq!(id.storage_key(), "system:host:cpu_usage");
+        assert_eq!(id.source_part(), "system:host");
+        assert_eq!(id.metric_part(), "cpu_usage");
+        assert_eq!(id.display_name(), "System host / cpu_usage");
+
+        let parsed = DataSourceId::parse("system:neomind:devices_online").unwrap();
+        assert_eq!(parsed.source_type, DataSourceType::System);
+        assert_eq!(parsed.source_id, "neomind");
+        assert_eq!(parsed.field_path, "devices_online");
+        assert_eq!(parsed.source_part(), "system:neomind");
     }
 
     #[test]

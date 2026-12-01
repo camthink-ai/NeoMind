@@ -12,6 +12,7 @@ pub mod paths;
 pub mod router;
 pub mod state;
 pub mod system_context;
+pub mod system_metrics;
 pub mod tools;
 pub mod types;
 pub mod uninstall_service;

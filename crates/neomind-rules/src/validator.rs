@@ -222,6 +222,16 @@ impl RuleValidator {
                             });
                         }
                     }
+                    neomind_core::datasource::DataSourceType::System => {
+                        if source.source_id.is_empty() {
+                            issues.push(ValidationIssue {
+                                code: "EMPTY_SOURCE_ID".to_string(),
+                                message: "Source ID cannot be empty".to_string(),
+                                field: Some("condition.comparison.source".to_string()),
+                                severity: ValidationSeverity::Error,
+                            });
+                        }
+                    }
                 }
             }
             RuleCondition::Range { source, min, max } => {
