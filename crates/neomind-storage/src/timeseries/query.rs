@@ -796,30 +796,34 @@ impl TimeSeriesStore {
             // the blocking pool AND union any matching metrics already flushed into metrics_info.
             let db = Arc::clone(&self.db);
             let sid_owned = source_id.to_string();
-            let disk_metrics = tokio::task::spawn_blocking(move || -> Result<Vec<String>, Error> {
-                let read_txn = db.begin_read()?;
-                let mut found = Vec::new();
-                match read_txn.open_table(TIMESERIES_TABLE) {
-                    Ok(table) => {
-                        for result in table.range((sid_owned.as_str(), "", i64::MIN)..)? {
-                            let (key, _value) = result?;
-                            let (sid, metric, _) = key.value();
-                            if sid != sid_owned {
-                                break;
+            let disk_metrics = tokio::task::spawn_blocking(
+                move || -> Result<std::collections::HashSet<String>, Error> {
+                    let read_txn = db.begin_read()?;
+                    let mut found = std::collections::HashSet::new();
+                    match read_txn.open_table(TIMESERIES_TABLE) {
+                        Ok(table) => {
+                            for result in table.range((sid_owned.as_str(), "", i64::MIN)..)? {
+                                let (key, _value) = result?;
+                                let (sid, metric, _) = key.value();
+                                if sid != sid_owned {
+                                    break;
+                                }
+                                if !found.contains(metric) {
+                                    found.insert(metric.to_string());
+                                }
                             }
-                            found.push(metric.to_string());
                         }
+                        Err(redb::TableError::TableDoesNotExist(_)) => {
+                            tracing::debug!(
+                                "list_metrics: table 'timeseries' does not exist yet for source_id={}",
+                                sid_owned
+                            );
+                        }
+                        Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
                     }
-                    Err(redb::TableError::TableDoesNotExist(_)) => {
-                        tracing::debug!(
-                            "list_metrics: table 'timeseries' does not exist yet for source_id={}",
-                            sid_owned
-                        );
-                    }
-                    Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
-                }
-                Ok(found)
-            })
+                    Ok(found)
+                },
+            )
             .await
             .map_err(|e| Error::Storage(format!("list_metrics join error: {}", e)))??;
 

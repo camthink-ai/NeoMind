@@ -4033,9 +4033,15 @@ mod dto_contract_tests {
             "data": {
                 "cpu_usage": 25.0,
                 "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 },
+                "process": { "pid": 4242, "cpu_percent": 1.5 },
+                "networks": [{ "name": "eth0", "ip": "10.0.0.5", "mac": "aa:bb:cc:dd:ee:ff", "rx_bytes": 100 }],
+                "disks": [{ "name": "/dev/sda1", "mount_point": "/var/lib/neomind", "usage_percent": 42.0 }],
                 "stats": {
                     "system": {
-                        "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 }
+                        "data_dir": { "path": "/Users/alice/.neomind/data", "bytes": 1024 },
+                        "process": { "pid": 4242, "cpu_percent": 1.5 },
+                        "networks": [{ "name": "eth0", "ip": "10.0.0.5", "mac": "aa:bb:cc:dd:ee:ff", "rx_bytes": 100 }],
+                        "disks": [{ "name": "/dev/sda1", "mount_point": "/var/lib/neomind", "usage_percent": 42.0 }]
                     }
                 }
             }
@@ -4043,8 +4049,31 @@ mod dto_contract_tests {
         super::redact_share_proxy_payload(&mut payload, false, false, true);
         assert!(payload["data"]["data_dir"].get("path").is_none());
         assert_eq!(payload["data"]["data_dir"]["bytes"], 1024);
+        assert!(payload["data"]["process"].get("pid").is_none());
+        assert_eq!(payload["data"]["process"]["cpu_percent"], 1.5);
+        assert!(payload["data"]["networks"][0].get("ip").is_none());
+        assert!(payload["data"]["networks"][0].get("mac").is_none());
+        assert_eq!(payload["data"]["networks"][0]["rx_bytes"], 100);
+        assert!(payload["data"]["disks"][0].get("name").is_none());
+        assert!(payload["data"]["disks"][0].get("mount_point").is_none());
+        assert_eq!(payload["data"]["disks"][0]["usage_percent"], 42.0);
         assert!(payload["data"]["stats"]["system"]["data_dir"]
             .get("path")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["process"]
+            .get("pid")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["networks"][0]
+            .get("ip")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["networks"][0]
+            .get("mac")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["disks"][0]
+            .get("name")
+            .is_none());
+        assert!(payload["data"]["stats"]["system"]["disks"][0]
+            .get("mount_point")
             .is_none());
     }
 

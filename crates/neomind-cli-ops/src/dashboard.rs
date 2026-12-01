@@ -42,6 +42,15 @@ fn expects_data_source(component_type: &str) -> bool {
     )
 }
 
+fn is_bound_data_source(v: &serde_json::Value) -> bool {
+    match v {
+        serde_json::Value::Null => false,
+        serde_json::Value::Object(o) => !o.is_empty(),
+        serde_json::Value::Array(a) => a.iter().any(is_bound_data_source),
+        _ => true,
+    }
+}
+
 /// Collect IDs of newly persisted data-bound widgets that still lack `data_source`.
 fn unbound_component_ids(components: &[serde_json::Value]) -> Vec<String> {
     components
@@ -54,12 +63,7 @@ fn unbound_component_ids(components: &[serde_json::Value]) -> Vec<String> {
             let has_ds = c
                 .get("data_source")
                 .or_else(|| c.get("dataSource"))
-                .is_some_and(|v| match v {
-                    serde_json::Value::Null => false,
-                    serde_json::Value::Object(o) => !o.is_empty(),
-                    serde_json::Value::Array(a) => !a.is_empty(),
-                    _ => true,
-                });
+                .is_some_and(is_bound_data_source);
             if has_ds {
                 return None;
             }
@@ -259,11 +263,10 @@ fn normalize_component_obj(comp: &mut serde_json::Value) {
         normalize_data_source(ds);
     }
     if let Some(cfg) = obj.get_mut("config").and_then(|v| v.as_object_mut()) {
-        if !cfg.contains_key("data_source") {
-            if let Some(ds) = cfg.get_mut("dataSource") {
-                normalize_data_source(ds);
-            }
-        } else if let Some(ds) = cfg.get_mut("data_source") {
+        if let Some(ds) = cfg.get_mut("dataSource") {
+            normalize_data_source(ds);
+        }
+        if let Some(ds) = cfg.get_mut("data_source") {
             normalize_data_source(ds);
         }
     }
@@ -1117,8 +1120,14 @@ mod tests {
             json!({"id": "c1", "type": "value-card", "data_source": {"type": "device", "sourceId": "d1"}}),
             json!({"id": "c2", "type": "line-chart"}),
             json!({"id": "c3", "type": "markdown-display", "config": {"content": "hello"}}),
+            json!({"id": "c4", "type": "kpi-group", "data_source": []}),
+            json!({"id": "c5", "type": "pie-chart", "data_source": [{}, null]}),
+            json!({"id": "c6", "type": "kpi-group", "data_source": [{"type": "device", "sourceId": "d1"}]}),
         ];
-        assert_eq!(unbound_component_ids(&comps), vec!["c2 (line-chart)"]);
+        assert_eq!(
+            unbound_component_ids(&comps),
+            vec!["c2 (line-chart)", "c4 (kpi-group)", "c5 (pie-chart)"]
+        );
     }
 
     #[test]
@@ -1140,6 +1149,22 @@ mod tests {
         assert_eq!(arr[0]["data_source"]["field"], "temp_c");
         assert_eq!(arr[0]["data_source"]["metricId"], "temp_c");
         assert_eq!(arr[0]["data_source"]["source"], "device");
+
+        let multi = json!({
+            "id": "c2",
+            "type": "kpi-group",
+            "data_source": [
+                { "type": "device", "device_id": "d1", "metric": "temp" },
+                { "source": "system", "metric": "used_memory" }
+            ]
+        });
+        let out_multi = normalize_components_array(multi);
+        assert_eq!(out_multi[0]["data_source"][0]["sourceId"], "d1");
+        assert_eq!(out_multi[0]["data_source"][0]["metricId"], "temp");
+        assert_eq!(
+            out_multi[0]["data_source"][1]["metricId"],
+            "used_memory_gb"
+        );
     }
 
     #[test]

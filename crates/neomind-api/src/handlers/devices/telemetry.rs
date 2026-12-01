@@ -1028,13 +1028,14 @@ pub async fn get_device_telemetry_summary_handler(
                     ),
                 );
             } else {
+                let is_virtual = transform_namespaces.iter().any(|p| metric.starts_with(p));
                 metric_info_map.insert(
                     metric.clone(),
                     (
                         metric.clone(),
                         "-".to_string(),
                         "string".to_string(),
-                        false,
+                        is_virtual,
                         false,
                     ),
                 );

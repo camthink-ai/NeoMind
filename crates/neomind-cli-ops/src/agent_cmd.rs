@@ -128,15 +128,15 @@ fn notify_on_is_judgment(notify: Option<&str>) -> bool {
     let Some(notify_json) = notify else {
         return false;
     };
-    crate::json_arg::parse_json_arg(notify_json)
+    parse_notify_arg(notify_json)
         .ok()
-        .and_then(|parsed| {
+        .is_some_and(|parsed| {
             parsed
                 .get("on")
                 .and_then(|v| v.as_str())
-                .map(|s| s.eq_ignore_ascii_case("judgment"))
+                .is_some_and(|s| s.eq_ignore_ascii_case("judgment"))
+                || parsed.get("on_alert").and_then(|v| v.as_bool()) == Some(true)
         })
-        .unwrap_or(false)
 }
 
 /// Parse `--notify` JSON in either v1 (`on`) or v2 (`on_complete`/`on_alert`/`on_failure`) shape.
@@ -1572,7 +1572,11 @@ pub async fn update_agent(
         && body.get("user_prompt").is_none())
         || cron_missing_tz
         || (body.get("output").is_some() && body.get("execution_mode").is_none())
-        || (body.get("execution_mode").is_some() && body.get("output").is_none());
+        || (body.get("execution_mode").is_some() && body.get("output").is_none())
+        || (execution_mode == Some("structured")
+            && body.get("tool_policy").is_none()
+            && body.get("tool_config").is_none()
+            && notify.is_none());
     let existing_agent_snapshot = if needs_existing_for_merge {
         client
             .get(&format!("/agents/{}", id))
@@ -1641,7 +1645,14 @@ pub async fn update_agent(
                 }
             }
         } else if execution_mode == Some("structured") {
-            if notify_on_is_judgment(notify) {
+            let existing_on_alert = notify.is_none()
+                && existing_agent_snapshot
+                    .as_ref()
+                    .and_then(|a| a.get("notify"))
+                    .and_then(|n| n.get("on_alert"))
+                    .and_then(|v| v.as_bool())
+                    == Some(true);
+            if notify_on_is_judgment(notify) || existing_on_alert {
                 patch["tool_policy"] =
                     json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } });
             } else {

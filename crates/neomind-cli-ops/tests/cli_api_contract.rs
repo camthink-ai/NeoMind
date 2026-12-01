@@ -1178,3 +1178,142 @@ async fn agent_update_preserves_explicit_publish_in_output_schema() {
     assert_eq!(body["output"]["publish"], json!(true));
     assert_eq!(body["output"]["fields"][0]["name"], json!("status"));
 }
+
+#[tokio::test]
+async fn agent_update_structured_defaults_tool_policy_by_alert_intent() {
+    // 1) Switching to structured without alert defaults tool_policy = "disabled"
+    let (client, stop, thread) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "agents": [{ "id": "agt_plain", "name": "Plain" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": {
+                    "id": "agt_plain",
+                    "notify": { "channels": ["IM"], "on_complete": false, "on_alert": false, "on_failure": true },
+                    "output": { "fields": [], "publish": false }
+                }
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agt_plain", "name": "Plain" }
+            }))),
+        ),
+    ]);
+
+    let resp = agent_cmd::update_agent(
+        &client,
+        "agt_plain",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("structured"),
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("update_agent plain structured");
+    assert!(resp.success, "unexpected error: {:?}", resp.error);
+    let reqs = finish(stop, thread);
+    let put_req = reqs
+        .iter()
+        .find(|r| r.line.starts_with("PUT /api/agents/"))
+        .expect("PUT /api/agents request");
+    let body: Value =
+        serde_json::from_str(put_req.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(body["tool_policy"], json!("disabled"));
+    assert_eq!(body["output"]["publish"], json!(true));
+
+    // 2) Existing agent with notify.on_alert = true keeps scoped ["shell"] when switched to structured
+    let (client2, stop2, thread2) = mock_api(vec![
+        (
+            200,
+            leak(envelope(json!({
+                "agents": [{ "id": "agt_alert", "name": "AlertAgent" }]
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": {
+                    "id": "agt_alert",
+                    "notify": { "channels": ["IM"], "on_complete": false, "on_alert": true, "on_failure": false },
+                    "output": { "fields": [], "publish": false }
+                }
+            }))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "agent": { "id": "agt_alert", "name": "AlertAgent" }
+            }))),
+        ),
+    ]);
+
+    let resp2 = agent_cmd::update_agent(
+        &client2,
+        "agt_alert",
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        Some("structured"),
+        None,
+        None,
+        None,
+        false,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("update_agent existing alert structured");
+    assert!(resp2.success, "unexpected error: {:?}", resp2.error);
+    let reqs2 = finish(stop2, thread2);
+    let put_req2 = reqs2
+        .iter()
+        .find(|r| r.line.starts_with("PUT /api/agents/"))
+        .expect("PUT /api/agents request");
+    let body2: Value =
+        serde_json::from_str(put_req2.body.as_deref().expect("body")).expect("json body");
+    assert_eq!(
+        body2["tool_policy"],
+        json!({ "scoped": { "allowed_tools": ["shell"], "allowed_commands": [] } })
+    );
+}
