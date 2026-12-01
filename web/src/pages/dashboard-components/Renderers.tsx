@@ -14,7 +14,6 @@ import {
   Settings2,
   Copy,
   Trash2,
-  Maximize2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import type { DashboardComponent, DataSourceOrList, DataSource } from '@/types/dashboard'
@@ -23,7 +22,6 @@ import ComponentRenderer, { ComponentErrorFallback } from '@/components/dashboar
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { useDeviceBindingStatus } from '@/components/dashboard/shared/useDeviceBindingStatus'
 import { DanglingBindingState, StaleDataBadge } from '@/components/dashboard/shared/BindingStateOverlays'
-import { useDashboardView } from '@/components/dashboard/shared'
 
 // Direct imports for built-in components (bypass ComponentRenderer to avoid
 // its store subscriptions causing blank frames during scroll)
@@ -301,7 +299,6 @@ const ComponentWrapper = memo(function ComponentWrapper({
   const [isHovered, setIsHovered] = useState(false)
   const { t } = useTranslation('dashboardComponents')
   const { isHovered: isTouchHovered, hoverProps } = useTouchHover({ enabled: editMode && !isMobile })
-  const { onExpandComponent } = useDashboardView()
 
   const _handleMouseEnter = useCallback(() => setIsHovered(true), [])
   const _handleMouseLeave = useCallback(() => setIsHovered(false), [])
@@ -320,22 +317,6 @@ const ComponentWrapper = memo(function ComponentWrapper({
   return (
     <div className={cn('relative h-full group/card')} {...(!isMobile ? hoverProps : {})}>
       <div className="h-full w-full flex flex-col">{children}</div>
-      {!editMode && !isMobile && onExpandComponent && (
-        <Button
-          type="button"
-          variant="secondary"
-          size="icon"
-          aria-label={t('visualDashboard.expandCard')}
-          onClick={(e) => {
-            e.stopPropagation()
-            onExpandComponent(component)
-          }}
-          className="absolute top-2 right-2 z-10 h-7 w-7 opacity-0 group-hover/card:opacity-100 focus:opacity-100 transition-opacity shadow-sm border border-border backdrop-blur-sm"
-          style={{ backgroundColor: 'color-mix(in oklch, var(--background) 85%, transparent)' }}
-        >
-          <Maximize2 className="h-3.5 w-3.5" />
-        </Button>
-      )}
       {shouldShowActions && (
         <div className="absolute top-2 right-2 z-10 flex gap-1">
           <Button variant="secondary" size="icon" className="bg-bg-90 backdrop-blur" onClick={handleConfigClick}>

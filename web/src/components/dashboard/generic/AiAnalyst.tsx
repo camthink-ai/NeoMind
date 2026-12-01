@@ -194,7 +194,7 @@ export function AiAnalyst({
           || ds?.property
           || `metric_${idx}`
         if (Array.isArray(sourceData) && sourceData.length > 0) {
-          const latest = sourceData[0]
+          const latest = sourceData[sourceData.length - 1]
           summary[label] = latest && typeof latest === 'object' && 'value' in latest
             ? (latest as { value: unknown }).value
             : latest
@@ -205,9 +205,9 @@ export function AiAnalyst({
       return Object.keys(summary).length > 0 ? summary : null
     }
 
-    // Single source: data_points array
+    // Single source: data_points array (sorted oldest-first; take last = newest)
     if (Array.isArray(dsData) && dsData.length > 0) {
-      const point = dsData[0]
+      const point = dsData[dsData.length - 1]
       if (point && typeof point === 'object' && 'value' in point) {
         return (point as { value: unknown }).value
       }
@@ -294,17 +294,7 @@ export function AiAnalyst({
 
   // ---- Render: Initializing ----
   if (initializing && messageCount === 0) {
-    return (
-      <div
-        className={cn(
-          dashboardCardBase,
-          'overflow-hidden flex items-center justify-center min-h-[200px]',
-          className,
-        )}
-      >
-        <LoadingState size="lg" />
-      </div>
-    )
+    return <LoadingState size="lg" className={className} />
   }
 
   // ---- Render: Error (no agent) ----

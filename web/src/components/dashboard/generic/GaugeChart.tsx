@@ -2,7 +2,7 @@
  * Gauge Chart Component
  *
  * Pure SVG responsive gauge supporting 'arc' (240°), 'semi' (180°), and 'ring' (360°) styles
- * with semantic threshold coloring, optional needle, and WidgetCardFrame integration.
+ * with clean card surface, strict numeric parsing, threshold coloring, and optional needle.
  */
 
 import { useMemo, memo } from 'react'
@@ -11,6 +11,7 @@ import { cn } from '@/lib/utils'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
+import { parseStrictNumber, unwrapTelemetryValue } from '@/lib/safeValueFormat'
 import type { DataSourceOrList } from '@/types/dashboard'
 import { ErrorState, WidgetCardFrame, type WidgetCardStyle } from '../shared'
 
@@ -35,19 +36,8 @@ export interface GaugeChartProps {
 }
 
 function extractNumeric(raw: unknown): number | null {
-  if (typeof raw === 'number' && Number.isFinite(raw)) return raw
-  if (typeof raw === 'string') {
-    const n = parseFloat(raw)
-    return Number.isFinite(n) ? n : null
-  }
-  if (Array.isArray(raw) && raw.length > 0) {
-    return extractNumeric(raw[raw.length - 1])
-  }
-  if (typeof raw === 'object' && raw !== null) {
-    const obj = raw as Record<string, unknown>
-    return extractNumeric(obj.value ?? obj.v ?? obj.val ?? obj.avg ?? obj.result)
-  }
-  return null
+  const unwrapped = unwrapTelemetryValue(raw)
+  return parseStrictNumber(unwrapped)
 }
 
 function polarToCartesian(cx: number, cy: number, r: number, angleDeg: number) {
@@ -95,11 +85,12 @@ export const GaugeChart = memo(function GaugeChart({
 
   const numericValue = rawNumeric ?? 0
   const span = max - min
-  const ratio = span > 0 ? Math.max(0, Math.min(1, (numericValue - min) / span)) : 0
+  const ratio = rawNumeric !== null && span > 0 ? Math.max(0, Math.min(1, (numericValue - min) / span)) : 0
   const pct = ratio * 100
 
   const activeColor = useMemo(() => {
     if (color) return color
+    if (rawNumeric === null && dataSource) return indicatorColors.neutral.base
     if (warningThreshold !== undefined || dangerThreshold !== undefined) {
       if (dangerThreshold !== undefined && numericValue >= dangerThreshold) return indicatorColors.error.base
       if (warningThreshold !== undefined && numericValue >= warningThreshold) return indicatorColors.warning.base
@@ -108,7 +99,7 @@ export const GaugeChart = memo(function GaugeChart({
     if (pct >= 90) return indicatorColors.error.base
     if (pct >= 70) return indicatorColors.warning.base
     return indicatorColors.success.base
-  }, [color, warningThreshold, dangerThreshold, numericValue, pct])
+  }, [color, rawNumeric, dataSource, warningThreshold, dangerThreshold, numericValue, pct])
 
   const formattedValue = useMemo(() => {
     if (rawNumeric === null && dataSource) return '--'
@@ -131,8 +122,15 @@ export const GaugeChart = memo(function GaugeChart({
     return <ErrorState size={size} className={className} />
   }
 
+  const labelLen = formattedValue.length + (unit?.length ?? 0)
   const valueTextSize =
-    size === 'sm' ? 'text-lg' : size === 'lg' ? 'text-3xl' : 'text-2xl'
+    labelLen > 6
+      ? 'text-base sm:text-lg'
+      : size === 'sm'
+        ? 'text-lg'
+        : size === 'lg'
+          ? 'text-2xl'
+          : 'text-xl sm:text-2xl'
 
   const renderSvg = () => {
     if (variant === 'ring') {
@@ -167,7 +165,7 @@ export const GaugeChart = memo(function GaugeChart({
           />
           <text
             x={cx}
-            y={cy + 4}
+            y={cy + 5}
             textAnchor="middle"
             fill="currentColor"
             className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
@@ -187,13 +185,13 @@ export const GaugeChart = memo(function GaugeChart({
     const startAngle = isSemi ? 180 : 150
     const endAngle = isSemi ? 360 : 390
     const cx = 100
-    const cy = isSemi ? 96 : 80
-    const r = isSemi ? 70 : 62
+    const cy = isSemi ? (showNeedle ? 86 : 96) : 80
+    const r = isSemi ? 68 : 62
     const strokeWidth = 10
     const activeAngle = startAngle + (endAngle - startAngle) * ratio
     const trackPath = describeArc(cx, cy, r, startAngle, endAngle)
     const valuePath = ratio > 0.002 ? describeArc(cx, cy, r, startAngle, activeAngle) : ''
-    const needleTip = polarToCartesian(cx, cy, r - 12, activeAngle)
+    const needleTip = polarToCartesian(cx, cy, r - 14, activeAngle)
 
     return (
       <svg
@@ -233,7 +231,7 @@ export const GaugeChart = memo(function GaugeChart({
         )}
         <text
           x={cx}
-          y={isSemi ? cy - 8 : cy + (showNeedle ? 24 : 6)}
+          y={isSemi ? (showNeedle ? cy + 22 : cy - 8) : cy + (showNeedle ? 26 : 6)}
           textAnchor="middle"
           className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
         >
@@ -244,10 +242,20 @@ export const GaugeChart = memo(function GaugeChart({
             </tspan>
           )}
         </text>
-        <text x={polarToCartesian(cx, cy, r, startAngle).x} y={cy + (isSemi ? 14 : 42)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
+        <text
+          x={polarToCartesian(cx, cy, r, startAngle).x}
+          y={cy + (isSemi ? 16 : 42)}
+          textAnchor="middle"
+          className="text-[10px] fill-muted-foreground tabular-nums"
+        >
           {min}
         </text>
-        <text x={polarToCartesian(cx, cy, r, endAngle).x} y={cy + (isSemi ? 14 : 42)} textAnchor="middle" className="text-[10px] fill-muted-foreground tabular-nums">
+        <text
+          x={polarToCartesian(cx, cy, r, endAngle).x}
+          y={cy + (isSemi ? 16 : 42)}
+          textAnchor="middle"
+          className="text-[10px] fill-muted-foreground tabular-nums"
+        >
           {max}
         </text>
       </svg>
@@ -260,13 +268,6 @@ export const GaugeChart = memo(function GaugeChart({
       size={size}
       title={title}
       accentColor={activeColor}
-      headerRight={
-        <span
-          aria-hidden="true"
-          className="h-2 w-2 rounded-full"
-          style={{ backgroundColor: activeColor }}
-        />
-      }
       className={className}
     >
       <div className="flex-1 min-h-0 flex items-center justify-center">

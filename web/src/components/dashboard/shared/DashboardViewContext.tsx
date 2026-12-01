@@ -1,5 +1,5 @@
 import { createContext, useContext, useMemo, useState, useCallback, type ReactNode } from 'react'
-import type { DashboardComponent, TimeWindowConfig } from '@/types/dashboard'
+import type { TimeWindowConfig } from '@/types/dashboard'
 import { bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
 
 export type DashboardDensity = 'compact' | 'normal' | 'spacious'
@@ -11,7 +11,6 @@ export interface DashboardViewContextValue {
   setDensity: (density: DashboardDensity) => void
   refreshEpoch: number
   bumpRefreshEpoch: () => void
-  onExpandComponent?: (component: DashboardComponent) => void
 }
 
 const noop = () => {}
@@ -35,7 +34,6 @@ export interface DashboardViewProviderProps {
   onDensityChange?: (density: DashboardDensity) => void
   refreshEpoch?: number
   onBumpRefreshEpoch?: () => void
-  onExpandComponent?: (component: DashboardComponent) => void
 }
 
 export function DashboardViewProvider({
@@ -46,7 +44,6 @@ export function DashboardViewProvider({
   onDensityChange,
   refreshEpoch: controlledRefreshEpoch,
   onBumpRefreshEpoch,
-  onExpandComponent,
 }: DashboardViewProviderProps) {
   const [internalTimeWindow, setInternalTimeWindow] = useState<TimeWindowConfig | null>(null)
   const [internalDensity, setInternalDensity] = useState<DashboardDensity>('normal')
@@ -82,8 +79,7 @@ export function DashboardViewProvider({
     setDensity,
     refreshEpoch,
     bumpRefreshEpoch,
-    onExpandComponent,
-  }), [globalTimeWindow, setGlobalTimeWindow, density, setDensity, refreshEpoch, bumpRefreshEpoch, onExpandComponent])
+  }), [globalTimeWindow, setGlobalTimeWindow, density, setDensity, refreshEpoch, bumpRefreshEpoch])
 
   return (
     <DashboardViewContext.Provider value={value}>

@@ -11,6 +11,7 @@ import { IconDisplay } from '@/components/ui/icon-picker'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
+import { unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
 import type { DataSourceOrList } from '@/types/dashboard'
 
 export type SectionHeaderVariant = 'bar' | 'divider' | 'banner'
@@ -45,9 +46,10 @@ export const SectionHeader = memo(function SectionHeader({
   const liveBadge =
     badgeText ||
     (dataSource && data !== null && data !== undefined && data !== '-'
-      ? typeof data === 'object' && 'value' in (data as Record<string, unknown>)
-        ? String((data as Record<string, unknown>).value)
-        : String(data)
+      ? (() => {
+          const scalar = formatDisplayScalar(unwrapTelemetryValue(data))
+          return scalar.text === '-' ? undefined : scalar.text
+        })()
       : undefined)
 
   const titleClass =
@@ -61,11 +63,12 @@ export const SectionHeader = memo(function SectionHeader({
 
   const badgeEl = liveBadge ? (
     <span
-      className="shrink-0 rounded-full px-2 py-0.5 text-xs font-medium tabular-nums"
+      className="shrink-0 max-w-[40%] truncate rounded-full px-2 py-0.5 text-xs font-medium tabular-nums"
       style={{
         backgroundColor: `color-mix(in oklch, ${accentColor} 14%, transparent)`,
         color: accentColor,
       }}
+      title={liveBadge}
     >
       {liveBadge}
     </span>
@@ -74,7 +77,7 @@ export const SectionHeader = memo(function SectionHeader({
   if (variant === 'divider') {
     return (
       <div className={cn('h-full w-full flex items-center gap-3 px-2', className)}>
-        <div className="flex items-center gap-2 min-w-0 shrink-0">
+        <div className="flex items-center gap-2 min-w-0 max-w-[70%]">
           {iconEl}
           <div className="min-w-0">
             <div className={cn(indicatorFontWeight.title, 'truncate text-foreground', titleClass)}>

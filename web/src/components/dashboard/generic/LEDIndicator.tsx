@@ -313,8 +313,8 @@ export const LEDIndicator = memo(function LEDIndicator({
         <div
           className={cn(
             'rounded-full transition-all duration-slow',
-            size === 'sm' ? 'h-2.5 w-2.5' : size === 'md' ? 'h-4 w-4' : 'h-4 w-4',
-            isActive && 'ring-2 ring-white/20'
+            size === 'sm' ? 'h-2.5 w-2.5' : size === 'lg' ? 'h-5 w-5' : 'h-4 w-4',
+            isActive && 'ring-2 ring-white/20',
           )}
           style={{
             backgroundColor: displayColor,
@@ -332,11 +332,15 @@ export const LEDIndicator = memo(function LEDIndicator({
           </span>
         )}
         {/* Secondary label - state */}
-        <span className={cn(
-          indicatorFontWeight.label,
-          title ? 'text-muted-foreground' : 'text-foreground',
-          dashboardComponentSize[size].labelText
-        )}>
+        <span
+          className={cn(
+            indicatorFontWeight.label,
+            'truncate',
+            title ? 'text-muted-foreground' : 'text-foreground',
+            dashboardComponentSize[size].labelText,
+          )}
+          title={displayLabel}
+        >
           {displayLabel}
         </span>
       </div>
@@ -350,10 +354,14 @@ export const LEDIndicator = memo(function LEDIndicator({
       <div
         role="status"
         aria-label={ariaLabel}
-        className={cn(showCard ? dashboardCardBase : 'flex items-center justify-center w-full h-full', dashboardComponentSize[size].padding, className)}
+        className={cn(
+          showCard ? cn(dashboardCardBase, 'items-center justify-center') : 'flex items-center justify-center w-full h-full',
+          dashboardComponentSize[size].padding,
+          className,
+        )}
       >
         <div
-          className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium"
+          className="inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium max-w-full overflow-hidden"
           style={{
             backgroundColor: colorWithAlpha(displayColor, 0.14),
             borderColor: colorWithAlpha(displayColor, 0.35),
@@ -363,8 +371,10 @@ export const LEDIndicator = memo(function LEDIndicator({
             className={cn('h-2 w-2 rounded-full shrink-0', animationClassName)}
             style={{ backgroundColor: displayColor, boxShadow: glowStyle !== 'none' ? glowStyle : undefined }}
           />
-          {title && <span className="text-foreground truncate">{title}</span>}
-          <span style={{ color: displayColor }}>{displayLabel}</span>
+          {title && <span className="text-foreground truncate min-w-0">{title}</span>}
+          <span className="truncate min-w-0" style={{ color: displayColor }} title={displayLabel}>
+            {displayLabel}
+          </span>
         </div>
       </div>
     )
@@ -377,19 +387,20 @@ export const LEDIndicator = memo(function LEDIndicator({
         aria-label={ariaLabel}
         className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2', dashboardComponentSize[size].padding, className)}
       >
-        <span className={cn(indicatorFontWeight.title, 'text-foreground truncate', dashboardComponentSize[size].titleText)}>
+        <span className={cn(indicatorFontWeight.title, 'text-foreground truncate min-w-0', dashboardComponentSize[size].titleText)}>
           {title || displayLabel}
         </span>
         <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0"
+          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 max-w-[55%] overflow-hidden"
           style={{
             backgroundColor: colorWithAlpha(displayColor, 0.14),
             borderColor: colorWithAlpha(displayColor, 0.35),
             color: displayColor,
           }}
+          title={displayLabel}
         >
           <span className={cn('h-2 w-2 rounded-full shrink-0', animationClassName)} style={{ backgroundColor: displayColor }} />
-          {displayLabel}
+          <span className="truncate">{displayLabel}</span>
         </span>
       </div>
     )

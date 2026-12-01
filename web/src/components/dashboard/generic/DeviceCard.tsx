@@ -17,6 +17,7 @@ import { useStore } from '@/store'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
 import { useShareMode } from '@/components/dashboard/ShareModeContext'
 import { extractValueFromData } from '@/hooks/useDataSource/helpers'
+import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
 import { Button } from '@/components/ui/button'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import type { DataSourceOrList } from '@/types/dashboard'
@@ -47,16 +48,19 @@ function isRenderableMetricValue(val: unknown): boolean {
 }
 
 function formatMetricVal(val: unknown, unit?: string): string {
-  if (val === null || val === undefined) return '--'
-  let text: string
-  if (typeof val === 'number') {
-    text = Number.isInteger(val) ? String(val) : val.toFixed(1)
-  } else if (typeof val === 'boolean') {
-    text = val ? 'ON' : 'OFF'
-  } else {
-    text = String(val)
+  const unwrapped = unwrapTelemetryValue(val)
+  if (unwrapped === null || unwrapped === undefined) return '--'
+  const num = parseStrictNumber(unwrapped)
+  if (num !== null) {
+    const text = Number.isInteger(num) ? String(num) : num.toFixed(1)
+    return unit ? `${text} ${unit}` : text
   }
-  return unit ? `${text} ${unit}` : text
+  if (typeof unwrapped === 'boolean') {
+    return unwrapped ? 'ON' : 'OFF'
+  }
+  const scalar = formatDisplayScalar(unwrapped)
+  if (scalar.text === '-') return '--'
+  return typeof unwrapped === 'string' && unit ? `${scalar.text} ${unit}` : scalar.text
 }
 
 export const DeviceCard = memo(function DeviceCard({
@@ -250,19 +254,24 @@ export const DeviceCard = memo(function DeviceCard({
             {t('defaultStates.noData')}
           </div>
         ) : (
-          <div className="grid grid-cols-2 gap-2">
-            {metricRows.map((m) => (
-              <div
-                key={m.key}
-                className="rounded-lg border border-border px-2.5 py-1.5 min-w-0"
-                style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 28%, transparent)' }}
-              >
-                <div className="truncate text-[11px] text-muted-foreground">{m.label}</div>
-                <div className={cn(indicatorFontWeight.value, 'truncate text-sm tabular-nums text-foreground')}>
-                  {m.value}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
+            <div className="grid grid-cols-2 gap-2">
+              {metricRows.map((m) => (
+                <div
+                  key={m.key}
+                  className="rounded-lg border border-border px-2.5 py-1.5 min-w-0"
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 28%, transparent)' }}
+                >
+                  <div className="truncate text-[11px] text-muted-foreground" title={m.label}>{m.label}</div>
+                  <div
+                    className={cn(indicatorFontWeight.value, 'truncate text-sm tabular-nums text-foreground')}
+                    title={m.value}
+                  >
+                    {m.value}
+                  </div>
                 </div>
-              </div>
-            ))}
+              ))}
+            </div>
           </div>
         )}
 

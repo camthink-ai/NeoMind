@@ -15,6 +15,7 @@ import { useTranslation } from 'react-i18next'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { DataMapper } from '@/lib/dataMapping'
+import { parseStrictNumber, unwrapTelemetryValue } from '@/lib/safeValueFormat'
 import { useDataSource } from '@/hooks/useDataSource'
 import { dashboardComponentSize, dashboardCardBase } from '@/design-system/tokens/size'
 import {
@@ -91,17 +92,14 @@ export const ProgressBar = memo(function ProgressBar({
   const hasData = data !== null && data !== undefined && !(Array.isArray(data) && data.length === 0)
   const showLoading = loading && !hasData
 
-  // Extract value using DataMapper for proper data handling
+  // Extract value strictly so non-numeric strings (e.g. "2026-12-01") never render 100% red
   const value = useMemo(() => {
-    // If there's an error, fall back to prop value
     if (error) return propValue ?? 0
-
-    // If no data source, use prop value
     if (!hasDataSource) return propValue ?? 0
-
-    // Use DataMapper to extract numeric value from data
-    const extractedValue = DataMapper.extractValue(data, dataMapping)
-    return extractedValue
+    if (dataMapping?.valueField || (dataMapping?.aggregate && dataMapping.aggregate !== 'none')) {
+      return DataMapper.extractValue(data, dataMapping)
+    }
+    return parseStrictNumber(unwrapTelemetryValue(data)) ?? 0
   }, [data, error, hasDataSource, propValue, dataMapping])
 
   const percentage = Math.min(100, Math.max(0, max > 0 ? (value / max) * 100 : 0))
@@ -161,17 +159,18 @@ export const ProgressBar = memo(function ProgressBar({
     const glowStyle = getGlowStyle()
 
     const content = (
-      <div className="relative flex items-center justify-center w-full h-full">
-        {/* Title at top-left (absolute positioned) */}
+      <div className="flex flex-col w-full h-full min-h-0">
         {title && (
-          <div className={cn('absolute top-0 left-0', indicatorFontWeight.title, sizeConfig.labelText)}>{title}</div>
+          <div className={cn('truncate shrink-0 mb-1', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
+            {title}
+          </div>
         )}
 
         {/* Centered icon with percentage below */}
-        <div className="flex flex-col items-center justify-center gap-2">
+        <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-1.5">
           {/* Icon with fill effect */}
           <div className="relative shrink-0 flex items-center justify-center">
-            <svg viewBox="0 0 24 24" className="w-12 h-12 sm:w-16 sm:h-16 lg:w-20 lg:h-20">
+            <svg viewBox="0 0 24 24" className="w-10 h-10 sm:w-12 sm:h-12 max-h-16">
               <defs>
                 {/* Mask for fill effect - white fills from bottom based on percentage */}
                 <mask id={`fill-mask-${uniqueId}`}>
@@ -258,15 +257,17 @@ export const ProgressBar = memo(function ProgressBar({
     const gradientId = `circular-gradient-${stableId}`
 
     const content = (
-      <div className="relative flex items-center justify-center w-full h-full">
-        {/* Title at top-left (absolute positioned) */}
+      <div className="flex flex-col w-full h-full min-h-0">
         {title && (
-          <div className={cn('absolute top-0 left-0', indicatorFontWeight.title, sizeConfig.labelText)}>{title}</div>
+          <div className={cn('truncate shrink-0 mb-1', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
+            {title}
+          </div>
         )}
 
         {/* Centered circular progress */}
-        <div className="relative">
-          <svg className={cn('transform -rotate-90 w-16 h-16 sm:w-20 sm:h-20 lg:w-24 lg:h-24')} viewBox={`0 0 ${radius * 2} ${radius * 2}`}>
+        <div className="flex-1 min-h-0 flex items-center justify-center">
+          <div className="relative">
+            <svg className="transform -rotate-90 w-16 h-16 sm:w-20 sm:h-20 max-h-24" viewBox={`0 0 ${radius * 2} ${radius * 2}`}>
             <defs>
               <linearGradient id={gradientId} x1="0%" y1="0%" x2="100%" y2="100%">
                 {getGradientStops(state, color).map((stop, i) => (
@@ -309,6 +310,8 @@ export const ProgressBar = memo(function ProgressBar({
             <span className={cn(indicatorFontWeight.value, 'text-foreground tabular-nums', sizeConfig.valueText)}>
               {Math.round(percentage)}%
             </span>
+          </div>
+        {/* Centered circular progress */}
           </div>
         </div>
       </div>
@@ -392,7 +395,7 @@ export const ProgressBar = memo(function ProgressBar({
         ) : (
           <span className={cn(
             indicatorFontWeight.value,
-            'tabular-nums text-xs',
+            'tabular-nums text-xs shrink-0',
             textColor
           )}>
             {Math.round(percentage)}%

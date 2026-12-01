@@ -74,33 +74,20 @@ export const ClockBanner = memo(function ClockBanner({
 
   const frameClass =
     cardStyle === 'minimal'
-      ? 'flex items-center justify-between gap-3 h-full w-full rounded-xl bg-transparent px-2 py-1 overflow-hidden'
+      ? 'flex items-center justify-between gap-3 h-full w-full rounded-lg bg-card/90 px-3 py-1.5 overflow-hidden'
       : cn(
           dashboardCardBase,
           'flex-row items-center justify-between gap-3 px-3.5 py-1.5',
         )
 
-  const accentStyle =
-    cardStyle === 'accent'
-      ? {
-          borderTopWidth: '2px',
-          borderTopStyle: 'solid' as const,
-          borderTopColor: 'var(--primary)',
-        }
-      : undefined
-
   return (
-    <div className={cn(frameClass, className)} style={accentStyle}>
+    <div className={cn(frameClass, className)}>
       <div className="flex items-center gap-2.5 min-w-0 flex-1">
         <div
-          className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-primary"
+          className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-primary"
           style={{ backgroundColor: 'color-mix(in oklch, var(--primary) 12%, transparent)' }}
         >
           <ClockIcon className="h-3.5 w-3.5" />
-          <span
-            aria-hidden="true"
-            className="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-success ring-2 ring-card"
-          />
         </div>
 
         <span

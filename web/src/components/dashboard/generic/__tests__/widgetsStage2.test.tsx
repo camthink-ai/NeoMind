@@ -199,5 +199,37 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       )
       expect(screen.getByText('87.5 %')).toBeInTheDocument()
     })
+
+    it('keeps card background on minimal variant, removes top stripe on hero, and renders non-numeric values safely', () => {
+      const ds = { type: 'transform', source: 'ai', id: 'agt_ocr', field: 'service', mode: 'latest' } as any
+
+      // 1) minimal variant keeps bg-card (never transparent) & renders long OCR string without breaking
+      mockUseDataSource.mockReturnValue({ data: 'NEXT DAY SERVICE', sources: [ds], loading: false, error: null })
+      const minView = render(<ValueCard dataSource={ds} title="Service" variant="minimal" />)
+      const cardEl = minView.container.firstElementChild as HTMLElement
+      expect(cardEl.className).toContain('bg-card')
+      expect(screen.getByText('NEXT DAY SERVICE')).toBeInTheDocument()
+      minView.unmount()
+
+      // 2) hero variant renders leading-zero code verbatim without top color border
+      mockUseDataSource.mockReturnValue({ data: '00158923', sources: [ds], loading: false, error: null })
+      const heroView = render(<ValueCard dataSource={ds} title="Waybill" variant="hero" />)
+      const heroEl = heroView.container.firstElementChild as HTMLElement
+      expect(heroEl.style.borderTopWidth).toBe('')
+      expect(screen.getByText('00158923')).toBeInTheDocument()
+      heroView.unmount()
+
+      // 3) boolean and plain object without .value never emit [object Object] or append numeric unit
+      mockUseDataSource.mockReturnValue({ data: true, sources: [ds], loading: false, error: null })
+      const boolView = render(<ValueCard dataSource={ds} title="Gate" unit="°C" variant="default" />)
+      expect(screen.getByText('True')).toBeInTheDocument()
+      expect(screen.queryByText(/°C/)).not.toBeInTheDocument()
+      boolView.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: { carrier: 'DPD', ok: true }, sources: [ds], loading: false, error: null })
+      render(<ValueCard dataSource={ds} title="Payload" variant="compact" />)
+      expect(screen.queryByText(/\[object Object\]/)).not.toBeInTheDocument()
+      expect(screen.getByText('{"carrier":"DPD","ok":true}')).toBeInTheDocument()
+    })
   })
 })

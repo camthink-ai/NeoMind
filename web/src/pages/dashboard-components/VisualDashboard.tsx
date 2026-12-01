@@ -44,12 +44,6 @@ import {
   FullScreenDialogHeader,
   FullScreenDialogContent,
 } from '@/components/automation/dialog'
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-} from '@/components/ui/dialog'
 import { toast } from '@/components/ui/use-toast'
 
 // Config system
@@ -286,8 +280,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   // Share dialog state
   const [shareDialogOpen, setShareDialogOpen] = useState(false)
 
-  // View-mode card expand + global view controls
-  const [expandedComponent, setExpandedComponent] = useState<DashboardComponent | null>(null)
+  // Global view controls
   const [refreshEpoch, setRefreshEpoch] = useState(0)
 
   const dashboardSettings = currentDashboard?.settings
@@ -1148,7 +1141,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       density={density}
       refreshEpoch={refreshEpoch}
       onBumpRefreshEpoch={handleRefreshAll}
-      onExpandComponent={setExpandedComponent}
     >
       <div className="flex h-full overflow-hidden bg-background">
         {/* Fullscreen portal */}
@@ -1488,21 +1480,6 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         initialTab={createDialogInitialTab}
         onCreateDashboard={handleCreateDashboardPayload}
       />
-
-      {/* View-mode Component Expand Dialog */}
-      <Dialog
-        open={!!expandedComponent}
-        onOpenChange={(open) => { if (!open) setExpandedComponent(null) }}
-      >
-        <DialogContent className="max-w-4xl w-[90vw] h-[75vh] flex flex-col">
-          <DialogHeader>
-            <DialogTitle>{expandedComponent?.title || expandedComponent?.type}</DialogTitle>
-          </DialogHeader>
-          <div className="flex-1 min-h-0">
-            {expandedComponent && renderDashboardComponent(expandedComponent, false)}
-          </div>
-        </DialogContent>
-      </Dialog>
 
       {/* Extension Fullscreen Dialog */}
       <FullScreenDialog

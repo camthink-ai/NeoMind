@@ -22,6 +22,7 @@ import {
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { DataMapper, type CategoricalMappingConfig } from '@/lib/dataMapping'
+import { parseStrictNumber } from '@/lib/safeValueFormat'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
@@ -70,32 +71,31 @@ function transformTelemetryToPieData(
   }
 
   // Handle raw telemetry points format: [{ timestamp, value }, ...]
-  // Only has 'value' but not 'name' → this is telemetry data
-  // For pie chart, we aggregate or show distribution over time
   if (data.length > 0 && typeof data[0] === 'object' && data[0] !== null && 'value' in data[0]) {
     const telemetryPoints = data as Array<{ timestamp?: number; value: unknown }>
 
-    // Check if values are categorical (strings) OR if aggregate is 'count' - group and count for distribution
-    const firstValue = telemetryPoints[0]?.value
-    const isCategorical = typeof firstValue === 'string'
+    const hasCategorical = telemetryPoints.some(
+      (p) => typeof p.value === 'boolean' || (parseStrictNumber(p.value) === null && p.value !== null && p.value !== undefined),
+    )
     const forceCounting = aggregate === 'count'
 
-    if (isCategorical || forceCounting) {
-      // Group by value and count occurrences for categorical data or when 'count' aggregate is set
+    if (hasCategorical || forceCounting) {
       const counts = new Map<string, number>()
       for (const point of telemetryPoints) {
-        // For numeric values with counting, group by rounded value to avoid too many unique values
         let key: string
-        if (typeof point.value === 'number') {
-          // Round to 2 decimal places for grouping
-          key = String(Math.round(point.value * 100) / 100)
+        const num = parseStrictNumber(point.value)
+        if (num !== null) {
+          key = String(Math.round(num * 100) / 100)
+        } else if (typeof point.value === 'boolean') {
+          key = point.value ? 'True' : 'False'
+        } else if (typeof point.value === 'object' && point.value !== null) {
+          key = JSON.stringify(point.value)
         } else {
           key = String(point.value ?? 'unknown')
         }
         counts.set(key, (counts.get(key) ?? 0) + 1)
       }
 
-      // Convert to PieData format, sorted by count descending
       return Array.from(counts.entries())
         .sort((a, b) => b[1] - a[1])
         .map(([name, value]) => ({
@@ -104,7 +104,7 @@ function transformTelemetryToPieData(
         }))
     }
 
-    // For numeric telemetry data without count aggregation, create time-based labels
+    // Numeric telemetry points without count aggregation
     return telemetryPoints.map((point, index) => {
       let name = t ? t('chart.item', { count: index + 1 }) : `Item ${index + 1}`
       if (point.timestamp) {
@@ -115,7 +115,7 @@ function transformTelemetryToPieData(
       }
       return {
         name,
-        value: typeof point.value === 'number' ? point.value : 0,
+        value: parseStrictNumber(point.value) ?? 0,
       }
     })
   }
@@ -357,7 +357,7 @@ export const PieChart = memo(function PieChart({
   return (
     <div className={cn(dashboardCardBase, config.padding, className)}>
       {title && (
-        <div className={cn('mb-3', indicatorFontWeight.title, config.titleText)}>{title}</div>
+        <div className={cn('mb-3 truncate', indicatorFontWeight.title, config.titleText)} title={title}>{title}</div>
       )}
       <ChartContainer>
         <PieChartWithDimensions chartData={chartData} showTooltip={showTooltip} showLegend={showLegend} showLabels={showLabels} variant={variant} innerRadius={innerRadius} outerRadius={outerRadius} effectiveColors={effectiveColors} />
@@ -384,7 +384,14 @@ const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegen
       cx="50%"
       cy="50%"
       labelLine={false}
-      label={showLabels ? (entry) => `${entry.name}` : false}
+      label={
+        showLabels
+          ? (entry) => {
+              const name = String(entry.name ?? '')
+              return name.length > 14 ? `${name.slice(0, 13)}…` : name
+            }
+          : false
+      }
       innerRadius={variant === 'donut' ? innerRadius : 0}
       outerRadius={outerRadius}
       dataKey="value"

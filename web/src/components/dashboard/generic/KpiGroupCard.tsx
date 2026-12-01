@@ -15,6 +15,7 @@ import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
 import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
+import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
 import { getUnifiedField, type DataSource, type DataSourceOrList, normalizeDataSource } from '@/types/dashboard'
 import { ErrorState, WidgetCardFrame, type WidgetCardStyle } from '../shared'
 
@@ -44,6 +45,7 @@ interface KpiCellData {
   colorClass?: string
   deltaText?: string
   deltaPositive?: boolean
+  isLongText?: boolean
 }
 
 const PREVIEW_ITEMS: KpiCellData[] = [
@@ -54,43 +56,30 @@ const PREVIEW_ITEMS: KpiCellData[] = [
 
 function extractLatestAndPrev(raw: unknown): { current: unknown; prev: number | null } {
   if (Array.isArray(raw) && raw.length > 0) {
-    const last = raw[raw.length - 1]
-    const prevRaw = raw.length >= 2 ? raw[raw.length - 2] : undefined
-    const currVal =
-      typeof last === 'object' && last !== null && 'value' in last
-        ? (last as { value: unknown }).value
-        : last
-    const prevVal =
-      typeof prevRaw === 'object' && prevRaw !== null && 'value' in prevRaw
-        ? Number((prevRaw as { value: unknown }).value)
-        : Number(prevRaw)
-    return {
-      current: currVal,
-      prev: Number.isFinite(prevVal) ? prevVal : null,
-    }
+    const current = unwrapTelemetryValue(raw[raw.length - 1])
+    const prevVal = raw.length >= 2 ? parseStrictNumber(unwrapTelemetryValue(raw[raw.length - 2])) : null
+    return { current, prev: prevVal }
   }
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    return { current: (raw as { value: unknown }).value, prev: null }
-  }
-  return { current: raw, prev: null }
+  return { current: unwrapTelemetryValue(raw), prev: null }
 }
 
-function formatKpiNumber(val: unknown, decimals?: number): { text: string; num: number | null } {
-  if (val === null || val === undefined || val === '-') return { text: '--', num: null }
-  const num =
-    typeof val === 'number'
-      ? val
-      : typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim())
-        ? Number(val)
-        : NaN
-  if (!Number.isFinite(num)) return { text: String(val), num: null }
-  const formatted =
-    decimals !== undefined
-      ? num.toFixed(decimals)
-      : Number.isInteger(num)
-        ? String(num)
-        : num.toFixed(1)
-  return { text: formatted, num }
+function formatKpiScalar(val: unknown, decimals?: number): { text: string; num: number | null; isLongText: boolean } {
+  const num = parseStrictNumber(val)
+  if (num !== null) {
+    const formatted =
+      decimals !== undefined
+        ? num.toFixed(decimals)
+        : Number.isInteger(num)
+          ? String(num)
+          : num.toFixed(1)
+    return { text: formatted, num, isLongText: formatted.length > 10 }
+  }
+  const scalar = formatDisplayScalar(val)
+  return {
+    text: scalar.text === '-' ? '--' : scalar.text,
+    num: null,
+    isLongText: scalar.isLongText,
+  }
 }
 
 export const KpiGroupCard = memo(function KpiGroupCard({
@@ -135,10 +124,13 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       const sysMeta = isSystem ? getSystemMetricMeta(field) : undefined
 
       const sysFormatted = sysMeta ? formatSystemMetricValue(field, current, itemCfg.decimals) : null
-      const formatted = sysFormatted ?? formatKpiNumber(current, itemCfg.decimals)
+      const formatted = sysFormatted
+        ? { text: sysFormatted.text, num: sysFormatted.num, isLongText: sysFormatted.text.length > 10 }
+        : formatKpiScalar(current, itemCfg.decimals)
       const text = formatted.text
       const num = formatted.num
-      const effectiveUnit: string | undefined = itemCfg.unit ?? sysFormatted?.unit
+      const effectiveUnit: string | undefined =
+        itemCfg.unit ?? (sysFormatted ? sysFormatted.unit : undefined)
 
       const warnThresh = itemCfg.warningThreshold ?? sysMeta?.warningThreshold
       const dangerThresh = itemCfg.dangerThreshold ?? sysMeta?.dangerThreshold
@@ -169,6 +161,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         colorClass,
         deltaText,
         deltaPositive,
+        isLongText: formatted.isLongText,
       }
     })
   }, [sources, data, items, showTrend, t, i18n.language])
@@ -208,18 +201,26 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       accentColor={indicatorColors.primary.base}
       className={className}
     >
-      <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
+      <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}>
         {cells.map((cell, i) => (
           <div
             key={`${cell.label}-${i}`}
             className="flex flex-col justify-between rounded-lg border border-border/75 px-2.5 py-1.5 min-w-0"
             style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 32%, transparent)' }}
           >
-            <span className="truncate text-[11px] font-medium text-muted-foreground leading-tight">
+            <span className="truncate text-[11px] font-medium text-muted-foreground leading-tight" title={cell.label}>
               {cell.label}
             </span>
             <div className="mt-1 flex items-baseline gap-1 min-w-0">
-              <span className={cn(indicatorFontWeight.value, 'tabular-nums text-base sm:text-lg leading-none truncate', cell.colorClass)}>
+              <span
+                className={cn(
+                  cell.isLongText
+                    ? 'text-xs sm:text-sm font-medium leading-tight truncate'
+                    : cn(indicatorFontWeight.value, 'tabular-nums text-base sm:text-lg leading-none truncate'),
+                  cell.colorClass,
+                )}
+                title={cell.valueText}
+              >
                 {cell.valueText}
               </span>
               {cell.unit && (

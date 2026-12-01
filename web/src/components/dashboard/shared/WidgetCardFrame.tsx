@@ -47,20 +47,18 @@ export function WidgetCardFrame({
 
   const frameClass =
     cardStyle === 'minimal'
-      ? 'flex flex-col h-full w-full rounded-xl bg-transparent'
+      ? 'flex flex-col h-full w-full overflow-hidden rounded-lg bg-card/90'
       : cn(dashboardCardBase, 'flex flex-col h-full w-full')
 
-  const accentStyle =
-    cardStyle === 'accent'
-      ? {
-          borderTopWidth: '2px',
-          borderTopStyle: 'solid' as const,
-          borderTopColor: accentColor || 'var(--primary)',
-        }
-      : undefined
-
   return (
-    <div className={cn(frameClass, FRAME_PADDING[size] ?? sizeConfig.padding, className)} style={accentStyle}>
+    <div
+      className={cn(frameClass, FRAME_PADDING[size] ?? sizeConfig.padding, className)}
+      style={
+        cardStyle === 'accent' && accentColor
+          ? { boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${accentColor} 22%, transparent)` }
+          : undefined
+      }
+    >
       {hasHeader && (
         <div className="mb-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">

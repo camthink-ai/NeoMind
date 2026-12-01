@@ -16,6 +16,7 @@ import { useDataSource } from '@/hooks/useDataSource'
 import { toTelemetrySource } from '@/lib/chartTelemetry'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
 import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
+import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
@@ -52,52 +53,42 @@ function extractSeriesPoints(
   isSystem?: boolean,
 ): { valueText: string; unit?: string; numeric: number | null; sparkPoints: number[] } {
   const formatVal = (val: unknown) => {
+    const unwrapped = unwrapTelemetryValue(val)
     if (isSystem && metricField && getSystemMetricMeta(metricField)) {
-      return formatSystemMetricValue(metricField, val)
+      return formatSystemMetricValue(metricField, unwrapped)
     }
-    if (val === null || val === undefined || val === '-') {
-      return { text: '--', unit: undefined, num: null }
+    const num = parseStrictNumber(unwrapped)
+    if (num !== null) {
+      return { text: Number.isInteger(num) ? String(num) : num.toFixed(1), unit: undefined, num }
     }
-    if (typeof val === 'number' && Number.isFinite(val)) {
-      return { text: Number.isInteger(val) ? String(val) : val.toFixed(1), unit: undefined, num: val }
-    }
-    if (typeof val === 'string' && /^-?\d+(\.\d+)?$/.test(val.trim())) {
-      const n = Number(val)
-      return { text: Number.isInteger(n) ? String(n) : n.toFixed(1), unit: undefined, num: n }
-    }
-    return { text: String(val), unit: undefined, num: null }
+    const scalar = formatDisplayScalar(unwrapped)
+    return { text: scalar.text === '-' ? '--' : scalar.text, unit: undefined, num: null }
   }
 
   if (raw === null || raw === undefined || raw === '-') {
     return { valueText: '--', unit: undefined, numeric: null, sparkPoints: [] }
   }
   if (Array.isArray(raw) && raw.length > 0) {
+    const latestFormatted = formatVal(raw[raw.length - 1])
     const nums = raw
-      .map((item) => {
-        if (typeof item === 'number') return item
-        if (typeof item === 'object' && item !== null && 'value' in item) {
-          return Number((item as { value: unknown }).value)
-        }
-        return Number(item)
-      })
-      .filter((n) => Number.isFinite(n))
-    if (nums.length > 0) {
-      const last = nums[nums.length - 1]
-      const formatted = formatVal(last)
+      .map((item) => parseStrictNumber(unwrapTelemetryValue(item)))
+      .filter((n): n is number => n !== null)
+    // Only plot numeric sparkline if the latest reading itself is numeric;
+    // mixed trailing strings (e.g. "OFFLINE") or booleans render verbatim cleanly.
+    if (latestFormatted.num !== null && nums.length > 0) {
       return {
-        valueText: formatted.text,
-        unit: formatted.unit,
-        numeric: formatted.num,
+        valueText: latestFormatted.text,
+        unit: latestFormatted.unit,
+        numeric: latestFormatted.num,
         sparkPoints: nums.slice(-18),
       }
     }
-    const last = raw[raw.length - 1]
-    const lastVal = typeof last === 'object' && last !== null && 'value' in last ? (last as { value: unknown }).value : last
-    const formatted = formatVal(lastVal)
-    return { valueText: formatted.text, unit: formatted.unit, numeric: formatted.num, sparkPoints: [] }
-  }
-  if (typeof raw === 'object' && raw !== null && 'value' in raw) {
-    return extractSeriesPoints((raw as { value: unknown }).value, metricField, isSystem)
+    return {
+      valueText: latestFormatted.text,
+      unit: latestFormatted.unit,
+      numeric: null,
+      sparkPoints: [],
+    }
   }
   const formatted = formatVal(raw)
   return { valueText: formatted.text, unit: formatted.unit, numeric: formatted.num, sparkPoints: [] }
@@ -273,7 +264,7 @@ export const StatusTable = memo(function StatusTable({
       <div className="flex-1 min-h-0 overflow-auto">
         {effectiveMode === 'metrics' ? (
           <table className="w-full text-xs border-collapse">
-            <thead className="sticky top-0 bg-card z-10">
+            <thead className="sticky top-0 bg-card/95 backdrop-blur-xs z-10">
               <tr className="border-b border-border text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                 <th className="py-1 pr-2 font-medium">{t('visualDashboard.tableMetric')}</th>
                 <th className="py-1 px-2 font-medium">{t('visualDashboard.tableSource')}</th>
@@ -291,7 +282,7 @@ export const StatusTable = memo(function StatusTable({
                 const stroke = isDanger ? 'var(--destructive, #ef4444)' : isWarning ? 'var(--warning, #f59e0b)' : 'var(--primary)'
                 return (
                   <tr key={row.id} className="border-b border-border/60 last:border-0 hover:bg-muted/35 transition-colors">
-                    <td className="py-1 pr-2 font-medium text-foreground truncate max-w-[180px]">{row.name}</td>
+                    <td className="py-1 pr-2 font-medium text-foreground truncate max-w-[180px]" title={row.name}>{row.name}</td>
                     <td className="py-1 px-2">
                       <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground truncate max-w-[110px]">
                         {row.sourceLabel}
@@ -304,7 +295,10 @@ export const StatusTable = memo(function StatusTable({
                         </div>
                       </td>
                     )}
-                    <td className={cn('py-1 pl-2 text-right font-semibold tabular-nums whitespace-nowrap', valueTone)}>
+                    <td
+                      className={cn('py-1 pl-2 text-right font-semibold tabular-nums whitespace-nowrap max-w-[160px] truncate', valueTone)}
+                      title={row.unit ? `${row.valueText} ${row.unit}` : row.valueText}
+                    >
                       {row.valueText}
                       {row.unit && (
                         <span className="ml-0.5 text-[10px] font-normal text-muted-foreground">
@@ -321,7 +315,7 @@ export const StatusTable = memo(function StatusTable({
           <div className="py-6 text-center text-xs text-muted-foreground">{t('defaultStates.noData')}</div>
         ) : (
           <table className="w-full text-xs border-collapse">
-            <thead className="sticky top-0 bg-card z-10">
+            <thead className="sticky top-0 bg-card/95 backdrop-blur-xs z-10">
               <tr className="border-b border-border text-left text-[10px] uppercase tracking-wider text-muted-foreground">
                 <th className="py-1 pr-2 font-medium">{t('visualDashboard.tableDevice')}</th>
                 <th className="py-1 px-2 font-medium">{t('visualDashboard.tableStatus')}</th>

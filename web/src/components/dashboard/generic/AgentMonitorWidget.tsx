@@ -708,23 +708,19 @@ export function AgentMonitorWidget({
 
   // Loading state
   if (agentShowLoading && !editMode) {
-    return (
-      <div className={cn(dashboardCardBase, "overflow-hidden flex items-center justify-center min-h-[200px]", className)}>
-        <LoadingState size="lg" />
-      </div>
-    )
+    return <LoadingState size="lg" className={className} />
   }
 
   // Agent not found — shared EmptyState so short grid cells get the same
   // single-line collapse as every other dashboard card state.
   if (!agent && !editMode) {
     return (
-      <div className={cn(dashboardCardBase, "overflow-hidden min-h-full", className)}>
-        <EmptyState
-          icon={<AlertCircle className="h-8 w-8 opacity-40 text-muted-foreground" />}
-          message={t('dashboardComponents:agentMonitorWidget.agentNotFound')}
-        />
-      </div>
+      <EmptyState
+        size="md"
+        className={className}
+        icon={<AlertCircle className="h-8 w-8 opacity-40 text-muted-foreground" />}
+        message={t('dashboardComponents:agentMonitorWidget.agentNotFound')}
+      />
     )
   }
 

@@ -358,7 +358,7 @@ export const BarChart = memo(function BarChart({
   return (
     <div className={cn(dashboardCardBase, config.padding, className)}>
       {title && (
-        <div className={cn('mb-3', indicatorFontWeight.title, config.titleText)}>{title}</div>
+        <div className={cn('mb-3 truncate', indicatorFontWeight.title, config.titleText)} title={title}>{title}</div>
       )}
       <ChartContainer>
         <BarChartWithDimensions data={chartData} seriesInfo={seriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={chartData} stacked={stacked} />
