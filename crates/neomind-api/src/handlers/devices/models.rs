@@ -127,6 +127,8 @@ pub struct TimeRangeQuery {
     /// query keys were always ignored by serde, which is exactly how a
     /// caller's `?hours=6` went silently unhonored for so long.
     pub hours: Option<i64>,
+    /// When true, use server-side time-bucket downsampling for chart rendering.
+    pub bucketed: Option<bool>,
 }
 
 /// Request to add a new device.

@@ -251,6 +251,14 @@ impl AgentApplicationService {
         }
         let (mut evidence, read_counts) = self.input.collect(&requirements).await?;
         let now = self.clock.now_ms();
+        let trigger_device_id = options
+            .caller
+            .as_ref()
+            .and_then(|c| c.source.as_deref())
+            .and_then(|s| s.strip_prefix("device:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
@@ -272,6 +280,7 @@ impl AgentApplicationService {
                 is_probe: false,
                 dry_run: true,
                 trigger_source: None,
+                trigger_device_id: trigger_device_id.clone(),
                 stale_config: None,
                 evidence,
                 deliveries: vec![],
@@ -328,6 +337,7 @@ impl AgentApplicationService {
             is_probe: false,
             dry_run: true,
             trigger_source: None,
+            trigger_device_id,
             stale_config: None,
             evidence,
             deliveries: vec![],
@@ -487,6 +497,14 @@ impl AgentApplicationService {
             return Err(AgentError::Cancelled);
         }
         let now = self.clock.now_ms();
+        let trigger_device_id = options
+            .caller
+            .as_ref()
+            .and_then(|c| c.source.as_deref())
+            .and_then(|s| s.strip_prefix("device:"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
         if let Some(ref c) = options.caller {
             merge_caller_into_evidence(&mut evidence, &spec, c, now);
         }
@@ -509,6 +527,7 @@ impl AgentApplicationService {
                 is_probe,
                 dry_run,
                 trigger_source: source.map(|s| s.as_str().to_string()),
+                trigger_device_id: trigger_device_id.clone(),
                 stale_config: None,
                 evidence,
                 deliveries: vec![],
@@ -587,6 +606,7 @@ impl AgentApplicationService {
             is_probe,
             dry_run,
             trigger_source: source.map(|s| s.as_str().to_string()),
+            trigger_device_id,
             stale_config: None,
             evidence,
             deliveries: vec![],
@@ -878,7 +898,8 @@ fn validate_draft(draft: &AgentSpecDraft) -> Result<()> {
             .iter()
             .map(|r| r.key.as_str())
             .collect::<Vec<_>>(),
-    )
+    )?;
+    validate_output_contract(&draft.output)
 }
 
 fn validate_spec(spec: &AgentSpec) -> Result<()> {
@@ -913,7 +934,46 @@ fn validate_spec(spec: &AgentSpec) -> Result<()> {
             .iter()
             .map(|r| r.key.as_str())
             .collect::<Vec<_>>(),
-    )
+    )?;
+    validate_output_contract(&spec.output)
+}
+
+fn validate_output_contract(output: &crate::model::OutputContract) -> Result<()> {
+    for field in &output.fields {
+        for wt in &field.write_targets {
+            if let crate::model::DeviceTargetRef::Device { device_id } = &wt.target {
+                if device_id.trim().is_empty() {
+                    return Err(AgentError::InvalidConfig(format!(
+                        "output field '{}' has write_target with empty device_id",
+                        field.name
+                    )));
+                }
+            }
+            let effective_metric = wt
+                .metric
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| field.name.trim());
+            if effective_metric.is_empty() {
+                return Err(AgentError::InvalidConfig(
+                    "output field write_target metric name must not be empty".into(),
+                ));
+            }
+            if effective_metric.chars().count() > 128 {
+                return Err(AgentError::InvalidConfig(format!(
+                    "output field write_target metric '{}' exceeds 128 characters",
+                    effective_metric
+                )));
+            }
+            if effective_metric == "_raw" {
+                return Err(AgentError::InvalidConfig(
+                    "output field write_target metric cannot be '_raw'".into(),
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_common_fields(
@@ -1365,5 +1425,47 @@ mod tests {
         assert_eq!(rt_recovered.status, AgentStatus::Active);
         assert_eq!(rt_recovered.stats.consecutive_failures, 0);
         assert!(rt_recovered.next_probe_at.is_none());
+    }
+
+    #[test]
+    fn output_field_write_targets_validation_and_serde() {
+        // Legacy OutputField JSON without write_targets deserializes cleanly.
+        let legacy: crate::model::OutputField =
+            serde_json::from_str(r#"{"name":"temp","depends_on":[]}"#).unwrap();
+        assert!(legacy.write_targets.is_empty());
+
+        let mut draft = crate::model::temperature_glance_draft("dev-1", "ch-1");
+        draft.output = crate::model::OutputContract {
+            publish: false,
+            fields: vec![crate::model::OutputField {
+                name: "thermal_risk".into(),
+                depends_on: vec!["temp_now".into()],
+                description: None,
+                write_targets: vec![crate::model::DeviceMetricTarget {
+                    target: crate::model::DeviceTargetRef::Device {
+                        device_id: "   ".into(),
+                    },
+                    metric: None,
+                    unit: None,
+                }],
+            }],
+        };
+        assert!(validate_draft(&draft).is_err());
+
+        draft.output.fields[0].write_targets[0] = crate::model::DeviceMetricTarget {
+            target: crate::model::DeviceTargetRef::TriggerDevice,
+            metric: Some("_raw".into()),
+            unit: None,
+        };
+        assert!(validate_draft(&draft).is_err());
+
+        draft.output.fields[0].write_targets[0] = crate::model::DeviceMetricTarget {
+            target: crate::model::DeviceTargetRef::Device {
+                device_id: "dev-2".into(),
+            },
+            metric: Some("zone_b_risk".into()),
+            unit: Some("level".into()),
+        };
+        assert!(validate_draft(&draft).is_ok());
     }
 }

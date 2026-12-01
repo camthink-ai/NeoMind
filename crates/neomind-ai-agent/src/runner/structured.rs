@@ -428,6 +428,7 @@ mod tests {
                 name: "temp".into(),
                 depends_on: vec![],
                 description: None,
+                write_targets: vec![],
             }],
         );
         assert_eq!(projected["temp"], 18);
@@ -459,11 +460,13 @@ mod tests {
                 name: "status".into(),
                 depends_on: vec![],
                 description: None,
+                write_targets: vec![],
             },
             OutputField {
                 name: "summary".into(),
                 depends_on: vec![],
                 description: None,
+                write_targets: vec![],
             },
         ];
         let extracted = extract_json_for_fields(raw_output, &fields).expect("should parse json");
@@ -488,6 +491,7 @@ mod tests {
             name: "peak_kw".into(),
             depends_on: vec![],
             description: Some("Peak power".into()),
+            write_targets: vec![],
         }];
         let addon = structured_system_addon_with_alert(&fields, true);
         assert!(addon.contains("\"alert\""));
@@ -496,6 +500,7 @@ mod tests {
             name: "alert".into(),
             depends_on: vec![],
             description: None,
+            write_targets: vec![],
         }];
         let addon_with_alert = structured_system_addon_with_alert(&fields_with_alert, true);
         assert!(!addon_with_alert.contains("- \"alert\" — boolean"));

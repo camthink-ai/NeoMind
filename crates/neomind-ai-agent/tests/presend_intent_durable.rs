@@ -260,6 +260,7 @@ fn with_store_save_execution_mirrors_without_mirror_after_run() {
         is_probe: false,
         dry_run: false,
         trigger_source: Some("manual".into()),
+        trigger_device_id: None,
         stale_config: None,
         evidence: Default::default(),
         deliveries: vec![neomind_ai_agent::model::ActionDeliveryRecord {

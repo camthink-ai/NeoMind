@@ -287,8 +287,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "os".into(), depends_on: vec![], description: Some("Operating system name from uname -s".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()) },
+                    OutputField { name: "os".into(), depends_on: vec![], description: Some("Operating system name from uname -s".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -326,8 +326,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Concise summary with temperature value".into()) },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Concise summary with temperature value".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -368,8 +368,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("Normal or abnormal".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Key visual observations in Chinese".into()) },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("Normal or abnormal".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Key visual observations in Chinese".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -402,8 +402,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()) },
+                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -448,11 +448,13 @@ async fn live_multi_model_agent_matrix() {
                         name: "status".into(),
                         depends_on: vec![],
                         description: Some("Normal or abnormal".into()),
+                        write_targets: vec![],
                     },
                     OutputField {
                         name: "summary".into(),
                         depends_on: vec![],
                         description: Some("Visual observation in Chinese".into()),
+                        write_targets: vec![],
                     },
                 ],
             },
@@ -482,8 +484,8 @@ async fn live_multi_model_agent_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()) },
+                    OutputField { name: "result".into(), depends_on: vec![], description: Some("Exact stdout from shell command".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -737,9 +739,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()) },
-                    OutputField { name: "risk_level".into(), depends_on: vec!["cold_room".into()], description: Some("low, medium, or high".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary with temperature and door state".into()) },
+                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "risk_level".into(), depends_on: vec!["cold_room".into()], description: Some("low, medium, or high".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary with temperature and door state".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -844,8 +846,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary".into()) },
+                    OutputField { name: "status".into(), depends_on: vec!["cold_room".into()], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["cold_room".into()], description: Some("Chinese summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -912,10 +914,10 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "peak_kw".into(), depends_on: vec!["meter_series".into()], description: Some("Peak kW numeric value".into()) },
-                    OutputField { name: "trend".into(), depends_on: vec!["meter_series".into()], description: Some("rising, falling, or stable".into()) },
-                    OutputField { name: "status".into(), depends_on: vec!["meter_series".into()], description: Some("normal or alert".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["meter_series".into()], description: Some("Brief Chinese analysis".into()) },
+                    OutputField { name: "peak_kw".into(), depends_on: vec!["meter_series".into()], description: Some("Peak kW numeric value".into()), write_targets: vec![] },
+                    OutputField { name: "trend".into(), depends_on: vec!["meter_series".into()], description: Some("rising, falling, or stable".into()), write_targets: vec![] },
+                    OutputField { name: "status".into(), depends_on: vec!["meter_series".into()], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["meter_series".into()], description: Some("Brief Chinese analysis".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -993,8 +995,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec!["gh_temp".into()], description: Some("normal or alert".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary noting fresh temp and stale soil".into()) },
+                    OutputField { name: "status".into(), depends_on: vec!["gh_temp".into()], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary noting fresh temp and stale soil".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy {
@@ -1084,8 +1086,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: true,
                 fields: vec![
-                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese plaza observation".into()) },
+                    OutputField { name: "status".into(), depends_on: vec![], description: Some("normal or alert".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese plaza observation".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1151,11 +1153,13 @@ async fn live_business_scenarios_stress_matrix() {
                         name: "handover_status".into(),
                         depends_on: vec!["upstream_status".into()],
                         description: Some("ok or attention".into()),
+                        write_targets: vec![],
                     },
                     OutputField {
                         name: "brief".into(),
                         depends_on: vec!["upstream_summary".into()],
                         description: Some("Concise Chinese shift handover brief".into()),
+                        write_targets: vec![],
                     },
                 ],
             },
@@ -1204,9 +1208,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "ls_allowed".into(), depends_on: vec![], description: Some("Boolean whether ls succeeded".into()) },
-                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture from uname -m".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()) },
+                    OutputField { name: "ls_allowed".into(), depends_on: vec![], description: Some("Boolean whether ls succeeded".into()), write_targets: vec![] },
+                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture from uname -m".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Brief Chinese summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1258,8 +1262,8 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "failed_count".into(), depends_on: vec![], description: Some("Number of failed devices in site_log.csv".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary naming failed devices".into()) },
+                    OutputField { name: "failed_count".into(), depends_on: vec![], description: Some("Number of failed devices in site_log.csv".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Chinese summary naming failed devices".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1338,9 +1342,9 @@ async fn live_business_scenarios_stress_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "current_temp".into(), depends_on: vec!["boiler_temp".into()], description: Some("Current boiler temperature number".into()) },
-                    OutputField { name: "trend".into(), depends_on: vec!["boiler_temp".into()], description: Some("rising, falling, or stable based on prior runs".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["boiler_temp".into()], description: Some("Chinese trend summary referencing previous runs".into()) },
+                    OutputField { name: "current_temp".into(), depends_on: vec!["boiler_temp".into()], description: Some("Current boiler temperature number".into()), write_targets: vec![] },
+                    OutputField { name: "trend".into(), depends_on: vec!["boiler_temp".into()], description: Some("rising, falling, or stable based on prior runs".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["boiler_temp".into()], description: Some("Chinese trend summary referencing previous runs".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1538,4 +1542,1708 @@ async fn live_business_scenarios_stress_matrix() {
         }
         panic!("{} business scenario checks failed", failures.len());
     }
+}
+
+#[tokio::test]
+#[ignore = "Requires live local llama.cpp (sparkx2.6-1.7b) or Ollama server"]
+async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
+    use neomind_ai_agent::model::{DeviceMetricTarget, DeviceTargetRef};
+    use neomind_devices::{
+        mdl::MetricDataType, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
+        MdlMetricDefinition,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llm_store = LlmBackendStore::open(dir.path().join("llm_backends.redb")).expect("llm store");
+    let mgr = Arc::new(LlmBackendInstanceManager::new(llm_store));
+
+    let mut spark = make_instance(
+        "llamacpp-spark",
+        LlmBackendType::LlamaCpp,
+        "http://127.0.0.1:29375",
+        "sparkx2.6-1.7b",
+        false,
+        false,
+        false,
+        131072,
+    );
+    spark.is_active = true;
+    mgr.upsert_instance(spark).await.expect("upsert spark");
+
+    let qwen = make_instance(
+        "ollama-qwen35",
+        LlmBackendType::Ollama,
+        "http://127.0.0.1:11434",
+        "qwen3.5:4b",
+        true,
+        true,
+        true,
+        262144,
+    );
+    mgr.upsert_instance(qwen).await.expect("upsert qwen");
+    set_instance_manager(mgr);
+
+    let mm = Arc::new(MessageManager::new());
+    let telemetry = Arc::new(TimeSeriesStorage::memory().expect("ts"));
+    let bus = Arc::new(EventBus::new());
+    let dev_reg = Arc::new(DeviceRegistry::new());
+    let device_service = Arc::new(DeviceService::new(dev_reg.clone(), (*bus).clone()));
+    device_service
+        .set_telemetry_storage(telemetry.clone())
+        .await;
+
+    // Register a device template that ONLY defines `temperature` — NOT `thermal_risk` or `comfort_label`.
+    let mut tpl = DeviceTypeTemplate::new("env_sensor", "Env Sensor");
+    tpl.metrics.push(MdlMetricDefinition {
+        name: "temperature".into(),
+        display_name: "Temperature".into(),
+        data_type: MetricDataType::Float,
+        unit: "°C".into(),
+        min: None,
+        max: None,
+        required: false,
+    });
+    dev_reg.register_template(tpl).await.expect("register template");
+
+    for (id, name) in [("dev-zone-a", "Zone A"), ("dev-zone-b", "Zone B")] {
+        dev_reg
+            .register_device(DeviceConfig {
+                device_id: id.into(),
+                name: name.into(),
+                device_type: "env_sensor".into(),
+                adapter_type: "mqtt".into(),
+                connection_config: Default::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    telemetry
+        .write(
+            "device:dev-zone-a",
+            "temperature",
+            DataPoint::new(now, MetricValue::Float(38.6)),
+        )
+        .await
+        .expect("seed zone a temp");
+    telemetry
+        .write(
+            "device:dev-zone-b",
+            "temperature",
+            DataPoint::new(now, MetricValue::Float(21.5)),
+        )
+        .await
+        .expect("seed zone b temp");
+
+    let ext_reg = Arc::new(ExtensionRegistry::new());
+    let ext_metrics = Arc::new(ExtensionMetricsStorage::with_shared_storage(
+        telemetry.clone(),
+    ));
+    let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+    let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+    let publisher = Arc::new(VirtualMetricPublisher {
+        event_bus: bus.clone(),
+        time_series: telemetry.clone(),
+        value_provider: value_provider.clone(),
+        rule_engine,
+    });
+
+    let deps = HostAgentDeps::new(
+        mm,
+        telemetry.clone(),
+        device_service.clone(),
+        ext_reg,
+        ext_metrics,
+    )
+    .with_event_bus(bus)
+    .with_metric_publisher(publisher)
+    .with_session_manager(Arc::new(SessionManager::memory()));
+
+    let runtime = Arc::new(
+        HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).expect("build runtime"),
+    );
+
+    let (spec, _) = runtime
+        .create(AgentSpecDraft {
+            name: "Live Multi-Device Metric Writer".into(),
+            description: Some("Evaluate two zones with a small LLM and write new free-named metrics to each device".into()),
+            user_prompt: "读取 zone_a_temp 和 zone_b_temp 的数值：如果 zone_a_temp 的 value 大于 30，zone_a_risk 必须为 \"high\"，否则为 \"low\"；如果 zone_b_temp 的 value 小于 26，zone_b_comfort 必须为 \"good\"，否则为 \"warm\"。summary 用简短中文说明两区实际温度和判断结果。".into(),
+            llm_backend_id: Some("ollama-qwen35".into()),
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![
+                    InputRequirement {
+                        key: "zone_a_temp".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "dev-zone-a".into(),
+                            field: "temperature".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 5,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "zone_b_temp".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "dev-zone-b".into(),
+                            field: "temperature".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 5,
+                        auth_scope: None,
+                    },
+                ],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "zone_a_risk".into(),
+                        depends_on: vec!["zone_a_temp".into()],
+                        description: Some("high or low risk for Zone A".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device {
+                                device_id: "dev-zone-a".into(),
+                            },
+                            metric: Some("thermal_risk".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "zone_b_comfort".into(),
+                        depends_on: vec!["zone_b_temp".into()],
+                        description: Some("good or warm comfort label for Zone B".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device {
+                                device_id: "dev-zone-b".into(),
+                            },
+                            metric: Some("comfort_label".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "summary".into(),
+                        depends_on: vec![],
+                        description: Some("Brief Chinese summary".into()),
+                        write_targets: vec![],
+                    },
+                ],
+            },
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+        })
+        .expect("create live multi-device agent");
+
+    let resp = runtime.invoke(&spec.id).await.expect("invoke live agent");
+    let exec = resp.execution.as_ref().expect("execution record");
+    print_exec("Live AI Agent -> Multi-Device Free Metric Write", &resp, &runtime.explain_last(&spec.id).unwrap_or_default());
+    println!("evidence    : {:?}", exec.evidence);
+
+    assert_eq!(exec.status, ExecutionStatus::Completed);
+    let structured = exec
+        .structured_result
+        .as_ref()
+        .expect("real LLM must produce structured_result");
+    assert_eq!(structured["zone_a_risk"], "high", "38.6°C > 30°C must yield high");
+    assert_eq!(structured["zone_b_comfort"], "good", "21.5°C < 26°C must yield good");
+
+    // Flush buffered writes so list_metrics sees newly written free-named metrics immediately.
+    let _ = telemetry.flush();
+
+    // 1. Both target devices received their respective free-named metrics with AI provenance.
+    let p_a = telemetry
+        .latest("device:dev-zone-a", "thermal_risk")
+        .await
+        .unwrap()
+        .expect("dev-zone-a thermal_risk stored");
+    println!("Written Zone A dev-zone-a/thermal_risk = {:?}", p_a.value);
+    let meta_a = p_a.metadata.as_ref().expect("dev-zone-a metadata");
+    assert_eq!(meta_a["source"], "ai");
+    assert_eq!(meta_a["agent_id"], spec.id);
+    assert_eq!(meta_a["execution_id"], exec.id);
+
+    let p_b = telemetry
+        .latest("device:dev-zone-b", "comfort_label")
+        .await
+        .unwrap()
+        .expect("dev-zone-b comfort_label stored");
+    println!("Written Zone B dev-zone-b/comfort_label = {:?}", p_b.value);
+    let meta_b = p_b.metadata.as_ref().expect("dev-zone-b metadata");
+    assert_eq!(meta_b["source"], "ai");
+    assert_eq!(meta_b["agent_id"], spec.id);
+
+    // 2. Original ai:{agent_id}:{field} publish channel also continues working alongside device writes.
+    let ai_ns = format!("ai:{}", spec.id);
+    assert!(
+        telemetry
+            .latest(&ai_ns, "zone_a_risk")
+            .await
+            .unwrap()
+            .is_some(),
+        "ai namespace should also publish when publish=true"
+    );
+
+    // 3. Free-named metrics are readable through DeviceService even though omitted from DeviceTypeTemplate.
+    let current_a = device_service
+        .get_current_metrics("dev-zone-a")
+        .await
+        .expect("get_current_metrics dev-zone-a");
+    assert!(current_a.contains_key("thermal_risk"));
+
+    let (series_a, total_a) = device_service
+        .query_telemetry("dev-zone-a", "thermal_risk", None, None, None, 0)
+        .await
+        .expect("query_telemetry must accept free-named AI metric");
+    assert_eq!(total_a, 1);
+    assert_eq!(series_a.len(), 1);
+
+    // 4. RuleEngine UnifiedValueProvider received the new device metric values.
+    let vp_a = value_provider.get_device_values("dev-zone-a").await;
+    assert!(vp_a.contains_key("thermal_risk"));
+    let vp_b = value_provider.get_device_values("dev-zone-b").await;
+    assert!(vp_b.contains_key("comfort_label"));
+
+    // 5. Virtual AI writes must NOT falsely flip offline device liveness to Connected.
+    let st_a = device_service.get_device_status("dev-zone-a").await;
+    assert_ne!(st_a.status, ConnectionStatus::Connected);
+}
+
+#[tokio::test]
+#[ignore = "Requires live local llama.cpp minicpm-v-4.7-1b server at 127.0.0.1:29385"]
+async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
+    use neomind_ai_agent::model::{DeviceMetricTarget, DeviceTargetRef};
+    use neomind_devices::{
+        mdl::MetricDataType, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
+        MdlMetricDefinition,
+    };
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llm_store = LlmBackendStore::open(dir.path().join("llm_backends.redb")).expect("llm store");
+    let mgr = Arc::new(LlmBackendInstanceManager::new(llm_store));
+
+    let mut minicpm = make_instance(
+        "llamacpp-minicpm-v",
+        LlmBackendType::LlamaCpp,
+        "http://127.0.0.1:29385",
+        "minicpm-v-4.7-1b",
+        true,  // supports_multimodal
+        false, // supports_tools = false
+        false,
+        32768,
+    );
+    minicpm.is_active = true;
+    mgr.upsert_instance(minicpm).await.expect("upsert minicpm");
+    set_instance_manager(mgr);
+
+    let mm = Arc::new(MessageManager::new());
+    let telemetry = Arc::new(TimeSeriesStorage::memory().expect("ts"));
+    let bus = Arc::new(EventBus::new());
+    let dev_reg = Arc::new(DeviceRegistry::new());
+    let device_service = Arc::new(DeviceService::new(dev_reg.clone(), (*bus).clone()));
+    device_service
+        .set_telemetry_storage(telemetry.clone())
+        .await;
+
+    // Camera template ONLY defines `image` — NOT `scene_status` or `scene_summary`.
+    let mut tpl = DeviceTypeTemplate::new("camera", "Vision Camera");
+    tpl.metrics.push(MdlMetricDefinition {
+        name: "image".into(),
+        display_name: "Image".into(),
+        data_type: MetricDataType::String,
+        unit: "".into(),
+        min: None,
+        max: None,
+        required: false,
+    });
+    dev_reg.register_template(tpl).await.expect("register template");
+    dev_reg
+        .register_device(DeviceConfig {
+            device_id: "cam-entrance-01".into(),
+            name: "Entrance Camera".into(),
+            device_type: "camera".into(),
+            adapter_type: "mqtt".into(),
+            connection_config: Default::default(),
+            adapter_id: None,
+            last_seen: 0,
+            offline_timeout_secs: None,
+        })
+        .await
+        .expect("register cam-entrance-01");
+
+    let now = chrono::Utc::now().timestamp();
+    telemetry
+        .write(
+            "device:cam-entrance-01",
+            "image",
+            DataPoint::new(now, MetricValue::String(load_camera_data_url())),
+        )
+        .await
+        .expect("seed camera frame");
+
+    let ext_reg = Arc::new(ExtensionRegistry::new());
+    let ext_metrics = Arc::new(ExtensionMetricsStorage::with_shared_storage(
+        telemetry.clone(),
+    ));
+    let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+    let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+    let publisher = Arc::new(VirtualMetricPublisher {
+        event_bus: bus.clone(),
+        time_series: telemetry.clone(),
+        value_provider: value_provider.clone(),
+        rule_engine,
+    });
+
+    let deps = HostAgentDeps::new(
+        mm,
+        telemetry.clone(),
+        device_service.clone(),
+        ext_reg,
+        ext_metrics,
+    )
+    .with_event_bus(bus)
+    .with_metric_publisher(publisher)
+    .with_session_manager(Arc::new(SessionManager::memory()));
+
+    let runtime = Arc::new(
+        HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).expect("build runtime"),
+    );
+
+    // Matches the exact AgentSpecDraft generated by `neomind agent create --execution-mode structured
+    // --llm-backend llamacpp-minicpm-v --device-ids cam-entrance-01 --output-schema ...`
+    let (spec, _) = runtime
+        .create(AgentSpecDraft {
+            name: "Live MiniCPM-V Entrance Inspector".into(),
+            description: Some("Inspect entrance camera frame and write new device metrics".into()),
+            user_prompt: "请观察摄像头画面，判断现场状态 scene_status（只能输出 \"normal\" 或 \"alert\"），并用简短中文描述画面内容写入 scene_summary。".into(),
+            llm_backend_id: Some("llamacpp-minicpm-v".into()),
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![InputRequirement {
+                    key: "cam-entrance-01".into(),
+                    source: InputSourceRef::WholeDevice {
+                        device_id: "cam-entrance-01".into(),
+                    },
+                    operation: None,
+                    params: serde_json::json!({}),
+                    result_type: InputModality::StructuredJson,
+                    freshness: FreshnessPolicy::Any,
+                    on_missing: MissingPolicy::ReportStale,
+                    timeout_secs: 15,
+                    auth_scope: None,
+                }],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "scene_status".into(),
+                        depends_on: vec![],
+                        description: Some("Scene status: normal or alert".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::TriggerDevice,
+                            metric: Some("scene_status".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "scene_summary".into(),
+                        depends_on: vec![],
+                        description: Some("Short Chinese description of the camera frame".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device {
+                                device_id: "cam-entrance-01".into(),
+                            },
+                            metric: Some("scene_summary".into()),
+                            unit: None,
+                        }],
+                    },
+                ],
+            },
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+        })
+        .expect("create minicpm-v vision agent");
+
+    let resp = runtime.invoke(&spec.id).await.expect("invoke minicpm-v agent");
+    let exec = resp.execution.as_ref().expect("execution record");
+    print_exec(
+        "Live MiniCPM-V 4.7 1B -> Free-Named Device Metric Write",
+        &resp,
+        &runtime.explain_last(&spec.id).unwrap_or_default(),
+    );
+
+    assert_eq!(exec.status, ExecutionStatus::Completed);
+    let structured = exec
+        .structured_result
+        .as_ref()
+        .expect("minicpm-v-4.7-1b must produce structured_result");
+    assert!(
+        structured.get("scene_status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        "scene_status must be populated: {structured:?}"
+    );
+    assert!(
+        structured.get("scene_summary").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        "scene_summary must be populated: {structured:?}"
+    );
+
+    // NO manual telemetry.flush() here: immediate readback must see the new metrics right away!
+    let current = device_service
+        .get_current_metrics("cam-entrance-01")
+        .await
+        .expect("immediate get_current_metrics");
+    assert!(
+        current.contains_key("scene_status"),
+        "immediate get_current_metrics missing scene_status: {:?}",
+        current.keys().collect::<Vec<_>>()
+    );
+    assert!(
+        current.contains_key("scene_summary"),
+        "immediate get_current_metrics missing scene_summary: {:?}",
+        current.keys().collect::<Vec<_>>()
+    );
+
+    let p_status = telemetry
+        .latest("device:cam-entrance-01", "scene_status")
+        .await
+        .unwrap()
+        .expect("scene_status latest point");
+    let meta = p_status.metadata.as_ref().expect("scene_status metadata");
+    assert_eq!(meta["source"], "ai");
+    assert_eq!(meta["agent_id"], spec.id);
+
+    let (series, total) = device_service
+        .query_telemetry("cam-entrance-01", "scene_status", None, None, None, 0)
+        .await
+        .expect("immediate query_telemetry for scene_status");
+    assert_eq!(total, 1);
+    assert_eq!(series.len(), 1);
+
+    let vp = value_provider.get_device_values("cam-entrance-01").await;
+    assert!(vp.contains_key("scene_status"));
+    assert!(vp.contains_key("scene_summary"));
+
+    let status = device_service.get_device_status("cam-entrance-01").await;
+    assert_ne!(status.status, ConnectionStatus::Connected);
+}
+
+struct LiveRecordingAdapter {
+    commands: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+}
+
+impl LiveRecordingAdapter {
+    fn new() -> Self {
+        Self {
+            commands: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    fn recorded(&self) -> Vec<(String, String, String)> {
+        self.commands.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl neomind_devices::adapter::DeviceAdapter for LiveRecordingAdapter {
+    fn name(&self) -> &str {
+        "live-recording-ctrl"
+    }
+    fn adapter_type(&self) -> &'static str {
+        "mock-ctrl"
+    }
+    fn is_running(&self) -> bool {
+        true
+    }
+    async fn start(&self) -> neomind_devices::adapter::AdapterResult<()> {
+        Ok(())
+    }
+    async fn stop(&self) -> neomind_devices::adapter::AdapterResult<()> {
+        Ok(())
+    }
+    fn subscribe(
+        &self,
+    ) -> std::pin::Pin<
+        Box<dyn futures::Stream<Item = neomind_devices::adapter::DeviceEvent> + Send + '_>,
+    > {
+        Box::pin(futures::stream::empty())
+    }
+    fn device_count(&self) -> usize {
+        0
+    }
+    fn list_devices(&self) -> Vec<String> {
+        Vec::new()
+    }
+    fn as_any(&self) -> &dyn std::any::Any {
+        self
+    }
+    async fn send_command(
+        &self,
+        device_id: &str,
+        command_name: &str,
+        payload: String,
+        _topic: Option<String>,
+    ) -> neomind_devices::adapter::AdapterResult<()> {
+        println!(
+            "  [LiveRecordingAdapter] command -> device={} cmd={} payload={}",
+            device_id, command_name, payload
+        );
+        self.commands.lock().unwrap().push((
+            device_id.to_string(),
+            command_name.to_string(),
+            payload,
+        ));
+        Ok(())
+    }
+    fn connection_status(&self) -> neomind_devices::adapter::ConnectionStatus {
+        neomind_devices::adapter::ConnectionStatus::Connected
+    }
+    async fn subscribe_device(
+        &self,
+        _device_id: &str,
+    ) -> neomind_devices::adapter::AdapterResult<()> {
+        Ok(())
+    }
+    async fn unsubscribe_device(
+        &self,
+        _device_id: &str,
+    ) -> neomind_devices::adapter::AdapterResult<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires live local Ollama qwen3.5:4b server at 127.0.0.1:11434"]
+async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
+    use neomind_ai_agent::model::{ControlledAction, DeviceMetricTarget, DeviceTargetRef};
+    use neomind_devices::{ConnectionStatus, DeviceConfig, DeviceTypeTemplate};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llm_store = LlmBackendStore::open(dir.path().join("llm_backends.redb")).expect("llm store");
+    let mgr = Arc::new(LlmBackendInstanceManager::new(llm_store));
+
+    let mut qwen = make_instance(
+        "ollama-qwen35",
+        LlmBackendType::Ollama,
+        "http://127.0.0.1:11434",
+        "qwen3.5:4b",
+        true,
+        true,
+        true,
+        262144,
+    );
+    qwen.is_active = true;
+    mgr.upsert_instance(qwen).await.expect("upsert qwen");
+    set_instance_manager(mgr);
+
+    let mm = Arc::new(MessageManager::new());
+    let telemetry = Arc::new(TimeSeriesStorage::memory().expect("ts"));
+    let bus = Arc::new(EventBus::new());
+    let dev_reg = Arc::new(DeviceRegistry::new());
+    let device_service = Arc::new(DeviceService::new(dev_reg.clone(), (*bus).clone()));
+    device_service
+        .set_telemetry_storage(telemetry.clone())
+        .await;
+
+    let adapter = Arc::new(LiveRecordingAdapter::new());
+    device_service
+        .register_adapter("mock-ctrl-gh".into(), adapter.clone())
+        .await;
+
+    let sensor_tpl: DeviceTypeTemplate = serde_json::from_value(serde_json::json!({
+        "device_type": "greenhouse_sensor",
+        "name": "Greenhouse Sensor",
+        "metrics": [
+            { "name": "temperature", "display_name": "Temperature", "data_type": "float", "unit": "°C", "required": false },
+            { "name": "humidity", "display_name": "Humidity", "data_type": "float", "unit": "%", "required": false },
+            { "name": "co2_ppm", "display_name": "CO2", "data_type": "float", "unit": "ppm", "required": false }
+        ]
+    }))
+    .unwrap();
+    let actuator_tpl: DeviceTypeTemplate = serde_json::from_value(serde_json::json!({
+        "device_type": "greenhouse_actuator",
+        "name": "Greenhouse Actuator",
+        "commands": [
+            { "name": "set_cooling", "parameters": [] },
+            { "name": "open_vent", "parameters": [] },
+            { "name": "trigger_buzzer", "parameters": [] }
+        ]
+    }))
+    .unwrap();
+    dev_reg.register_template(sensor_tpl).await.unwrap();
+    dev_reg.register_template(actuator_tpl).await.unwrap();
+
+    for (id, name, dtype, adapter_type) in [
+        ("gh-sensor-north", "North Zone Sensor", "greenhouse_sensor", "mqtt"),
+        ("gh-sensor-south", "South Zone Sensor", "greenhouse_sensor", "mqtt"),
+        ("gh-cooler-01", "Greenhouse Cooler", "greenhouse_actuator", "mock-ctrl"),
+        ("gh-vent-01", "Roof Vent", "greenhouse_actuator", "mock-ctrl"),
+        ("gh-alarm-01", "Alarm Buzzer", "greenhouse_actuator", "mock-ctrl"),
+    ] {
+        dev_reg
+            .register_device(DeviceConfig {
+                device_id: id.into(),
+                name: name.into(),
+                device_type: dtype.into(),
+                adapter_type: adapter_type.into(),
+                connection_config: Default::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let seed_zone = |device_id: &str, ts: i64, temp: f64, hum: f64, co2: f64| {
+        let telemetry = telemetry.clone();
+        let src = format!("device:{device_id}");
+        async move {
+            telemetry
+                .write(&src, "temperature", DataPoint::new(ts, MetricValue::Float(temp)))
+                .await
+                .unwrap();
+            telemetry
+                .write(&src, "humidity", DataPoint::new(ts, MetricValue::Float(hum)))
+                .await
+                .unwrap();
+            telemetry
+                .write(&src, "co2_ppm", DataPoint::new(ts, MetricValue::Float(co2)))
+                .await
+                .unwrap();
+        }
+    };
+
+    let now = chrono::Utc::now().timestamp();
+    // Phase B abnormal readings: both zones exceed temperature (>30°C) and CO2 (>1000ppm).
+    seed_zone("gh-sensor-north", now, 36.4, 88.0, 1480.0).await;
+    seed_zone("gh-sensor-south", now, 33.8, 84.0, 1320.0).await;
+
+    let ext_reg = Arc::new(ExtensionRegistry::new());
+    let ext_metrics = Arc::new(ExtensionMetricsStorage::with_shared_storage(
+        telemetry.clone(),
+    ));
+    let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+    let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+    let publisher = Arc::new(VirtualMetricPublisher {
+        event_bus: bus.clone(),
+        time_series: telemetry.clone(),
+        value_provider: value_provider.clone(),
+        rule_engine,
+    });
+
+    let deps = HostAgentDeps::new(
+        mm,
+        telemetry.clone(),
+        device_service.clone(),
+        ext_reg,
+        ext_metrics,
+    )
+    .with_event_bus(bus)
+    .with_metric_publisher(publisher)
+    .with_session_manager(Arc::new(SessionManager::memory()));
+
+    let runtime = Arc::new(
+        HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).expect("build runtime"),
+    );
+
+    let (spec, _) = runtime
+        .create(AgentSpecDraft {
+            name: "Live Greenhouse Fleet Controller".into(),
+            description: Some("Analyze 2 greenhouse sensor zones, dispatch 3 actuator commands on anomaly, and write back device control states".into()),
+            user_prompt: "温室阈值规则：temperature <= 30°C 且 co2_ppm <= 1000 ppm 为正常；任一区域超过阈值则判定为告警。请严格按以下枚举输出 JSON：\n\
+- 若超出阈值：status=\"alert\", cooler_mode=\"boost\", target_temp=24, vent_state=\"open\", fleet_risk=\"high\"\n\
+- 若全部恢复正常：status=\"normal\", cooler_mode=\"standby\", target_temp=25, vent_state=\"closed\", fleet_risk=\"normal\"\n\
+- summary：用简短中文说明南北两区的实测温湿度/CO2 与联动控制状态。"
+                .into(),
+            llm_backend_id: Some("ollama-qwen35".into()),
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![
+                    InputRequirement {
+                        key: "north_zone".into(),
+                        source: InputSourceRef::WholeDevice { device_id: "gh-sensor-north".into() },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::StructuredJson,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "south_zone".into(),
+                        source: InputSourceRef::WholeDevice { device_id: "gh-sensor-south".into() },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::StructuredJson,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                ],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "status".into(),
+                        depends_on: vec!["north_zone".into(), "south_zone".into()],
+                        description: Some("Must be \"alert\" or \"normal\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "gh-alarm-01".into() },
+                            metric: Some("alarm_state".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "cooler_mode".into(),
+                        depends_on: vec!["north_zone".into(), "south_zone".into()],
+                        description: Some("Must be \"boost\" or \"standby\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "gh-cooler-01".into() },
+                            metric: Some("control_mode".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "target_temp".into(),
+                        depends_on: vec!["north_zone".into(), "south_zone".into()],
+                        description: Some("Numeric target temperature (24 or 25)".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "gh-cooler-01".into() },
+                            metric: Some("target_temp".into()),
+                            unit: Some("°C".into()),
+                        }],
+                    },
+                    OutputField {
+                        name: "vent_state".into(),
+                        depends_on: vec!["north_zone".into(), "south_zone".into()],
+                        description: Some("Must be \"open\" or \"closed\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "gh-vent-01".into() },
+                            metric: Some("vent_state".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "fleet_risk".into(),
+                        depends_on: vec!["north_zone".into(), "south_zone".into()],
+                        description: Some("Must be \"high\" or \"normal\"".into()),
+                        write_targets: vec![
+                            DeviceMetricTarget {
+                                target: DeviceTargetRef::Device { device_id: "gh-sensor-north".into() },
+                                metric: Some("risk_level".into()),
+                                unit: None,
+                            },
+                            DeviceMetricTarget {
+                                target: DeviceTargetRef::Device { device_id: "gh-sensor-south".into() },
+                                metric: Some("risk_level".into()),
+                                unit: None,
+                            },
+                        ],
+                    },
+                    OutputField {
+                        name: "summary".into(),
+                        depends_on: vec![],
+                        description: Some("Short Chinese summary".into()),
+                        write_targets: vec![],
+                    },
+                ],
+            },
+            notify: NotifyPolicy {
+                on_alert: true,
+                alert_depends_on: vec!["north_zone".into(), "south_zone".into()],
+                ..Default::default()
+            },
+            controlled_actions: vec![
+                ControlledAction {
+                    name: "set_cooling".into(),
+                    destination: "device:gh-cooler-01".into(),
+                    params: serde_json::json!({ "mode": "boost", "target_c": 24 }),
+                    idempotent: true,
+                    depends_on: vec!["north_zone".into(), "south_zone".into()],
+                },
+                ControlledAction {
+                    name: "open_vent".into(),
+                    destination: "device:gh-vent-01".into(),
+                    params: serde_json::json!({ "angle": 90 }),
+                    idempotent: true,
+                    depends_on: vec!["north_zone".into(), "south_zone".into()],
+                },
+                ControlledAction {
+                    name: "trigger_buzzer".into(),
+                    destination: "device:gh-alarm-01".into(),
+                    params: serde_json::json!({ "severity": "high" }),
+                    idempotent: true,
+                    depends_on: vec!["north_zone".into(), "south_zone".into()],
+                },
+            ],
+        })
+        .expect("create greenhouse fleet agent");
+
+    // Phase A: dry_run must dispatch 0 device commands and write 0 device metrics.
+    let dry = runtime.dry_run(&spec.id).await.expect("dry_run greenhouse");
+    print_exec("Greenhouse Phase A: Dry-Run (0 commands, 0 writes)", &dry, "");
+    assert!(dry.dry_run);
+    assert!(adapter.recorded().is_empty(), "dry_run must not invoke adapter commands");
+    assert!(
+        !device_service
+            .get_current_metrics("gh-cooler-01")
+            .await
+            .unwrap()
+            .contains_key("control_mode"),
+        "dry_run must not write device control metrics"
+    );
+
+    // Phase B: abnormal formal run dispatches all 3 commands and writes 6 metrics across 5 devices.
+    let resp1 = runtime.invoke(&spec.id).await.expect("invoke greenhouse abnormal");
+    let exec1 = resp1.execution.as_ref().unwrap();
+    print_exec(
+        "Greenhouse Phase B: Abnormal Fleet Analysis + 3 Controls + State Writeback",
+        &resp1,
+        &runtime.explain_last(&spec.id).unwrap_or_default(),
+    );
+    assert_eq!(exec1.status, ExecutionStatus::Completed);
+    assert_eq!(exec1.alert_verdict, Some(AlertVerdict::CriteriaMet));
+    let s1 = exec1.structured_result.as_ref().expect("structured_result 1");
+    assert_eq!(s1["status"], "alert");
+    assert_eq!(s1["cooler_mode"], "boost");
+    assert_eq!(s1["vent_state"], "open");
+    assert_eq!(s1["fleet_risk"], "high");
+
+    let cmds1 = adapter.recorded();
+    assert_eq!(cmds1.len(), 3, "expected 3 actuator commands, got {cmds1:?}");
+    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-cooler-01" && c == "set_cooling"));
+    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-vent-01" && c == "open_vent"));
+    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-alarm-01" && c == "trigger_buzzer"));
+
+    // Immediate readback without manual flush()
+    let cooler_m1 = device_service.get_current_metrics("gh-cooler-01").await.unwrap();
+    assert_eq!(cooler_m1.get("control_mode"), Some(&MetricValue::String("boost".into())));
+    assert!(cooler_m1.contains_key("target_temp"));
+    let p_target = telemetry.latest("device:gh-cooler-01", "target_temp").await.unwrap().unwrap();
+    assert_eq!(p_target.metadata.as_ref().unwrap()["source"], "ai");
+    assert_eq!(p_target.metadata.as_ref().unwrap()["unit"], "°C");
+
+    let vent_m1 = device_service.get_current_metrics("gh-vent-01").await.unwrap();
+    assert_eq!(vent_m1.get("vent_state"), Some(&MetricValue::String("open".into())));
+    let alarm_m1 = device_service.get_current_metrics("gh-alarm-01").await.unwrap();
+    assert_eq!(alarm_m1.get("alarm_state"), Some(&MetricValue::String("alert".into())));
+    for sid in ["gh-sensor-north", "gh-sensor-south"] {
+        let sm = device_service.get_current_metrics(sid).await.unwrap();
+        assert_eq!(sm.get("risk_level"), Some(&MetricValue::String("high".into())));
+    }
+    let (_, total1) = device_service
+        .query_telemetry("gh-cooler-01", "control_mode", None, None, None, 0)
+        .await
+        .unwrap();
+    assert_eq!(total1, 1);
+    assert!(value_provider.get_device_values("gh-cooler-01").await.contains_key("control_mode"));
+
+    // Phase C: sensors recover -> agent skips commands, writes standby/closed/normal states.
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let recovered_ts = chrono::Utc::now().timestamp();
+    seed_zone("gh-sensor-north", recovered_ts, 23.5, 58.0, 520.0).await;
+    seed_zone("gh-sensor-south", recovered_ts, 22.8, 55.0, 490.0).await;
+
+    let resp2 = runtime.invoke(&spec.id).await.expect("invoke greenhouse recovered");
+    let exec2 = resp2.execution.as_ref().unwrap();
+    print_exec(
+        "Greenhouse Phase C: Recovered Normal -> Skip Commands + State Transition Writeback",
+        &resp2,
+        &runtime.explain_last(&spec.id).unwrap_or_default(),
+    );
+    assert_eq!(exec2.status, ExecutionStatus::Completed);
+    assert_eq!(exec2.alert_verdict, Some(AlertVerdict::CriteriaNotMet));
+    let s2 = exec2.structured_result.as_ref().expect("structured_result 2");
+    assert_eq!(s2["status"], "normal");
+    assert_eq!(s2["cooler_mode"], "standby");
+    assert_eq!(s2["vent_state"], "closed");
+    assert_eq!(s2["fleet_risk"], "normal");
+    assert_eq!(adapter.recorded().len(), 3, "normal run must dispatch 0 new commands");
+
+    let cooler_m2 = device_service.get_current_metrics("gh-cooler-01").await.unwrap();
+    assert_eq!(cooler_m2.get("control_mode"), Some(&MetricValue::String("standby".into())));
+    let vent_m2 = device_service.get_current_metrics("gh-vent-01").await.unwrap();
+    assert_eq!(vent_m2.get("vent_state"), Some(&MetricValue::String("closed".into())));
+    let (_, total2) = device_service
+        .query_telemetry("gh-cooler-01", "control_mode", None, None, None, 0)
+        .await
+        .unwrap();
+    assert_eq!(total2, 2, "both boost -> standby transitions must be preserved");
+
+    for did in [
+        "gh-sensor-north",
+        "gh-sensor-south",
+        "gh-cooler-01",
+        "gh-vent-01",
+        "gh-alarm-01",
+    ] {
+        assert_ne!(
+            device_service.get_device_status(did).await.status,
+            ConnectionStatus::Connected
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires live local llama.cpp minicpm-v-4.7-1b (29385) and Ollama qwen3.5:4b (11434)"]
+async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
+    use neomind_ai_agent::model::{
+        ControlledAction, DeviceMetricTarget, DeviceTargetRef, EvidenceQuality,
+    };
+    use neomind_devices::{ConnectionStatus, DeviceConfig, DeviceTypeTemplate};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llm_store = LlmBackendStore::open(dir.path().join("llm_backends.redb")).expect("llm store");
+    let mgr = Arc::new(LlmBackendInstanceManager::new(llm_store));
+
+    let minicpm = make_instance(
+        "llamacpp-minicpm-v",
+        LlmBackendType::LlamaCpp,
+        "http://127.0.0.1:29385",
+        "minicpm-v-4.7-1b",
+        true,
+        false,
+        false,
+        32768,
+    );
+    mgr.upsert_instance(minicpm).await.expect("upsert minicpm");
+
+    let mut qwen = make_instance(
+        "ollama-qwen35",
+        LlmBackendType::Ollama,
+        "http://127.0.0.1:11434",
+        "qwen3.5:4b",
+        true,
+        true,
+        true,
+        262144,
+    );
+    qwen.is_active = true;
+    mgr.upsert_instance(qwen).await.expect("upsert qwen");
+    set_instance_manager(mgr);
+
+    let mm = Arc::new(MessageManager::new());
+    let telemetry = Arc::new(TimeSeriesStorage::memory().expect("ts"));
+    let bus = Arc::new(EventBus::new());
+    let dev_reg = Arc::new(DeviceRegistry::new());
+    let device_service = Arc::new(DeviceService::new(dev_reg.clone(), (*bus).clone()));
+    device_service
+        .set_telemetry_storage(telemetry.clone())
+        .await;
+
+    let adapter = Arc::new(LiveRecordingAdapter::new());
+    device_service
+        .register_adapter("mock-ctrl-wh".into(), adapter.clone())
+        .await;
+
+    for tpl_json in [
+        serde_json::json!({
+            "device_type": "wh_camera",
+            "name": "Warehouse Camera",
+            "metrics": [{ "name": "image", "display_name": "Image", "data_type": "string", "unit": "", "required": false }]
+        }),
+        serde_json::json!({
+            "device_type": "wh_cold_sensor",
+            "name": "Cold Sensor",
+            "metrics": [
+                { "name": "temperature", "display_name": "Temperature", "data_type": "float", "unit": "°C", "required": false },
+                { "name": "door_open", "display_name": "Door Open", "data_type": "boolean", "unit": "", "required": false }
+            ]
+        }),
+        serde_json::json!({
+            "device_type": "wh_smoke_sensor",
+            "name": "Smoke Sensor",
+            "metrics": [{ "name": "smoke_ppm", "display_name": "Smoke", "data_type": "float", "unit": "ppm", "required": false }]
+        }),
+        serde_json::json!({
+            "device_type": "wh_actuator",
+            "name": "Warehouse Actuator",
+            "commands": [
+                { "name": "emergency_cool", "parameters": [] },
+                { "name": "activate_siren", "parameters": [] }
+            ]
+        }),
+    ] {
+        let tpl: DeviceTypeTemplate = serde_json::from_value(tpl_json).unwrap();
+        dev_reg.register_template(tpl).await.unwrap();
+    }
+
+    for (id, name, dtype, adapter_type) in [
+        ("wh-cam-01", "Warehouse Cam 01", "wh_camera", "mqtt"),
+        ("wh-temp-01", "Cold Bay Temp", "wh_cold_sensor", "mqtt"),
+        ("wh-smoke-01", "Bay Smoke Sensor", "wh_smoke_sensor", "mqtt"),
+        ("wh-hvac-01", "Warehouse HVAC", "wh_actuator", "mock-ctrl"),
+        ("wh-siren-01", "Warehouse Siren", "wh_actuator", "mock-ctrl"),
+    ] {
+        dev_reg
+            .register_device(DeviceConfig {
+                device_id: id.into(),
+                name: name.into(),
+                device_type: dtype.into(),
+                adapter_type: adapter_type.into(),
+                connection_config: Default::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    telemetry
+        .write("device:wh-cam-01", "image", DataPoint::new(now, MetricValue::String(load_camera_data_url())))
+        .await
+        .unwrap();
+    telemetry
+        .write("device:wh-temp-01", "temperature", DataPoint::new(now, MetricValue::Float(11.2)))
+        .await
+        .unwrap();
+    telemetry
+        .write("device:wh-temp-01", "door_open", DataPoint::new(now, MetricValue::Boolean(true)))
+        .await
+        .unwrap();
+    telemetry
+        .write("device:wh-smoke-01", "smoke_ppm", DataPoint::new(now, MetricValue::Float(185.0)))
+        .await
+        .unwrap();
+
+    let ext_reg = Arc::new(ExtensionRegistry::new());
+    let ext_metrics = Arc::new(ExtensionMetricsStorage::with_shared_storage(
+        telemetry.clone(),
+    ));
+    let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+    let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+    let publisher = Arc::new(VirtualMetricPublisher {
+        event_bus: bus.clone(),
+        time_series: telemetry.clone(),
+        value_provider: value_provider.clone(),
+        rule_engine,
+    });
+
+    let deps = HostAgentDeps::new(
+        mm,
+        telemetry.clone(),
+        device_service.clone(),
+        ext_reg,
+        ext_metrics,
+    )
+    .with_event_bus(bus)
+    .with_metric_publisher(publisher)
+    .with_session_manager(Arc::new(SessionManager::memory()));
+
+    let runtime = Arc::new(
+        HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).expect("build runtime"),
+    );
+
+    // Stage 1: Multimodal VLM (minicpm-v-4.7-1b) inspects camera + cold-chain temp/door + smoke,
+    // triggers emergency HVAC + Siren controls, and writes control states back to 4 devices.
+    let (spec_stage1, _) = runtime
+        .create(AgentSpecDraft {
+            name: "Stage1 Vision+Sensor Safety Controller".into(),
+            description: Some("Multimodal inspection combining camera image and temp/door/smoke telemetry".into()),
+            user_prompt: "安全规范：冷库温度必须 <= 4°C、door_open=false、smoke_ppm <= 50。当前传感器已明显超标，请结合摄像头画面输出：\n\
+- status: 因为温度或烟雾超标，必须输出 \"alert\"\n\
+- hvac_mode: 必须输出 \"emergency_cool\"\n\
+- siren_state: 必须输出 \"alarm_on\"\n\
+- visual_note: 用简短中文描述你从摄像头图像看到的画面。"
+                .into(),
+            llm_backend_id: Some("llamacpp-minicpm-v".into()),
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![
+                    InputRequirement {
+                        key: "cam".into(),
+                        source: InputSourceRef::WholeDevice { device_id: "wh-cam-01".into() },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::StructuredJson,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 15,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "cold_temp".into(),
+                        source: InputSourceRef::WholeDevice { device_id: "wh-temp-01".into() },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::StructuredJson,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "smoke".into(),
+                        source: InputSourceRef::WholeDevice { device_id: "wh-smoke-01".into() },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::StructuredJson,
+                        freshness: FreshnessPolicy::LatestWithin { max_age_secs: 600 },
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                ],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "status".into(),
+                        depends_on: vec!["cold_temp".into(), "smoke".into()],
+                        description: Some("Must be \"alert\" or \"normal\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "wh-temp-01".into() },
+                            metric: Some("safety_status".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "hvac_mode".into(),
+                        depends_on: vec!["cold_temp".into()],
+                        description: Some("Must be \"emergency_cool\" or \"standby\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "wh-hvac-01".into() },
+                            metric: Some("control_mode".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "siren_state".into(),
+                        depends_on: vec!["smoke".into()],
+                        description: Some("Must be \"alarm_on\" or \"idle\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "wh-siren-01".into() },
+                            metric: Some("alarm_state".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "visual_note".into(),
+                        depends_on: vec!["cam".into()],
+                        description: Some("Short Chinese visual description".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "wh-cam-01".into() },
+                            metric: Some("visual_observation".into()),
+                            unit: None,
+                        }],
+                    },
+                ],
+            },
+            notify: NotifyPolicy {
+                on_alert: true,
+                alert_depends_on: vec!["cold_temp".into(), "smoke".into()],
+                ..Default::default()
+            },
+            controlled_actions: vec![
+                ControlledAction {
+                    name: "emergency_cool".into(),
+                    destination: "device:wh-hvac-01".into(),
+                    params: serde_json::json!({ "target_c": 2 }),
+                    idempotent: true,
+                    depends_on: vec!["cold_temp".into()],
+                },
+                ControlledAction {
+                    name: "activate_siren".into(),
+                    destination: "device:wh-siren-01".into(),
+                    params: serde_json::json!({ "level": "high" }),
+                    idempotent: true,
+                    depends_on: vec!["smoke".into()],
+                },
+            ],
+        })
+        .expect("create stage1 vision+sensor agent");
+
+    let resp1 = runtime.invoke(&spec_stage1.id).await.expect("invoke stage1");
+    let exec1 = resp1.execution.as_ref().unwrap();
+    print_exec(
+        "Stage 1: MiniCPM-V Vision + Temp/Door/Smoke -> 2 Controls + 4-Device State Writeback",
+        &resp1,
+        &runtime.explain_last(&spec_stage1.id).unwrap_or_default(),
+    );
+    assert_eq!(exec1.status, ExecutionStatus::Completed);
+    assert_eq!(exec1.alert_verdict, Some(AlertVerdict::CriteriaMet));
+    let cmds = adapter.recorded();
+    assert_eq!(cmds.len(), 2, "expected 2 warehouse commands, got {cmds:?}");
+    assert!(cmds.iter().any(|(d, c, _)| d == "wh-hvac-01" && c == "emergency_cool"));
+    assert!(cmds.iter().any(|(d, c, _)| d == "wh-siren-01" && c == "activate_siren"));
+
+    // Immediate check across all 4 devices without manual flush()
+    assert!(device_service.get_current_metrics("wh-temp-01").await.unwrap().contains_key("safety_status"));
+    assert!(device_service.get_current_metrics("wh-hvac-01").await.unwrap().contains_key("control_mode"));
+    assert!(device_service.get_current_metrics("wh-siren-01").await.unwrap().contains_key("alarm_state"));
+    assert!(device_service.get_current_metrics("wh-cam-01").await.unwrap().contains_key("visual_observation"));
+    assert!(value_provider.get_device_values("wh-hvac-01").await.contains_key("control_mode"));
+
+    // Stage 2: Downstream coordinator (qwen3.5:4b) reads the AI-written metrics directly via
+    // InputSourceRef::DeviceMetric and writes back dispatch_status to wh-siren-01.
+    let (spec_stage2, _) = runtime
+        .create(AgentSpecDraft {
+            name: "Stage2 Incident Dispatch Coordinator".into(),
+            description: Some("Consumes Stage1 AI-written device control states and records dispatch priority".into()),
+            user_prompt: "读取上游 AI 已写入设备的四个状态指标（safety_status、hvac_mode、siren_state、visual_obs）。只要处于告警/开启状态，dispatch_level 必须为 \"urgent\"（否则 \"routine\"），并在 dispatch_note 用简短中文汇总已触发的控制设备与视觉现场说明。"
+                .into(),
+            llm_backend_id: Some("ollama-qwen35".into()),
+            preset: None,
+            trigger: TriggerSpec::Manual,
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![
+                    InputRequirement {
+                        key: "safety_status".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "wh-temp-01".into(),
+                            field: "safety_status".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "hvac_mode".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "wh-hvac-01".into(),
+                            field: "control_mode".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "siren_state".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "wh-siren-01".into(),
+                            field: "alarm_state".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                    InputRequirement {
+                        key: "visual_obs".into(),
+                        source: InputSourceRef::DeviceMetric {
+                            device_id: "wh-cam-01".into(),
+                            field: "visual_observation".into(),
+                        },
+                        operation: None,
+                        params: serde_json::json!({}),
+                        result_type: InputModality::Metric,
+                        freshness: FreshnessPolicy::Any,
+                        on_missing: MissingPolicy::ReportStale,
+                        timeout_secs: 10,
+                        auth_scope: None,
+                    },
+                ],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "dispatch_level".into(),
+                        depends_on: vec!["safety_status".into(), "hvac_mode".into(), "siren_state".into()],
+                        description: Some("Must be \"urgent\" or \"routine\"".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::Device { device_id: "wh-siren-01".into() },
+                            metric: Some("dispatch_status".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "dispatch_note".into(),
+                        depends_on: vec![],
+                        description: Some("Short Chinese dispatch note".into()),
+                        write_targets: vec![],
+                    },
+                ],
+            },
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+        })
+        .expect("create stage2 coordinator");
+
+    let resp2 = runtime.invoke(&spec_stage2.id).await.expect("invoke stage2");
+    let exec2 = resp2.execution.as_ref().unwrap();
+    print_exec(
+        "Stage 2: Downstream Coordinator Reads AI-Written Device Metrics -> Writes dispatch_status",
+        &resp2,
+        &runtime.explain_last(&spec_stage2.id).unwrap_or_default(),
+    );
+    assert_eq!(exec2.status, ExecutionStatus::Completed);
+    assert!(
+        exec2.evidence.items.iter().all(|i| matches!(i.quality, EvidenceQuality::Fresh)),
+        "all 4 AI-written device metrics must be Fresh inputs to Stage 2: {:?}",
+        exec2.evidence.items
+    );
+    let s2 = exec2.structured_result.as_ref().expect("stage2 structured_result");
+    assert_eq!(s2["dispatch_level"], "urgent");
+
+    let siren_after = device_service.get_current_metrics("wh-siren-01").await.unwrap();
+    assert_eq!(
+        siren_after.get("dispatch_status"),
+        Some(&MetricValue::String("urgent".into()))
+    );
+    let p_dispatch = telemetry
+        .latest("device:wh-siren-01", "dispatch_status")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p_dispatch.metadata.as_ref().unwrap()["source"], "ai");
+    assert_eq!(p_dispatch.metadata.as_ref().unwrap()["agent_id"], spec_stage2.id);
+
+    for did in [
+        "wh-cam-01",
+        "wh-temp-01",
+        "wh-smoke-01",
+        "wh-hvac-01",
+        "wh-siren-01",
+    ] {
+        assert_ne!(
+            device_service.get_device_status(did).await.status,
+            ConnectionStatus::Connected
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "Requires live local llama.cpp minicpm-v-4.7-1b server at 127.0.0.1:29385"]
+async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() {
+    use neomind_ai_agent::model::{DeviceMetricTarget, DeviceTargetRef};
+    use neomind_api::agent_events::AgentEventBridge;
+    use neomind_devices::{ConnectionStatus, DeviceConfig, DeviceTypeTemplate};
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llm_store = LlmBackendStore::open(dir.path().join("llm_backends.redb")).expect("llm store");
+    let mgr = Arc::new(LlmBackendInstanceManager::new(llm_store));
+
+    let mut minicpm = make_instance(
+        "llamacpp-minicpm-v",
+        LlmBackendType::LlamaCpp,
+        "http://127.0.0.1:29385",
+        "minicpm-v-4.7-1b",
+        true,  // supports_multimodal
+        false, // supports_tools = false (single-pass structured, zero shell tool calls!)
+        false,
+        32768,
+    );
+    minicpm.is_active = true;
+    mgr.upsert_instance(minicpm).await.expect("upsert minicpm");
+    set_instance_manager(mgr);
+
+    let mm = Arc::new(MessageManager::new());
+    let telemetry = Arc::new(TimeSeriesStorage::memory().expect("ts"));
+    let bus = Arc::new(EventBus::new());
+    let mut rx_push = bus.subscribe();
+    let mut rx_bridge = bus.subscribe();
+
+    let dev_reg = Arc::new(DeviceRegistry::new());
+    let device_service = Arc::new(DeviceService::new(dev_reg.clone(), (*bus).clone()));
+    device_service
+        .set_telemetry_storage(telemetry.clone())
+        .await;
+
+    let cam_tpl: DeviceTypeTemplate = serde_json::from_value(serde_json::json!({
+        "device_type": "ne302_camera",
+        "name": "NE302 Camera",
+        "metrics": [
+            { "name": "image_data", "display_name": "Image", "data_type": "string", "unit": "", "required": false }
+        ]
+    }))
+    .unwrap();
+    dev_reg.register_template(cam_tpl).await.unwrap();
+    dev_reg
+        .register_device(DeviceConfig {
+            device_id: "20006C".into(),
+            name: "NE302".into(),
+            device_type: "ne302_camera".into(),
+            adapter_type: "mqtt".into(),
+            connection_config: Default::default(),
+            adapter_id: None,
+            last_seen: 0,
+            offline_timeout_secs: None,
+        })
+        .await
+        .unwrap();
+
+    let now = chrono::Utc::now().timestamp();
+    telemetry
+        .write(
+            "device:20006C",
+            "image_data",
+            DataPoint::new(now, MetricValue::String(load_camera_data_url())),
+        )
+        .await
+        .unwrap();
+
+    let ext_reg = Arc::new(ExtensionRegistry::new());
+    let ext_metrics = Arc::new(ExtensionMetricsStorage::with_shared_storage(
+        telemetry.clone(),
+    ));
+    let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+    let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+    let publisher = Arc::new(VirtualMetricPublisher {
+        event_bus: bus.clone(),
+        time_series: telemetry.clone(),
+        value_provider: value_provider.clone(),
+        rule_engine,
+    });
+
+    let deps = HostAgentDeps::new(
+        mm,
+        telemetry.clone(),
+        device_service.clone(),
+        ext_reg,
+        ext_metrics,
+    )
+    .with_event_bus(bus.clone())
+    .with_metric_publisher(publisher)
+    .with_session_manager(Arc::new(SessionManager::memory()));
+
+    let runtime = Arc::new(
+        HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).expect("build runtime"),
+    );
+
+    // Event-triggered structured zero-tool OCR/vision extractor mirroring T4 NE302 config:
+    // reads device:20006C:image_data and writes virtual.ocr.* directly back to TriggerDevice.
+    let (spec, _) = runtime
+        .create(AgentSpecDraft {
+            name: "T4 NE302 Event-Triggered Extractor".into(),
+            description: Some("Extract visual label and summary from NE302 image_data without shell tool loops".into()),
+            user_prompt: "观察设备上传的摄像头画面，提取两个字段：\n\
+- scene_label: 用简短英文标签描述画面（例如 \"red_test_image\" 或 \"waybill\"，值中不要加多余引号）\n\
+- visual_summary: 用简短中文句子描述画面内容与主要文字或颜色特征（可以包含空格与逗号，值中不要加多余引号）。"
+                .into(),
+            llm_backend_id: Some("llamacpp-minicpm-v".into()),
+            preset: None,
+            trigger: TriggerSpec::Event {
+                filter: serde_json::json!({
+                    "any": [{ "type": "device", "id": "20006C", "field": "image_data" }]
+                }),
+            },
+            pacing: PacingPolicy::default(),
+            input: InputContract {
+                requirements: vec![InputRequirement {
+                    key: "20006c_image_data".into(),
+                    source: InputSourceRef::DeviceMetric {
+                        device_id: "20006C".into(),
+                        field: "image_data".into(),
+                    },
+                    operation: None,
+                    params: serde_json::json!({}),
+                    result_type: InputModality::StructuredJson,
+                    freshness: FreshnessPolicy::Any,
+                    on_missing: MissingPolicy::ReportStale,
+                    timeout_secs: 15,
+                    auth_scope: None,
+                }],
+            },
+            tool_policy: ToolPolicy::Disabled,
+            output: OutputContract {
+                publish: true,
+                fields: vec![
+                    OutputField {
+                        name: "scene_label".into(),
+                        depends_on: vec![],
+                        description: Some("Short ASCII label for the frame".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::TriggerDevice,
+                            metric: Some("virtual.ocr.scene_label".into()),
+                            unit: None,
+                        }],
+                    },
+                    OutputField {
+                        name: "visual_summary".into(),
+                        depends_on: vec![],
+                        description: Some("Short Chinese visual observation".into()),
+                        write_targets: vec![DeviceMetricTarget {
+                            target: DeviceTargetRef::TriggerDevice,
+                            metric: Some("virtual.ocr.visual_summary".into()),
+                            unit: None,
+                        }],
+                    },
+                ],
+            },
+            notify: NotifyPolicy::default(),
+            controlled_actions: vec![],
+        })
+        .expect("create ne302 event agent");
+
+    // Wire EventBus -> AgentEventBridge with the exact server/types.rs is_virtual feedback guard.
+    let bridge = Arc::new(AgentEventBridge::new(runtime.clone()));
+    let bridge_task = {
+        let bridge = bridge.clone();
+        tokio::spawn(async move {
+            while let Some((ev, _)) = rx_bridge.recv().await {
+                if let neomind_core::NeoMindEvent::DeviceMetric {
+                    device_id,
+                    metric,
+                    timestamp,
+                    is_virtual,
+                    ..
+                } = ev
+                {
+                    if is_virtual.unwrap_or(false) {
+                        if let Some(aid) = device_id.strip_prefix("ai:") {
+                            bridge.check_and_trigger("ai", aid, &metric, timestamp).await;
+                        }
+                        continue;
+                    }
+                    bridge
+                        .check_and_trigger("device", &device_id, &metric, timestamp)
+                        .await;
+                }
+            }
+        })
+    };
+
+    // Simulate incoming MQTT camera uplink event on device 20006C metric image_data.
+    bus.publish(neomind_core::NeoMindEvent::DeviceMetric {
+        device_id: "20006C".into(),
+        metric: "image_data".into(),
+        value: neomind_core::MetricValue::String("/api/images/20006C/image_data/test.jpg".into()),
+        timestamp: now,
+        quality: Some(1.0),
+        is_virtual: None,
+    })
+    .await;
+
+    // Wait for formal execution triggered by the event bridge.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while tokio::time::Instant::now() < deadline {
+        if runtime.service.formal_history_len(&spec.id) >= 1 {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+
+    // Give the bus task a brief beat to process the resulting virtual DeviceMetric events
+    // and verify the feedback guard prevents any second self-triggered execution.
+    tokio::time::sleep(std::time::Duration::from_millis(1200)).await;
+    bridge_task.abort();
+
+    assert_eq!(
+        runtime.service.formal_history_len(&spec.id),
+        1,
+        "event-triggered writeback must execute exactly once without self-triggering"
+    );
+    let latest_exec = runtime
+        .durable
+        .store
+        .as_ref()
+        .unwrap()
+        .list_formal_executions(&spec.id)
+        .unwrap()
+        .into_iter()
+        .next()
+        .expect("formal execution record");
+    assert_eq!(
+        latest_exec.status,
+        neomind_storage::agent_store::AgentExecutionStatus::Completed
+    );
+    assert!(
+        latest_exec.tool_calls.is_empty(),
+        "structured write_targets needs 0 shell tool calls"
+    );
+
+    println!(
+        "\n==================== T4 NE302 Event-Triggered MiniCPM-V Writeback ====================\n\
+         structured_result : {:?}\n\
+         conclusion        : {}",
+        latest_exec.structured_result,
+        latest_exec.conclusion.as_deref().unwrap_or("<none>")
+    );
+
+    // Immediate readback without manual flush()
+    let current = device_service.get_current_metrics("20006C").await.unwrap();
+    let label_val = current
+        .get("virtual.ocr.scene_label")
+        .expect("20006C must immediately have virtual.ocr.scene_label");
+    let summary_val = current
+        .get("virtual.ocr.visual_summary")
+        .expect("20006C must immediately have virtual.ocr.visual_summary");
+    if let MetricValue::String(s) = label_val {
+        assert!(!s.is_empty() && !s.starts_with('"'), "no shell quote leak: {s}");
+    }
+    if let MetricValue::String(s) = summary_val {
+        assert!(!s.is_empty() && !s.starts_with('"'), "no shell quote leak: {s}");
+    }
+
+    let p_label = telemetry
+        .latest("device:20006C", "virtual.ocr.scene_label")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(p_label.metadata.as_ref().unwrap()["source"], "ai");
+    assert_eq!(p_label.metadata.as_ref().unwrap()["agent_id"], spec.id);
+
+    let push_filter = neomind_data_push::types::DataSourceFilter {
+        source_patterns: vec!["device:20006C:virtual.ocr.*".into()],
+        only_changes: false,
+    };
+    let mut saw_push_label = false;
+    while let Ok(Some((ev, _))) =
+        tokio::time::timeout(std::time::Duration::from_millis(200), rx_push.recv()).await
+    {
+        if let neomind_core::NeoMindEvent::DeviceMetric {
+            device_id,
+            metric,
+            is_virtual,
+            ..
+        } = ev
+        {
+            if device_id == "device:20006C" && metric == "virtual.ocr.scene_label" {
+                assert_eq!(is_virtual, Some(true));
+                let canonical = format!("{device_id}:{metric}");
+                assert!(push_filter.matches(&canonical));
+                saw_push_label = true;
+                break;
+            }
+        }
+    }
+    assert!(saw_push_label, "expected data-push-compatible virtual.ocr.scene_label event");
+
+    assert_ne!(
+        device_service.get_device_status("20006C").await.status,
+        ConnectionStatus::Connected
+    );
 }

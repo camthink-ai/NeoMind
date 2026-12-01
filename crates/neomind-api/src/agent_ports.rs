@@ -309,6 +309,18 @@ impl HostLlmPort {
 
         let mut system_text = request.system.clone();
         if request.tools_enabled && !backend_supports_tools {
+            // Strip any tool-enabled opener injected upstream so non-tool models do not
+            // receive contradictory instructions before the no-tool guidance below.
+            const TOOLS_OPENER_START: &str =
+                "You are a managed NeoMind agent with access to authorized tools.";
+            const TOOLS_OPENER_END: &str = "respond directly with your final answer.";
+            const ZERO_TOOL_OPENER: &str = "You are a managed NeoMind agent. Cite evidence keys. Mark missing deps. Respond directly without <tool_call> tags or function-call wrappers.";
+            if system_text.starts_with(TOOLS_OPENER_START) {
+                if let Some(end_idx) = system_text.find(TOOLS_OPENER_END) {
+                    let rest = &system_text[end_idx + TOOLS_OPENER_END.len()..];
+                    system_text = format!("{ZERO_TOOL_OPENER}{rest}");
+                }
+            }
             system_text.push_str(
                 "\n\nImportant: Tool calling is unavailable on this model. Do NOT emit JSON tool calls or `<tool_call>` syntax; answer directly from the provided inputs.",
             );

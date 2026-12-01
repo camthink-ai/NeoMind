@@ -152,6 +152,7 @@ mod tests {
             is_probe: false,
             dry_run: false,
             trigger_source: Some("manual".into()),
+            trigger_device_id: None,
             stale_config: None,
             evidence: EvidenceReport {
                 items: vec![EvidenceItem {

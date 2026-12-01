@@ -2461,15 +2461,28 @@ impl DeviceService {
             || metric_name.starts_with("derived.")
             || metric_name.starts_with("aggregated.");
 
-        // Validate metric exists in template (skip validation in simple mode or for virtual metrics)
+        // Validate metric exists in template, or is a known virtual/stored metric
+        // (such as free-named AI-written device metrics).
+        let storage_guard = self.telemetry_storage.read().await;
         if !is_virtual_metric
             && !template.metrics.is_empty()
             && !template.metrics.iter().any(|m| m.name == metric_name)
         {
-            return Err(DeviceError::InvalidMetric(format!(
-                "Metric '{}' not found in template '{}'",
-                metric_name, template.device_type
-            )));
+            let device_source_id = format!("device:{}", device_id);
+            let exists_in_storage = match storage_guard.as_ref() {
+                Some(storage) => storage
+                    .list_metrics(&device_source_id)
+                    .await
+                    .map(|ms| ms.iter().any(|m| m == metric_name))
+                    .unwrap_or(false),
+                None => false,
+            };
+            if !exists_in_storage {
+                return Err(DeviceError::InvalidMetric(format!(
+                    "Metric '{}' not found in template '{}'",
+                    metric_name, template.device_type
+                )));
+            }
         }
 
         if is_virtual_metric {
@@ -2481,7 +2494,6 @@ impl DeviceService {
         }
 
         // Query from telemetry storage
-        let storage_guard = self.telemetry_storage.read().await;
         if let Some(storage) = storage_guard.as_ref() {
             let start = start_time.unwrap_or(i64::MIN);
             let end = end_time.unwrap_or(i64::MAX);

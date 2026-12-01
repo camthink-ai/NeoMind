@@ -36,6 +36,7 @@ fn lookback_draft(name: &str) -> neomind_ai_agent::model::AgentSpecDraft {
             name: "diag".into(),
             depends_on: vec!["meter_15m".into()],
             description: None,
+            write_targets: vec![],
         }],
         publish: false,
     };

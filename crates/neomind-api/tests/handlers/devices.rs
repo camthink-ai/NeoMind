@@ -56,6 +56,7 @@ mod tests {
             end: None,
             limit: None,
             hours: None,
+            bucketed: None,
         };
         assert_eq!(query.start, None);
         assert_eq!(query.end, None);
@@ -70,6 +71,7 @@ mod tests {
             end: Some(1234567900),
             limit: Some(100),
             hours: Some(6),
+            bucketed: None,
         };
         assert_eq!(query.start, Some(1234567890));
         assert_eq!(query.end, Some(1234567900));

@@ -2405,6 +2405,7 @@ pub async fn test_agent_preview(
                         name: f.name.clone(),
                         depends_on: vec![],
                         description: f.description.clone(),
+                        write_targets: vec![],
                     })
                     .collect(),
                 publish: false,

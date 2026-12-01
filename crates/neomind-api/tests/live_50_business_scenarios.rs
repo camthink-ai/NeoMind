@@ -274,11 +274,13 @@ fn status_summary_output(dep: &str, publish: bool) -> OutputContract {
                 name: "status".into(),
                 depends_on: deps.clone(),
                 description: Some("normal or alert".into()),
+                write_targets: vec![],
             },
             OutputField {
                 name: "summary".into(),
                 depends_on: deps,
                 description: Some("Concise Chinese summary".into()),
+                write_targets: vec![],
             },
         ],
     }
@@ -488,11 +490,13 @@ async fn live_55_business_scenarios_matrix() {
                             name: "temp_c".into(),
                             depends_on: vec!["freezer".into()],
                             description: Some("Temperature in C".into()),
+                            write_targets: vec![],
                         },
                         OutputField {
                             name: "action_needed".into(),
                             depends_on: vec!["freezer".into()],
                             description: Some("Short Chinese action".into()),
+                            write_targets: vec![],
                         },
                     ],
                 },
@@ -617,8 +621,8 @@ async fn live_55_business_scenarios_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "trend".into(), depends_on: vec!["temp".into()], description: Some("rising, falling, or stable".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["temp".into()], description: Some("Trend summary".into()) },
+                    OutputField { name: "trend".into(), depends_on: vec!["temp".into()], description: Some("rising, falling, or stable".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["temp".into()], description: Some("Trend summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -997,8 +1001,8 @@ async fn live_55_business_scenarios_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "dispatch".into(), depends_on: vec!["up_status".into()], description: Some("Dispatch action".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec!["up_summary".into()], description: Some("Summary".into()) },
+                    OutputField { name: "dispatch".into(), depends_on: vec!["up_status".into()], description: Some("Dispatch action".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec!["up_summary".into()], description: Some("Summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1707,8 +1711,8 @@ async fn live_55_business_scenarios_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Summary".into()) },
+                    OutputField { name: "arch".into(), depends_on: vec![], description: Some("CPU architecture".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),
@@ -1862,8 +1866,8 @@ async fn live_55_business_scenarios_matrix() {
             output: OutputContract {
                 publish: false,
                 fields: vec![
-                    OutputField { name: "fault_count".into(), depends_on: vec![], description: Some("Number of fault rows".into()) },
-                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Summary".into()) },
+                    OutputField { name: "fault_count".into(), depends_on: vec![], description: Some("Number of fault rows".into()), write_targets: vec![] },
+                    OutputField { name: "summary".into(), depends_on: vec![], description: Some("Summary".into()), write_targets: vec![] },
                 ],
             },
             notify: NotifyPolicy::default(),

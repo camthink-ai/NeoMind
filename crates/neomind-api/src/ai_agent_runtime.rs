@@ -15,7 +15,8 @@ use neomind_ai_agent::error::{AgentError, Result as AgentResult};
 use neomind_ai_agent::input::InputPipeline;
 use neomind_ai_agent::model::{
     AgentExecutionRecord, AgentSpec, AgentSpecDraft, AgentSpecPatch, AgentStatus, CallerInput,
-    EffectivePlan, ExecutionStatus, RunResponse, EXECUTION_ID_KEY,
+    DeviceTargetRef, EffectivePlan, ExecutionStatus, InputSourceRef, RunResponse,
+    EXECUTION_ID_KEY,
 };
 use neomind_ai_agent::persist::{persist_spec, DurableAgentStore};
 use neomind_ai_agent::ports::{ClockPort, NotifyPort, SourceReadPort, SystemClock};
@@ -46,6 +47,7 @@ pub struct HostedAiAgentRuntime {
     pub llm: Arc<HostLlmPort>,
     event_bus: Option<Arc<EventBus>>,
     metric_publisher: Option<Arc<VirtualMetricPublisher>>,
+    device_service: Option<Arc<neomind_devices::DeviceService>>,
     memory_store: Option<Arc<MarkdownMemoryStore>>,
     scheduler: Arc<std::sync::Mutex<Option<Arc<AgentScheduler>>>>,
     started: std::sync::atomic::AtomicBool,
@@ -74,6 +76,7 @@ impl HostedAiAgentRuntime {
 
         let event_bus = deps.event_bus.clone();
         let metric_publisher = deps.metric_publisher.clone();
+        let device_service = deps.device_service.clone();
         let memory_store = deps.memory_store.clone();
         let sources = Arc::new(HostSourceReadPort::new(deps.clone()));
         let notify = Arc::new(HostNotifyPort::new(deps.message_manager.clone()));
@@ -130,6 +133,7 @@ impl HostedAiAgentRuntime {
             llm,
             event_bus,
             metric_publisher,
+            device_service: Some(device_service),
             memory_store,
             scheduler: Arc::new(std::sync::Mutex::new(None)),
             started: std::sync::atomic::AtomicBool::new(false),
@@ -710,7 +714,12 @@ impl HostedAiAgentRuntime {
     }
 
     async fn publish_structured_outputs(&self, spec: &AgentSpec, exec: &AgentExecutionRecord) {
-        if !spec.output.publish || spec.output.fields.is_empty() {
+        let has_device_writes = spec
+            .output
+            .fields
+            .iter()
+            .any(|f| !f.write_targets.is_empty());
+        if (!spec.output.publish && !has_device_writes) || spec.output.fields.is_empty() {
             return;
         }
         if !matches!(
@@ -730,23 +739,32 @@ impl HostedAiAgentRuntime {
             .and_then(|v| v.as_f64())
             .map(|f| f as f32);
         let primary_ns = format!("ai:{}", spec.id);
-        let ts_secs = exec.finished_at / 1000;
-        let meta = Some(serde_json::json!({ EXECUTION_ID_KEY: exec.id }));
+        let ts_secs = if exec.finished_at >= 1_000_000_000_000 {
+            exec.finished_at / 1000
+        } else {
+            exec.finished_at
+        };
+        let ai_meta = Some(serde_json::json!({ EXECUTION_ID_KEY: exec.id }));
+        let mut wrote_any_device_metric = false;
 
         for field in &spec.output.fields {
             if !field.depends_on.is_empty() && !deps_fresh(&exec.evidence, &field.depends_on) {
                 tracing::debug!(
                     agent_id = %spec.id,
                     field = %field.name,
-                    "Skipping ai:* publish because field depends_on evidence is not fresh"
+                    "Skipping structured output publish because field depends_on evidence is not fresh"
                 );
                 continue;
             }
-            if let Some(val_json) = obj.get(&field.name) {
-                if val_json.is_null() {
-                    continue;
-                }
-                let metric_val = json_to_core_metric_value(val_json);
+            let Some(val_json) = obj.get(&field.name) else {
+                continue;
+            };
+            if val_json.is_null() {
+                continue;
+            }
+            let metric_val = json_to_core_metric_value(val_json);
+
+            if spec.output.publish {
                 publisher
                     .publish_virtual_metric_with_metadata(
                         &primary_ns,
@@ -756,11 +774,111 @@ impl HostedAiAgentRuntime {
                         ts_secs,
                         confidence,
                         Some(("ai", spec.id.as_str())),
-                        meta.clone(),
+                        ai_meta.clone(),
                     )
                     .await;
             }
+
+            for wt in &field.write_targets {
+                let target_device_id = match &wt.target {
+                    DeviceTargetRef::Device { device_id } => {
+                        let trimmed = device_id.trim();
+                        if trimmed.is_empty() {
+                            None
+                        } else {
+                            Some(trimmed.to_string())
+                        }
+                    }
+                    DeviceTargetRef::TriggerDevice => resolve_trigger_device_id(spec, exec),
+                };
+                let Some(device_id) = target_device_id else {
+                    tracing::debug!(
+                        agent_id = %spec.id,
+                        field = %field.name,
+                        "Skipping device metric write_target: unable to resolve target device"
+                    );
+                    continue;
+                };
+                if let Some(ds) = &self.device_service {
+                    if ds.get_device(&device_id).is_none() {
+                        tracing::warn!(
+                            agent_id = %spec.id,
+                            field = %field.name,
+                            device_id = %device_id,
+                            "Skipping device metric write_target: unknown device"
+                        );
+                        continue;
+                    }
+                }
+                let metric_name = wt
+                    .metric
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or_else(|| field.name.trim());
+                if metric_name.is_empty() || metric_name == "_raw" {
+                    continue;
+                }
+                let mut device_meta = serde_json::json!({
+                    "source": "ai",
+                    "agent_id": spec.id,
+                    "agent_name": spec.name,
+                    EXECUTION_ID_KEY: exec.id,
+                });
+                if let Some(unit) = wt.unit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    device_meta["unit"] = serde_json::json!(unit);
+                }
+                publisher
+                    .publish_virtual_metric_with_metadata(
+                        &format!("device:{}", device_id),
+                        None,
+                        metric_name,
+                        &metric_val,
+                        ts_secs,
+                        confidence,
+                        Some(("device", device_id.as_str())),
+                        Some(device_meta),
+                    )
+                    .await;
+                wrote_any_device_metric = true;
+            }
         }
+        if wrote_any_device_metric {
+            let ts = Arc::clone(&publisher.time_series);
+            let _ = tokio::task::spawn_blocking(move || ts.flush()).await;
+        }
+    }
+}
+
+/// Resolve `DeviceTargetRef::TriggerDevice`: prefer the explicit triggering device
+/// on `exec.trigger_device_id`, falling back to a single unique bound device in
+/// `spec.input.requirements` so manual runs on single-device agents still succeed.
+fn resolve_trigger_device_id(spec: &AgentSpec, exec: &AgentExecutionRecord) -> Option<String> {
+    if let Some(id) = exec
+        .trigger_device_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        return Some(id.to_string());
+    }
+    let mut unique_devices = std::collections::HashSet::new();
+    for req in &spec.input.requirements {
+        match &req.source {
+            InputSourceRef::DeviceMetric { device_id, .. }
+            | InputSourceRef::WholeDevice { device_id } => {
+                let trimmed = device_id.trim();
+                if !trimmed.is_empty() {
+                    unique_devices.insert(trimmed.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+    if unique_devices.len() == 1 {
+        unique_devices.into_iter().next()
+    } else {
+        None
     }
 }
 
@@ -1920,11 +2038,13 @@ mod tests {
                     name: "status".into(),
                     depends_on: vec!["src".into()],
                     description: Some("Overall status".into()),
+                    write_targets: vec![],
                 },
                 neomind_ai_agent::model::OutputField {
                     name: "score".into(),
                     depends_on: vec!["src".into()],
                     description: Some("Score".into()),
+                    write_targets: vec![],
                 },
             ],
             publish: true,
@@ -2148,5 +2268,715 @@ mod tests {
         assert!(stats.get("quota_day").is_some());
         assert_eq!(stats["skipped_daily_limit"], 0);
         assert_eq!(stats["skipped_permit_timeout"], 0);
+    }
+
+    #[tokio::test]
+    async fn structured_outputs_write_free_named_metrics_to_multiple_devices_and_trigger_device() {
+        let (mut base_deps, _, telemetry) = test_deps().await;
+        let bus = Arc::new(EventBus::new());
+        let mut rx = bus.subscribe();
+        let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+        let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+        let publisher = Arc::new(VirtualMetricPublisher {
+            event_bus: bus.clone(),
+            time_series: telemetry.clone(),
+            value_provider: value_provider.clone(),
+            rule_engine,
+        });
+
+        let reg = Arc::new(neomind_devices::DeviceRegistry::new());
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        dev_service.set_telemetry_storage(telemetry.clone()).await;
+        reg.register_template(neomind_devices::DeviceTypeTemplate::new(
+            "camera",
+            "Camera",
+        ))
+        .await
+        .unwrap();
+        for (id, name) in [("cam-1", "Front Door"), ("cam-2", "Lobby")] {
+            reg.register_device(neomind_devices::DeviceConfig {
+                device_id: id.into(),
+                name: name.into(),
+                device_type: "camera".into(),
+                adapter_type: "mqtt".into(),
+                connection_config: Default::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+        }
+
+        base_deps.device_service = dev_service;
+        let deps = base_deps
+            .with_event_bus(bus.clone())
+            .with_metric_publisher(publisher);
+
+        let store = AgentStore::memory().unwrap();
+        let runtime = HostedAiAgentRuntime::build(store, deps).unwrap();
+
+        let mut draft = local_brief_draft("multi-device-writer");
+        draft.output = OutputContract {
+            publish: false,
+            fields: vec![
+                neomind_ai_agent::model::OutputField {
+                    name: "people_front".into(),
+                    depends_on: vec![],
+                    description: Some("People count".into()),
+                    write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
+                        target: DeviceTargetRef::Device {
+                            device_id: "cam-1".into(),
+                        },
+                        metric: Some("person_count".into()),
+                        unit: Some("人".into()),
+                    }],
+                },
+                neomind_ai_agent::model::OutputField {
+                    name: "zone_status".into(),
+                    depends_on: vec![],
+                    description: Some("Lobby safety label".into()),
+                    write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
+                        target: DeviceTargetRef::TriggerDevice,
+                        metric: None,
+                        unit: None,
+                    }],
+                },
+            ],
+        };
+        let (spec, _) = runtime.create(draft).unwrap();
+
+        let mut exec = AgentExecutionRecord {
+            id: "exec_multi_1".into(),
+            agent_id: spec.id.clone(),
+            config_version: spec.config_version,
+            status: ExecutionStatus::Completed,
+            started_at: 1_700_000_000_000,
+            finished_at: 1_700_000_001_000,
+            is_probe: false,
+            dry_run: false,
+            trigger_source: Some("event".into()),
+            trigger_device_id: Some("cam-2".into()),
+            stale_config: None,
+            evidence: neomind_ai_agent::model::EvidenceReport::default(),
+            deliveries: vec![],
+            tool_calls: vec![],
+            brief_text: None,
+            conclusion: Some("done".into()),
+            structured_result: Some(serde_json::json!({
+                "people_front": 3,
+                "zone_status": "crowded"
+            })),
+            error: None,
+            alert_verdict: None,
+        };
+        exec.trigger_device_id = Some("cam-2".into());
+        runtime.publish_structured_outputs(&spec, &exec).await;
+
+        let p1 = telemetry
+            .latest("device:cam-1", "person_count")
+            .await
+            .unwrap()
+            .expect("cam-1 person_count stored");
+        assert_eq!(p1.value, MetricValue::Integer(3));
+        assert_eq!(p1.metadata.as_ref().unwrap()["source"], "ai");
+        assert_eq!(p1.metadata.as_ref().unwrap()["agent_id"], spec.id);
+        assert_eq!(p1.metadata.as_ref().unwrap()["unit"], "人");
+
+        let p2 = telemetry
+            .latest("device:cam-2", "zone_status")
+            .await
+            .unwrap()
+            .expect("cam-2 zone_status stored via TriggerDevice");
+        assert_eq!(p2.value, MetricValue::String("crowded".into()));
+        assert_eq!(p2.metadata.as_ref().unwrap()["source"], "ai");
+
+        let cam1_vals = value_provider.get_device_values("cam-1").await;
+        assert!(
+            cam1_vals.contains_key("person_count"),
+            "RuleEngine UnifiedValueProvider must receive cam-1 write"
+        );
+
+        let mut saw_cam1_virtual = false;
+        while let Ok(Some((ev, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+        {
+            if let NeoMindEvent::DeviceMetric {
+                device_id,
+                metric,
+                is_virtual,
+                ..
+            } = ev
+            {
+                if device_id == "device:cam-1" && metric == "person_count" {
+                    assert_eq!(is_virtual, Some(true));
+                    saw_cam1_virtual = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_cam1_virtual);
+    }
+
+    struct RecordingDeviceAdapter {
+        commands: Arc<std::sync::Mutex<Vec<(String, String, String)>>>,
+    }
+
+    impl RecordingDeviceAdapter {
+        fn new() -> Self {
+            Self {
+                commands: Arc::new(std::sync::Mutex::new(Vec::new())),
+            }
+        }
+
+        fn recorded(&self) -> Vec<(String, String, String)> {
+            self.commands.lock().unwrap().clone()
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl neomind_devices::adapter::DeviceAdapter for RecordingDeviceAdapter {
+        fn name(&self) -> &str {
+            "recording-ctrl"
+        }
+        fn adapter_type(&self) -> &'static str {
+            "mock-ctrl"
+        }
+        fn is_running(&self) -> bool {
+            true
+        }
+        async fn start(&self) -> neomind_devices::adapter::AdapterResult<()> {
+            Ok(())
+        }
+        async fn stop(&self) -> neomind_devices::adapter::AdapterResult<()> {
+            Ok(())
+        }
+        fn subscribe(
+            &self,
+        ) -> std::pin::Pin<
+            Box<dyn futures::Stream<Item = neomind_devices::adapter::DeviceEvent> + Send + '_>,
+        > {
+            Box::pin(futures::stream::empty())
+        }
+        fn device_count(&self) -> usize {
+            0
+        }
+        fn list_devices(&self) -> Vec<String> {
+            Vec::new()
+        }
+        fn as_any(&self) -> &dyn std::any::Any {
+            self
+        }
+        async fn send_command(
+            &self,
+            device_id: &str,
+            command_name: &str,
+            payload: String,
+            _topic: Option<String>,
+        ) -> neomind_devices::adapter::AdapterResult<()> {
+            self.commands.lock().unwrap().push((
+                device_id.to_string(),
+                command_name.to_string(),
+                payload,
+            ));
+            Ok(())
+        }
+        fn connection_status(&self) -> neomind_devices::adapter::ConnectionStatus {
+            neomind_devices::adapter::ConnectionStatus::Connected
+        }
+        async fn subscribe_device(
+            &self,
+            _device_id: &str,
+        ) -> neomind_devices::adapter::AdapterResult<()> {
+            Ok(())
+        }
+        async fn unsubscribe_device(
+            &self,
+            _device_id: &str,
+        ) -> neomind_devices::adapter::AdapterResult<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn fleet_control_dispatches_device_commands_and_writes_control_state_metrics() {
+        let (mut base_deps, _, telemetry) = test_deps().await;
+        let payload = Arc::new(Mutex::new(serde_json::json!({
+            "temperature": 37.5,
+            "overload": true,
+            "control_mode": "cooling_boost",
+            "vent_state": "exhaust_on",
+            "zone_risk": "high"
+        })));
+        let ext_reg = Arc::new(ExtensionRegistry::new());
+        ext_reg
+            .register(
+                "zone_env_ext".into(),
+                fake_weather_extension("zone_env_ext", payload.clone()),
+            )
+            .await
+            .unwrap();
+        base_deps.extension_registry = ext_reg;
+
+        let bus = Arc::new(EventBus::new());
+        let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+        let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+        let publisher = Arc::new(VirtualMetricPublisher {
+            event_bus: bus.clone(),
+            time_series: telemetry.clone(),
+            value_provider: value_provider.clone(),
+            rule_engine,
+        });
+
+        let reg = Arc::new(neomind_devices::DeviceRegistry::new());
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        dev_service.set_telemetry_storage(telemetry.clone()).await;
+
+        let adapter = Arc::new(RecordingDeviceAdapter::new());
+        dev_service
+            .register_adapter("mock-ctrl-1".into(), adapter.clone())
+            .await;
+
+        let sensor_tpl: neomind_devices::DeviceTypeTemplate =
+            serde_json::from_value(serde_json::json!({
+                "device_type": "env_sensor",
+                "name": "Env Sensor",
+                "metrics": [
+                    { "name": "temperature", "display_name": "Temperature", "data_type": "float", "unit": "°C", "required": false }
+                ]
+            }))
+            .unwrap();
+        let actuator_tpl: neomind_devices::DeviceTypeTemplate =
+            serde_json::from_value(serde_json::json!({
+                "device_type": "actuator_ctrl",
+                "name": "Actuator Controller",
+                "commands": [
+                    { "name": "set_cooling", "parameters": [] },
+                    { "name": "set_exhaust", "parameters": [] }
+                ]
+            }))
+            .unwrap();
+        reg.register_template(sensor_tpl).await.unwrap();
+        reg.register_template(actuator_tpl).await.unwrap();
+
+        for (id, name, dtype, adapter_type) in [
+            ("sensor-zone-a", "Zone A Sensor", "env_sensor", "mqtt"),
+            ("sensor-zone-b", "Zone B Sensor", "env_sensor", "mqtt"),
+            ("hvac-01", "Zone HVAC", "actuator_ctrl", "mock-ctrl"),
+            ("vent-01", "Exhaust Fan", "actuator_ctrl", "mock-ctrl"),
+        ] {
+            reg.register_device(neomind_devices::DeviceConfig {
+                device_id: id.into(),
+                name: name.into(),
+                device_type: dtype.into(),
+                adapter_type: adapter_type.into(),
+                connection_config: Default::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .unwrap();
+        }
+
+        base_deps.device_service = dev_service.clone();
+        let deps = base_deps
+            .with_event_bus(bus)
+            .with_metric_publisher(publisher);
+        let store = AgentStore::memory().unwrap();
+        let runtime = HostedAiAgentRuntime::build(store, deps).unwrap();
+
+        let mut draft = local_brief_draft("fleet-ctrl");
+        draft.input = InputContract {
+            requirements: vec![InputRequirement {
+                key: "zone_a".into(),
+                source: InputSourceRef::ExtensionInstance {
+                    id: "zone_env_ext".into(),
+                },
+                operation: Some("current".into()),
+                params: serde_json::json!({}),
+                auth_scope: None,
+                timeout_secs: 5,
+                result_type: InputModality::StructuredJson,
+                freshness: FreshnessPolicy::Any,
+                on_missing: MissingPolicy::ReportStale,
+            }],
+        };
+        draft.controlled_actions = vec![
+            neomind_ai_agent::model::ControlledAction {
+                name: "set_cooling".into(),
+                destination: "device:hvac-01".into(),
+                params: serde_json::json!({ "mode": "boost" }),
+                idempotent: true,
+                depends_on: vec!["zone_a".into()],
+            },
+            neomind_ai_agent::model::ControlledAction {
+                name: "set_exhaust".into(),
+                destination: "device:vent-01".into(),
+                params: serde_json::json!({ "level": "high" }),
+                idempotent: true,
+                depends_on: vec!["zone_a".into()],
+            },
+        ];
+        draft.output = OutputContract {
+            publish: true,
+            fields: vec![
+                neomind_ai_agent::model::OutputField {
+                    name: "control_mode".into(),
+                    depends_on: vec!["zone_a".into()],
+                    description: Some("HVAC mode".into()),
+                    write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
+                        target: DeviceTargetRef::Device {
+                            device_id: "hvac-01".into(),
+                        },
+                        metric: Some("control_mode".into()),
+                        unit: None,
+                    }],
+                },
+                neomind_ai_agent::model::OutputField {
+                    name: "vent_state".into(),
+                    depends_on: vec!["zone_a".into()],
+                    description: Some("Exhaust fan state".into()),
+                    write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
+                        target: DeviceTargetRef::Device {
+                            device_id: "vent-01".into(),
+                        },
+                        metric: Some("vent_state".into()),
+                        unit: None,
+                    }],
+                },
+                neomind_ai_agent::model::OutputField {
+                    name: "zone_risk".into(),
+                    depends_on: vec!["zone_a".into()],
+                    description: Some("Shared risk level".into()),
+                    write_targets: vec![
+                        neomind_ai_agent::model::DeviceMetricTarget {
+                            target: DeviceTargetRef::Device {
+                                device_id: "sensor-zone-a".into(),
+                            },
+                            metric: Some("zone_risk".into()),
+                            unit: None,
+                        },
+                        neomind_ai_agent::model::DeviceMetricTarget {
+                            target: DeviceTargetRef::Device {
+                                device_id: "sensor-zone-b".into(),
+                            },
+                            metric: Some("zone_risk".into()),
+                            unit: None,
+                        },
+                    ],
+                },
+            ],
+        };
+        draft.notify = neomind_ai_agent::model::NotifyPolicy {
+            on_alert: true,
+            alert_depends_on: vec!["zone_a".into()],
+            ..Default::default()
+        };
+        let (spec, _) = runtime.create(draft).unwrap();
+
+        // Phase 1: dry_run must dispatch 0 commands and write 0 device metrics.
+        let dry = runtime.dry_run(&spec.id).await.unwrap();
+        assert!(dry.dry_run);
+        assert!(adapter.recorded().is_empty(), "dry_run must send 0 commands");
+        assert!(
+            !dev_service
+                .get_current_metrics("hvac-01")
+                .await
+                .unwrap()
+                .contains_key("control_mode"),
+            "dry_run must write 0 device metrics"
+        );
+
+        // Phase 2: formal alert run dispatches both commands and writes all 4 device metrics.
+        let resp1 = runtime.invoke(&spec.id).await.unwrap();
+        let exec1 = resp1.execution.as_ref().unwrap();
+        assert_eq!(exec1.status, ExecutionStatus::Completed);
+        assert_eq!(
+            exec1.alert_verdict,
+            Some(neomind_ai_agent::model::AlertVerdict::CriteriaMet)
+        );
+
+        let cmds1 = adapter.recorded();
+        assert_eq!(cmds1.len(), 2, "expected 2 device commands, got {cmds1:?}");
+        assert!(cmds1
+            .iter()
+            .any(|(d, c, _)| d == "hvac-01" && c == "set_cooling"));
+        assert!(cmds1
+            .iter()
+            .any(|(d, c, _)| d == "vent-01" && c == "set_exhaust"));
+
+        // Immediate readback without manual telemetry.flush()
+        let hvac_m1 = dev_service.get_current_metrics("hvac-01").await.unwrap();
+        assert_eq!(
+            hvac_m1.get("control_mode"),
+            Some(&MetricValue::String("cooling_boost".into()))
+        );
+        let vent_m1 = dev_service.get_current_metrics("vent-01").await.unwrap();
+        assert_eq!(
+            vent_m1.get("vent_state"),
+            Some(&MetricValue::String("exhaust_on".into()))
+        );
+        for sid in ["sensor-zone-a", "sensor-zone-b"] {
+            let sm = dev_service.get_current_metrics(sid).await.unwrap();
+            assert_eq!(
+                sm.get("zone_risk"),
+                Some(&MetricValue::String("high".into()))
+            );
+        }
+        let (_, total1) = dev_service
+            .query_telemetry("hvac-01", "control_mode", None, None, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(total1, 1);
+
+        let vp_hvac = value_provider.get_device_values("hvac-01").await;
+        assert!(vp_hvac.contains_key("control_mode"));
+
+        for did in ["sensor-zone-a", "sensor-zone-b", "hvac-01", "vent-01"] {
+            let st = dev_service.get_device_status(did).await;
+            assert_ne!(
+                st.status,
+                neomind_devices::ConnectionStatus::Connected,
+                "{did} must stay non-connected on virtual AI write"
+            );
+        }
+
+        // Phase 3: recovered normal run skips commands, updates state metrics, preserves history.
+        *payload.lock().unwrap() = serde_json::json!({
+            "temperature": 22.0,
+            "overload": false,
+            "control_mode": "standby",
+            "vent_state": "closed",
+            "zone_risk": "normal"
+        });
+        // Sleep 1s so Unix-second storage timestamp advances and preserves both transition points.
+        tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+
+        let resp2 = runtime.invoke(&spec.id).await.unwrap();
+        let exec2 = resp2.execution.as_ref().unwrap();
+        assert_eq!(exec2.status, ExecutionStatus::Completed);
+        assert_eq!(
+            exec2.alert_verdict,
+            Some(neomind_ai_agent::model::AlertVerdict::CriteriaNotMet)
+        );
+        assert_eq!(
+            adapter.recorded().len(),
+            2,
+            "normal run must NOT dispatch new commands"
+        );
+
+        let hvac_m2 = dev_service.get_current_metrics("hvac-01").await.unwrap();
+        assert_eq!(
+            hvac_m2.get("control_mode"),
+            Some(&MetricValue::String("standby".into()))
+        );
+        let vent_m2 = dev_service.get_current_metrics("vent-01").await.unwrap();
+        assert_eq!(
+            vent_m2.get("vent_state"),
+            Some(&MetricValue::String("closed".into()))
+        );
+        let (_, total2) = dev_service
+            .query_telemetry("hvac-01", "control_mode", None, None, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(total2, 2, "both control_mode state transitions must be stored");
+    }
+
+    #[tokio::test]
+    async fn waybill_ocr_12_fields_writeback_preserves_spaces_and_matches_data_push_without_self_trigger() {
+        let (mut base_deps, _, telemetry) = test_deps().await;
+        let bus = Arc::new(EventBus::new());
+        let mut rx = bus.subscribe();
+        let value_provider = Arc::new(neomind_rules::UnifiedValueProvider::new());
+        let rule_engine = Arc::new(neomind_rules::RuleEngine::new(value_provider.clone()));
+        let publisher = Arc::new(VirtualMetricPublisher {
+            event_bus: bus.clone(),
+            time_series: telemetry.clone(),
+            value_provider: value_provider.clone(),
+            rule_engine,
+        });
+
+        let reg = Arc::new(neomind_devices::DeviceRegistry::new());
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        dev_service.set_telemetry_storage(telemetry.clone()).await;
+
+        let cam_tpl: neomind_devices::DeviceTypeTemplate =
+            serde_json::from_value(serde_json::json!({
+                "device_type": "ne302_camera",
+                "name": "NE302 Camera",
+                "metrics": [
+                    { "name": "image_data", "display_name": "Image", "data_type": "string", "unit": "", "required": false }
+                ]
+            }))
+            .unwrap();
+        reg.register_template(cam_tpl).await.unwrap();
+        reg.register_device(neomind_devices::DeviceConfig {
+            device_id: "20006C".into(),
+            name: "NE302".into(),
+            device_type: "ne302_camera".into(),
+            adapter_type: "mqtt".into(),
+            connection_config: Default::default(),
+            adapter_id: None,
+            last_seen: 0,
+            offline_timeout_secs: None,
+        })
+        .await
+        .unwrap();
+
+        base_deps.device_service = dev_service.clone();
+        let deps = base_deps
+            .with_event_bus(bus)
+            .with_metric_publisher(publisher);
+        let runtime = HostedAiAgentRuntime::build(AgentStore::memory().unwrap(), deps).unwrap();
+
+        let field_names = [
+            "tracking_no",
+            "reference",
+            "carrier",
+            "service",
+            "weight",
+            "postcode",
+            "ship_date",
+            "receiver_name",
+            "receiver_address",
+            "contact_name",
+            "contact_address",
+            "contact_phone",
+        ];
+
+        let mut draft = local_brief_draft("ne302-waybill-ocr");
+        draft.input = InputContract {
+            requirements: vec![InputRequirement {
+                key: "20006c_image_data".into(),
+                source: InputSourceRef::DeviceMetric {
+                    device_id: "20006C".into(),
+                    field: "image_data".into(),
+                },
+                operation: None,
+                params: serde_json::json!({}),
+                auth_scope: None,
+                timeout_secs: 10,
+                result_type: InputModality::StructuredJson,
+                freshness: FreshnessPolicy::Any,
+                on_missing: MissingPolicy::ReportStale,
+            }],
+        };
+        draft.output = OutputContract {
+            publish: false,
+            fields: field_names
+                .iter()
+                .map(|name| neomind_ai_agent::model::OutputField {
+                    name: (*name).to_string(),
+                    depends_on: vec![],
+                    description: Some(format!("Waybill {name}")),
+                    write_targets: vec![neomind_ai_agent::model::DeviceMetricTarget {
+                        target: DeviceTargetRef::TriggerDevice,
+                        metric: Some(format!("virtual.ocr.{name}")),
+                        unit: None,
+                    }],
+                })
+                .collect(),
+        };
+        let (spec, _) = runtime.create(draft).unwrap();
+
+        let expected = serde_json::json!({
+            "tracking_no": "1550 1804 9197 451",
+            "reference": "10448206",
+            "carrier": "DPD",
+            "service": "NEXT DAY SERVICE",
+            "weight": "10 kg",
+            "postcode": "GB-NN11 8LR",
+            "ship_date": "21/08/19 04:10",
+            "receiver_name": "Amazon Fulfillment Center",
+            "receiver_address": "Unit A Daventry Distribution Center, Yoyal Oak Way N, Daventry, United Kingdom",
+            "contact_name": "DPD GROUP LTD",
+            "contact_address": "Roebuck Lane, BIRMINGHAM, B66 1BY",
+            "contact_phone": "0121 500 2500"
+        });
+
+        let exec = AgentExecutionRecord {
+            id: "exec_ocr_12".into(),
+            agent_id: spec.id.clone(),
+            config_version: spec.config_version,
+            status: ExecutionStatus::Completed,
+            started_at: 1_796_127_150_000,
+            finished_at: 1_796_127_154_000,
+            is_probe: false,
+            dry_run: false,
+            trigger_source: Some("event".into()),
+            trigger_device_id: Some("20006C".into()),
+            stale_config: None,
+            evidence: neomind_ai_agent::model::EvidenceReport::default(),
+            deliveries: vec![],
+            tool_calls: vec![],
+            brief_text: None,
+            conclusion: Some("ok".into()),
+            structured_result: Some(expected.clone()),
+            error: None,
+            alert_verdict: None,
+        };
+        runtime.publish_structured_outputs(&spec, &exec).await;
+
+        // 1. All 12 virtual.ocr.* metrics appear immediately on 20006C without truncation or extra quotes.
+        let current = dev_service.get_current_metrics("20006C").await.unwrap();
+        for name in field_names {
+            let metric_key = format!("virtual.ocr.{name}");
+            let want = expected[name].as_str().unwrap();
+            assert_eq!(
+                current.get(&metric_key),
+                Some(&MetricValue::String(want.to_string())),
+                "mismatch for {metric_key}"
+            );
+        }
+
+        // 2. Immediate range query works for long comma/space receiver_address without manual flush().
+        let (addr_pts, addr_total) = dev_service
+            .query_telemetry("20006C", "virtual.ocr.receiver_address", None, None, None, 0)
+            .await
+            .unwrap();
+        assert_eq!(addr_total, 1);
+        assert_eq!(
+            addr_pts[0].1,
+            MetricValue::String(
+                "Unit A Daventry Distribution Center, Yoyal Oak Way N, Daventry, United Kingdom"
+                    .into()
+            )
+        );
+
+        // 3. Every emitted DeviceMetric event carries is_virtual=Some(true) and matches data-push filter.
+        let push_filter = neomind_data_push::types::DataSourceFilter {
+            source_patterns: vec!["device:20006C:virtual.ocr.*".into()],
+            only_changes: false,
+        };
+        let mut virtual_events_seen = std::collections::HashSet::new();
+        while let Ok(Some((ev, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(200), rx.recv()).await
+        {
+            if let NeoMindEvent::DeviceMetric {
+                device_id,
+                metric,
+                is_virtual,
+                ..
+            } = ev
+            {
+                if device_id == "device:20006C" && metric.starts_with("virtual.ocr.") {
+                    assert_eq!(is_virtual, Some(true), "feedback guard requires is_virtual=Some(true)");
+                    let canonical = format!("{device_id}:{metric}");
+                    assert!(
+                        push_filter.matches(&canonical),
+                        "{canonical} must match data-push filter"
+                    );
+                    virtual_events_seen.insert(metric);
+                }
+            }
+        }
+        assert_eq!(virtual_events_seen.len(), 12);
+
+        // 4. Virtual writes do not falsely mark offline camera online.
+        assert_ne!(
+            dev_service.get_device_status("20006C").await.status,
+            neomind_devices::ConnectionStatus::Connected
+        );
     }
 }

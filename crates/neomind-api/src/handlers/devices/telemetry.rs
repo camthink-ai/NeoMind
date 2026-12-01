@@ -701,6 +701,31 @@ pub async fn get_device_telemetry_handler(
 
     let (telemetry_data, total_counts, next_cursor, per_metric_stats) = bundle;
 
+    let latest_timestamp: Option<i64> = if aggregate.is_none() {
+        if let Some(ref m) = metric {
+            let is_empty = telemetry_data
+                .get(m)
+                .and_then(|v| v.as_array())
+                .is_some_and(|a| a.is_empty());
+            if is_empty {
+                state
+                    .devices
+                    .telemetry
+                    .latest(&device_source_id, m)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|p| p.timestamp)
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
     ok(json!({
         "device_id": device_id,
         "metrics": target_metrics,
@@ -708,6 +733,7 @@ pub async fn get_device_telemetry_handler(
         "start": start,
         "end": end,
         "aggregated": aggregate.is_some(),
+        "latest_timestamp": latest_timestamp,
         "pagination": build_pagination(
             metric.as_deref(),
             offset,
@@ -917,6 +943,7 @@ pub async fn get_device_telemetry_summary_handler(
     // Get all metrics from storage to identify virtual metrics
     // True virtual metrics = Transform-generated (start with transform., virtual., computed., derived.)
     // Auto-extracted metrics = have dot notation like values.battery - exclude these
+    let mut non_template_runtime_metrics: Vec<String> = Vec::new();
     let mut virtual_metrics_set: std::collections::HashSet<String> =
         std::collections::HashSet::new();
 
@@ -950,36 +977,25 @@ pub async fn get_device_telemetry_summary_handler(
             template_metric_names
         );
 
-        // Only mark as virtual if:
-        // 1. Not in template
-        // 2. Not _raw
-        // 3. Starts with a transform namespace (e.g., "transform.", "virtual.")
-        //    OR is a sub-path of a template metric (e.g., "values.devName" when template has "values")
+        // Include non-template metrics stored on the device: transform namespaces
+        // (transform.*, virtual.*, ...), container sub-metrics (values.*), and
+        // runtime / AI-written free-named metrics so Dashboard & Summary stay
+        // consistent with GET /api/devices/:id/telemetry and /current.
         for metric in all_storage_metrics {
             if metric != "_raw" && !template_metric_names.contains(&metric) {
-                // Check if this is a true Transform-generated virtual metric
-                // Transform metrics use dot notation: transform.count, virtual.avg
                 let is_transform_metric =
                     transform_namespaces.iter().any(|p| metric.starts_with(p));
-
-                // Check if this is a sub-metric of a template container metric
-                // e.g., template defines "values" and storage has "values.devName"
                 let is_sub_metric = template_metric_names
                     .iter()
                     .any(|t| metric.starts_with(&format!("{}.", t)));
 
-                tracing::debug!(
-                    "Metric '{}': is_transform={}, is_sub_metric={}, in_storage=true",
-                    metric,
-                    is_transform_metric,
-                    is_sub_metric
-                );
-
                 if is_transform_metric || is_sub_metric {
                     virtual_metrics_set.insert(metric.clone());
-                    if !template_metrics.contains(&metric) {
-                        template_metrics.push(metric);
-                    }
+                } else {
+                    non_template_runtime_metrics.push(metric.clone());
+                }
+                if !template_metrics.contains(&metric) {
+                    template_metrics.push(metric);
                 }
             }
         }
@@ -1044,6 +1060,21 @@ pub async fn get_device_telemetry_summary_handler(
                     "-".to_string(),
                     "float".to_string(),
                     true,
+                ),
+            );
+        }
+    }
+
+    // Add runtime / AI-written free-named metrics (provenance is enriched in build_summary_entry)
+    for runtime_metric in &non_template_runtime_metrics {
+        if !metric_info_map.contains_key(runtime_metric) {
+            metric_info_map.insert(
+                runtime_metric.clone(),
+                (
+                    runtime_metric.clone(),
+                    "-".to_string(),
+                    "string".to_string(),
+                    false,
                 ),
             );
         }
@@ -1444,18 +1475,46 @@ async fn build_summary_entry(
             .await
             .ok()
             .flatten();
-        Some(json!({
+        let provenance = latest
+            .as_ref()
+            .map(|p| super::metrics::extract_point_provenance(p.metadata.as_ref()))
+            .unwrap_or_default();
+        let effective_virtual = *is_virtual || provenance.is_ai();
+        let effective_unit = if unit == "-" {
+            provenance.unit.as_deref().unwrap_or(unit.as_str())
+        } else {
+            unit.as_str()
+        };
+        let effective_data_type = if provenance.is_ai() {
+            latest
+                .as_ref()
+                .map(|p| super::metrics::infer_metric_data_type(&p.value))
+                .unwrap_or(data_type.as_str())
+        } else {
+            data_type.as_str()
+        };
+        let mut entry = json!({
             "display_name": display_name,
-            "unit": unit,
-            "data_type": data_type,
-            "is_virtual": is_virtual,
+            "unit": effective_unit,
+            "data_type": effective_data_type,
+            "is_virtual": effective_virtual,
             "current": latest.as_ref().map(|p| metric_value_to_json(&p.value)),
             "current_timestamp": latest.map(|p| p.timestamp),
             "avg": agg.avg,
             "min": agg.min,
             "max": agg.max,
             "count": agg.count,
-        }))
+        });
+        if let Some(ref src) = provenance.source {
+            entry["source"] = json!(src);
+        }
+        if let Some(ref aid) = provenance.source_agent_id {
+            entry["source_agent_id"] = json!(aid);
+        }
+        if let Some(ref aname) = provenance.source_agent_name {
+            entry["source_agent_name"] = json!(aname);
+        }
+        Some(entry)
     } else if let Ok(current_values) = state.devices.service.get_current_metrics(device_id).await {
         current_values.get(metric_name).map(|val| {
             json!({

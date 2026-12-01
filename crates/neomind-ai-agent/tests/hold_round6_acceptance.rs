@@ -114,6 +114,7 @@ async fn lookback_filter_drops_stale_aggregates() {
                 name: "diag".into(),
                 depends_on: vec!["meter_15m".into()],
                 description: None,
+                write_targets: vec![],
             }],
             publish: false,
         },

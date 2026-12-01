@@ -625,13 +625,13 @@ pub async fn get_device_current_handler(
         // 1h of no uploads, even though storage still held the last capture. The batch
         // endpoint (getDevicesCurrentBatch_handler) already uses latest() without a window;
         // keeping this path consistent.
-        let value = match state
+        let latest_point = match state
             .devices
             .telemetry
             .latest(&device_source_id, &metric_name)
             .await
         {
-            Ok(Some(point)) => Some(super::metrics::value_to_json(&point.value)),
+            Ok(Some(point)) => Some(point),
             Ok(None) => {
                 tracing::debug!("No data found in storage for {}/{}", device_id, metric_name);
                 None
@@ -646,6 +646,13 @@ pub async fn get_device_current_handler(
                 None
             }
         };
+        let value = latest_point
+            .as_ref()
+            .map(|p| super::metrics::value_to_json(&p.value));
+        let provenance = latest_point
+            .as_ref()
+            .map(|p| super::metrics::extract_point_provenance(p.metadata.as_ref()))
+            .unwrap_or_default();
 
         // Hide only legacy uplink dumps stored under undeclared `value`
         // (object/array / stringified JSON). Scalar auto-extract stays.
@@ -653,17 +660,40 @@ pub async fn get_device_current_handler(
             continue;
         }
 
-        metrics_data.insert(
-            metric_name.clone(),
-            json!({
-                "name": metric_name,
-                "display_name": display_name,
-                "unit": unit,
-                "data_type": data_type_str,
-                "value": value,
-                "is_virtual": is_virtual_flag,
-            }),
-        );
+        let effective_virtual = is_virtual_flag || (!is_template && provenance.is_ai());
+        let effective_unit = if unit == "-" {
+            provenance.unit.clone().unwrap_or(unit)
+        } else {
+            unit
+        };
+        let effective_type = if !is_template && provenance.is_ai() {
+            latest_point
+                .as_ref()
+                .map(|p| super::metrics::infer_metric_data_type(&p.value).to_string())
+                .unwrap_or(data_type_str)
+        } else {
+            data_type_str
+        };
+
+        let mut metric_obj = json!({
+            "name": metric_name,
+            "display_name": display_name,
+            "unit": effective_unit,
+            "data_type": effective_type,
+            "value": value,
+            "is_virtual": effective_virtual,
+        });
+        if let Some(ref src) = provenance.source {
+            metric_obj["source"] = json!(src);
+        }
+        if let Some(ref aid) = provenance.source_agent_id {
+            metric_obj["source_agent_id"] = json!(aid);
+        }
+        if let Some(ref aname) = provenance.source_agent_name {
+            metric_obj["source_agent_name"] = json!(aname);
+        }
+
+        metrics_data.insert(metric_name.clone(), metric_obj);
     }
 
     ok(json!({

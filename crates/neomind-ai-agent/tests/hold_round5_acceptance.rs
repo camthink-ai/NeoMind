@@ -107,6 +107,7 @@ async fn lookback_mixed_window_prompt_drops_out_of_window_points() {
                 name: "diag".into(),
                 depends_on: vec!["meter_15m".into()],
                 description: None,
+                write_targets: vec![],
             }],
             publish: false,
         },

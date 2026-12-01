@@ -103,6 +103,74 @@ pub fn value_to_json(value: &MetricValue) -> serde_json::Value {
     }
 }
 
+/// Provenance metadata extracted from a telemetry `DataPoint`.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct PointProvenance {
+    pub source: Option<String>,
+    pub source_agent_id: Option<String>,
+    pub source_agent_name: Option<String>,
+    pub unit: Option<String>,
+}
+
+impl PointProvenance {
+    pub(crate) fn is_ai(&self) -> bool {
+        self.source.as_deref() == Some("ai") || self.source_agent_id.is_some()
+    }
+}
+
+pub(crate) fn extract_point_provenance(metadata: Option<&serde_json::Value>) -> PointProvenance {
+    let Some(meta) = metadata.and_then(|v| v.as_object()) else {
+        return PointProvenance::default();
+    };
+    let source = meta
+        .get("source")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let source_agent_id = meta
+        .get("agent_id")
+        .or_else(|| meta.get("source_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let source_agent_name = meta
+        .get("agent_name")
+        .or_else(|| meta.get("source_name"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let unit = meta
+        .get("unit")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    PointProvenance {
+        source: if source.is_none() && source_agent_id.is_some() {
+            Some("ai".to_string())
+        } else {
+            source
+        },
+        source_agent_id,
+        source_agent_name,
+        unit,
+    }
+}
+
+pub(crate) fn infer_metric_data_type(value: &MetricValue) -> &'static str {
+    match value {
+        MetricValue::Integer(_) => "integer",
+        MetricValue::Float(_) => "float",
+        MetricValue::Boolean(_) => "boolean",
+        MetricValue::Binary(_) => "binary",
+        MetricValue::Array(_) => "array",
+        MetricValue::String(_) | MetricValue::Null => "string",
+    }
+}
+
 /// Request body for writing a metric data point.
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct WriteMetricRequest {
@@ -112,6 +180,21 @@ pub struct WriteMetricRequest {
     pub value: serde_json::Value,
     /// Timestamp in milliseconds (defaults to now).
     pub timestamp: Option<i64>,
+    /// Mark as virtual/derived metric (does not refresh device liveness or re-trigger event agents).
+    #[serde(default)]
+    pub is_virtual: Option<bool>,
+    /// Optional origin tag (`"ai"` | `"virtual"`).
+    #[serde(default)]
+    pub source: Option<String>,
+    /// Optional producer ID (e.g. AI agent ID).
+    #[serde(default)]
+    pub source_id: Option<String>,
+    /// Optional producer display name (e.g. AI agent name).
+    #[serde(default)]
+    pub source_name: Option<String>,
+    /// Optional display unit for newly defined metrics.
+    #[serde(default)]
+    pub unit: Option<String>,
 }
 
 /// Write a metric data point for a device.
@@ -133,6 +216,13 @@ pub async fn write_metric_handler(
     State(state): State<ServerState>,
     Json(req): Json<WriteMetricRequest>,
 ) -> HandlerResult<serde_json::Value> {
+    let metric_name = req.metric.trim();
+    if metric_name.is_empty() || metric_name == "_raw" || metric_name.chars().count() > 128 {
+        return Err(ErrorResponse::bad_request(
+            "Invalid metric name: must be 1..=128 characters and cannot be '_raw'",
+        ));
+    }
+
     let metric_value = json_to_metric_value(&req.value);
     // The API contract documents milliseconds, but telemetry storage is
     // SECONDS (every other write path uses Utc::now().timestamp()) — the
@@ -145,13 +235,98 @@ pub async fn write_metric_handler(
         .unwrap_or_else(|| chrono::Utc::now().timestamp_millis());
     let timestamp_secs = timestamp_ms / 1000;
     let source_id = format!("device:{}", device_id);
+    let source_tag = req
+        .source
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let is_virtual_write = req.is_virtual == Some(true)
+        || source_tag
+            .as_deref()
+            .is_some_and(|s| matches!(s, "ai" | "virtual"));
+
+    if is_virtual_write {
+        let mut meta = serde_json::Map::new();
+        if let Some(ref src) = source_tag {
+            meta.insert("source".into(), json!(src));
+            if src == "ai" {
+                if let Some(ref sid) = req.source_id {
+                    meta.insert("agent_id".into(), json!(sid));
+                }
+                if let Some(ref sname) = req.source_name {
+                    meta.insert("agent_name".into(), json!(sname));
+                }
+            }
+        } else {
+            meta.insert("source".into(), json!("virtual"));
+        }
+        if let Some(ref sid) = req.source_id {
+            meta.insert("source_id".into(), json!(sid));
+        }
+        if let Some(ref sname) = req.source_name {
+            meta.insert("source_name".into(), json!(sname));
+        }
+        if let Some(unit) = req.unit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            meta.insert("unit".into(), json!(unit));
+        }
+        let meta_val = serde_json::Value::Object(meta);
+
+        let core_value = metric_publish::devices_to_core(&metric_value);
+        if let Some(bus) = &state.core.event_bus {
+            let publisher = metric_publish::VirtualMetricPublisher {
+                event_bus: bus.clone(),
+                time_series: state.devices.telemetry.clone(),
+                value_provider: state.automation.value_provider.clone(),
+                rule_engine: state.automation.rule_engine.clone(),
+            };
+            publisher
+                .publish_virtual_metric_with_metadata(
+                    &source_id,
+                    None,
+                    metric_name,
+                    &core_value,
+                    timestamp_secs,
+                    Some(1.0),
+                    Some(("device", device_id.as_str())),
+                    Some(meta_val),
+                )
+                .await;
+        } else {
+            let mut point = DataPoint::new(timestamp_secs, metric_value);
+            point.quality = Some(1.0);
+            point.metadata = Some(meta_val);
+            state
+                .devices
+                .telemetry
+                .write(&source_id, metric_name, point)
+                .await
+                .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
+        }
+
+        // Flush buffered writes immediately so follow-up range queries and current-metrics
+        // reads after AI/virtual metric writes see the new metric right away.
+        let telemetry = state.devices.telemetry.clone();
+        let _ = tokio::task::spawn_blocking(move || telemetry.flush()).await;
+
+        return ok(json!({
+            "device_id": device_id,
+            "metric": metric_name,
+            "timestamp": timestamp_ms,
+            "written": true,
+            "is_virtual": true,
+            "source": source_tag.unwrap_or_else(|| "virtual".to_string()),
+            "unit": req.unit,
+        }));
+    }
+
     // Clone for the event publish below; the point takes ownership.
     let point = DataPoint::new(timestamp_secs, metric_value.clone());
 
     state
         .devices
         .telemetry
-        .write(&source_id, &req.metric, point)
+        .write(&source_id, metric_name, point)
         .await
         .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
 
@@ -166,7 +341,7 @@ pub async fn write_metric_handler(
     if let Some(bus) = &state.core.event_bus {
         let core_value = metric_publish::devices_to_core(&metric_value);
         let event_device_id = device_id.clone();
-        let event_metric = req.metric.clone();
+        let event_metric = metric_name.to_string();
         let event_ts = timestamp_secs;
         let _ = bus
             .publish(neomind_core::NeoMindEvent::DeviceMetric {
@@ -182,7 +357,7 @@ pub async fn write_metric_handler(
 
     ok(json!({
         "device_id": device_id,
-        "metric": req.metric,
+        "metric": metric_name,
         "timestamp": timestamp_ms,
         "written": true,
     }))
@@ -264,6 +439,11 @@ mod event_publish_tests {
                 metric: "temperature".to_string(),
                 value: serde_json::json!(42.5),
                 timestamp: Some(1786890000000i64), // millis per the API contract
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
             }),
         )
         .await;
@@ -291,5 +471,67 @@ mod event_publish_tests {
             saw,
             "REST metric write did NOT publish DeviceMetric — rules/dashboards/push would silently miss REST-ingested data"
         );
+    }
+
+    #[tokio::test]
+    async fn virtual_ai_metric_write_attaches_provenance_and_marks_is_virtual() {
+        let state = ServerState::new_for_testing().await;
+        let bus = state
+            .core
+            .event_bus
+            .clone()
+            .expect("test state has an event bus");
+        let mut rx = bus.subscribe();
+
+        let resp = write_metric_handler(
+            Path("cam-zone-a".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: "person_count".to_string(),
+                value: serde_json::json!(4),
+                timestamp: Some(1786890100000i64),
+                is_virtual: None,
+                source: Some("ai".to_string()),
+                source_id: Some("agent_1".to_string()),
+                source_name: Some("Lobby Counter".to_string()),
+                unit: Some("人".to_string()),
+            }),
+        )
+        .await;
+        assert!(resp.is_ok(), "ai write failed: {:?}", resp.err());
+
+        let pt = state
+            .devices
+            .telemetry
+            .latest("device:cam-zone-a", "person_count")
+            .await
+            .unwrap()
+            .expect("stored AI device point");
+        assert_eq!(pt.value, neomind_devices::MetricValue::Integer(4));
+        let prov = super::extract_point_provenance(pt.metadata.as_ref());
+        assert_eq!(prov.source.as_deref(), Some("ai"));
+        assert_eq!(prov.source_agent_id.as_deref(), Some("agent_1"));
+        assert_eq!(prov.source_agent_name.as_deref(), Some("Lobby Counter"));
+        assert_eq!(prov.unit.as_deref(), Some("人"));
+
+        let mut saw_virtual = false;
+        while let Ok(Some((event, _))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), rx.recv()).await
+        {
+            if let neomind_core::NeoMindEvent::DeviceMetric {
+                device_id,
+                metric,
+                is_virtual,
+                ..
+            } = event
+            {
+                if device_id == "device:cam-zone-a" && metric == "person_count" {
+                    assert_eq!(is_virtual, Some(true));
+                    saw_virtual = true;
+                    break;
+                }
+            }
+        }
+        assert!(saw_virtual, "expected is_virtual DeviceMetric event");
     }
 }

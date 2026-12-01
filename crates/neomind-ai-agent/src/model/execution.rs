@@ -119,6 +119,9 @@ pub struct AgentExecutionRecord {
     /// Submit provenance: `schedule` | `event` | `manual` | `rule` | `extension`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trigger_source: Option<String>,
+    /// Source device ID when triggered by a device event (used by `TriggerDevice` output targets).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger_device_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stale_config: Option<bool>,
     pub evidence: EvidenceReport,
