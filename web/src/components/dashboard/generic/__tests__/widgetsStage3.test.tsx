@@ -205,7 +205,41 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByRole('button', { name: /reboot/i })).toBeDisabled()
   })
 
-  it('StatusTable renders metrics rows and supports device fleet search + offline filter', () => {
+  it('StatusTable renders metrics rows with sparklines/units and supports device fleet search + offline filter', () => {
+    const sysMetrics = [
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage', mode: 'timeseries' },
+      { type: 'system', source: 'system', id: 'neomind', field: 'uptime_secs', metricId: 'uptime_secs', mode: 'timeseries' },
+    ] as any
+    mockUseDataSource.mockReturnValue({
+      data: [
+        [
+          { timestamp: 1000, value: 18.2 },
+          { timestamp: 2000, value: 36.4 },
+          { timestamp: 3000, value: 44.8 },
+        ],
+        [
+          { timestamp: 1000, value: 3665 },
+          { timestamp: 2000, value: 3725 },
+        ],
+      ],
+      sources: sysMetrics,
+      loading: false,
+      error: null,
+    })
+    const metricsView = render(<StatusTable dataSource={sysMetrics} tableMode="metrics" title="System Telemetry" showSparkline />)
+    const hookOpts = mockUseDataSource.mock.calls[mockUseDataSource.mock.calls.length - 1]?.[1] as {
+      sourceTransform?: (ds: any) => any
+      preserveMultiple?: boolean
+    }
+    expect(hookOpts?.preserveMultiple).toBe(true)
+    expect(typeof hookOpts?.sourceTransform).toBe('function')
+    expect(hookOpts?.sourceTransform?.(sysMetrics[0])?.params?.includeRawPoints).toBe(true)
+    expect(screen.getByText('CPU Usage')).toBeInTheDocument()
+    expect(screen.getByText(/44\.8/)).toBeInTheDocument()
+    expect(screen.getByText('1h 2m')).toBeInTheDocument()
+    expect(metricsView.container.querySelectorAll('polyline').length).toBeGreaterThanOrEqual(2)
+    metricsView.unmount()
+
     render(<StatusTable tableMode="devices" title="Fleet" />)
     expect(screen.getByText('Sensor A')).toBeInTheDocument()
     expect(screen.getByText('Gateway B')).toBeInTheDocument()

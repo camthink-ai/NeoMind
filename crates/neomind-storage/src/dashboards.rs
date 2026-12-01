@@ -250,7 +250,8 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                 "property": metric,
                 "metricId": metric,
                 "systemMetric": metric,
-                "mode": "latest"
+                "mode": "latest",
+                "refresh": 5
             })
         };
         let sys_series = |id: &str, metric: &str| {
@@ -265,7 +266,8 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                 "systemMetric": metric,
                 "mode": "timeseries",
                 "limit": 120,
-                "timeWindow": { "type": "last_1hour" }
+                "timeWindow": { "type": "last_1hour" },
+                "refresh": 15
             })
         };
 
@@ -1173,9 +1175,11 @@ mod tests {
                 if let Some(arr) = ds.as_array() {
                     for entry in arr {
                         assert_eq!(entry["source"], "system");
+                        assert!(entry["refresh"].as_u64().is_some_and(|r| r > 0 && r <= 60));
                     }
                 } else {
                     assert_eq!(ds["source"], "system");
+                    assert!(ds["refresh"].as_u64().is_some_and(|r| r > 0 && r <= 60));
                 }
             }
         }

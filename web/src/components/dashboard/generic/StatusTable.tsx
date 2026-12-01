@@ -6,13 +6,14 @@
  * - 'devices': displays fleet devices with DeviceStatusBadge, search, and offline filter
  */
 
-import { useState, useMemo, memo } from 'react'
+import { useState, useMemo, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { formatRelativeTime } from '@/lib/utils/format'
 import { useStore } from '@/store'
 import { useDataSource } from '@/hooks/useDataSource'
+import { toTelemetrySource } from '@/lib/chartTelemetry'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
 import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
@@ -153,9 +154,14 @@ export const StatusTable = memo(function StatusTable({
 
   const effectiveMode = tableMode ?? (sources.length > 0 ? 'metrics' : 'devices')
 
+  const telemetrySourceTransform = useCallback(
+    (ds: DataSource): DataSource | undefined => toTelemetrySource(ds, ds.limit ?? 50, ds.timeRange ?? 1),
+    [],
+  )
+
   const { data, loading, error } = useDataSource<unknown>(
     effectiveMode === 'metrics' ? dataSource : undefined,
-    { preserveMultiple: true },
+    { preserveMultiple: true, sourceTransform: telemetrySourceTransform },
   )
 
   const devices = useStore((s) => s.devices)
