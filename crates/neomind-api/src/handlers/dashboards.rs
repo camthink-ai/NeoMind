@@ -4095,14 +4095,14 @@ mod dto_contract_tests {
     #[test]
     fn resolve_builtin_template_supports_system_health_and_overview_alias() {
         let sys = super::resolve_builtin_template("system-health").expect("system-health template");
-        assert_eq!(sys.components.len(), 8);
+        assert_eq!(sys.components.len(), 9);
         let overview = super::resolve_builtin_template("overview").expect("overview alias");
         assert_eq!(overview.id, "system-health");
         assert!(super::resolve_builtin_template("iot-overview").is_none());
         assert!(super::resolve_builtin_template("blank").is_some());
 
-        // Regression check: auto_layout_components must not stretch clock-banner/section-header
-        // height from h=1 to h=2 or cascade subsequent system-health widgets downward.
+        // Regression check: auto_layout_components preserves clock-banner (h=1), 3 gauges + KPI grid (y=1),
+        // two area charts (y=4), and bottom status-table + process trend chart (y=7).
         let req_components = super::template_components_to_create(sys).expect("convert template");
         let mut staged: Vec<_> = req_components
             .iter()
@@ -4120,18 +4120,13 @@ mod dto_contract_tests {
             ),
             (0, 0, 12, 1)
         );
-        assert_eq!(staged[1].0.id, "sys-section");
-        assert_eq!(
-            (
-                staged[1].0.position.x,
-                staged[1].0.position.y,
-                staged[1].0.position.w,
-                staged[1].0.position.h
-            ),
-            (0, 1, 12, 1)
-        );
-        assert_eq!(staged[2].0.position.y, 2);
-        assert_eq!(staged[5].0.position.y, 5);
-        assert_eq!(staged[7].0.position.y, 9);
+        assert_eq!(staged[1].0.id, "sys-cpu-gauge");
+        assert_eq!(staged[1].0.position.y, 1);
+        assert_eq!(staged[4].0.id, "sys-runtime-kpis");
+        assert_eq!(staged[4].0.position.y, 1);
+        assert_eq!(staged[5].0.position.y, 4);
+        assert_eq!(staged[6].0.position.y, 4);
+        assert_eq!(staged[7].0.position.y, 7);
+        assert_eq!(staged[8].0.position.y, 7);
     }
 }

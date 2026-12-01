@@ -281,51 +281,54 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                     serde_json::json!({
                         "id": "sys-clock",
                         "type": "clock-banner",
-                        "title": "System Overview",
+                        "title": "Host & System Monitor",
                         "position": { "x": 0, "y": 0, "w": 12, "h": 1 },
                         "config": { "hourFormat": "24h", "showSeconds": true, "showDate": true, "showSystemSummary": true }
                     }),
                     serde_json::json!({
-                        "id": "sys-section",
-                        "type": "section-header",
-                        "title": "Host & Runtime Resources",
-                        "position": { "x": 0, "y": 1, "w": 12, "h": 1 },
-                        "config": { "variant": "bar" }
-                    }),
-                    serde_json::json!({
                         "id": "sys-cpu-gauge",
                         "type": "gauge",
-                        "title": "CPU Usage",
-                        "position": { "x": 0, "y": 2, "w": 3, "h": 3 },
+                        "title": "CPU",
+                        "position": { "x": 0, "y": 1, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "cpu_usage"),
-                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90 }
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90, "cardStyle": "accent" }
                     }),
                     serde_json::json!({
                         "id": "sys-mem-gauge",
                         "type": "gauge",
-                        "title": "Memory Usage",
-                        "position": { "x": 3, "y": 2, "w": 3, "h": 3 },
+                        "title": "Memory",
+                        "position": { "x": 2, "y": 1, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "memory_percent"),
-                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90 }
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90, "cardStyle": "accent" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-disk-gauge",
+                        "type": "gauge",
+                        "title": "Disk",
+                        "position": { "x": 4, "y": 1, "w": 2, "h": 3 },
+                        "data_source": sys_latest("host", "disk_usage_percent"),
+                        "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 80, "dangerThreshold": 95, "cardStyle": "accent" }
                     }),
                     serde_json::json!({
                         "id": "sys-runtime-kpis",
                         "type": "kpi-group",
-                        "title": "Runtime Summary",
-                        "position": { "x": 6, "y": 2, "w": 6, "h": 3 },
+                        "title": "Host & Runtime Overview",
+                        "position": { "x": 6, "y": 1, "w": 6, "h": 3 },
                         "data_source": [
-                            sys_latest("host", "disk_usage_percent"),
-                            sys_latest("neomind", "process_memory_mb"),
+                            sys_latest("host", "used_memory_gb"),
+                            sys_latest("host", "disk_free_gb"),
+                            sys_latest("neomind", "data_dir_mb"),
                             sys_latest("neomind", "process_cpu_percent"),
+                            sys_latest("neomind", "process_memory_mb"),
                             sys_latest("neomind", "uptime_secs")
                         ],
-                        "config": { "columns": 2, "showTrend": true }
+                        "config": { "columns": 3, "showTrend": true }
                     }),
                     serde_json::json!({
                         "id": "sys-cpu-mem-trend",
-                        "type": "line-chart",
+                        "type": "area-chart",
                         "title": "CPU & Memory Trend",
-                        "position": { "x": 0, "y": 5, "w": 6, "h": 4 },
+                        "position": { "x": 0, "y": 4, "w": 6, "h": 3 },
                         "data_source": [
                             sys_series("host", "cpu_usage"),
                             sys_series("host", "memory_percent")
@@ -334,29 +337,41 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                     }),
                     serde_json::json!({
                         "id": "sys-net-trend",
-                        "type": "line-chart",
-                        "title": "Network Throughput",
-                        "position": { "x": 6, "y": 5, "w": 6, "h": 4 },
+                        "type": "area-chart",
+                        "title": "Network I/O",
+                        "position": { "x": 6, "y": 4, "w": 6, "h": 3 },
                         "data_source": [
                             sys_series("host", "net_rx_kbps"),
                             sys_series("host", "net_tx_kbps")
                         ],
-                        "config": { "unit": "KB/s", "showLegend": true, "showGrid": true }
+                        "config": { "unit": "KB/s", "showLegend": true, "showSummary": true, "showGrid": true }
                     }),
                     serde_json::json!({
                         "id": "sys-metrics-table",
                         "type": "status-table",
-                        "title": "System Metrics",
-                        "position": { "x": 0, "y": 9, "w": 12, "h": 4 },
+                        "title": "System Telemetry",
+                        "position": { "x": 0, "y": 7, "w": 7, "h": 3 },
                         "data_source": [
                             sys_series("host", "cpu_usage"),
                             sys_series("host", "memory_percent"),
+                            sys_series("host", "used_memory_gb"),
                             sys_series("host", "disk_usage_percent"),
+                            sys_series("host", "net_rx_kbps"),
                             sys_series("neomind", "process_cpu_percent"),
                             sys_series("neomind", "process_memory_mb"),
                             sys_series("neomind", "uptime_secs")
                         ],
                         "config": { "tableMode": "metrics", "showSparkline": true }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-process-trend",
+                        "type": "area-chart",
+                        "title": "NeoMind Memory Trend",
+                        "position": { "x": 7, "y": 7, "w": 5, "h": 3 },
+                        "data_source": [
+                            sys_series("neomind", "process_memory_mb")
+                        ],
+                        "config": { "unit": "MB", "showSummary": true, "showGrid": true }
                     }),
                 ],
                 required_resources: Some(RequiredResources {
@@ -1152,7 +1167,7 @@ mod tests {
         assert_eq!(ids, vec!["system-health", "blank"]);
 
         let sys = &templates[0];
-        assert_eq!(sys.components.len(), 8);
+        assert_eq!(sys.components.len(), 9);
         for comp in &sys.components {
             if let Some(ds) = comp.get("data_source") {
                 if let Some(arr) = ds.as_array() {
