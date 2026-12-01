@@ -7,6 +7,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.3] - 2026-12-01 — Dashboard overhaul, host system telemetry, AI agent device metric writeback & realtime AI/virtual data sources
+
+Dashboard 2.0 platform iteration, host telemetry sampling, declarative AI agent multi-device free-named metric writeback, and realtime WebSocket/store alignment following `v1.4.2`. Product version **1.4.3** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Added
+- **Host system telemetry sampler (`system_metrics.rs`, `retention.rs`, `settings.rs`)**:
+  - Added a background `system:host` sampler (`cpu_usage`, `memory_percent`, `memory_used_mb`, `memory_total_mb`, `disk_percent`, `load_1m`, `uptime_secs`) with configurable retention (`system_metrics_retention`, exposed via `GET/PUT /api/settings/retention` and Preferences UI) and `system:host` timeseries bindings for dashboards.
+- **Dashboard 2.0 widget suite, built-in templates, undo/redo & export/import (`dashboards.rs`, `dashboardTemplates.ts`, `dashboardExportImport.ts`, `dashboardCrudSlice.ts`)**:
+  - Added 7 built-in dashboard widgets (`AlertFeed`, `ClockBanner`, `DeviceCard`, `GaugeChart`, `KpiGroupCard`, `SectionHeader`, `StatusTable`), shared `TimeSeriesChartCore` / `WidgetCardFrame` / `DashboardViewContext`, `CreateDashboardDialog` (`system-health` out-of-the-box system monitor + `blank` canvas), `neomind dashboard create --template`, per-dashboard undo/redo history, and JSON export/import round-trip.
+  - Added anti-hallucination guardrails in `dashboard-management` skill, CLI, and handlers (`dashboards.rs`) so built-in `system-health` templates are never treated as empty-device fabrication or misled onto IoT queries.
+- **Declarative AI agent → multi-device free-named metric writeback (`spec.rs`, `execution.rs`, `ai_agent_runtime.rs`, `agent_cmd.rs`, `ActionsOutputSection.tsx`, `DeviceDetail.tsx`)**:
+  - Added per-field `write_targets` (`Device { device_id }` or `TriggerDevice`, optional custom `metric` name and `unit`) on `OutputField`, allowing single-pass `structured` (zero-tool) and `focused` agents — including small multimodal VLMs (`supports_tools: false`) — to write newly defined free-named metrics directly back to one or multiple devices with `source: "ai"`, `agent_id`, `agent_name`, `execution_id`, and `unit` metadata, `is_virtual: Some(true)` self-trigger/liveness protection, and immediate `RuleEngine` refresh.
+  - Extended `neomind device write-metric` with `--source` (e.g. `ai`) and `--unit`, `parse_output_schema_arg` in `neomind agent create/update`, REST `/api/devices/:id/metrics` (`is_virtual`, `source`, `source_id`, `source_name`, `unit`), `/api/devices/:id/current` & `query_telemetry` auto-discovery of non-template AI/virtual metrics, and frontend `ActionsOutputSection` / `AgentDetailPanel` / `DeviceDetail` / `UnifiedDataSourceConfig` AI badges & target editors.
+  - Added comprehensive CI & live local LLM E2E suites covering multi-device fleet control, greenhouse sensor-to-actuator control cycles, multimodal vision (`minicpm-v-4.7-1b`) + sensor fusion, downstream agent chaining, and NE302 12-field waybill OCR event-triggered writeback without self-loops.
+
+### Changed
+- **Zero-tool default for `--execution-mode structured` & clean downgraded prompts (`agent_cmd.rs`, `agent_ports.rs`, `agent-management.md`)**:
+  - Defaulted `tool_policy` to `"disabled"` (keeping `shell` only when `--notify on=judgment`) for `--execution-mode structured` CLI creates so small/multimodal models without `supports_tools` receive clean prompts and omit redundant warnings; stripped contradictory tool-enabled opener instructions when runtime downgrades a non-tool backend.
+- **UI polish on Agent detail, editor & `ExecutionDetailDialog` (`AgentDetailPanel.tsx`, `ActionsOutputSection.tsx`, `structuredOutputUtils.ts`)**:
+  - Fixed output field crowding in preview, aligned row spacing across Trigger & Pacing and Model & Tool Policy sections, and prevented long structured output lines from wrapping poorly.
+
+### Fixed
+- **Immediate `<500ms` visibility of newly written free-named metrics (`timeseries/mod.rs`, `query.rs`, `ai_agent_runtime.rs`, `handlers/devices/metrics.rs`)**:
+  - Unified `WriteBuffer` and `latest_cache` metric names into `TimeSeriesStore::list_metrics` and `list_all_metrics_grouped` (preserving cold-start DB index rebuilds), and flushed buffered writes after `write_targets` and virtual/AI metric writes so follow-up telemetry queries see new metrics immediately.
+- **Realtime WS & `mode: 'latest'` updates for `ai:`, `transform:`, and `is_virtual` metrics (`deviceSlice.ts`, `fetch.ts`, `useStoreSource.ts`)**:
+  - Added `fetchDerivedMetricLatest` and `mode: 'latest'` routing for `ai` and `transform` sources so Dashboard cards bound to `ai:{id}:{field}` / `transform:{id}:{field}` populate on load and live-update via WebSocket; forwarded `isVirtual` into `updateDeviceMetric` so virtual/AI device metric writes refresh UI & flat dotted keys (`virtual.ocr.*`) immediately without marking offline devices online.
+
+### Verification
+- `python3 scripts/extract_changelog.py --version 1.4.3 --check` gates this section.
+
+---
+
 ## [1.4.2] - 2026-11-30 — Chat cancellation recovery, Agent V2 observability & UX polish, edge-LLM CLI ergonomics & eval milestone
 
 Focused stability, UX polish, Agent V2 observability, and edge-LLM CLI ergonomics release following `v1.4.1`. Product version **1.4.2** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
