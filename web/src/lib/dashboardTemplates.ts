@@ -278,7 +278,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       },
       {
         type: 'image-display',
-        title: 'Edge AI Vision',
+        title: 'CamThink · NeoMind',
         position: { x: 8, y: 7, w: 4, h: 5 },
         config: {
           src: '/demo-edge-vision.jpg',
@@ -286,7 +286,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           rounded: true,
           showTitle: true,
           zoomable: true,
-          caption: 'Edge AI Demo · Connect a camera stream to go live',
+          caption: 'CamThink Edge AI Hardware · Powered by NeoMind',
         },
       },
       {
