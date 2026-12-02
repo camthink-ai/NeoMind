@@ -102,11 +102,11 @@ export const responsiveCols = {
 export const valueCardSize = {
   sm: {
     // Compact KPI card for dense 2x1 / 1x1 grids
-    padding: 'px-2.5 py-1.5',
+    padding: 'px-3 py-2.5',
     headerPadding: 'pb-1',
     titleText: 'text-xs',
     labelText: 'text-[11px]',
-    valueText: 'text-base sm:text-lg font-semibold tracking-tight tabular-nums leading-none',
+    valueText: 'text-base sm:text-lg font-semibold tracking-tight tabular-nums leading-[1.15]',
     iconSize: 'w-3 h-3',
     iconContainer: 'w-5 h-5',
     contentGap: 'gap-1.5',
@@ -114,12 +114,12 @@ export const valueCardSize = {
     radius: 'rounded-md',
   },
   md: {
-    // Standard balanced KPI card — fits cleanly in h=1 (60px) and expands cleanly in h=2+
-    padding: 'px-3.5 py-2',
+    // Standard balanced KPI card — symmetric top/bottom padding across h=1 and h=2+
+    padding: 'px-4 py-3.5',
     headerPadding: 'pb-1.5',
     titleText: 'text-xs font-medium',
     labelText: 'text-xs',
-    valueText: 'text-xl sm:text-2xl font-semibold tracking-tight tabular-nums leading-none',
+    valueText: 'text-xl sm:text-2xl font-semibold tracking-tight tabular-nums leading-[1.15]',
     iconSize: 'w-3.5 h-3.5',
     iconContainer: 'w-6 h-6',
     contentGap: 'gap-2',
@@ -128,11 +128,11 @@ export const valueCardSize = {
   },
   lg: {
     // Prominent KPI card for hero/expanded grids
-    padding: 'px-4 py-2.5',
+    padding: 'px-5 py-4',
     headerPadding: 'pb-2',
     titleText: 'text-[13px] font-medium',
     labelText: 'text-[13px]',
-    valueText: 'text-2xl sm:text-3xl font-bold tracking-tight tabular-nums leading-none',
+    valueText: 'text-2xl sm:text-3xl font-bold tracking-tight tabular-nums leading-[1.15]',
     iconSize: 'w-4 h-4',
     iconContainer: 'w-7 h-7',
     contentGap: 'gap-2.5',

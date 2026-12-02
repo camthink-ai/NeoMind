@@ -7,7 +7,7 @@
  * leading-zero/long numeric IDs, booleans, and JSON objects.
  */
 
-import { useMemo, useId, memo } from 'react'
+import { useMemo, useId, memo, useRef, useState, useLayoutEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, ArrowDownRight, Minus, Activity, TrendingUp, TrendingDown } from 'lucide-react'
 import { cn, getIconForEntity } from '@/lib/utils'
@@ -31,6 +31,83 @@ function getTrendCacheKey(dataSource: DataSourceOrList | undefined): string {
 }
 
 const PREVIEW_SPARK_SERIES = [36, 52, 44, 68, 60, 78, 72, 86]
+
+type ValueCardHeightTier = 'tight' | 'standard' | 'tall'
+
+const PADDING_BY_HEIGHT: Record<ValueCardHeightTier, string> = {
+  tight: 'px-3.5 py-2.5',
+  standard: 'px-4 py-3.5',
+  tall: 'px-5 py-4',
+}
+
+const VALUE_TEXT_BY_HEIGHT_AND_SIZE: Record<ValueCardHeightTier, Record<ValueCardSize, string>> = {
+  tight: {
+    sm: 'text-base font-semibold',
+    md: 'text-lg font-semibold',
+    lg: 'text-xl font-semibold',
+  },
+  standard: {
+    sm: 'text-xl font-semibold',
+    md: 'text-2xl font-semibold',
+    lg: 'text-3xl font-bold',
+  },
+  tall: {
+    sm: 'text-2xl font-semibold',
+    md: 'text-3xl font-bold',
+    lg: 'text-4xl font-bold',
+  },
+}
+
+const HERO_VALUE_BY_HEIGHT_AND_SIZE: Record<ValueCardHeightTier, Record<ValueCardSize, string>> = {
+  tight: {
+    sm: 'text-lg font-bold',
+    md: 'text-xl font-bold',
+    lg: 'text-2xl font-bold',
+  },
+  standard: {
+    sm: 'text-2xl font-bold',
+    md: 'text-3xl font-bold',
+    lg: 'text-3xl sm:text-4xl font-bold',
+  },
+  tall: {
+    sm: 'text-3xl font-bold',
+    md: 'text-4xl font-bold',
+    lg: 'text-4xl sm:text-5xl font-bold',
+  },
+}
+
+function resolveHeightTier(height: number): ValueCardHeightTier {
+  if (height > 0 && height < 88) return 'tight'
+  if (height >= 156) return 'tall'
+  return 'standard'
+}
+
+function useValueCardHeightTier(active: boolean) {
+  const cardRef = useRef<HTMLDivElement>(null)
+  const [heightTier, setHeightTier] = useState<ValueCardHeightTier>('standard')
+
+  useLayoutEffect(() => {
+    if (!active) return
+    const el = cardRef.current
+    if (!el || typeof ResizeObserver === 'undefined') return
+
+    const update = (h: number) => {
+      if (!Number.isFinite(h) || h <= 0) return
+      const next = resolveHeightTier(h)
+      setHeightTier((prev) => (prev === next ? prev : next))
+    }
+
+    update(el.getBoundingClientRect().height)
+    const ro = new ResizeObserver((entries) => {
+      const entry = entries[0]
+      if (entry) update(entry.contentRect.height)
+    })
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [active])
+
+  return { cardRef, heightTier }
+}
 
 export type ValueCardFormat = 'auto' | 'number' | 'percent' | 'bytes' | 'duration' | 'compact'
 
@@ -608,6 +685,10 @@ export const ValueCard = memo(function ValueCard({
 
   const safeSize: ValueCardSize = size === 'sm' || size === 'md' || size === 'lg' ? size : 'md'
   const sizeConfig = valueCardSize[safeSize]
+  const isCardRendered = !(error && hasDataSource) && !showLoading
+  const { cardRef, heightTier } = useValueCardHeightTier(isCardRendered)
+  const adaptivePadding = PADDING_BY_HEIGHT[heightTier]
+  const adaptiveValueScale = VALUE_TEXT_BY_HEIGHT_AND_SIZE[heightTier][safeSize]
 
   const thresholdState = useMemo<'normal' | 'warning' | 'error'>(() => {
     if (_extractNumericValue === null || !Number.isFinite(_extractNumericValue)) return 'normal'
@@ -642,14 +723,14 @@ export const ValueCard = memo(function ValueCard({
   const accentStrokeColor =
     thresholdAccentColor || valueColor || iconColor || indicatorColors.primary.base
 
-  // Adaptive non-numeric typography so long OCR strings / codes never clip out of cards
+  // Height-adaptive value typography + symmetric leading-[1.15] so bottom numeral spacing mirrors top header spacing
   const blockValueTextClass = isLongText
     ? 'text-sm sm:text-base font-medium leading-snug line-clamp-2 break-words max-w-full'
-    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', sizeConfig.valueText)
+    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', adaptiveValueScale, 'leading-[1.15]')
 
   const rowValueTextClass = isLongText
-    ? 'text-xs sm:text-sm font-medium truncate max-w-full'
-    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', sizeConfig.valueText)
+    ? 'text-xs sm:text-sm font-medium truncate leading-snug max-w-full'
+    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', adaptiveValueScale, 'leading-[1.15]')
 
   const showTrendBadge = Boolean(showTrend && hasValidTrend && trendDirection && isNumericValue)
   const usePlaceholder = isPlaceholderValue || hasMissingScalar
@@ -716,25 +797,29 @@ export const ValueCard = memo(function ValueCard({
     const heroValueClass = isLongText
       ? 'text-base sm:text-lg font-semibold leading-snug line-clamp-2 break-words max-w-full'
       : cn(
-          'font-bold text-foreground tracking-tight tabular-nums leading-none max-w-full',
-          safeSize === 'sm' ? 'text-2xl' : 'text-3xl sm:text-4xl',
+          'text-foreground tracking-tight tabular-nums max-w-full',
+          HERO_VALUE_BY_HEIGHT_AND_SIZE[heightTier][safeSize],
+          'leading-[1.15]',
         )
     return (
       <div
+        ref={cardRef}
+        data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
         className={cn(
           dashboardCardBase,
-          'flex-col items-center justify-center text-center gap-1.5',
-          sizeConfig.padding,
+          'flex-col items-center justify-center text-center',
+          heightTier === 'tight' ? 'gap-0.5' : 'gap-1.5',
+          adaptivePadding,
           className,
         )}
         style={thresholdRingStyle}
       >
-        {icon && (
+        {icon && heightTier !== 'tight' && (
           <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
         )}
         {title && (
-          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0">
+          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0 leading-tight">
             {thresholdDot}
             <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground truncate">
               {title}
@@ -749,7 +834,7 @@ export const ValueCard = memo(function ValueCard({
           className={heroValueClass}
           color={usePlaceholder ? undefined : finalValueColor}
         />
-        {renderEmptyHintLine(true)}
+        {heightTier !== 'tight' && renderEmptyHintLine(true)}
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
         ) : isUnbound && showTrend ? (
@@ -775,8 +860,10 @@ export const ValueCard = memo(function ValueCard({
 
     return (
       <div
+        ref={cardRef}
+        data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
-        className={cn(dashboardCardBase, 'relative flex-col justify-between overflow-hidden', sizeConfig.padding, className)}
+        className={cn(dashboardCardBase, 'relative flex-col justify-between overflow-hidden', adaptivePadding, className)}
         style={thresholdRingStyle}
       >
         {sparkGeo && (
@@ -815,14 +902,14 @@ export const ValueCard = memo(function ValueCard({
           <div className="flex items-start justify-between gap-2 w-full min-w-0">
             <div className="min-w-0 flex-1">
               {title && (
-                <div className="flex items-center gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0 leading-tight">
                   {thresholdDot}
                   <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
                     {title}
                   </span>
                 </div>
               )}
-              {emptyHint && <div className="mt-0.5 min-w-0">{renderEmptyHintLine()}</div>}
+              {emptyHint && heightTier !== 'tight' && <div className="mt-0.5 min-w-0">{renderEmptyHintLine()}</div>}
             </div>
             {Boolean(icon || iconColor) && (
               <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
@@ -850,17 +937,25 @@ export const ValueCard = memo(function ValueCard({
   }
 
   // ============================================================================
-  // Minimal variant — compact 2-row pure typographic card (works cleanly at h=1)
+  // Minimal variant — symmetric 2-row pure typographic card across h=1..3
   // ============================================================================
 
   if (variant === 'minimal') {
     return (
       <div
+        ref={cardRef}
+        data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
-        className={cn(dashboardCardBase, 'flex-col justify-between gap-1', sizeConfig.padding, className)}
+        className={cn(
+          dashboardCardBase,
+          'flex-col',
+          heightTier === 'tight' ? 'justify-center gap-1' : 'justify-between gap-2',
+          adaptivePadding,
+          className,
+        )}
         style={thresholdRingStyle}
       >
-        <div className="flex items-center justify-between gap-2 w-full min-w-0">
+        <div className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
           {title ? (
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {thresholdDot}
@@ -888,7 +983,7 @@ export const ValueCard = memo(function ValueCard({
             color={usePlaceholder ? undefined : finalValueColor}
           />
           {description && (
-            <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right">
+            <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right leading-tight">
               {description}
             </span>
           )}
@@ -904,16 +999,19 @@ export const ValueCard = memo(function ValueCard({
   if (variant === 'vertical') {
     return (
       <div
+        ref={cardRef}
+        data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
         className={cn(
           dashboardCardBase,
-          'flex-col items-center justify-center text-center gap-1.5',
-          sizeConfig.padding,
+          'flex-col items-center justify-center text-center',
+          heightTier === 'tight' ? 'gap-0.5' : 'gap-1.5',
+          adaptivePadding,
           className,
         )}
         style={thresholdRingStyle}
       >
-        {icon && (
+        {icon && heightTier !== 'tight' && (
           <ValueIcon
             icon={icon}
             title={title}
@@ -934,7 +1032,7 @@ export const ValueCard = memo(function ValueCard({
         />
 
         {title && (
-          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0">
+          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0 leading-tight">
             {thresholdDot}
             <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
               {title}
@@ -942,7 +1040,7 @@ export const ValueCard = memo(function ValueCard({
           </div>
         )}
 
-        {renderEmptyHintLine(true)}
+        {heightTier !== 'tight' && renderEmptyHintLine(true)}
 
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
@@ -960,8 +1058,15 @@ export const ValueCard = memo(function ValueCard({
   if (variant === 'compact') {
     return (
       <div
+        ref={cardRef}
+        data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
-        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2.5 px-3 py-1.5', className)}
+        className={cn(
+          dashboardCardBase,
+          'flex-row items-center justify-between gap-2.5',
+          heightTier === 'tight' ? 'px-3 py-1.5' : 'px-3.5 py-2.5',
+          className,
+        )}
         style={thresholdRingStyle}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -971,7 +1076,7 @@ export const ValueCard = memo(function ValueCard({
 
           <div className="flex flex-col justify-center gap-0.5 min-w-0 flex-1">
             {title && (
-              <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0 leading-tight">
                 {thresholdDot}
                 <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
                   {title}
@@ -986,8 +1091,8 @@ export const ValueCard = memo(function ValueCard({
               className={cn(rowValueTextClass, 'text-foreground')}
               color={usePlaceholder ? undefined : finalValueColor}
             />
-            {description && (
-              <span className="text-[11px] text-muted-foreground truncate">{description}</span>
+            {description && heightTier !== 'tight' && (
+              <span className="text-[11px] text-muted-foreground truncate leading-tight">{description}</span>
             )}
           </div>
         </div>
@@ -1002,7 +1107,7 @@ export const ValueCard = memo(function ValueCard({
   }
 
   // ============================================================================
-  // Default variant — compact 2-row KPI card supporting h=1 (60px) and h=2+
+  // Default variant — symmetric height-adaptive KPI card (tight h=1 / standard h=2 / tall h=3+)
   // ============================================================================
 
   const radialAccent = thresholdAccentColor || iconColor || valueColor
@@ -1020,11 +1125,19 @@ export const ValueCard = memo(function ValueCard({
 
   return (
     <div
+      ref={cardRef}
+      data-kpi-height-tier={heightTier}
       data-kpi-empty={effectiveEmptyAttr}
-      className={cn(dashboardCardBase, 'flex-col justify-between gap-1', sizeConfig.padding, className)}
+      className={cn(
+        dashboardCardBase,
+        'flex-col',
+        heightTier === 'tight' ? 'justify-center gap-1' : 'justify-between gap-2',
+        adaptivePadding,
+        className,
+      )}
       style={defaultCardStyle}
     >
-      <div className="flex items-center justify-between gap-2 w-full min-w-0">
+      <div className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
         <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {Boolean(icon || iconColor) && (
             <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
@@ -1056,7 +1169,7 @@ export const ValueCard = memo(function ValueCard({
           color={usePlaceholder ? undefined : finalValueColor}
         />
         {description && (
-          <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right">
+          <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right leading-tight">
             {description}
           </span>
         )}

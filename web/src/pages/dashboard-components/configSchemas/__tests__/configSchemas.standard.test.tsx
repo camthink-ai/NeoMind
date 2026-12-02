@@ -3,6 +3,7 @@ import { render, screen, fireEvent } from '@testing-library/react'
 import { generateConfigSchema } from '../index'
 import type { SchemaContext } from '../types'
 import { ComponentConfigDialog } from '@/components/dashboard/config/ComponentConfigDialog'
+import { DataTransformConfig } from '@/components/dashboard/config/DataTransformConfig'
 import type { TFunction } from 'i18next'
 
 vi.mock('@/hooks/useMobile', () => ({
@@ -331,5 +332,47 @@ describe('Standardized Component Config Schemas & Dialog', () => {
     expect(currentState.deviceId).toBeUndefined()
     expect(currentState.selectedMetrics).toBeUndefined()
     expect(currentState.quickCommands).toBeUndefined()
+  })
+
+  it('renders standard UI Calendar & Time pickers instead of raw datetime-local for DataTransformConfig custom range', () => {
+    const startSec = Math.floor(new Date(2026, 5, 10, 8, 15).getTime() / 1000)
+    const endSec = Math.floor(new Date(2026, 5, 11, 14, 30).getTime() / 1000)
+    const onChange = vi.fn()
+
+    const { container } = render(
+      <DataTransformConfig
+        chartType="line"
+        dataSource={{
+          type: 'telemetry',
+          sourceId: 'dev-1',
+          metricId: 'temp',
+          timeWindow: { type: 'custom', startTime: startSec, endTime: endSec },
+        }}
+        onChange={onChange}
+      />
+    )
+
+    expect(container.querySelector('input[type="datetime-local"]')).toBeNull()
+    expect(container.querySelector('[data-custom-time-range="true"]')).not.toBeNull()
+
+    const startDateBtn = container.querySelector('[data-custom-date="startTime"]')
+    const endDateBtn = container.querySelector('[data-custom-date="endTime"]')
+    expect(startDateBtn?.textContent).toContain('2026-06-10')
+    expect(endDateBtn?.textContent).toContain('2026-06-11')
+
+    const endTimeInput = container.querySelector('[data-custom-time="endTime"]') as HTMLInputElement | null
+    expect(endTimeInput).not.toBeNull()
+    expect(endTimeInput?.value).toBe('14:30')
+
+    fireEvent.change(endTimeInput!, { target: { value: '18:45' } })
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({
+        timeWindow: expect.objectContaining({
+          type: 'custom',
+          startTime: startSec,
+          endTime: Math.floor(new Date(2026, 5, 11, 18, 45).getTime() / 1000),
+        }),
+      })
+    )
   })
 })

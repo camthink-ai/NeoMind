@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, act } from '@testing-library/react'
 import { LEDIndicator } from '../LEDIndicator'
 import { ProgressBar } from '../ProgressBar'
 import { Sparkline } from '../Sparkline'
@@ -353,6 +353,57 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(headerRow?.querySelector('[data-kpi-icon="true"]')).not.toBeNull()
       expect(headerRow?.textContent).toContain('CPU')
       expect(headerRow?.textContent).toContain('25%')
+    })
+
+    it('adapts ValueCard vertical symmetry and caps value scale by container height via ResizeObserver', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'cpu' } as any
+      mockUseDataSource.mockReturnValue({ data: 82.5, sources: [ds], loading: false, error: null })
+
+      const OriginalResizeObserver = globalThis.ResizeObserver
+      let observerCb: ResizeObserverCallback | null = null
+      globalThis.ResizeObserver = class {
+        constructor(cb: ResizeObserverCallback) {
+          observerCb = cb
+        }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      } as unknown as typeof ResizeObserver
+
+      try {
+        const { container } = render(
+          <ValueCard dataSource={ds} title="CPU" unit="%" size="lg" variant="default" />
+        )
+        const root = container.firstElementChild as HTMLElement
+        expect(root.getAttribute('data-kpi-height-tier')).toBe('standard')
+        expect(root.className).toContain('py-3.5')
+        expect(screen.getByTitle('82.5 %').className).toContain('leading-[1.15]')
+
+        // Tight h=1 container (~60px): caps lg font down to text-xl and switches to centered symmetric tight padding
+        act(() => {
+          observerCb?.(
+            [{ contentRect: { height: 60 } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          )
+        })
+        expect(root.getAttribute('data-kpi-height-tier')).toBe('tight')
+        expect(root.className).toContain('py-2.5')
+        expect(root.className).toContain('justify-center')
+        expect(screen.getByTitle('82.5 %').className).toContain('text-xl')
+
+        // Tall h>=3 container (~180px): scales lg up to text-4xl and py-4
+        act(() => {
+          observerCb?.(
+            [{ contentRect: { height: 180 } } as ResizeObserverEntry],
+            {} as ResizeObserver,
+          )
+        })
+        expect(root.getAttribute('data-kpi-height-tier')).toBe('tall')
+        expect(root.className).toContain('py-4')
+        expect(screen.getByTitle('82.5 %').className).toContain('text-4xl')
+      } finally {
+        globalThis.ResizeObserver = OriginalResizeObserver
+      }
     })
   })
 })

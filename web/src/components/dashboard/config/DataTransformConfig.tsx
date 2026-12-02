@@ -7,8 +7,13 @@
 
 import { useMemo, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Layers } from 'lucide-react'
+import { format } from 'date-fns'
+import { CalendarIcon, Layers } from 'lucide-react'
 import { Label } from '@/components/ui/label'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { Calendar } from '@/components/ui/calendar'
 import {
   Select,
   SelectContent,
@@ -318,13 +323,13 @@ export function DataTransformConfig({
     })
   }
 
-  const handleCustomTimeChange = (bound: 'startTime' | 'endTime', localValue: string) => {
-    if (!localValue) return
-    const sec = Math.floor(new Date(localValue).getTime() / 1000)
-    if (!Number.isFinite(sec)) return
+  const applyCustomBounds = (bound: 'startTime' | 'endTime', nextBoundSec: number) => {
+    const nowSec = Math.floor(Date.now() / 1000)
     const prev = firstSource?.timeWindow ?? { type: 'custom' as const }
-    const nextStart = bound === 'startTime' ? sec : (prev.startTime ?? sec - 3600)
-    const nextEnd = bound === 'endTime' ? sec : (prev.endTime ?? Math.floor(Date.now() / 1000))
+    const startSec = prev.startTime ?? (nowSec - 24 * 3600)
+    const endSec = prev.endTime ?? nowSec
+    const nextStart = bound === 'startTime' ? nextBoundSec : startSec
+    const nextEnd = bound === 'endTime' ? nextBoundSec : endSec
     onChange({
       timeWindow: {
         type: 'custom',
@@ -333,6 +338,47 @@ export function DataTransformConfig({
       },
       timeRange: Math.max(1, Math.round(Math.abs(nextEnd - nextStart) / 3600)),
     })
+  }
+
+  const getCustomBoundDate = (bound: 'startTime' | 'endTime'): Date => {
+    const nowSec = Math.floor(Date.now() / 1000)
+    const fallbackSec = bound === 'startTime' ? nowSec - 24 * 3600 : nowSec
+    const unixSec = firstSource?.timeWindow?.[bound]
+    return new Date((unixSec && Number.isFinite(unixSec) ? unixSec : fallbackSec) * 1000)
+  }
+
+  const handleCustomDateChange = (bound: 'startTime' | 'endTime', pickedDate: Date | undefined) => {
+    if (!pickedDate) return
+    const existing = getCustomBoundDate(bound)
+    const combined = new Date(
+      pickedDate.getFullYear(),
+      pickedDate.getMonth(),
+      pickedDate.getDate(),
+      existing.getHours(),
+      existing.getMinutes(),
+      0,
+      0,
+    )
+    applyCustomBounds(bound, Math.floor(combined.getTime() / 1000))
+  }
+
+  const handleCustomClockChange = (bound: 'startTime' | 'endTime', timeStr: string) => {
+    if (!timeStr) return
+    const [hStr, mStr] = timeStr.split(':')
+    const h = Number(hStr)
+    const m = Number(mStr)
+    if (!Number.isInteger(h) || !Number.isInteger(m) || h < 0 || h > 23 || m < 0 || m > 59) return
+    const existing = getCustomBoundDate(bound)
+    const combined = new Date(
+      existing.getFullYear(),
+      existing.getMonth(),
+      existing.getDate(),
+      h,
+      m,
+      0,
+      0,
+    )
+    applyCustomBounds(bound, Math.floor(combined.getTime() / 1000))
   }
 
   const handleLimitChange = (value: string) => {
@@ -383,27 +429,53 @@ export function DataTransformConfig({
           </SelectContent>
         </Select>
         {!isSimplified && currentTimeWindow === 'custom' && (
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-2">
-            <div className="space-y-1">
-              <Label className={textNano}>{t('dataTransform.customStart')}</Label>
-              <input
-                type="datetime-local"
-                disabled={readonly}
-                value={formatUnixToDateTimeLocal(firstSource?.timeWindow?.startTime)}
-                onChange={(e) => handleCustomTimeChange('startTime', e.target.value)}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-sm focus:outline-none focus:ring-1 focus:ring-ring"
-              />
-            </div>
-            <div className="space-y-1">
-              <Label className={textNano}>{t('dataTransform.customEnd')}</Label>
-              <input
-                type="datetime-local"
-                disabled={readonly}
-                value={formatUnixToDateTimeLocal(firstSource?.timeWindow?.endTime)}
-                onChange={(e) => handleCustomTimeChange('endTime', e.target.value)}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-2.5 py-1 text-xs text-foreground shadow-sm focus:outline-none focus:ring-1 focus:ring-ring"
-              />
-            </div>
+          <div
+            data-custom-time-range="true"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2 p-3 rounded-lg border border-border bg-muted-20"
+          >
+            {(
+              [
+                { bound: 'startTime' as const, label: t('dataTransform.customStart') },
+                { bound: 'endTime' as const, label: t('dataTransform.customEnd') },
+              ] as const
+            ).map(({ bound, label }) => {
+              const dateObj = getCustomBoundDate(bound)
+              return (
+                <div key={bound} className="space-y-1.5 min-w-0">
+                  <Label className="text-xs font-medium text-muted-foreground">{label}</Label>
+                  <Popover>
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={readonly}
+                        data-custom-date={bound}
+                        className="h-9 w-full justify-start text-left text-xs font-normal bg-background tabular-nums"
+                      >
+                        <CalendarIcon className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                        <span>{format(dateObj, 'yyyy-MM-dd')}</span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent className="w-auto p-0" align="start">
+                      <Calendar
+                        mode="single"
+                        selected={dateObj}
+                        onSelect={(d) => handleCustomDateChange(bound, d)}
+                        initialFocus
+                      />
+                    </PopoverContent>
+                  </Popover>
+                  <Input
+                    type="time"
+                    disabled={readonly}
+                    data-custom-time={bound}
+                    value={format(dateObj, 'HH:mm')}
+                    onChange={(e) => handleCustomClockChange(bound, e.target.value)}
+                    className="h-9 w-full text-xs tabular-nums appearance-none bg-background [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:appearance-none"
+                  />
+                </div>
+              )
+            })}
           </div>
         )}
       </Field>
@@ -470,13 +542,6 @@ export function DataTransformConfig({
 // ============================================================================
 // Helper Functions
 // ============================================================================
-
-function formatUnixToDateTimeLocal(unixSec?: number): string {
-  if (!unixSec || !Number.isFinite(unixSec)) return ''
-  const d = new Date(unixSec * 1000)
-  const pad = (n: number) => String(n).padStart(2, '0')
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
-}
 
 // Helper function to convert time window type to hours
 function getTimeWindowHours(type: TimeWindowType): number {
