@@ -82,6 +82,13 @@
       "minimal": "Minimal (Borderless)",
       "accent": "Top Accent"
     },
+    "kpiStyles": {
+      "default": "Soft Tiles",
+      "divided": "Divided Strip",
+      "list": "Compact List",
+      "icon": "Icon Tiles",
+      "featured": "Spotlight"
+    },
     "yMin": "Y Min",
     "yMax": "Y Max",
     "showSummary": "Show Summary",

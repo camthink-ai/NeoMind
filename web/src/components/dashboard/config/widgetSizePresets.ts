@@ -76,6 +76,21 @@ export function getRecommendedWidgetSize(
         : config.dataSource
           ? 1
           : 3
+      if (variant === 'list') {
+        target = { w: 4, h: Math.max(2, Math.min(8, Math.ceil(dsCount / 2) + 1)) }
+        break
+      }
+      if (variant === 'divided' && dsCount <= 4) {
+        target = { w: Math.min(12, Math.max(6, dsCount * 2)), h: 2 }
+        break
+      }
+      if (variant === 'featured') {
+        target = {
+          w: 6,
+          h: dsCount <= 3 ? 2 : Math.min(6, Math.ceil((dsCount - 1) / 2) + 1),
+        }
+        break
+      }
       const cols =
         config.columns === 2 || config.columns === '2'
           ? 2

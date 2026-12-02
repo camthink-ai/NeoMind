@@ -29,6 +29,9 @@ describe('getRecommendedWidgetSize', () => {
     expect(getRecommendedWidgetSize('kpi-group', { columns: 'auto', dataSource: [{}, {}, {}, {}, {}, {}] })).toEqual({ w: 6, h: 3 })
     expect(getRecommendedWidgetSize('kpi-group', { columns: 'auto', dataSource: new Array(8).fill({}) })).toEqual({ w: 8, h: 3 })
     expect(getRecommendedWidgetSize('kpi-group', { columns: 2, dataSource: [{}, {}] })).toEqual({ w: 4, h: 2 })
+    expect(getRecommendedWidgetSize('kpi-group', { variant: 'list', dataSource: [{}, {}, {}, {}] })).toEqual({ w: 4, h: 3 })
+    expect(getRecommendedWidgetSize('kpi-group', { variant: 'divided', dataSource: [{}, {}, {}] })).toEqual({ w: 6, h: 2 })
+    expect(getRecommendedWidgetSize('kpi-group', { variant: 'featured', dataSource: [{}, {}, {}, {}, {}] })).toEqual({ w: 6, h: 3 })
 
     expect(getRecommendedWidgetSize('section-header', { variant: 'divider' })).toEqual({ w: 12, h: 1 })
   })

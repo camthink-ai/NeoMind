@@ -300,9 +300,26 @@ describe('Standardized Component Config Schemas & Dialog', () => {
   })
 
   it('raises getKpiGroupSchema maxSources above 6 and clears stale DeviceCard fields on device switch only', () => {
-    const kpiSchema = generateConfigSchema('kpi-group', {}, makeCtx())
+    const kpiSchema = generateConfigSchema('kpi-group', { variant: 'featured' }, makeCtx())
     const kpiDsSection = kpiSchema?.dataSourceSections?.[0] as { props?: { maxSources?: number } } | undefined
     expect(kpiDsSection?.props?.maxSources).toBe(50)
+
+    const kpiStyleSection = kpiSchema?.styleSections?.[0]
+    if (kpiStyleSection && kpiStyleSection.type === 'custom') {
+      const styleView = render(<>{kpiStyleSection.render()}</>)
+      const combos = styleView.container.querySelectorAll('[role="combobox"]')
+      expect(combos.length).toBe(4)
+      expect(combos[0].textContent).toContain('visualDashboard.kpiStyles.featured')
+      styleView.unmount()
+    }
+
+    const kpiListSchema = generateConfigSchema('kpi-group', { variant: 'list' }, makeCtx())
+    const kpiListStyle = kpiListSchema?.styleSections?.[0]
+    if (kpiListStyle && kpiListStyle.type === 'custom') {
+      const listView = render(<>{kpiListStyle.render()}</>)
+      expect(listView.container.querySelectorAll('[role="combobox"]').length).toBe(3)
+      listView.unmount()
+    }
 
     let currentState: Record<string, any> = {
       deviceId: 'dev-1',

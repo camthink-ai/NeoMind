@@ -201,8 +201,11 @@ export const componentRegistry: ComponentRegistry = {
     defaultProps: {
       columns: 'auto',
       showTrend: true,
+      variant: 'default',
       cardStyle: 'default',
+      size: 'md',
     },
+    variants: ['default', 'divided', 'list', 'icon', 'featured'],
   },
 
   'line-chart': {

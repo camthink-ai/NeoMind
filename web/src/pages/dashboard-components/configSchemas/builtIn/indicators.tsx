@@ -721,6 +721,7 @@ export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): Co
 export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
+  const activeVariant = config.variant || 'default'
   return {
     styleSections: [
       {
@@ -729,14 +730,15 @@ export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters):
           <div className="space-y-3">
             <div className="grid grid-cols-2 gap-3">
               <SelectField
-                label={t('visualDashboard.columns')}
-                value={String(config.columns ?? 'auto')}
-                onChange={(v) => updateConfig('columns')(v === 'auto' ? 'auto' : Number(v))}
+                label={t('visualDashboard.style')}
+                value={activeVariant}
+                onChange={updateConfig('variant')}
                 options={[
-                  { value: 'auto', label: t('visualDashboard.formatAuto') },
-                  { value: '2', label: '2' },
-                  { value: '3', label: '3' },
-                  { value: '4', label: '4' },
+                  { value: 'default', label: t('visualDashboard.kpiStyles.default') },
+                  { value: 'divided', label: t('visualDashboard.kpiStyles.divided') },
+                  { value: 'list', label: t('visualDashboard.kpiStyles.list') },
+                  { value: 'icon', label: t('visualDashboard.kpiStyles.icon') },
+                  { value: 'featured', label: t('visualDashboard.kpiStyles.featured') },
                 ]}
               />
               <SelectField
@@ -749,6 +751,32 @@ export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters):
                   { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
                 ]}
               />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.size')}
+                value={config.size || 'md'}
+                onChange={updateConfig('size')}
+                options={[
+                  { value: 'sm', label: t('sizes.sm') },
+                  { value: 'md', label: t('sizes.md') },
+                  { value: 'lg', label: t('sizes.lg') },
+                ]}
+              />
+              {activeVariant !== 'list' && (
+                <SelectField
+                  label={t('visualDashboard.columns')}
+                  value={String(config.columns ?? 'auto')}
+                  onChange={(v) => updateConfig('columns')(v === 'auto' ? 'auto' : Number(v))}
+                  options={[
+                    { value: 'auto', label: t('visualDashboard.formatAuto') },
+                    { value: '2', label: '2' },
+                    { value: '3', label: '3' },
+                    { value: '4', label: '4' },
+                  ]}
+                />
+              )}
             </div>
           </div>
         ),

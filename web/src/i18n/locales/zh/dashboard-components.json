@@ -82,6 +82,13 @@
       "minimal": "极简无边框",
       "accent": "顶部强调线"
     },
+    "kpiStyles": {
+      "default": "柔和网格",
+      "divided": "分割统计条",
+      "list": "紧凑列表",
+      "icon": "图标网格",
+      "featured": "主指标聚焦"
+    },
     "yMin": "Y 轴下限",
     "yMax": "Y 轴上限",
     "showSummary": "显示摘要条",

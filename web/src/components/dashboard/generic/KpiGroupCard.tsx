@@ -10,11 +10,12 @@ import { useMemo, useRef, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, ArrowDownRight } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
-import { cn } from '@/lib/utils'
+import { cn, getIconForEntity } from '@/lib/utils'
 import { createStableKey } from '@/lib/stable-key'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
+import { chartColorsHex } from '@/design-system/tokens/color'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
 import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
 import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
@@ -29,12 +30,15 @@ export interface KpiItemConfig {
   dangerThreshold?: number
 }
 
+export type KpiGroupVariant = 'default' | 'divided' | 'list' | 'icon' | 'featured'
+
 export interface KpiGroupCardProps {
   dataSource?: DataSourceOrList
   title?: string
   items?: KpiItemConfig[]
   columns?: 'auto' | 2 | 3 | 4
   showTrend?: boolean
+  variant?: KpiGroupVariant
   cardStyle?: WidgetCardStyle
   size?: 'sm' | 'md' | 'lg'
   className?: string
@@ -44,6 +48,7 @@ type KpiSeverity = 'normal' | 'warning' | 'error'
 
 interface KpiCellData {
   label: string
+  field?: string
   valueText: string
   unit?: string
   colorClass?: string
@@ -57,6 +62,7 @@ interface KpiCellData {
 const PREVIEW_ITEMS: KpiCellData[] = [
   {
     label: 'CPU',
+    field: 'cpu',
     valueText: '34.2',
     unit: '%',
     colorClass: 'text-foreground',
@@ -66,6 +72,7 @@ const PREVIEW_ITEMS: KpiCellData[] = [
   },
   {
     label: 'Memory',
+    field: 'memory',
     valueText: '61.8',
     unit: '%',
     colorClass: 'text-foreground',
@@ -75,6 +82,7 @@ const PREVIEW_ITEMS: KpiCellData[] = [
   },
   {
     label: 'Latency',
+    field: 'latency',
     valueText: '18',
     unit: 'ms',
     colorClass: 'text-success',
@@ -123,12 +131,70 @@ function formatKpiScalar(
   }
 }
 
+function getSeverityColor(severity: KpiSeverity): string | undefined {
+  if (severity === 'error') return indicatorColors.error.base
+  if (severity === 'warning') return indicatorColors.warning.base
+  return undefined
+}
+
+function renderDeltaPill(cell: KpiCellData) {
+  if (!cell.deltaText) return null
+  return (
+    <span
+      data-kpi-delta="true"
+      className={cn(
+        'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 leading-none',
+        cell.deltaPositive ? 'bg-success-light text-success' : 'bg-error-light text-error',
+      )}
+    >
+      {cell.deltaPositive ? (
+        <ArrowUpRight className="w-2.5 h-2.5" />
+      ) : (
+        <ArrowDownRight className="w-2.5 h-2.5" />
+      )}
+      {cell.deltaText}
+    </span>
+  )
+}
+
+function renderMetricValue(cell: KpiCellData, scaleClass: string, noDataLabel: string) {
+  return (
+    <>
+      {cell.isEmpty ? (
+        <span
+          data-metric-placeholder="true"
+          aria-label={noDataLabel}
+          className="inline-block h-5 w-12 rounded-md bg-muted-50 shrink-0"
+        />
+      ) : (
+        <span
+          className={cn(
+            cell.isLongText
+              ? 'text-xs sm:text-sm font-medium leading-tight truncate'
+              : cn(indicatorFontWeight.value, 'tabular-nums tracking-tight truncate', scaleClass),
+            cell.colorClass,
+          )}
+          title={cell.valueText}
+        >
+          {cell.valueText}
+        </span>
+      )}
+      {cell.unit && (
+        <span className="text-xs font-medium text-muted-foreground shrink-0 leading-none">
+          {cell.unit}
+        </span>
+      )}
+    </>
+  )
+}
+
 export const KpiGroupCard = memo(function KpiGroupCard({
   dataSource,
   title,
   items = [],
   columns = 'auto',
   showTrend = true,
+  variant = 'default',
   cardStyle = 'default',
   size = 'md',
   className,
@@ -211,6 +277,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
 
       const nextCell: KpiCellData = {
         label,
+        field: field || undefined,
         valueText: text,
         unit: effectiveUnit,
         colorClass,
@@ -250,11 +317,19 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
-        <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
-          {Array.from({ length: Math.min(sources.length || 3, 12) }).map((_, i) => (
-            <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
-          ))}
-        </div>
+        {variant === 'list' ? (
+          <div className="flex flex-col gap-2 flex-1 min-h-0">
+            {Array.from({ length: Math.min(sources.length || 3, 8) }).map((_, i) => (
+              <Skeleton key={i} className="h-8 w-full rounded-md" />
+            ))}
+          </div>
+        ) : (
+          <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
+            {Array.from({ length: Math.min(sources.length || 3, 12) }).map((_, i) => (
+              <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
+            ))}
+          </div>
+        )}
       </WidgetCardFrame>
     )
   }
@@ -264,54 +339,335 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   }
 
   const valueScaleClass = CELL_VALUE_SIZE[size] ?? CELL_VALUE_SIZE.md
+  const noDataLabel = t('defaultStates.noData')
 
-  return (
-    <WidgetCardFrame
-      cardStyle={cardStyle}
-      size={size}
-      title={title}
-      accentColor={indicatorColors.primary.base}
-      className={className}
-    >
-      <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}>
-        {cells.map((cell, i) => {
-          const severityColor =
-            cell.severity === 'error'
-              ? indicatorColors.error.base
-              : cell.severity === 'warning'
-                ? indicatorColors.warning.base
-                : undefined
+  const getTileClassAndStyle = (severityColor: string | undefined, tintBg = false) => {
+    const cls =
+      cardStyle === 'minimal'
+        ? 'flex flex-col justify-between pl-3 pr-2 py-1.5 border-l-2 border-border min-w-0'
+        : 'flex flex-col justify-between rounded-lg px-3 py-2.5 min-w-0 transition-colors'
+    const style =
+      cardStyle === 'minimal'
+        ? severityColor
+          ? { borderLeftColor: severityColor }
+          : undefined
+        : cardStyle === 'accent'
+          ? (() => {
+              const tint = severityColor ?? indicatorColors.primary.base
+              return {
+                backgroundColor: `color-mix(in oklch, ${tint} 7%, transparent)`,
+                boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${tint} 18%, transparent)`,
+              }
+            })()
+          : {
+              backgroundColor: severityColor
+                ? `color-mix(in oklch, ${severityColor} 9%, transparent)`
+                : tintBg
+                  ? 'color-mix(in oklch, var(--muted) 36%, transparent)'
+                  : 'color-mix(in oklch, var(--muted) 42%, transparent)',
+            }
+    return { cls, style }
+  }
 
-          const cellClass =
-            cardStyle === 'minimal'
-              ? 'flex flex-col justify-between pl-3 pr-2 py-1.5 border-l-2 border-border min-w-0'
-              : 'flex flex-col justify-between rounded-lg px-3 py-2.5 min-w-0 transition-colors'
+  const renderCellBody = () => {
+    if (variant === 'list') {
+      const rowPadding = size === 'sm' ? 'py-1.5 px-1' : size === 'lg' ? 'py-2.5 px-1.5' : 'py-2 px-1'
+      const listValueClass =
+        size === 'lg' ? 'text-base sm:text-lg font-semibold leading-none' : 'text-sm sm:text-base font-semibold leading-none'
+      return (
+        <div
+          data-kpi-group-variant="list"
+          className="flex flex-col flex-1 min-h-0 overflow-y-auto divide-y divide-border"
+        >
+          {cells.map((cell, i) => {
+            const severityColor = getSeverityColor(cell.severity)
+            return (
+              <div
+                key={`${cell.label}-${i}`}
+                data-kpi-cell-style={cardStyle}
+                className={cn('flex items-center justify-between gap-3 min-w-0', rowPadding)}
+              >
+                <div className="flex items-center gap-2 min-w-0 flex-1">
+                  {severityColor ? (
+                    <span
+                      data-kpi-severity={cell.severity}
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: severityColor }}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <span
+                      className="w-1.5 h-1.5 rounded-full bg-muted-foreground opacity-40 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    className="truncate text-xs font-medium text-muted-foreground"
+                    title={cell.label}
+                  >
+                    {cell.label}
+                  </span>
+                </div>
 
-          const cellStyle =
-            cardStyle === 'minimal'
-              ? severityColor
-                ? { borderLeftColor: severityColor }
-                : undefined
-              : cardStyle === 'accent'
-                ? (() => {
-                    const tint = severityColor ?? indicatorColors.primary.base
-                    return {
-                      backgroundColor: `color-mix(in oklch, ${tint} 7%, transparent)`,
-                      boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${tint} 18%, transparent)`,
-                    }
-                  })()
+                <div className="flex items-center gap-2 shrink-0 min-w-0">
+                  <div className="flex items-baseline gap-1">
+                    {renderMetricValue(cell, listValueClass, noDataLabel)}
+                  </div>
+                  {renderDeltaPill(cell)}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )
+    }
+
+    if (variant === 'divided') {
+      const isSingleRow = cells.length <= colCount
+      const containerClass = isSingleRow
+        ? cn('grid gap-0 flex-1 min-h-0 overflow-y-auto divide-y sm:divide-y-0 sm:divide-x divide-border', gridColsClass)
+        : cardStyle === 'minimal'
+          ? cn('grid gap-x-4 gap-y-2 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
+          : cn('grid gap-px bg-border flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
+
+      const dividedCellClass = isSingleRow
+        ? 'px-3.5 py-2.5 flex flex-col justify-between min-w-0'
+        : cardStyle === 'minimal'
+          ? 'border-b border-border pb-2 flex flex-col justify-between min-w-0'
+          : 'bg-card px-3.5 py-2.5 flex flex-col justify-between min-w-0'
+
+      return (
+        <div data-kpi-group-variant="divided" className={containerClass}>
+          {cells.map((cell, i) => {
+            const severityColor = getSeverityColor(cell.severity)
+            return (
+              <div
+                key={`${cell.label}-${i}`}
+                data-kpi-cell-style={cardStyle}
+                className={dividedCellClass}
+              >
+                <div className="flex items-center justify-between gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {severityColor && (
+                      <span
+                        data-kpi-severity={cell.severity}
+                        className="w-1.5 h-1.5 rounded-full shrink-0"
+                        style={{ backgroundColor: severityColor }}
+                        aria-hidden="true"
+                      />
+                    )}
+                    <span
+                      className="truncate text-[11px] font-medium text-muted-foreground leading-tight"
+                      title={cell.label}
+                    >
+                      {cell.label}
+                    </span>
+                  </div>
+                  {renderDeltaPill(cell)}
+                </div>
+
+                <div className="mt-2 flex items-baseline gap-1 min-w-0">
+                  {renderMetricValue(cell, valueScaleClass, noDataLabel)}
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )
+    }
+
+    if (variant === 'icon') {
+      return (
+        <div
+          data-kpi-group-variant="icon"
+          className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}
+        >
+          {cells.map((cell, i) => {
+            const severityColor = getSeverityColor(cell.severity)
+            const iconAccent = severityColor ?? chartColorsHex[i % chartColorsHex.length]
+            const IconComponent = getIconForEntity(cell.field || cell.label)
+            const { cls, style } = getTileClassAndStyle(severityColor, true)
+            return (
+              <div
+                key={`${cell.label}-${i}`}
+                data-kpi-cell-style={cardStyle}
+                className={cn(cls, 'flex-row items-center gap-3')}
+                style={style}
+              >
+                <div
+                  data-kpi-icon="true"
+                  className={cn(
+                    'flex items-center justify-center shrink-0 rounded-xl',
+                    size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-10 h-10' : 'w-9 h-9',
+                  )}
+                  style={{
+                    backgroundColor: `color-mix(in oklch, ${iconAccent} 13%, transparent)`,
+                    boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${iconAccent} 22%, transparent)`,
+                    color: iconAccent,
+                  }}
+                >
+                  <IconComponent className={size === 'lg' ? 'h-5 w-5' : 'h-4 w-4'} />
+                </div>
+
+                <div className="flex-1 min-w-0 flex flex-col justify-between gap-1">
+                  <div className="flex items-center justify-between gap-1.5 min-w-0">
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      {severityColor && (
+                        <span
+                          data-kpi-severity={cell.severity}
+                          className="w-1.5 h-1.5 rounded-full shrink-0"
+                          style={{ backgroundColor: severityColor }}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span
+                        className="truncate text-[11px] font-medium text-muted-foreground leading-tight"
+                        title={cell.label}
+                      >
+                        {cell.label}
+                      </span>
+                    </div>
+                    {renderDeltaPill(cell)}
+                  </div>
+
+                  <div className="flex items-baseline gap-1 min-w-0">
+                    {renderMetricValue(cell, valueScaleClass, noDataLabel)}
+                  </div>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      )
+    }
+
+    if (variant === 'featured') {
+      const [primary, ...secondary] = cells
+      if (!primary) return null
+      const primarySeverityColor = getSeverityColor(primary.severity)
+      const primaryTint = primarySeverityColor ?? indicatorColors.primary.base
+      const primaryValueScale =
+        size === 'lg' ? 'text-3xl sm:text-4xl font-bold leading-none' : 'text-2xl sm:text-3xl font-bold leading-none'
+      const stackVertical = secondary.length > 4
+
+      return (
+        <div
+          data-kpi-group-variant="featured"
+          className={cn(
+            'flex flex-1 min-h-0 gap-2.5 overflow-y-auto',
+            stackVertical ? 'flex-col' : 'flex-col sm:flex-row',
+          )}
+        >
+          <div
+            data-kpi-featured-primary="true"
+            data-kpi-cell-style={cardStyle}
+            className={cn(
+              'flex flex-col justify-between rounded-xl px-4 py-3 min-w-0',
+              secondary.length > 0 && !stackVertical && 'sm:w-[42%] shrink-0',
+              cardStyle === 'minimal' && 'border-l-2 border-border rounded-l-none',
+            )}
+            style={
+              cardStyle === 'minimal'
+                ? primarySeverityColor
+                  ? { borderLeftColor: primarySeverityColor }
+                  : undefined
                 : {
-                    backgroundColor: severityColor
-                      ? `color-mix(in oklch, ${severityColor} ${cell.severity === 'error' ? '8%' : '9%'}, transparent)`
-                      : 'color-mix(in oklch, var(--muted) 42%, transparent)',
+                    backgroundColor: `color-mix(in oklch, ${primaryTint} 7%, transparent)`,
+                    backgroundImage: `radial-gradient(circle at 100% 0%, color-mix(in oklch, ${primaryTint} 12%, transparent), transparent 65%)`,
+                    boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${primaryTint} 18%, transparent)`,
                   }
+            }
+          >
+            <div className="flex items-center justify-between gap-2 min-w-0">
+              <div className="flex items-center gap-1.5 min-w-0">
+                {primarySeverityColor && (
+                  <span
+                    data-kpi-severity={primary.severity}
+                    className="w-1.5 h-1.5 rounded-full shrink-0"
+                    style={{ backgroundColor: primarySeverityColor }}
+                    aria-hidden="true"
+                  />
+                )}
+                <span
+                  className="truncate text-xs font-medium text-muted-foreground leading-tight"
+                  title={primary.label}
+                >
+                  {primary.label}
+                </span>
+              </div>
+              {renderDeltaPill(primary)}
+            </div>
+
+            <div className="mt-3 flex items-baseline gap-1.5 min-w-0">
+              {renderMetricValue(primary, primaryValueScale, noDataLabel)}
+            </div>
+          </div>
+
+          {secondary.length > 0 && (
+            <div
+              className={cn(
+                'flex-1 min-w-0 grid gap-2 auto-rows-fr',
+                secondary.length <= 1 ? 'grid-cols-1' : 'grid-cols-2',
+              )}
+            >
+              {secondary.map((cell, idx) => {
+                const severityColor = getSeverityColor(cell.severity)
+                const { cls, style } = getTileClassAndStyle(severityColor)
+                return (
+                  <div
+                    key={`${cell.label}-${idx + 1}`}
+                    data-kpi-cell-style={cardStyle}
+                    className={cls}
+                    style={style}
+                  >
+                    <div className="flex items-center justify-between gap-1.5 min-w-0">
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        {severityColor && (
+                          <span
+                            data-kpi-severity={cell.severity}
+                            className="w-1.5 h-1.5 rounded-full shrink-0"
+                            style={{ backgroundColor: severityColor }}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span
+                          className="truncate text-[11px] font-medium text-muted-foreground leading-tight"
+                          title={cell.label}
+                        >
+                          {cell.label}
+                        </span>
+                      </div>
+                      {renderDeltaPill(cell)}
+                    </div>
+
+                    <div className="mt-1.5 flex items-baseline gap-1 min-w-0">
+                      {renderMetricValue(cell, valueScaleClass, noDataLabel)}
+                    </div>
+                  </div>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )
+    }
+
+    // Default variant: soft tiles grid
+    return (
+      <div
+        data-kpi-group-variant="default"
+        className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}
+      >
+        {cells.map((cell, i) => {
+          const severityColor = getSeverityColor(cell.severity)
+          const { cls, style } = getTileClassAndStyle(severityColor)
 
           return (
             <div
               key={`${cell.label}-${i}`}
               data-kpi-cell-style={cardStyle}
-              className={cellClass}
-              style={cellStyle}
+              className={cls}
+              style={style}
             >
               <div className="flex items-center justify-between gap-1.5 min-w-0">
                 <div className="flex items-center gap-1.5 min-w-0">
@@ -331,54 +687,28 @@ export const KpiGroupCard = memo(function KpiGroupCard({
                   </span>
                 </div>
 
-                {cell.deltaText && (
-                  <span
-                    data-kpi-delta="true"
-                    className={cn(
-                      'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 leading-none',
-                      cell.deltaPositive ? 'bg-success-light text-success' : 'bg-error-light text-error',
-                    )}
-                  >
-                    {cell.deltaPositive ? (
-                      <ArrowUpRight className="w-2.5 h-2.5" />
-                    ) : (
-                      <ArrowDownRight className="w-2.5 h-2.5" />
-                    )}
-                    {cell.deltaText}
-                  </span>
-                )}
+                {renderDeltaPill(cell)}
               </div>
 
               <div className="mt-2 flex items-baseline gap-1 min-w-0">
-                {cell.isEmpty ? (
-                  <span
-                    data-metric-placeholder="true"
-                    aria-label={t('defaultStates.noData')}
-                    className="inline-block h-5 w-12 rounded-md bg-muted-50 shrink-0"
-                  />
-                ) : (
-                  <span
-                    className={cn(
-                      cell.isLongText
-                        ? 'text-xs sm:text-sm font-medium leading-tight truncate'
-                        : cn(indicatorFontWeight.value, 'tabular-nums tracking-tight truncate', valueScaleClass),
-                      cell.colorClass,
-                    )}
-                    title={cell.valueText}
-                  >
-                    {cell.valueText}
-                  </span>
-                )}
-                {cell.unit && (
-                  <span className="text-xs font-medium text-muted-foreground shrink-0 leading-none">
-                    {cell.unit}
-                  </span>
-                )}
+                {renderMetricValue(cell, valueScaleClass, noDataLabel)}
               </div>
             </div>
           )
         })}
       </div>
+    )
+  }
+
+  return (
+    <WidgetCardFrame
+      cardStyle={cardStyle}
+      size={size}
+      title={title}
+      accentColor={indicatorColors.primary.base}
+      className={className}
+    >
+      {renderCellBody()}
     </WidgetCardFrame>
   )
 })

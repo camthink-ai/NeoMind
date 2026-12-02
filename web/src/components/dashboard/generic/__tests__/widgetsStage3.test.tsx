@@ -754,6 +754,55 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('80')).toBeInTheDocument()
   })
 
+  it('KpiGroupCard renders divided, list, icon, and featured variants with consistent data and severity states', () => {
+    const dsList = [
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
+      { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
+      { type: 'device-metric', sourceId: 'd1', metricId: 'temp', field: 'temperature' },
+    ] as any
+    mockUseDataSource.mockReturnValue({
+      data: [92.4, 61.5, 24.8],
+      sources: dsList,
+      loading: false,
+      error: null,
+    })
+    const itemCfgs = [
+      { label: 'CPU Load', unit: '%', dangerThreshold: 90 },
+      { label: 'Memory', unit: '%' },
+      { label: 'Room Temp', unit: '°C' },
+    ]
+
+    const { container, rerender } = render(
+      <KpiGroupCard dataSource={dsList} title="Telemetry" variant="divided" items={itemCfgs} />
+    )
+    expect(container.querySelector('[data-kpi-group-variant="divided"]')).not.toBeNull()
+    expect(screen.getByText('CPU Load')).toBeInTheDocument()
+    expect(screen.getByText('92.4')).toBeInTheDocument()
+    expect(container.querySelector('[data-kpi-severity="error"]')).not.toBeNull()
+
+    rerender(<KpiGroupCard dataSource={dsList} title="Telemetry" variant="list" items={itemCfgs} />)
+    const listRoot = container.querySelector('[data-kpi-group-variant="list"]')
+    expect(listRoot).not.toBeNull()
+    expect(listRoot?.className).toContain('divide-y')
+    expect(screen.getByText('Memory')).toBeInTheDocument()
+
+    rerender(<KpiGroupCard dataSource={dsList} title="Telemetry" variant="icon" items={itemCfgs} />)
+    expect(container.querySelector('[data-kpi-group-variant="icon"]')).not.toBeNull()
+    const iconBadges = container.querySelectorAll('[data-kpi-icon="true"]')
+    expect(iconBadges.length).toBe(3)
+    iconBadges.forEach((badge) => {
+      expect(badge.getAttribute('style') || '').toContain('color-mix')
+    })
+
+    rerender(<KpiGroupCard dataSource={dsList} title="Telemetry" variant="featured" items={itemCfgs} />)
+    expect(container.querySelector('[data-kpi-group-variant="featured"]')).not.toBeNull()
+    const primaryCard = container.querySelector('[data-kpi-featured-primary="true"]')
+    expect(primaryCard).not.toBeNull()
+    expect(primaryCard?.textContent).toContain('CPU Load')
+    expect(primaryCard?.textContent).toContain('92.4')
+    expect(screen.getByText('Room Temp')).toBeInTheDocument()
+  })
+
   it('DeviceCard filters stale selectedMetrics/quickCommands and clears old device state on device switch', async () => {
     mockGetDeviceCurrent
       .mockResolvedValueOnce({
