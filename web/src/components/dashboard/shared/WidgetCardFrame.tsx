@@ -6,7 +6,7 @@
  * subtitle, and headerRight slot (e.g. time-window pill / stale indicator).
  */
 
-import type { ReactNode } from 'react'
+import type { CSSProperties, ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
@@ -22,6 +22,7 @@ export interface WidgetCardFrameProps {
   accentColor?: string
   headerRight?: ReactNode
   className?: string
+  style?: CSSProperties
   children: ReactNode
 }
 
@@ -40,6 +41,7 @@ export function WidgetCardFrame({
   accentColor,
   headerRight,
   className,
+  style,
   children,
 }: WidgetCardFrameProps) {
   const sizeConfig = dashboardComponentSize[size]
@@ -50,14 +52,18 @@ export function WidgetCardFrame({
       ? 'flex flex-col h-full w-full overflow-hidden rounded-lg bg-card'
       : cn(dashboardCardBase, 'flex flex-col h-full w-full')
 
+  const mergedStyle: CSSProperties | undefined =
+    cardStyle === 'accent' && accentColor
+      ? {
+          boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${accentColor} 22%, transparent)`,
+          ...style,
+        }
+      : style
+
   return (
     <div
       className={cn(frameClass, FRAME_PADDING[size] ?? sizeConfig.padding, className)}
-      style={
-        cardStyle === 'accent' && accentColor
-          ? { boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${accentColor} 22%, transparent)` }
-          : undefined
-      }
+      style={mergedStyle}
     >
       {hasHeader && (
         <div

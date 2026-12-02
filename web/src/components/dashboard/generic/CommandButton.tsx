@@ -563,6 +563,7 @@ export function CommandButton({
         title={title || commandDisplayName || t('commandButton.sendCommand')}
         icon={<Icon className="h-5 w-5" />}
         width="sm"
+        className="z-[110]"
         loading={loadingParams}
         isSubmitting={sending}
         onSubmit={handleConfirmSend}

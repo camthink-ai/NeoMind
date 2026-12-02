@@ -34,6 +34,9 @@ describe('getRecommendedWidgetSize', () => {
     expect(getRecommendedWidgetSize('kpi-group', { variant: 'featured', dataSource: [{}, {}, {}, {}, {}] })).toEqual({ w: 6, h: 3 })
 
     expect(getRecommendedWidgetSize('section-header', { variant: 'divider' })).toEqual({ w: 12, h: 1 })
+    expect(getRecommendedWidgetSize('clock-banner', { variant: 'default' })).toEqual({ w: 12, h: 1 })
+    expect(getRecommendedWidgetSize('clock-banner', { variant: 'centered' })).toEqual({ w: 4, h: 2 })
+    expect(getRecommendedWidgetSize('clock-banner', { variant: 'minimal' })).toEqual({ w: 6, h: 1 })
   })
 
   it('clamps recommendations within component sizeConstraints', () => {

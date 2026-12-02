@@ -184,18 +184,29 @@ export function UnifiedFormDialog({
   }, [open])
 
   // Keyboard handling
+  const zIndexMatch = className?.match(/z-\[?(\d+)\]?/)
+  const parsedZ = zIndexMatch ? Number(zIndexMatch[1]) : undefined
+  const isNestedTop = parsedZ !== undefined && parsedZ > 50
+
   useEffect(() => {
     if (!open) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape' && !(isSubmitting && preventCloseOnSubmit)) {
+        if (isNestedTop) {
+          e.preventDefault()
+          e.stopPropagation()
+          if (typeof e.stopImmediatePropagation === 'function') {
+            e.stopImmediatePropagation()
+          }
+        }
         handleClose()
       }
     }
 
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [open, isSubmitting, preventCloseOnSubmit, handleClose])
+    window.addEventListener('keydown', handleKeyDown, isNestedTop)
+    return () => window.removeEventListener('keydown', handleKeyDown, isNestedTop)
+  }, [open, isSubmitting, preventCloseOnSubmit, handleClose, isNestedTop])
 
   const isDisabled = loading || isSubmitting || submitDisabled
 
@@ -231,9 +242,8 @@ export function UnifiedFormDialog({
   const footerContent = hideFooter ? null : (footer || defaultFooter)
 
   // Extract z-index from className for nested dialog support (e.g. above FullScreenDialog z:100)
-  const zIndexMatch = className?.match(/z-\[?(\d+)\]?/)
-  const overlayZIndex = zIndexMatch ? `z-[${zIndexMatch[1]}]` : 'z-50'
-  const dialogZIndex = zIndexMatch ? `z-[${zIndexMatch[1]}]` : 'z-50'
+  const overlayZIndex = parsedZ ? `z-[${parsedZ}]` : 'z-50'
+  const dialogZIndex = parsedZ ? `z-[${parsedZ}]` : 'z-50'
 
   // Mobile full-screen render
   if (isMobile && fullScreenOnMobile) {
@@ -243,10 +253,12 @@ export function UnifiedFormDialog({
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          data-state="open"
           className={cn(
             "fixed inset-0 animate-in fade-in duration-normal bg-overlay-light",
             overlayZIndex,
           )}
+          style={parsedZ ? { zIndex: parsedZ } : undefined}
           // Portal content bubbles through the React tree (not the DOM tree).
           // Without this, every tap inside the dialog — including the close
           // button — reaches ancestor handlers like a table row's onRowClick.
@@ -338,6 +350,7 @@ export function UnifiedFormDialog({
       {open && (
         <div
           className={cn("fixed inset-0 bg-overlay-heavy backdrop-blur-sm animate-in fade-in duration-normal", overlayZIndex)}
+          style={parsedZ ? { zIndex: parsedZ } : undefined}
           onClick={(e) => { e.stopPropagation(); if (!isDisabled) handleClose() }}
         />
       )}
@@ -348,6 +361,7 @@ export function UnifiedFormDialog({
           role="dialog"
           aria-modal="true"
           aria-labelledby={titleId}
+          data-state="open"
           className={cn(
             'fixed left-1/2 top-1/2',
             dialogZIndex,
@@ -363,7 +377,7 @@ export function UnifiedFormDialog({
             '-translate-x-1/2 -translate-y-1/2',
             className
           )}
-          style={{ maxHeight: '85vh' }}
+          style={{ maxHeight: '85vh', ...(parsedZ ? { zIndex: parsedZ } : {}) }}
           // Portal content bubbles through the React tree. Stop clicks (incl.
           // the header ✕ and footer Close) from reaching ancestor handlers
           // such as a table row's onRowClick.

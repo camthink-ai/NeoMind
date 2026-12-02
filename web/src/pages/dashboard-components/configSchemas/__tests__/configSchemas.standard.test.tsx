@@ -4,6 +4,8 @@ import { generateConfigSchema } from '../index'
 import type { SchemaContext } from '../types'
 import { ComponentConfigDialog } from '@/components/dashboard/config/ComponentConfigDialog'
 import { DataTransformConfig } from '@/components/dashboard/config/DataTransformConfig'
+import { DualModeSourceField } from '@/components/dashboard/config/DualModeSourceField'
+import { FullScreenDialog } from '@/components/automation/dialog/FullScreenDialog'
 import type { TFunction } from 'i18next'
 
 vi.mock('@/hooks/useMobile', () => ({
@@ -473,5 +475,56 @@ describe('Standardized Component Config Schemas & Dialog', () => {
     fireEvent.click(screen.getByRole('tab', { name: 'componentConfig.transform' }))
     expect(document.querySelector('[data-config-section-card]')).not.toBeNull()
     dialogView.unmount()
+  })
+
+  it('opens DualModeSourceField picker above FullScreenDialog with z-[110] and isolates Escape from closing parent dialog', () => {
+    const onParentOpenChange = vi.fn()
+    const wrapper = render(
+      <FullScreenDialog open={true} onOpenChange={onParentOpenChange}>
+        <DualModeSourceField
+          inputType="text"
+          value=""
+          onValueChange={vi.fn()}
+          onDataSourceChange={vi.fn()}
+          label="Markdown Content"
+        />
+      </FullScreenDialog>
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'dualMode.bindDataSourceInstead' }))
+    const dialogs = document.querySelectorAll('[role="dialog"]')
+    // Parent FullScreenDialog (z=100) + nested DualModeSourceField picker dialog (z=110)
+    expect(dialogs.length).toBeGreaterThanOrEqual(2)
+    const nestedDialog = Array.from(dialogs).find((el) =>
+      el.className.includes('z-[110]')
+    ) as HTMLElement | undefined
+    expect(nestedDialog).toBeDefined()
+    expect(nestedDialog?.style.zIndex).toBe('110')
+
+    // Pressing Escape dismisses ONLY the nested picker without dismissing parent FullScreenDialog
+    fireEvent.keyDown(document.body, { key: 'Escape' })
+    expect(onParentOpenChange).not.toHaveBeenCalled()
+    expect(document.querySelectorAll('[role="dialog"]').length).toBe(1)
+    wrapper.unmount()
+
+    // Verify getClockBannerSchema and getMarkdownDisplaySchema style selectors
+    const clockSchema = generateConfigSchema('clock-banner', { variant: 'centered' }, makeCtx())
+    const clockStyle = clockSchema?.styleSections?.[0]
+    if (clockStyle && clockStyle.type === 'custom') {
+      const v = render(<>{clockStyle.render()}</>)
+      expect(v.container.querySelectorAll('[role="combobox"]')[0].textContent).toContain('visualDashboard.clockStyles.centered')
+      v.unmount()
+    }
+
+    const mdSchema = generateConfigSchema('markdown-display', { variant: 'callout' }, makeCtx())
+    const mdStyle = mdSchema?.styleSections?.[0]
+    if (mdStyle && mdStyle.type === 'custom') {
+      const v = render(<>{mdStyle.render()}</>)
+      const combos = v.container.querySelectorAll('[role="combobox"]')
+      // cardStyle is hidden in callout mode (2 combos: Style + Size)
+      expect(combos.length).toBe(2)
+      expect(combos[0].textContent).toContain('visualDashboard.markdownStyles.callout')
+      v.unmount()
+    }
   })
 })

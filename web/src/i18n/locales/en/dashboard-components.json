@@ -89,6 +89,18 @@
       "icon": "Icon Tiles",
       "featured": "Spotlight"
     },
+    "clockStyles": {
+      "default": "Status Strip",
+      "centered": "Centered Hero",
+      "split": "Split Header",
+      "minimal": "Pure Digital"
+    },
+    "markdownStyles": {
+      "default": "Document",
+      "compact": "Compact",
+      "callout": "Accent Note",
+      "minimal": "Minimal"
+    },
     "yMin": "Y Min",
     "yMax": "Y Max",
     "showSummary": "Show Summary",

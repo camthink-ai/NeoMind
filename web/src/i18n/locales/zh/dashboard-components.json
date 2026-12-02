@@ -89,6 +89,18 @@
       "icon": "图标网格",
       "featured": "主指标聚焦"
     },
+    "clockStyles": {
+      "default": "状态横幅",
+      "centered": "居中大时钟",
+      "split": "左右分栏",
+      "minimal": "极简数字"
+    },
+    "markdownStyles": {
+      "default": "文档卡片",
+      "compact": "紧凑视图",
+      "callout": "提示便签",
+      "minimal": "极简无边框"
+    },
     "yMin": "Y 轴下限",
     "yMax": "Y 轴上限",
     "showSummary": "显示摘要条",

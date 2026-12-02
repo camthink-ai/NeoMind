@@ -682,11 +682,26 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.queryByLabelText('visualDashboard.acknowledge')).not.toBeInTheDocument()
   })
 
-  it('ClockBanner renders time and system fleet summary badges', () => {
-    render(<ClockBanner title="NOC Wall" subtitle="Live Status" hourFormat="24h" showSystemSummary />)
+  it('ClockBanner renders time and system fleet summary badges across all variants', () => {
+    const { container, rerender } = render(
+      <ClockBanner title="NOC Wall" subtitle="Live Status" hourFormat="24h" showSystemSummary />
+    )
+    expect(container.querySelector('[data-clock-variant="default"]')).not.toBeNull()
     expect(screen.getByText('NOC Wall')).toBeInTheDocument()
     expect(screen.getByText(/1\/2 visualDashboard\.onlineDevices/)).toBeInTheDocument()
     expect(screen.getByText(/1 visualDashboard\.activeAlerts/)).toBeInTheDocument()
+
+    rerender(<ClockBanner title="NOC Wall" subtitle="Live Status" variant="centered" showSystemSummary />)
+    expect(container.querySelector('[data-clock-variant="centered"]')).not.toBeNull()
+    expect(screen.getByText('NOC Wall')).toBeInTheDocument()
+
+    rerender(<ClockBanner title="Edge Cluster" subtitle="Online" variant="split" showSystemSummary />)
+    expect(container.querySelector('[data-clock-variant="split"]')).not.toBeNull()
+    expect(screen.getByText('Edge Cluster')).toBeInTheDocument()
+
+    rerender(<ClockBanner title="Minimal Clock" variant="minimal" showSystemSummary />)
+    expect(container.querySelector('[data-clock-variant="minimal"]')).not.toBeNull()
+    expect(screen.getByText(/1\/2 visualDashboard\.onlineDevices/)).toBeInTheDocument()
   })
 
   it('CommandButton dialog & slider modes use redesigned controls without corner warning dots', () => {
@@ -720,10 +735,33 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByRole('button', { name: /Reboot Device/ })).toBeInTheDocument()
   })
 
-  it('MarkdownDisplay renders optional title header inside WidgetCardFrame', () => {
-    render(<MarkdownDisplay title="Release Notes" content={'- Ready'} />)
+  it('MarkdownDisplay renders styles, preserves title in empty state, and opens inline images in MediaLightbox', () => {
+    const { container, rerender } = render(<MarkdownDisplay title="Release Notes" content={'- Ready'} />)
     expect(screen.getByText('Release Notes')).toBeInTheDocument()
     expect(screen.getByText('Ready')).toBeInTheDocument()
+    expect(container.querySelector('[data-markdown-variant="default"]')).not.toBeNull()
+
+    // Empty state preserves title inside WidgetCardFrame
+    rerender(<MarkdownDisplay title="Release Notes" content="" variant="callout" />)
+    expect(screen.getByText('Release Notes')).toBeInTheDocument()
+    expect(screen.getByText('markdownDisplay.noContent')).toBeInTheDocument()
+    expect(container.querySelector('[data-markdown-variant="callout"]')).not.toBeNull()
+    expect(container.querySelector('[style*="color-mix"]')).not.toBeNull()
+
+    // Compact variant + inline image triggers MediaLightbox portal
+    rerender(
+      <MarkdownDisplay
+        title="Snapshot Note"
+        variant="compact"
+        content={'![Gate Camera](https://example.com/gate.jpg)'}
+      />
+    )
+    expect(container.querySelector('[data-markdown-variant="compact"]')).not.toBeNull()
+    const imgBtn = screen.getByRole('button', { name: 'Gate Camera' })
+    fireEvent.click(imgBtn)
+    expect(document.querySelector('[data-media-lightbox="true"]')).not.toBeNull()
+    fireEvent.click(screen.getByLabelText('close'))
+    expect(document.querySelector('[data-media-lightbox="true"]')).toBeNull()
   })
 
   it('KpiGroupCard renders more than 6 metrics without truncating the source list', () => {

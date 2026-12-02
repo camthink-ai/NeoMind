@@ -60,6 +60,7 @@ export function AnalystConfigPanel({ open, onOpenChange, config, onSave, dataSou
       title={t('aiAnalyst.configTitle')}
       icon={<Settings2 className="h-4 w-4" />}
       width="lg"
+      className="z-[110]"
       onSubmit={handleSave}
       submitLabel={t('common:save')}
     >

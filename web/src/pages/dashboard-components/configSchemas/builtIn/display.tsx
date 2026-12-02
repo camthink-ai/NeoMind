@@ -289,6 +289,7 @@ export function getWebDisplaySchema(config: any, ctx: SchemaContext, u: Updaters
 export function getMarkdownDisplaySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
+  const activeVariant = config.variant || 'default'
   return {
           dataSourceSections: [
             {
@@ -313,16 +314,41 @@ export function getMarkdownDisplaySchema(config: any, ctx: SchemaContext, u: Upd
               type: 'custom' as const,
               render: () => (
                 <div className="space-y-3">
-                  <SelectField
-                    label={t('visualDashboard.style')}
-                    value={config.variant || 'default'}
-                    onChange={updateConfig('variant')}
-                    options={[
-                      { value: 'default', label: t('visualDashboard.default') },
-                      { value: 'compact', label: t('visualDashboard.compact') },
-                      { value: 'minimal', label: t('visualDashboard.minimal') },
-                    ]}
-                  />
+                  <div className="grid grid-cols-2 gap-3">
+                    <SelectField
+                      label={t('visualDashboard.style')}
+                      value={activeVariant}
+                      onChange={updateConfig('variant')}
+                      options={[
+                        { value: 'default', label: t('visualDashboard.markdownStyles.default') },
+                        { value: 'compact', label: t('visualDashboard.markdownStyles.compact') },
+                        { value: 'callout', label: t('visualDashboard.markdownStyles.callout') },
+                        { value: 'minimal', label: t('visualDashboard.markdownStyles.minimal') },
+                      ]}
+                    />
+                    <SelectField
+                      label={t('visualDashboard.size')}
+                      value={config.size || 'md'}
+                      onChange={updateConfig('size')}
+                      options={[
+                        { value: 'sm', label: t('sizes.sm') },
+                        { value: 'md', label: t('sizes.md') },
+                        { value: 'lg', label: t('sizes.lg') },
+                      ]}
+                    />
+                  </div>
+                  {activeVariant !== 'minimal' && activeVariant !== 'callout' && (
+                    <SelectField
+                      label={t('visualDashboard.cardStyle')}
+                      value={config.cardStyle || 'default'}
+                      onChange={updateConfig('cardStyle')}
+                      options={[
+                        { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                        { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                        { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                      ]}
+                    />
+                  )}
                 </div>
               ),
             },
@@ -621,16 +647,51 @@ export function getClockBannerSchema(config: any, ctx: SchemaContext, u: Updater
         type: 'custom' as const,
         render: () => (
           <div className="space-y-3">
-            <SelectField
-              label={t('visualDashboard.cardStyle')}
-              value={config.cardStyle || 'default'}
-              onChange={updateConfig('cardStyle')}
-              options={[
-                { value: 'default', label: t('visualDashboard.cardStyles.default') },
-                { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
-                { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
-              ]}
-            />
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.style')}
+                value={config.variant || 'default'}
+                onChange={updateConfig('variant')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.clockStyles.default') },
+                  { value: 'centered', label: t('visualDashboard.clockStyles.centered') },
+                  { value: 'split', label: t('visualDashboard.clockStyles.split') },
+                  { value: 'minimal', label: t('visualDashboard.clockStyles.minimal') },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.cardStyle')}
+                value={config.cardStyle || 'default'}
+                onChange={updateConfig('cardStyle')}
+                options={[
+                  { value: 'default', label: t('visualDashboard.cardStyles.default') },
+                  { value: 'minimal', label: t('visualDashboard.cardStyles.minimal') },
+                  { value: 'accent', label: t('visualDashboard.cardStyles.accent') },
+                ]}
+              />
+            </div>
+
+            <div className="grid grid-cols-2 gap-3">
+              <SelectField
+                label={t('visualDashboard.size')}
+                value={config.size || 'md'}
+                onChange={updateConfig('size')}
+                options={[
+                  { value: 'sm', label: t('sizes.sm') },
+                  { value: 'md', label: t('sizes.md') },
+                  { value: 'lg', label: t('sizes.lg') },
+                ]}
+              />
+              <SelectField
+                label={t('visualDashboard.hourFormat')}
+                value={config.hourFormat || '24h'}
+                onChange={updateConfig('hourFormat')}
+                options={[
+                  { value: '24h', label: '24h' },
+                  { value: '12h', label: '12h' },
+                ]}
+              />
+            </div>
           </div>
         ),
       },
@@ -640,16 +701,6 @@ export function getClockBannerSchema(config: any, ctx: SchemaContext, u: Updater
         type: 'custom' as const,
         render: () => (
           <div className="space-y-3">
-            <SelectField
-              label={t('visualDashboard.hourFormat')}
-              value={config.hourFormat || '24h'}
-              onChange={updateConfig('hourFormat')}
-              options={[
-                { value: '24h', label: '24h' },
-                { value: '12h', label: '12h' },
-              ]}
-            />
-
             <Field>
               <Label>{t('visualDashboard.subtitle')}</Label>
               <Input

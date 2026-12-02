@@ -379,9 +379,11 @@ export const componentRegistry: ComponentRegistry = {
     hasActions: false,
     defaultProps: {
       variant: 'default',
+      cardStyle: 'default',
+      size: 'md',
       lineBreaks: true,
     },
-    variants: ['default', 'compact', 'minimal'],
+    variants: ['default', 'compact', 'callout', 'minimal'],
   },
 
   'section-header': {
@@ -429,12 +431,15 @@ export const componentRegistry: ComponentRegistry = {
     hasDisplayConfig: true,
     hasActions: false,
     defaultProps: {
+      variant: 'default',
       hourFormat: '24h',
       showSeconds: true,
       showDate: true,
       showSystemSummary: true,
       cardStyle: 'default',
+      size: 'md',
     },
+    variants: ['default', 'centered', 'split', 'minimal'],
   },
 
   // ============================================================================

@@ -211,7 +211,7 @@ export function DualModeSourceField({
               onChange={(e) => onValueChange(e.target.value)}
               placeholder={placeholder}
               rows={rows}
-              className="w-full px-3 py-2 rounded-md border border-input bg-card text-sm resize-y"
+              className="w-full px-3 py-2 rounded-md border border-input bg-card text-sm resize-y focus-visible:outline-none focus-visible:border-primary"
             />
           ) : (
             <div className="flex gap-2">
@@ -281,6 +281,7 @@ export function DualModeSourceField({
           {/* Text type: bind button */}
           {inputType === 'text' && (
             <button
+              type="button"
               onClick={openPicker}
               className="flex items-center gap-1.5 text-xs text-primary hover:underline"
             >
@@ -297,7 +298,7 @@ export function DualModeSourceField({
         onOpenChange={(open) => { if (!open) handleCancel() }}
         title={t('dualMode.selectDataSource')}
         width="xl"
-        className="sm:h-[72vh]"
+        className="sm:h-[72vh] z-[110]"
         contentClassName="p-0 flex flex-col min-h-0 overflow-hidden"
         onSubmit={async () => { handleConfirm() }}
         submitLabel={t('common.confirm')}

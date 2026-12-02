@@ -81,7 +81,7 @@ export function BindingDataSourceSelector({
         onOpenChange={(open) => { if (!open) handleCancel() }}
         title={t('dualMode.selectDataSource')}
         width="xl"
-        className="sm:h-[72vh]"
+        className="sm:h-[72vh] z-[110]"
         contentClassName="p-0 flex flex-col min-h-0 overflow-hidden"
         onSubmit={async () => { handleConfirm() }}
         submitLabel={t('bindingSelector.confirm')}

@@ -895,6 +895,7 @@ export const DeviceCard = memo(function DeviceCard({
         title={activeParamCommand?.label || t('commandButton.sendCommand')}
         icon={<Terminal className="h-5 w-5" />}
         width="sm"
+        className="z-[110]"
         isSubmitting={sendingCmd !== null}
         onSubmit={handleConfirmParamSend}
         submitLabel={sendingCmd !== null ? t('commandButton.sending') : t('commandButton.send')}

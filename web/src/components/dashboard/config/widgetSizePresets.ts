@@ -62,8 +62,13 @@ export function getRecommendedWidgetSize(
       break
 
     case 'section-header':
-    case 'clock-banner':
       target = { w: 12, h: 1 }
+      break
+
+    case 'clock-banner':
+      if (variant === 'centered') target = { w: 4, h: 2 }
+      else if (variant === 'minimal') target = { w: 6, h: 1 }
+      else target = { w: 12, h: 1 }
       break
 
     case 'device-card':

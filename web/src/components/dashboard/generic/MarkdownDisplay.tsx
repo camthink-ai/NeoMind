@@ -13,10 +13,13 @@ import type { Components } from 'react-markdown'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { useDataSource } from '@/hooks/useDataSource'
-import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
+import { indicatorColors } from '@/design-system/tokens/indicator'
+import { ZoomableImage } from '@/components/shared/ZoomableImage'
 import { FileText } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
-import { EmptyState, WidgetCardFrame } from '../shared'
+import { WidgetCardFrame, type WidgetCardStyle } from '../shared'
+
+export type MarkdownDisplayVariant = 'default' | 'compact' | 'callout' | 'minimal'
 
 export interface MarkdownDisplayProps {
   dataSource?: DataSource
@@ -25,7 +28,8 @@ export interface MarkdownDisplayProps {
   size?: 'sm' | 'md' | 'lg'
 
   // Display options
-  variant?: 'default' | 'compact' | 'minimal'
+  variant?: MarkdownDisplayVariant
+  cardStyle?: WidgetCardStyle
   allowHtml?: boolean
   maxLines?: number
 
@@ -36,7 +40,7 @@ export interface MarkdownDisplayProps {
 const markdownComponents: Components = {
   // Custom code block rendering
   pre: ({ node: _node, className, children, ...props }) => (
-    <pre className={cn("overflow-x-auto bg-muted p-2 rounded-md my-2", className)} {...(props as any)}>
+    <pre className={cn("overflow-x-auto bg-muted p-2.5 rounded-lg my-2", className)} {...(props as any)}>
       {children}
     </pre>
   ),
@@ -56,6 +60,19 @@ const markdownComponents: Components = {
         {children}
       </code>
     )
+  },
+  // Responsive horizontally-scrollable GFM tables
+  table: ({ node: _node, className, children, ...props }) => (
+    <div className="my-2 w-full overflow-x-auto">
+      <table className={cn("w-full border-collapse", className)} {...(props as any)}>
+        {children}
+      </table>
+    </div>
+  ),
+  // Inline markdown images open in the unified global MediaLightbox
+  img: ({ node: _node, src, alt }) => {
+    if (!src) return null
+    return <ZoomableImage src={src} alt={alt ?? ''} className="my-1.5" imgClassName="max-h-48" />
   },
   // Custom link rendering
   a: ({ node: _node, className, children, href, ...props }) => (
@@ -80,25 +97,39 @@ const LINE_CLAMP_CLASS: Record<number, string> = {
   6: 'line-clamp-6',
 }
 
-const MarkdownContent = memo(({ content, className, maxLines }: { content: string; className?: string; maxLines?: number }) => {
+const MarkdownContent = memo(({
+  content,
+  className,
+  maxLines,
+  compact = false,
+  large = false,
+}: {
+  content: string
+  className?: string
+  maxLines?: number
+  compact?: boolean
+  large?: boolean
+}) => {
   return (
     <div className={cn(
-      "prose prose-sm dark:prose-invert max-w-none",
-      "prose-p:leading-relaxed prose-p:my-1",
-      "prose-headings:font-semibold prose-headings:my-2",
-      "prose-h1:text-base prose-h2:text-sm prose-h3:text-xs",
+      "prose dark:prose-invert max-w-none [&>*:first-child]:mt-0 [&>*:last-child]:mb-0",
+      compact
+        ? "text-xs leading-snug prose-p:text-xs prose-p:leading-snug prose-p:my-0.5 prose-headings:my-1 prose-h1:text-sm prose-h2:text-xs prose-h3:text-xs prose-ul:my-0.5 prose-ol:my-0.5 prose-pre:my-1"
+        : large
+          ? "prose-sm sm:prose-base prose-p:leading-relaxed prose-p:my-1.5 prose-headings:font-semibold prose-headings:my-2 prose-h1:text-lg prose-h2:text-base prose-h3:text-sm"
+          : "prose-sm prose-p:leading-relaxed prose-p:my-1 prose-headings:font-semibold prose-headings:my-2 prose-h1:text-base prose-h2:text-sm prose-h3:text-xs",
       "prose-a:text-primary prose-a:no-underline hover:prose-a:underline",
-      "prose-strong:font-semibold",
-      "prose-em:italic",
-      "prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:text-xs prose-code:font-mono prose-code:text-foreground",
-      "prose-pre:bg-muted prose-pre:p-2 prose-pre:rounded-md prose-pre:my-2",
+      "prose-strong:font-semibold prose-em:italic",
+      "prose-code:before:content-none prose-code:after:content-none prose-code:rounded prose-code:bg-muted prose-code:px-1 prose-code:py-0.5 prose-code:text-xs prose-code:font-mono prose-code:text-foreground",
+      "prose-pre:bg-muted prose-pre:p-2.5 prose-pre:rounded-lg prose-pre:my-2",
       "prose-pre:prose-code:bg-transparent prose-pre:prose-code:p-0 prose-pre:prose-code:text-foreground",
-      "prose-blockquote:border-l-2 prose-blockquote:border-border prose-blockquote:pl-3 prose-blockquote:italic prose-blockquote:my-2",
+      "prose-blockquote:border-l-2 prose-blockquote:border-primary prose-blockquote:pl-3 prose-blockquote:italic prose-blockquote:my-2",
       "prose-ul:my-1 prose-ul:pl-4 prose-ul:list-disc",
       "prose-ol:my-1 prose-ol:pl-4 prose-ol:list-decimal",
-      "prose-li:my-0 prose-li:text-xs",
-      "prose-table:my-2 prose-table:text-xs",
-      "prose-th:px-2 prose-th:py-1 prose-th:border prose-th:border-border prose-th:bg-muted-50",
+      "prose-li:my-0.5",
+      !compact && "prose-li:text-xs",
+      "prose-table:my-0 prose-table:text-xs",
+      "prose-th:px-2 prose-th:py-1 prose-th:border prose-th:border-border prose-th:bg-muted-50 prose-th:text-left",
       "prose-td:px-2 prose-td:py-1 prose-td:border prose-td:border-border",
       "prose-hr:my-2 prose-hr:border-border",
       maxLines && LINE_CLAMP_CLASS[maxLines],
@@ -118,6 +149,7 @@ export function MarkdownDisplay({
   title,
   size = 'md',
   variant = 'default',
+  cardStyle = 'default',
   allowHtml: _allowHtml = false,
   maxLines,
   className,
@@ -178,53 +210,83 @@ export function MarkdownDisplay({
     return propContent ?? ''
   }, [hasDataSource, error, data, propContent])
 
-  const sizeConfig = dashboardComponentSize[size]
+  const resolvedCardStyle: WidgetCardStyle = variant === 'minimal' ? 'minimal' : cardStyle
+  const calloutStyle =
+    variant === 'callout'
+      ? {
+          backgroundColor: `color-mix(in oklch, ${indicatorColors.primary.base} 5%, var(--card))`,
+          backgroundImage: `radial-gradient(circle at 100% 0%, color-mix(in oklch, ${indicatorColors.primary.base} 9%, transparent), transparent 55%)`,
+          boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${indicatorColors.primary.base} 20%, transparent)`,
+        }
+      : undefined
 
-  // Loading state - only show loading if we have a dataSource and no content yet
+  // Loading state - preserve title frame cleanly
   if (hasDataSource && loading && !content) {
     return (
-      <div className={cn(dashboardCardBase, sizeConfig.padding, className)}>
-        <div className="w-full space-y-2">
+      <WidgetCardFrame
+        cardStyle={resolvedCardStyle}
+        size={size}
+        title={title}
+        accentColor={indicatorColors.primary.base}
+        style={calloutStyle}
+        className={className}
+      >
+        <div data-markdown-variant={variant} className="w-full space-y-2 flex-1 min-h-0">
           <Skeleton className="h-4 w-3/4" />
           <Skeleton className="h-4 w-1/2" />
           <Skeleton className="h-4 w-2/3" />
         </div>
-      </div>
+      </WidgetCardFrame>
     )
   }
 
-  // Empty state — only when loading is done
+  // Empty state — preserve header title and card style
   if (!loading && !content) {
     return (
-      <EmptyState
+      <WidgetCardFrame
+        cardStyle={resolvedCardStyle}
         size={size}
+        title={title}
+        accentColor={indicatorColors.primary.base}
+        style={calloutStyle}
         className={className}
-        icon={<FileText />}
-        message={t('markdownDisplay.noContent')}
-        subMessage={t('markdownDisplay.addContent')}
-      />
+      >
+        <div
+          data-markdown-variant={variant}
+          className="flex-1 min-h-0 flex flex-col items-center justify-center gap-1.5 text-center py-2"
+        >
+          <div className="flex h-8 w-8 items-center justify-center rounded-lg bg-muted-40 text-muted-foreground">
+            <FileText className="h-4 w-4" />
+          </div>
+          <p className="text-xs font-medium text-muted-foreground">{t('markdownDisplay.noContent')}</p>
+          <p className="text-[11px] text-muted-foreground opacity-75">{t('markdownDisplay.addContent')}</p>
+        </div>
+      </WidgetCardFrame>
     )
-  }
-
-  // Variant styles
-  const variantStyles = {
-    default: '',
-    compact: 'text-xs',
-    minimal: 'p-1',
   }
 
   return (
     <WidgetCardFrame
-      cardStyle={variant === 'minimal' ? 'minimal' : 'default'}
+      cardStyle={resolvedCardStyle}
       size={size}
       title={title}
+      accentColor={indicatorColors.primary.base}
+      style={calloutStyle}
       className={className}
     >
-      <div className={cn(
-        'flex-1 min-h-0 overflow-auto',
-        variantStyles[variant]
-      )}>
-        <MarkdownContent content={content} maxLines={maxLines} />
+      <div
+        data-markdown-variant={variant}
+        className={cn(
+          'flex-1 min-h-0 overflow-auto',
+          variant === 'minimal' && 'px-0.5',
+        )}
+      >
+        <MarkdownContent
+          content={content}
+          maxLines={maxLines}
+          compact={variant === 'compact' || size === 'sm'}
+          large={size === 'lg' && variant !== 'compact'}
+        />
       </div>
     </WidgetCardFrame>
   )
