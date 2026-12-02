@@ -63,7 +63,7 @@ export const SectionHeader = memo(function SectionHeader({
 
   const badgeEl = liveBadge ? (
     <span
-      className="shrink-0 max-w-[40%] truncate rounded-full px-2 py-0.5 text-xs font-medium tabular-nums"
+      className="shrink-0 max-w-[180px] truncate rounded-full px-2 py-0.5 text-xs font-medium tabular-nums"
       style={{
         backgroundColor: `color-mix(in oklch, ${accentColor} 14%, transparent)`,
         color: accentColor,
@@ -75,21 +75,42 @@ export const SectionHeader = memo(function SectionHeader({
   ) : null
 
   if (variant === 'divider') {
+    const lineColor = `color-mix(in oklch, ${accentColor} 24%, var(--border))`
+    const dividerTitleClass =
+      size === 'sm' ? 'text-xs' : size === 'lg' ? 'text-base' : 'text-sm'
     return (
-      <div className={cn('h-full w-full flex items-center gap-3 px-2', className)}>
-        <div className="flex items-center gap-2 min-w-0 max-w-[70%]">
-          {iconEl}
-          <div className="min-w-0">
-            <div className={cn(indicatorFontWeight.title, 'truncate text-foreground', titleClass)}>
+      <div
+        data-section-variant="divider"
+        className={cn('h-full w-full flex flex-col items-center justify-center gap-0.5 px-2', className)}
+      >
+        <div className="w-full flex items-center gap-3 min-w-0">
+          <div
+            aria-hidden="true"
+            className="h-px flex-1 min-w-[20px]"
+            style={{
+              background: `linear-gradient(to right, transparent, ${lineColor})`,
+            }}
+          />
+          <div className="flex items-center gap-2 min-w-0 max-w-[75%]">
+            {iconEl}
+            <span className={cn(indicatorFontWeight.title, 'truncate text-foreground tracking-tight', dividerTitleClass)}>
               {title}
-            </div>
-            {subtitle && (
-              <div className="truncate text-xs text-muted-foreground">{subtitle}</div>
-            )}
+            </span>
+            {badgeEl}
           </div>
+          <div
+            aria-hidden="true"
+            className="h-px flex-1 min-w-[20px]"
+            style={{
+              background: `linear-gradient(to left, transparent, ${lineColor})`,
+            }}
+          />
         </div>
-        <div className="flex-1 border-t border-border" />
-        {badgeEl}
+        {subtitle && (
+          <div className="max-w-[80%] truncate text-[11px] text-muted-foreground leading-tight">
+            {subtitle}
+          </div>
+        )}
       </div>
     )
   }

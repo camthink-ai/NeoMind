@@ -171,8 +171,11 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('3 online')).toBeInTheDocument()
     expect(container.querySelector('.w-1')).toBeNull()
 
-    rerender(<SectionHeader title="Alerts" variant="divider" />)
+    rerender(<SectionHeader title="Alerts" subtitle="Recent feed" variant="divider" />)
     expect(screen.getByText('Alerts')).toBeInTheDocument()
+    expect(screen.getByText('Recent feed')).toBeInTheDocument()
+    expect(container.querySelector('[data-section-variant="divider"]')).not.toBeNull()
+    expect(container.querySelectorAll('.h-px').length).toBe(2)
 
     rerender(<SectionHeader title="Banner" variant="banner" />)
     expect(screen.getByText('Banner')).toBeInTheDocument()
