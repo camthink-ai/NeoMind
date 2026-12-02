@@ -191,11 +191,65 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         dataSource: sysLatest('neomind', 'services_summary_md', 30),
         config: { variant: 'callout', size: 'sm' },
       },
-      // Row 8..10 (y=8, h=3): Network I/O (6) + MQTT Broker & WiFi/Link (3+3, y=8, h=1) + NeoMind CPU Sparkline (6, y=9, h=2)
+      // Row 8 (y=8, h=1): Dedicated 4-Channel Connectivity Status Strip (3+3+3+3 = 12)
+      {
+        type: 'led-indicator',
+        title: 'LAN',
+        position: { x: 0, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('host', 'lan_status', 30),
+        config: {
+          variant: 'badge-card',
+          defaultState: 'unknown',
+          showGlow: true,
+          rules: [
+            { values: 'Connected', state: 'on', label: 'Connected' },
+            { values: 'Local Only', state: 'warning', label: 'Local Only' },
+            { values: 'Offline', state: 'error', label: 'Offline' },
+          ],
+        },
+      },
+      {
+        type: 'value-card',
+        title: 'Wi-Fi',
+        position: { x: 3, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('host', 'wifi_ssid', 30),
+        config: { variant: 'default', size: 'sm', icon: 'wifi' },
+      },
+      {
+        type: 'led-indicator',
+        title: 'Bluetooth',
+        position: { x: 6, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('host', 'bluetooth_status', 60),
+        config: {
+          variant: 'badge-card',
+          defaultState: 'off',
+          showGlow: true,
+          rules: [
+            { values: 'Supported', state: 'on', label: 'Supported' },
+            { values: 'Unavailable', state: 'off', label: 'Unavailable' },
+          ],
+        },
+      },
+      {
+        type: 'led-indicator',
+        title: 'Cellular',
+        position: { x: 9, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('host', 'cellular_status', 60),
+        config: {
+          variant: 'badge-card',
+          defaultState: 'off',
+          showGlow: true,
+          rules: [
+            { values: 'Connected', state: 'on', label: 'Connected' },
+            { values: 'None', state: 'off', label: 'None' },
+          ],
+        },
+      },
+      // Row 9..11 (y=9, h=3): Network I/O (6) + MQTT Broker & Database (3+3, y=9, h=1) + NeoMind CPU Sparkline (6, y=10, h=2)
       {
         type: 'line-chart',
         title: 'Network I/O',
-        position: { x: 0, y: 8, w: 6, h: 3 },
+        position: { x: 0, y: 9, w: 6, h: 3 },
         dataSource: [
           sysSeries('host', 'net_rx_kbps'),
           sysSeries('host', 'net_tx_kbps'),
@@ -205,7 +259,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'led-indicator',
         title: 'MQTT Broker',
-        position: { x: 6, y: 8, w: 3, h: 1 },
+        position: { x: 6, y: 9, w: 3, h: 1 },
         dataSource: sysLatest('neomind', 'mqtt_status', 30),
         config: {
           variant: 'badge-card',
@@ -218,24 +272,32 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         },
       },
       {
-        type: 'value-card',
-        title: 'WiFi / Link',
-        position: { x: 9, y: 8, w: 3, h: 1 },
-        dataSource: sysLatest('host', 'wifi_ssid', 30),
-        config: { variant: 'default', size: 'sm', icon: 'wifi' },
+        type: 'led-indicator',
+        title: 'Database',
+        position: { x: 9, y: 9, w: 3, h: 1 },
+        dataSource: sysLatest('neomind', 'database_status', 30),
+        config: {
+          variant: 'badge-card',
+          defaultState: 'unknown',
+          showGlow: true,
+          rules: [
+            { values: 'OK', state: 'on', label: 'OK' },
+            { values: 'Error', state: 'error', label: 'Error' },
+          ],
+        },
       },
       {
         type: 'sparkline',
         title: 'NeoMind CPU (%)',
-        position: { x: 6, y: 9, w: 6, h: 2 },
+        position: { x: 6, y: 10, w: 6, h: 2 },
         dataSource: sysSeries('neomind', 'process_cpu_percent'),
         config: { colorMode: 'fixed', color: '#a170eb', fill: true, curved: true, showValue: true, showCard: true, size: 'sm' },
       },
-      // Row 11..14 (y=11, h=4): Live System Telemetry table (7) + System Alerts & Messages feed (5)
+      // Row 12..15 (y=12, h=4): Live System Telemetry table (7) + System Alerts & Messages feed (5)
       {
         type: 'status-table',
         title: 'System Telemetry',
-        position: { x: 0, y: 11, w: 7, h: 4 },
+        position: { x: 0, y: 12, w: 7, h: 4 },
         dataSource: [
           sysSeries('host', 'cpu_usage'),
           sysSeries('host', 'memory_percent'),
@@ -251,7 +313,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'alert-feed',
         title: 'System Alerts & Messages',
-        position: { x: 7, y: 11, w: 5, h: 4 },
+        position: { x: 7, y: 12, w: 5, h: 4 },
         config: { maxItems: 10, severityFilter: 'all', activeOnly: false },
       },
     ] as Omit<DashboardComponent, 'id'>[],

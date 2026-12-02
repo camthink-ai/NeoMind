@@ -40,6 +40,7 @@ export function getSystemMetrics(t: (key: string) => string): SystemMetricDef[] 
     { id: 'net_rx_kbps', scope: 'host', name: t('systemDataSource.netRxKbps'), description: t('systemDataSource.netRxKbpsDesc'), unit: 'KB/s', dataType: 'number' },
     { id: 'net_tx_kbps', scope: 'host', name: t('systemDataSource.netTxKbps'), description: t('systemDataSource.netTxKbpsDesc'), unit: 'KB/s', dataType: 'number' },
     { id: 'host_ip', scope: 'host', name: t('systemDataSource.hostIp'), description: t('systemDataSource.hostIpDesc'), unit: '', dataType: 'string', isStatic: true },
+    { id: 'lan_status', scope: 'host', name: t('systemDataSource.lanStatus'), description: t('systemDataSource.lanStatusDesc'), unit: '', dataType: 'string', isStatic: true },
     { id: 'wifi_ssid', scope: 'host', name: t('systemDataSource.wifiSsid'), description: t('systemDataSource.wifiSsidDesc'), unit: '', dataType: 'string', isStatic: true },
     { id: 'bluetooth_status', scope: 'host', name: t('systemDataSource.bluetoothStatus'), description: t('systemDataSource.bluetoothStatusDesc'), unit: '', dataType: 'string', isStatic: true },
     { id: 'cellular_status', scope: 'host', name: t('systemDataSource.cellularStatus'), description: t('systemDataSource.cellularStatusDesc'), unit: '', dataType: 'string', isStatic: true },

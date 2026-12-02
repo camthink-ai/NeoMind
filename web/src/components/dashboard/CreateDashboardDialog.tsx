@@ -108,8 +108,15 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
           </div>
           <div className="col-span-6 rounded-sm border bg-primary-light border-primary" />
         </div>
-        {/* Row 4: Network I/O (6) + MQTT/WiFi & NeoMind CPU Sparkline (6) */}
-        <div className="grid grid-cols-12 gap-1 h-3">
+        {/* Row 4: 4-channel connectivity strip — LAN / Wi-Fi / Bluetooth / Cellular */}
+        <div className="grid grid-cols-12 gap-1 h-2">
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+        </div>
+        {/* Row 5: Network I/O (6) + MQTT/Database & NeoMind CPU Sparkline (6) */}
+        <div className="grid grid-cols-12 gap-1 h-2.5">
           <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
             <span className="h-1 flex-1 rounded-t-[1px] bg-success opacity-45" />
             <span className="h-2 flex-1 rounded-t-[1px] bg-success opacity-60" />
@@ -117,8 +124,8 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
           </div>
           <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
             <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-45" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary opacity-60" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-50" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-60" />
+            <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-50" />
           </div>
         </div>
       </div>

@@ -421,6 +421,7 @@ const INVENTORY_SYSTEM_METRICS = new Set<string>([
   'llm_active_backend',
   'llm_status',
   'host_ip',
+  'lan_status',
   'wifi_ssid',
   'bluetooth_status',
   'cellular_status',
@@ -455,6 +456,15 @@ function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null)
   if (inv?.networkIp) return inv.networkIp
   if (Array.isArray(stats?.networks) && stats.networks[0]?.ip) return String(stats.networks[0].ip)
   return '127.0.0.1'
+}
+
+function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): string {
+  if (inv?.lanReachable === true) return 'Connected'
+  if (inv?.lanReachable === false) return 'Local Only'
+  if (getActiveNetworkInterfaces(stats?.networks).length > 0 || Boolean(inv?.networkIp)) {
+    return 'Connected'
+  }
+  return 'Offline'
 }
 
 function resolveWifiDisplay(stats: any, inv: PlatformInventorySnapshot | null): string {
@@ -757,6 +767,7 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'llm_active_backend': value = inv?.llmActiveBackend || 'Unconfigured'; break
       case 'llm_status': value = inv?.llmStatus ?? 'unconfigured'; break
       case 'host_ip': value = resolvePrimaryHostIp(stats, inv); break
+      case 'lan_status': value = resolveLanStatus(stats, inv); break
       case 'wifi_ssid': value = resolveWifiDisplay(stats, inv); break
       case 'bluetooth_status': value = detectBluetoothStatus(); break
       case 'cellular_status': value = detectCellularStatus(stats?.networks); break

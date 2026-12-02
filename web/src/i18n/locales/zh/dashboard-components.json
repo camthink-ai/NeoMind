@@ -924,6 +924,8 @@
     "llmStatusDesc": "当前激活 LLM 后端的可用状态",
     "hostIp": "主机 IP",
     "hostIpDesc": "宿主机主要局域网 IP 地址",
+    "lanStatus": "局域网状态",
+    "lanStatusDesc": "局域网可达性与有线网络连接状态",
     "wifiSsid": "WiFi 网络",
     "wifiSsidDesc": "当前连接的无线网络 SSID 或有线状态",
     "bluetoothStatus": "蓝牙支持",

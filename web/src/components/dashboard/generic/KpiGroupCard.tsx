@@ -6,7 +6,7 @@
  * threshold highlights for built-in system metrics.
  */
 
-import { useMemo, useRef, memo } from 'react'
+import { useEffect, useMemo, useRef, useState, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowUpRight, ArrowDownRight } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
@@ -35,7 +35,7 @@ export interface KpiGroupCardProps {
   dataSource?: DataSourceOrList
   title?: string
   items?: KpiItemConfig[]
-  columns?: 'auto' | 2 | 3 | 4
+  columns?: 'auto' | 1 | 2 | 3 | 4
   showTrend?: boolean
   variant?: KpiGroupVariant
   cardStyle?: WidgetCardStyle
@@ -301,34 +301,78 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     })
   }, [sources, sourcesKey, data, items, showTrend, t, i18n.language])
 
+  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const [containerWidth, setContainerWidth] = useState(0)
+
+  useEffect(() => {
+    const el = bodyRef.current
+    if (!el) return
+    const updateWidth = (raw: number) => {
+      const next = Math.round(raw)
+      if (next > 0) {
+        setContainerWidth((prev) => (prev === next ? prev : next))
+      }
+    }
+    updateWidth(el.getBoundingClientRect().width)
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        updateWidth(entry.contentRect.width)
+      }
+    })
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   const colCount = useMemo(() => {
-    if (columns !== 'auto') return Number(columns)
+    if (columns !== 'auto') return Math.max(1, Math.min(4, Number(columns) || 1))
     const count = cells.length
-    if (count <= 2) return 2
+    if (count <= 1) return 1
+    if (count === 2) return 2
     if (count === 3 || count === 5 || count === 6) return 3
     return 4
   }, [columns, cells.length])
 
+  const effectiveCols = useMemo(() => {
+    if (containerWidth <= 0) return colCount
+    const minTileWidth = variant === 'icon' ? 156 : 128
+    const maxFitting = Math.max(1, Math.floor((containerWidth + 10) / minTileWidth))
+    return Math.min(colCount, maxFitting)
+  }, [containerWidth, colCount, variant])
+
   const gridColsClass =
-    colCount === 2 ? 'grid-cols-2' : colCount === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'
+    effectiveCols === 1
+      ? 'grid-cols-1'
+      : effectiveCols === 2
+        ? 'grid-cols-2'
+        : effectiveCols === 4
+          ? 'grid-cols-4'
+          : 'grid-cols-3'
+
+  const gridRowsClass = effectiveCols === 1 ? 'auto-rows-min' : 'auto-rows-fr'
 
   const hasAnyValue = cells.some((c) => !c.isEmpty)
   if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
-        {variant === 'list' ? (
-          <div className="flex flex-col gap-2 flex-1 min-h-0">
-            {Array.from({ length: Math.min(sources.length || 3, 8) }).map((_, i) => (
-              <Skeleton key={i} className="h-8 w-full rounded-md" />
-            ))}
-          </div>
-        ) : (
-          <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
-            {Array.from({ length: Math.min(sources.length || 3, 12) }).map((_, i) => (
-              <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
-            ))}
-          </div>
-        )}
+        <div ref={bodyRef} className="flex flex-col flex-1 min-h-0 min-w-0">
+          {variant === 'list' ? (
+            <div className="flex flex-col gap-2 flex-1 min-h-0">
+              {Array.from({ length: Math.min(sources.length || 3, 8) }).map((_, i) => (
+                <Skeleton key={i} className="h-8 w-full rounded-md" />
+              ))}
+            </div>
+          ) : (
+            <div
+              data-kpi-cols={String(effectiveCols)}
+              className={cn('grid gap-2.5 flex-1 min-h-0', gridRowsClass, gridColsClass)}
+            >
+              {Array.from({ length: Math.min(sources.length || 3, 12) }).map((_, i) => (
+                <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
+              ))}
+            </div>
+          )}
+        </div>
       </WidgetCardFrame>
     )
   }
@@ -422,21 +466,28 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     }
 
     if (variant === 'divided') {
-      const isSingleRow = cells.length <= colCount
-      const containerClass = isSingleRow
-        ? cn('grid gap-0 flex-1 min-h-0 overflow-y-auto divide-y sm:divide-y-0 sm:divide-x divide-border', gridColsClass)
-        : cardStyle === 'minimal'
-          ? cn('grid gap-x-4 gap-y-2 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
-          : cn('grid gap-px bg-border flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
+      const isVerticalStack = effectiveCols === 1
+      const isSingleRow = !isVerticalStack && cells.length <= effectiveCols
+      const containerClass = isVerticalStack
+        ? cn('grid gap-0 flex-1 min-h-0 auto-rows-min overflow-y-auto divide-y divide-border', gridColsClass)
+        : isSingleRow
+          ? cn('grid gap-0 flex-1 min-h-0 overflow-y-auto divide-x divide-border', gridColsClass)
+          : cardStyle === 'minimal'
+            ? cn('grid gap-x-4 gap-y-2 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
+            : cn('grid gap-px bg-border flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)
 
-      const dividedCellClass = isSingleRow
+      const dividedCellClass = isVerticalStack || isSingleRow
         ? 'px-3.5 py-2.5 flex flex-col justify-between min-w-0'
         : cardStyle === 'minimal'
           ? 'border-b border-border pb-2 flex flex-col justify-between min-w-0'
           : 'bg-card px-3.5 py-2.5 flex flex-col justify-between min-w-0'
 
       return (
-        <div data-kpi-group-variant="divided" className={containerClass}>
+        <div
+          data-kpi-group-variant="divided"
+          data-kpi-cols={String(effectiveCols)}
+          className={containerClass}
+        >
           {cells.map((cell, i) => {
             const severityColor = getSeverityColor(cell.severity)
             return (
@@ -479,7 +530,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       return (
         <div
           data-kpi-group-variant="icon"
-          className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}
+          data-kpi-cols={String(effectiveCols)}
+          className={cn('grid gap-2.5 flex-1 min-h-0 overflow-y-auto', gridRowsClass, gridColsClass)}
         >
           {cells.map((cell, i) => {
             const severityColor = getSeverityColor(cell.severity)
@@ -552,14 +604,16 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       const primaryTint = primarySeverityColor ?? indicatorColors.primary.base
       const primaryValueScale =
         size === 'lg' ? 'text-3xl sm:text-4xl font-bold leading-none' : 'text-2xl sm:text-3xl font-bold leading-none'
-      const stackVertical = secondary.length > 4
+      const stackVertical = secondary.length > 4 || (containerWidth > 0 && containerWidth < 400)
+      const secondaryCols = secondary.length <= 1 || (containerWidth > 0 && containerWidth < 260) ? 1 : 2
 
       return (
         <div
           data-kpi-group-variant="featured"
+          data-kpi-cols={String(secondaryCols)}
           className={cn(
             'flex flex-1 min-h-0 gap-2.5 overflow-y-auto',
-            stackVertical ? 'flex-col' : 'flex-col sm:flex-row',
+            stackVertical ? 'flex-col' : 'flex-row',
           )}
         >
           <div
@@ -567,7 +621,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
             data-kpi-cell-style={cardStyle}
             className={cn(
               'flex flex-col justify-between rounded-xl px-4 py-3 min-w-0',
-              secondary.length > 0 && !stackVertical && 'sm:w-[42%] shrink-0',
+              secondary.length > 0 && !stackVertical && 'w-[42%] shrink-0',
               cardStyle === 'minimal' && 'border-l-2 border-border rounded-l-none',
             )}
             style={
@@ -610,8 +664,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
           {secondary.length > 0 && (
             <div
               className={cn(
-                'flex-1 min-w-0 grid gap-2 auto-rows-fr',
-                secondary.length <= 1 ? 'grid-cols-1' : 'grid-cols-2',
+                'flex-1 min-w-0 grid gap-2',
+                secondaryCols === 1 ? 'grid-cols-1 auto-rows-min' : 'grid-cols-2 auto-rows-fr',
               )}
             >
               {secondary.map((cell, idx) => {
@@ -660,7 +714,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     return (
       <div
         data-kpi-group-variant="default"
-        className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}
+        data-kpi-cols={String(effectiveCols)}
+        className={cn('grid gap-2.5 flex-1 min-h-0 overflow-y-auto', gridRowsClass, gridColsClass)}
       >
         {cells.map((cell, i) => {
           const severityColor = getSeverityColor(cell.severity)
@@ -712,7 +767,9 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       accentColor={indicatorColors.primary.base}
       className={className}
     >
-      {renderCellBody()}
+      <div ref={bodyRef} className="flex flex-col flex-1 min-h-0 min-w-0">
+        {renderCellBody()}
+      </div>
     </WidgetCardFrame>
   )
 })

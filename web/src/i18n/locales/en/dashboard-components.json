@@ -924,6 +924,8 @@
     "llmStatusDesc": "Availability status of the active LLM backend",
     "hostIp": "Host IP",
     "hostIpDesc": "Primary LAN/host IP address",
+    "lanStatus": "LAN Status",
+    "lanStatusDesc": "Local network reachability and Ethernet/LAN link status",
     "wifiSsid": "WiFi SSID",
     "wifiSsidDesc": "Connected wireless network name or wired link status",
     "bluetoothStatus": "Bluetooth Support",

@@ -301,6 +301,81 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(minimalCells[0].className).toContain('border-l-2')
   })
 
+  it('KpiGroupCard wraps columns and stacks vertically based on container width', async () => {
+    const callbacks = new Set<(entries: ResizeObserverEntry[]) => void>()
+    const OriginalResizeObserver = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      private cb: (entries: ResizeObserverEntry[]) => void
+      constructor(cb: ResizeObserverCallback) {
+        this.cb = cb as unknown as (entries: ResizeObserverEntry[]) => void
+        callbacks.add(this.cb)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {
+        callbacks.delete(this.cb)
+      }
+    } as unknown as typeof ResizeObserver
+
+    const triggerWidth = async (width: number) => {
+      const entry = { contentRect: { width, height: 180 } } as unknown as ResizeObserverEntry
+      for (const cb of callbacks) cb([entry])
+    }
+
+    try {
+      const dsList = [
+        { type: 'system', source: 'system', id: 'neomind', field: 'devices_total', metricId: 'devices_total' },
+        { type: 'system', source: 'system', id: 'neomind', field: 'agents_total', metricId: 'agents_total' },
+        { type: 'system', source: 'system', id: 'neomind', field: 'rules_total', metricId: 'rules_total' },
+        { type: 'system', source: 'system', id: 'neomind', field: 'transforms_total', metricId: 'transforms_total' },
+        { type: 'system', source: 'system', id: 'neomind', field: 'messages_total', metricId: 'messages_total' },
+        { type: 'system', source: 'system', id: 'neomind', field: 'llm_backends_total', metricId: 'llm_backends_total' },
+      ] as any
+      mockUseDataSource.mockReturnValue({
+        data: [18, 10, 1, 3, 22, 6],
+        sources: dsList,
+        loading: false,
+        error: null,
+      })
+
+      const { container, rerender } = render(
+        <KpiGroupCard dataSource={dsList} title="Platform Overview" variant="icon" columns={3} />
+      )
+
+      await triggerWidth(600)
+      await waitFor(() => {
+        const grid = container.querySelector('[data-kpi-group-variant="icon"]')
+        expect(grid?.getAttribute('data-kpi-cols')).toBe('3')
+        expect(grid?.className).toContain('grid-cols-3')
+      })
+
+      await triggerWidth(320)
+      await waitFor(() => {
+        const grid = container.querySelector('[data-kpi-group-variant="icon"]')
+        expect(grid?.getAttribute('data-kpi-cols')).toBe('2')
+        expect(grid?.className).toContain('grid-cols-2')
+      })
+
+      await triggerWidth(200)
+      await waitFor(() => {
+        const grid = container.querySelector('[data-kpi-group-variant="icon"]')
+        expect(grid?.getAttribute('data-kpi-cols')).toBe('1')
+        expect(grid?.className).toContain('grid-cols-1')
+      })
+
+      rerender(<KpiGroupCard dataSource={dsList.slice(0, 3)} title="Platform Overview" variant="divided" columns={3} />)
+      await triggerWidth(180)
+      await waitFor(() => {
+        const divided = container.querySelector('[data-kpi-group-variant="divided"]')
+        expect(divided?.getAttribute('data-kpi-cols')).toBe('1')
+        expect(divided?.className).toContain('grid-cols-1')
+        expect(divided?.className).toContain('divide-y')
+      })
+    } finally {
+      globalThis.ResizeObserver = OriginalResizeObserver
+    }
+  })
+
   it('DeviceCard renders a clean single-line header, displays metrics, and enforces ShareMode read-only command protection', async () => {
     const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
     const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)

@@ -343,6 +343,13 @@ const SYSTEM_METRIC_TABLE: Record<string, SystemMetricMeta> = {
     labelZh: '主机 IP',
     unit: '',
   },
+  lan_status: {
+    id: 'lan_status',
+    scope: 'host',
+    labelEn: 'LAN',
+    labelZh: '局域网',
+    unit: '',
+  },
   wifi_ssid: {
     id: 'wifi_ssid',
     scope: 'host',

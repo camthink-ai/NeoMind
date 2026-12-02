@@ -164,7 +164,8 @@ export const StatusTable = memo(function StatusTable({
   const effectiveMode = tableMode ?? (sources.length > 0 ? 'metrics' : 'devices')
 
   const telemetrySourceTransform = useCallback(
-    (ds: DataSource): DataSource | undefined => toTelemetrySource(ds, ds.limit ?? 50, ds.timeRange ?? 1),
+    (ds: DataSource): DataSource | undefined =>
+      toTelemetrySource(ds, ds.limit ?? 50, ds.timeRange ?? 1, { preserveLatest: true }),
     [],
   )
 

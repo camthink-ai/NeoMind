@@ -16,7 +16,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(ids).toEqual(['system-health', 'blank'])
 
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
-    expect(sysHealth.components).toHaveLength(19)
+    expect(sysHealth.components).toHaveLength(23)
     expect(sysHealth.requiredResources?.devices).toBe(0)
     expect(sysHealth.components.some((c) => c.type === 'section-header')).toBe(false)
     expect(sysHealth.components.filter((c) => c.type === 'kpi-group')).toHaveLength(1)
@@ -29,10 +29,10 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
   it('builds system-health dashboard with fresh unique component IDs, zero overlaps, backend min sizes, and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
-    expect(built.components).toHaveLength(19)
+    expect(built.components).toHaveLength(23)
 
     const ids = new Set(built.components.map((c) => c.id))
-    expect(ids.size).toBe(19)
+    expect(ids.size).toBe(23)
 
     const backendMins: Record<string, [number, number]> = {
       'clock-banner': [2, 1],
@@ -50,10 +50,14 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       'alert-feed': [3, 3],
     }
 
-    // Verify Row 1 status tiles stay compact h=1, 12-col bounds, and zero overlaps
+    // Verify Row 1 status tiles stay compact h=1, Row 8 shows LAN/Wi-Fi/Bluetooth/Cellular connectivity, 12-col bounds, and zero overlaps
     const row1 = built.components.filter((c) => c.position.y === 1)
     expect(row1).toHaveLength(6)
     expect(row1.every((c) => c.position.w === 2 && c.position.h === 1)).toBe(true)
+
+    const row8 = built.components.filter((c) => c.position.y === 8)
+    expect(row8).toHaveLength(4)
+    expect(row8.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
 
     const occupied = new Set<string>()
     for (const c of built.components) {
@@ -61,7 +65,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       expect(x).toBeGreaterThanOrEqual(0)
       expect(y).toBeGreaterThanOrEqual(0)
       expect(x + w).toBeLessThanOrEqual(12)
-      expect(y + h).toBeLessThanOrEqual(15)
+      expect(y + h).toBeLessThanOrEqual(16)
       expect(h).toBeGreaterThanOrEqual(1)
       const [minW, minH] = backendMins[c.type] ?? [1, 1]
       expect(w).toBeGreaterThanOrEqual(minW)
@@ -98,15 +102,19 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       }
     }
     expect(boundFields.has('host_ip')).toBe(true)
+    expect(boundFields.has('lan_status')).toBe(true)
     expect(boundFields.has('wifi_ssid')).toBe(true)
+    expect(boundFields.has('bluetooth_status')).toBe(true)
+    expect(boundFields.has('cellular_status')).toBe(true)
     expect(boundFields.has('mqtt_status')).toBe(true)
+    expect(boundFields.has('database_status')).toBe(true)
     expect(boundFields.has('services_summary_md')).toBe(true)
     expect(boundFields.has('process_cpu_percent')).toBe(true)
   })
 
   it('aliases legacy "overview" template id to "system-health"', () => {
     const overviewBuilt = buildDashboardFromTemplate('overview', 'Legacy Overview')
-    expect(overviewBuilt.components).toHaveLength(19)
+    expect(overviewBuilt.components).toHaveLength(23)
     expect(overviewBuilt.components.some((c) => c.type === 'gauge')).toBe(true)
     expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 16)).toBe(true)
   })
@@ -149,7 +157,7 @@ describe('Dashboard JSON Export & Import', () => {
 
     expect(imported.warnings).toEqual([])
     expect(imported.dashboard.name).toBe('Exportable Monitor')
-    expect(imported.dashboard.components).toHaveLength(19)
+    expect(imported.dashboard.components).toHaveLength(23)
     expect(imported.dashboard.settings?.density).toBe('compact')
 
     const originalIds = new Set(dashboard.components.map((c) => c.id))
