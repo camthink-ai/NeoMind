@@ -55,7 +55,7 @@ describe('CreateDashboardDialog', () => {
     fireEvent.change(textarea, { target: { value: json } })
 
     expect(screen.getByText('2× gauge')).toBeInTheDocument()
-    expect(screen.getByText('3× value-card')).toBeInTheDocument()
+    expect(screen.getByText('4× value-card')).toBeInTheDocument()
 
     const overrideInput = screen.getByLabelText('visualDashboard.createDialog.nameOverrideLabel')
     fireEvent.change(overrideInput, { target: { value: 'Imported Copy' } })

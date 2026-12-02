@@ -13,6 +13,7 @@ import { ArrowUpRight, ArrowDownRight, Minus, Activity, TrendingUp, TrendingDown
 import { cn, getIconForEntity } from '@/lib/utils'
 import { getDynamicIcon } from '@/lib/dynamicIcons'
 import { indicatorFontWeight, indicatorColors, dashboardCardBase } from '@/design-system'
+import { chartColorsHex } from '@/design-system/tokens/color'
 import { valueCardSize, type ValueCardSize } from '@/design-system/tokens/size'
 import { IconDisplay } from '@/components/ui/icon-picker'
 import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
@@ -435,6 +436,18 @@ function GhostTrendBadge({ label, className }: { label?: string; className?: str
       <span className="inline-block h-1.5 w-4 rounded-full bg-muted-foreground opacity-35" aria-hidden="true" />
     </span>
   )
+}
+
+function resolveSvgHexColor(
+  color: string,
+  thresholdState: 'normal' | 'warning' | 'error',
+): string {
+  if (!color.trim().toLowerCase().startsWith('oklch(')) {
+    return color
+  }
+  if (thresholdState === 'error') return '#e45b63'
+  if (thresholdState === 'warning') return '#d29a00'
+  return chartColorsHex[0]
 }
 
 function buildSmoothSparkPath(values: number[]): {
@@ -974,7 +987,7 @@ export const ValueCard = memo(function ValueCard({
   // ============================================================================
 
   if (variant === 'sparkline-bg') {
-    const lineColor = accentStrokeColor
+    const lineColor = resolveSvgHexColor(accentStrokeColor, thresholdState)
     const hasLiveSpark = sparkSeries.length >= 2
     const isPreviewSpark = !hasLiveSpark && isUnbound
     const sparkGeo = hasLiveSpark
@@ -1002,8 +1015,8 @@ export const ValueCard = memo(function ValueCard({
           >
             <defs>
               <linearGradient id={`vc-spark-${sparkBgId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={lineColor} stopOpacity={isPreviewSpark ? '0.12' : '0.22'} />
-                <stop offset="100%" stopColor={lineColor} stopOpacity="0.0" />
+                <stop offset="0%" stopColor={lineColor} stopOpacity={isPreviewSpark ? '0.12' : '0.26'} />
+                <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
               </linearGradient>
             </defs>
             <path d={sparkGeo.areaPath} fill={`url(#vc-spark-${sparkBgId})`} />
@@ -1011,7 +1024,7 @@ export const ValueCard = memo(function ValueCard({
               d={sparkGeo.linePath}
               fill="none"
               stroke={lineColor}
-              strokeWidth={isPreviewSpark ? '1.5' : '1.75'}
+              strokeWidth={isPreviewSpark ? '1.5' : '2'}
               strokeOpacity={isPreviewSpark ? '0.45' : undefined}
               strokeDasharray={isPreviewSpark ? '3 3' : undefined}
               strokeLinecap="round"

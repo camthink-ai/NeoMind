@@ -348,7 +348,11 @@ export const SYSTEM_NEOMIND_METRICS = new Set<string>([
   'llm_backends_total',
   'llm_active_backend',
   'llm_status',
+  'mqtt_status',
+  'database_status',
+  'extensions_total',
   'host_summary_md',
+  'services_summary_md',
   'version',
 ])
 

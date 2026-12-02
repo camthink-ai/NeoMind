@@ -99,6 +99,40 @@ function formatSummaryStat(value: number, unit?: string): string {
   return unit ? `${formatted} ${unit}` : formatted
 }
 
+export function formatYAxisTick(value: unknown, unit?: string): string {
+  const num = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(num)) return unit ? `${value ?? ''}${unit}` : String(value ?? '')
+  const abs = Math.abs(num)
+  let formatted: string
+  if (abs >= 1_000_000) {
+    formatted = `${Number((num / 1_000_000).toFixed(1))}M`
+  } else if (abs >= 1000) {
+    formatted = `${Number((num / 1000).toFixed(1))}k`
+  } else {
+    formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)))
+  }
+  return unit ? `${formatted}${unit}` : formatted
+}
+
+export function computeYAxisWidth(
+  data: Array<Record<string, unknown>>,
+  seriesCount: number,
+  unit?: string,
+): number {
+  let maxLen = formatYAxisTick(0, unit).length
+  const count = Math.max(1, seriesCount)
+  for (const row of data) {
+    for (let i = 0; i < count; i++) {
+      const val = row[`series${i}`]
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const len = formatYAxisTick(val, unit).length
+        if (len > maxLen) maxLen = len
+      }
+    }
+  }
+  return Math.min(76, Math.max(unit ? 44 : 34, Math.ceil(maxLen * 6.5) + 12))
+}
+
 export interface TimeSeriesChartCoreProps {
   mode: 'line' | 'area'
   dataSource?: DataSourceOrList
@@ -184,6 +218,7 @@ const LineChartRenderer = createMemoRenderer(({
   unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, width, height, uid,
 }: RendererProps) => {
   const domain = buildYAxisDomain(yMin, yMax)
+  const yAxisWidth = computeYAxisWidth(data, series.length, unit)
   return (
     <RechartsLineChart width={width} height={height} data={data} margin={{ top: 5, right: 5, bottom: 0, left: 0 }}>
       <defs>
@@ -203,9 +238,9 @@ const LineChartRenderer = createMemoRenderer(({
         axisLine={false}
         tickLine={false}
         tickMargin={8}
-        width={unit ? 44 : 34}
+        width={yAxisWidth}
         domain={domain}
-        tickFormatter={unit ? (v) => `${v}${unit}` : undefined}
+        tickFormatter={(v) => formatYAxisTick(v, unit)}
         tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
       />
       {showTooltip && <Tooltip content={<ChartTooltip unit={unit} />} />}
@@ -243,6 +278,7 @@ const AreaChartRenderer = createMemoRenderer(({
   unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, width, height, uid,
 }: Omit<RendererProps, 'fillArea'>) => {
   const domain = buildYAxisDomain(yMin, yMax)
+  const yAxisWidth = computeYAxisWidth(data, series.length, unit)
   return (
     <RechartsAreaChart width={width} height={height} data={data} margin={{ top: 5, right: 5, bottom: 0, left: 0 }}>
       <defs>
@@ -262,9 +298,9 @@ const AreaChartRenderer = createMemoRenderer(({
         axisLine={false}
         tickLine={false}
         tickMargin={8}
-        width={unit ? 44 : 34}
+        width={yAxisWidth}
         domain={domain}
-        tickFormatter={unit ? (v) => `${v}${unit}` : undefined}
+        tickFormatter={(v) => formatYAxisTick(v, unit)}
         tick={{ fill: 'var(--muted-foreground)', fontSize: 10 }}
       />
       {showTooltip && <Tooltip content={<ChartTooltip unit={unit} />} />}

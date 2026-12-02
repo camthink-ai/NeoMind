@@ -18,11 +18,12 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
     expect(sysHealth.components).toHaveLength(18)
     expect(sysHealth.requiredResources?.devices).toBe(0)
+    expect(sysHealth.components.some((c) => c.type === 'section-header')).toBe(false)
     const distinctTypes = new Set(sysHealth.components.map((c) => c.type))
-    expect(distinctTypes.size).toBeGreaterThanOrEqual(14)
+    expect(distinctTypes.size).toBeGreaterThanOrEqual(13)
   })
 
-  it('builds system-health dashboard with fresh unique component IDs, zero overlaps, and system sources', () => {
+  it('builds system-health dashboard with fresh unique component IDs, zero overlaps, backend min sizes, and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
     expect(built.components).toHaveLength(18)
@@ -30,7 +31,23 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     const ids = new Set(built.components.map((c) => c.id))
     expect(ids.size).toBe(18)
 
-    // Verify 12-column bounds and zero grid cell overlaps across all 16 components
+    const backendMins: Record<string, [number, number]> = {
+      'clock-banner': [2, 1],
+      'value-card': [2, 2],
+      'led-indicator': [2, 2],
+      'progress-bar': [2, 2],
+      'gauge': [2, 2],
+      'kpi-group': [3, 2],
+      'line-chart': [4, 3],
+      'area-chart': [4, 3],
+      'bar-chart': [4, 3],
+      'pie-chart': [4, 3],
+      'markdown-display': [3, 2],
+      'status-table': [3, 2],
+      'alert-feed': [3, 3],
+    }
+
+    // Verify 12-column bounds, backend min constraints, and zero grid cell overlaps
     const occupied = new Set<string>()
     for (const c of built.components) {
       const { x, y, w, h } = c.position
@@ -38,6 +55,9 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       expect(y).toBeGreaterThanOrEqual(0)
       expect(x + w).toBeLessThanOrEqual(12)
       expect(h).toBeGreaterThanOrEqual(1)
+      const [minW, minH] = backendMins[c.type] ?? [1, 1]
+      expect(w).toBeGreaterThanOrEqual(minW)
+      expect(h).toBeGreaterThanOrEqual(minH)
       for (let gx = x; gx < x + w; gx++) {
         for (let gy = y; gy < y + h; gy++) {
           const cell = `${gx},${gy}`
@@ -56,17 +76,26 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       sourceId: 'host',
       field: 'cpu_usage',
     })
+    const boundFields = new Set<string>()
     for (const c of built.components) {
       const ds = (c as GenericComponent).dataSource
       const list = Array.isArray(ds) ? ds : ds ? [ds] : []
       for (const item of list) {
         expect(item.source).toBe('system')
+        if (item.field) boundFields.add(item.field)
         if (typeof item.refresh === 'number') {
           expect(item.refresh).toBeGreaterThan(0)
           expect(item.refresh).toBeLessThanOrEqual(60)
         }
       }
     }
+    expect(boundFields.has('host_ip')).toBe(true)
+    expect(boundFields.has('wifi_ssid')).toBe(true)
+    expect(boundFields.has('bluetooth_status')).toBe(true)
+    expect(boundFields.has('cellular_status')).toBe(true)
+    expect(boundFields.has('mqtt_status')).toBe(true)
+    expect(boundFields.has('extensions_total')).toBe(true)
+    expect(boundFields.has('services_summary_md')).toBe(true)
   })
 
   it('aliases legacy "overview" template id to "system-health"', () => {

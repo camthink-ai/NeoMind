@@ -56,13 +56,13 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
   {
     id: 'system-health',
     name: 'Host & System Monitor',
-    description: 'High-density live view of host CPU, memory, disk, network, platform inventory, and LLM runtime — zero devices required',
+    description: 'High-density live view of host CPU, memory, disk, network, connectivity, services, and LLM runtime — zero devices required',
     category: 'overview',
     icon: 'Activity',
     layout: BUILTIN_DEFAULT_LAYOUT,
     requiredResources: { devices: 0, agents: 0, rules: 0 },
     components: [
-      // Row 0: Split live header strip
+      // Row 0: Split live header strip (12 cols)
       {
         type: 'clock-banner',
         title: 'Host & System Monitor',
@@ -75,11 +75,11 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           showSystemSummary: true,
         },
       },
-      // Row 1: Top status bar — LLM status, active LLM backend, uptime, disk capacity
+      // Row 1..2 (y=1, h=2): 6 compact KPI status cards across 12 cols (each w=2, h=2 >= backend min)
       {
         type: 'led-indicator',
-        title: 'LLM Backend',
-        position: { x: 0, y: 1, w: 3, h: 1 },
+        title: 'LLM Service',
+        position: { x: 0, y: 1, w: 2, h: 2 },
         dataSource: sysLatest('neomind', 'llm_status', 15),
         config: {
           variant: 'badge-card',
@@ -95,21 +95,35 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'value-card',
         title: 'Active LLM',
-        position: { x: 3, y: 1, w: 3, h: 1 },
+        position: { x: 2, y: 1, w: 2, h: 2 },
         dataSource: sysLatest('neomind', 'llm_active_backend', 15),
-        config: { variant: 'compact', icon: 'sparkles' },
+        config: { variant: 'default', size: 'sm', icon: 'sparkles' },
+      },
+      {
+        type: 'value-card',
+        title: 'Host IP',
+        position: { x: 4, y: 1, w: 2, h: 2 },
+        dataSource: sysLatest('host', 'host_ip', 30),
+        config: { variant: 'default', size: 'sm', icon: 'globe' },
       },
       {
         type: 'value-card',
         title: 'Server Uptime',
-        position: { x: 6, y: 1, w: 3, h: 1 },
+        position: { x: 6, y: 1, w: 2, h: 2 },
         dataSource: sysLatest('neomind', 'uptime_secs', 10),
-        config: { variant: 'compact', valueFormat: 'duration', icon: 'clock' },
+        config: { variant: 'default', size: 'sm', valueFormat: 'duration', icon: 'clock' },
+      },
+      {
+        type: 'value-card',
+        title: 'NeoMind RAM',
+        position: { x: 8, y: 1, w: 2, h: 2 },
+        dataSource: sysSeries('neomind', 'process_memory_mb'),
+        config: { variant: 'sparkline-bg', size: 'sm', unit: 'MB', showTrend: true, icon: 'cpu' },
       },
       {
         type: 'progress-bar',
-        title: 'Disk Capacity',
-        position: { x: 9, y: 1, w: 3, h: 1 },
+        title: 'Disk Usage',
+        position: { x: 10, y: 1, w: 2, h: 2 },
         dataSource: sysLatest('host', 'disk_usage_percent', 15),
         config: {
           variant: 'segmented',
@@ -120,17 +134,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           showPercentage: true,
         },
       },
-      // Row 2: Compute section divider
-      {
-        type: 'section-header',
-        title: 'Host Compute & Memory',
-        position: { x: 0, y: 2, w: 12, h: 1 },
-        config: {
-          variant: 'divider',
-          subtitle: 'Live host utilization & memory allocation',
-        },
-      },
-      // Row 3..5: Gauges + CPU/Mem trend + Memory allocation donut
+      // Row 3..5 (y=3, h=3): Compute & Memory — Gauges (2+2) + Area Trend (4) + Memory Donut (4)
       {
         type: 'gauge',
         title: 'CPU',
@@ -148,7 +152,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'area-chart',
         title: 'CPU & Memory Trend',
-        position: { x: 4, y: 3, w: 5, h: 3 },
+        position: { x: 4, y: 3, w: 4, h: 3 },
         dataSource: [
           sysSeries('host', 'cpu_usage'),
           sysSeries('host', 'memory_percent'),
@@ -158,28 +162,18 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'pie-chart',
         title: 'Memory Allocation',
-        position: { x: 9, y: 3, w: 3, h: 3 },
+        position: { x: 8, y: 3, w: 4, h: 3 },
         dataSource: [
           sysLatest('host', 'used_memory_gb'),
           sysLatest('host', 'available_memory_gb'),
         ],
-        config: { innerRadius: 55, showLegend: true, unit: 'GB' },
+        config: { variant: 'donut', innerRadius: '58%', outerRadius: '82%', showLegend: true, unit: 'GB' },
       },
-      // Row 6: Platform inventory & network section bar
-      {
-        type: 'section-header',
-        title: 'Platform Inventory & Network',
-        position: { x: 0, y: 6, w: 12, h: 1 },
-        config: {
-          variant: 'bar',
-          subtitle: 'Devices, AI Agents, Rules, Transforms, Messages & Network I/O',
-        },
-      },
-      // Row 7..9: Icon KPI Group (6 inventory counters) + Dual-series Network Line Chart
+      // Row 6..8 (y=6, h=3): Dual Symmetric Icon-Tile KPI Groups (Platform + Connectivity & Services)
       {
         type: 'kpi-group',
         title: 'Platform Overview',
-        position: { x: 0, y: 7, w: 6, h: 3 },
+        position: { x: 0, y: 6, w: 6, h: 3 },
         dataSource: [
           sysLatest('neomind', 'devices_total', 15),
           sysLatest('neomind', 'agents_total', 15),
@@ -191,48 +185,56 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         config: { variant: 'icon', columns: 3, showTrend: false },
       },
       {
+        type: 'kpi-group',
+        title: 'Connectivity & Services',
+        position: { x: 6, y: 6, w: 6, h: 3 },
+        dataSource: [
+          sysLatest('host', 'wifi_ssid', 30),
+          sysLatest('host', 'bluetooth_status', 60),
+          sysLatest('host', 'cellular_status', 30),
+          sysLatest('host', 'network_interfaces_count', 30),
+          sysLatest('neomind', 'mqtt_status', 30),
+          sysLatest('neomind', 'extensions_total', 30),
+        ],
+        config: { variant: 'icon', columns: 3, showTrend: false },
+      },
+      // Row 9..11 (y=9, h=3): Network I/O (4) + Resource Distribution (4) + Host/Network/Services Summary (4)
+      {
         type: 'line-chart',
         title: 'Network I/O',
-        position: { x: 6, y: 7, w: 6, h: 3 },
+        position: { x: 0, y: 9, w: 4, h: 3 },
         dataSource: [
           sysSeries('host', 'net_rx_kbps'),
           sysSeries('host', 'net_tx_kbps'),
         ],
         config: { unit: 'KB/s', showLegend: true, showSummary: true, showGrid: true },
       },
-      // Row 10..12: Resource distribution bar chart + NeoMind Memory sparkline KPI + Host & LLM summary callout
       {
         type: 'bar-chart',
         title: 'Resource Distribution',
-        position: { x: 0, y: 10, w: 4, h: 3 },
+        position: { x: 4, y: 9, w: 4, h: 3 },
         dataSource: [
           sysLatest('neomind', 'devices_total', 15),
           sysLatest('neomind', 'agents_total', 15),
           sysLatest('neomind', 'rules_total', 15),
           sysLatest('neomind', 'transforms_total', 15),
           sysLatest('neomind', 'llm_backends_total', 15),
+          sysLatest('neomind', 'extensions_total', 30),
         ],
         config: { showGrid: true },
       },
       {
-        type: 'value-card',
-        title: 'NeoMind Memory',
-        position: { x: 4, y: 10, w: 4, h: 3 },
-        dataSource: sysSeries('neomind', 'process_memory_mb'),
-        config: { variant: 'sparkline-bg', unit: 'MB', showTrend: true, icon: 'cpu' },
-      },
-      {
         type: 'markdown-display',
-        title: 'Host & LLM Environment',
-        position: { x: 8, y: 10, w: 4, h: 3 },
-        dataSource: sysLatest('neomind', 'host_summary_md', 30),
+        title: 'Host, Network & Services',
+        position: { x: 8, y: 9, w: 4, h: 3 },
+        dataSource: sysLatest('neomind', 'services_summary_md', 30),
         config: { variant: 'callout', size: 'sm' },
       },
-      // Row 13..15: Live System Telemetry table + System Alerts & Messages feed
+      // Row 12..15 (y=12, h=4): Live System Telemetry table (7) + System Alerts & Messages feed (5)
       {
         type: 'status-table',
         title: 'System Telemetry',
-        position: { x: 0, y: 13, w: 7, h: 3 },
+        position: { x: 0, y: 12, w: 7, h: 4 },
         dataSource: [
           sysSeries('host', 'cpu_usage'),
           sysSeries('host', 'memory_percent'),
@@ -248,7 +250,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'alert-feed',
         title: 'System Alerts & Messages',
-        position: { x: 7, y: 13, w: 5, h: 3 },
+        position: { x: 7, y: 12, w: 5, h: 4 },
         config: { maxItems: 10, severityFilter: 'all', activeOnly: false },
       },
     ] as Omit<DashboardComponent, 'id'>[],

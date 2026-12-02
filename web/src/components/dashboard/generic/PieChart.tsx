@@ -215,6 +215,7 @@ export const PieChart = memo(function PieChart({
     timeRange,
     fallback: propData ?? [],
     preserveMultiple: true,
+    preserveLatest: true,
   })
 
   // Normalize data to PieData[] format
@@ -224,11 +225,15 @@ export const PieChart = memo(function PieChart({
     // Multi-source scalar data - pair each scalar directly with its source label
     if (isMultiSourceScalarData(data, sources.length)) {
       const scalarList = data as unknown[]
-      return sources.map((ds, i) => ({
-        name: getSeriesName(ds, i),
-        value: parseStrictNumber(scalarList[i]) ?? 0,
-        color: chartColors[i % chartColors.length],
-      }))
+      return sources.map((ds, i) => {
+        const raw = parseStrictNumber(scalarList[i]) ?? 0
+        const value = Number.isInteger(raw) ? raw : Math.round(raw * 100) / 100
+        return {
+          name: getSeriesName(ds, i),
+          value,
+          color: chartColors[i % chartColors.length],
+        }
+      })
     }
 
     // Multi-source data - combine into single pie chart
@@ -387,35 +392,43 @@ const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegen
   effectiveColors: readonly string[]
   width: number
   height: number
-}) => (
-  <RechartsPieChart width={width} height={height} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
-    <Pie
-      data={chartData}
-      cx="50%"
-      cy="50%"
-      labelLine={false}
-      label={
-        showLabels
-          ? (entry) => {
-              const name = String(entry.name ?? '')
-              return name.length > 14 ? `${name.slice(0, 13)}…` : name
-            }
-          : false
-      }
-      innerRadius={variant === 'donut' ? innerRadius : 0}
-      outerRadius={outerRadius}
-      dataKey="value"
-      isAnimationActive
-      animationDuration={600}
-    >
-      {chartData.map((entry, index) => (
-        <Cell key={`cell-${index}`} fill={entry.color || effectiveColors[index % effectiveColors.length]} stroke="none" />
-      ))}
-    </Pie>
-    {showTooltip && <Tooltip content={<ChartTooltip />} />}
-    {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
-  </RechartsPieChart>
-))
+}) => {
+  const minDim = Math.min(width, height)
+  const resolvedInnerRadius = variant === 'donut'
+    ? (typeof innerRadius === 'number' && minDim > 0
+      ? Math.min(innerRadius, Math.max(0, Math.floor(minDim * 0.28)))
+      : innerRadius)
+    : 0
+  return (
+    <RechartsPieChart width={width} height={height} margin={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+      <Pie
+        data={chartData}
+        cx="50%"
+        cy="50%"
+        labelLine={false}
+        label={
+          showLabels
+            ? (entry) => {
+                const name = String(entry.name ?? '')
+                return name.length > 14 ? `${name.slice(0, 13)}…` : name
+              }
+            : false
+        }
+        innerRadius={resolvedInnerRadius}
+        outerRadius={outerRadius}
+        dataKey="value"
+        isAnimationActive
+        animationDuration={600}
+      >
+        {chartData.map((entry, index) => (
+          <Cell key={`cell-${index}`} fill={entry.color || effectiveColors[index % effectiveColors.length]} stroke="none" />
+        ))}
+      </Pie>
+      {showTooltip && <Tooltip content={<ChartTooltip />} />}
+      {showLegend && <Legend iconSize={8} iconType="circle" wrapperStyle={{ fontSize: 11, paddingTop: 4 }} />}
+    </RechartsPieChart>
+  )
+})
 
 function PieChartWithDimensions({ chartData, showTooltip, showLegend, showLabels, variant, innerRadius, outerRadius, effectiveColors }: {
   chartData: PieData[]

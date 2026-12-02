@@ -232,6 +232,7 @@ export const BarChart = memo(function BarChart({
     timeRange,
     fallback: undefined,
     preserveMultiple: true,
+    preserveLatest: true,
   })
 
   // Multi-source chart data: one bar per source with aggregated value (like PieChart)

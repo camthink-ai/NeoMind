@@ -54,7 +54,10 @@ import {
 
   // IoT & Sensor icons
   Thermometer, Droplets, Battery, BatteryCharging, Fan, AirVent,
-  Lock, Unlock, DoorOpen, Shield, Server, Router, Signal,
+  Lock, Unlock, DoorOpen, Shield, ShieldCheck, Server, Router, Signal,
+
+  // Platform & Connectivity icons
+  Sparkles, Workflow, MessageSquare, Network, Puzzle, Database,
 } from 'lucide-react'
 
 /**
@@ -107,13 +110,26 @@ export const dynamicIconMap: Record<string, LucideIcon> = {
 
   // IoT & Sensors
   Thermometer, Droplets, Battery, BatteryCharging, Fan, AirVent,
-  Lock, Unlock, DoorOpen, Shield, Server, Router, Signal,
+  Lock, Unlock, DoorOpen, Shield, ShieldCheck, Server, Router, Signal,
+
+  // Platform & Connectivity
+  Sparkles, Workflow, MessageSquare, Network, Puzzle, Database,
 }
 
+const normalizedDynamicIconMap: Record<string, LucideIcon> = Object.fromEntries(
+  Object.entries(dynamicIconMap).map(([key, icon]) => [
+    key.toLowerCase().replace(/[-_\s]/g, ''),
+    icon,
+  ]),
+)
+
 /**
- * Get an icon component by name, with optional fallback.
- * Returns null if not found and no fallback provided.
+ * Get an icon component by name (supports exact or normalized case-insensitive lookup),
+ * with optional fallback. Returns null if not found and no fallback provided.
  */
-export function getDynamicIcon(name: string, fallback?: LucideIcon): LucideIcon | null {
-  return dynamicIconMap[name] ?? fallback ?? null
+export function getDynamicIcon(name?: string, fallback?: LucideIcon): LucideIcon | null {
+  if (!name) return fallback ?? null
+  if (dynamicIconMap[name]) return dynamicIconMap[name]
+  const normalized = name.trim().toLowerCase().replace(/[-_\s]/g, '')
+  return normalizedDynamicIconMap[normalized] ?? fallback ?? null
 }

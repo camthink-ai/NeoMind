@@ -402,6 +402,13 @@ interface PlatformInventorySnapshot {
   llmActiveBackend: string | null
   llmActiveModel: string | null
   llmStatus: 'online' | 'error' | 'unconfigured'
+  wifiSsid: string | null
+  networkIp: string | null
+  serverUrl: string | null
+  lanReachable: boolean | null
+  mqttReady: boolean | null
+  databaseReady: boolean | null
+  extensionsTotal: number
 }
 
 const INVENTORY_SYSTEM_METRICS = new Set<string>([
@@ -413,8 +420,73 @@ const INVENTORY_SYSTEM_METRICS = new Set<string>([
   'llm_backends_total',
   'llm_active_backend',
   'llm_status',
+  'host_ip',
+  'wifi_ssid',
+  'bluetooth_status',
+  'cellular_status',
+  'network_interfaces_count',
+  'mqtt_status',
+  'database_status',
+  'extensions_total',
   'host_summary_md',
+  'services_summary_md',
 ])
+
+function isLoopbackOrEmptyNet(n: { name?: string; ip?: string }): boolean {
+  const ip = String(n?.ip ?? '').trim()
+  const name = String(n?.name ?? '').trim().toLowerCase()
+  if (!ip) return true
+  if (name === 'lo' || name === 'lo0' || name.startsWith('utun') || name.startsWith('awdl') || name.startsWith('llw')) {
+    return true
+  }
+  return ip === '127.0.0.1' || ip.startsWith('127.') || ip === '::1' || ip.startsWith('fe80:')
+}
+
+function getActiveNetworkInterfaces(networks?: Array<{ name?: string; ip?: string; mac?: string }>): Array<{ name: string; ip: string; mac?: string }> {
+  if (!Array.isArray(networks)) return []
+  return networks
+    .filter((n) => n && !isLoopbackOrEmptyNet(n))
+    .map((n) => ({ name: String(n.name ?? ''), ip: String(n.ip ?? ''), mac: n.mac ? String(n.mac) : undefined }))
+}
+
+function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const active = getActiveNetworkInterfaces(stats?.networks)
+  if (active.length > 0 && active[0].ip) return active[0].ip
+  if (inv?.networkIp) return inv.networkIp
+  if (Array.isArray(stats?.networks) && stats.networks[0]?.ip) return String(stats.networks[0].ip)
+  return '127.0.0.1'
+}
+
+function resolveWifiDisplay(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const raw = inv?.wifiSsid ? String(inv.wifiSsid).trim() : ''
+  if (raw) {
+    if (raw.toLowerCase().includes('redacted')) return 'WiFi Active'
+    return raw
+  }
+  const activeCount = getActiveNetworkInterfaces(stats?.networks).length
+  return activeCount > 0 || inv?.networkIp ? 'Wired' : 'Offline'
+}
+
+function detectBluetoothStatus(): string {
+  if (typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
+    return 'Supported'
+  }
+  return 'Unavailable'
+}
+
+function detectCellularStatus(networks?: Array<{ name?: string; ip?: string }>): string {
+  if (Array.isArray(networks)) {
+    const hasModem = networks.some(
+      (n) => n?.ip && /^(wwan|rmnet|ppp|pdp_ip|lte|modem|cdc)/i.test(String(n.name ?? '')),
+    )
+    if (hasModem) return 'Connected'
+  }
+  if (typeof navigator !== 'undefined') {
+    const conn = (navigator as Navigator & { connection?: { type?: string } }).connection
+    if (conn?.type === 'cellular') return 'Connected'
+  }
+  return 'None'
+}
 
 async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnapshot | null> {
   const cached = platformInventoryCache.get('raw')
@@ -423,12 +495,19 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
 
   platformInventoryInflight = (async () => {
     try {
-      const api = (await import('@/lib/api')).api
-      const [agentsRes, transformsRes, messagesRes, llmRes] = await Promise.allSettled([
+      const [{ api }, { fetchAPI }] = await Promise.all([
+        import('@/lib/api'),
+        import('@/lib/api/client'),
+      ])
+      const silent = { skipErrorToast: true, skipGlobalError: true }
+      const [agentsRes, transformsRes, messagesRes, llmRes, netRes, readyRes, extRes] = await Promise.allSettled([
         api.listAgentSummaries(),
         api.listTransforms(),
         api.getMessages({ limit: '1' }),
         api.listLlmBackends(),
+        fetchAPI<any>('/system/network-info', silent),
+        fetchAPI<any>('/health/ready', silent),
+        fetchAPI<any>('/extensions', silent),
       ])
 
       const agentsList = agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value?.agents)
@@ -469,6 +548,26 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
         ? (activeBackend.healthy === false ? 'error' : 'online')
         : 'unconfigured'
 
+      const netPayload = netRes.status === 'fulfilled' ? (netRes.value?.data ?? netRes.value) : null
+      const wifiSsid = netPayload?.ssid ? String(netPayload.ssid) : null
+      const networkIp = netPayload?.ip ? String(netPayload.ip) : null
+      const serverUrl = netPayload?.server_url ? String(netPayload.server_url) : null
+      const lanReachable = typeof netPayload?.lan_reachable === 'boolean' ? netPayload.lan_reachable : null
+
+      const readyPayload = readyRes.status === 'fulfilled' ? (readyRes.value?.data ?? readyRes.value) : null
+      const deps = readyPayload?.dependencies ?? null
+      const mqttReady = typeof deps?.mqtt === 'boolean' ? deps.mqtt : null
+      const databaseReady = typeof deps?.database === 'boolean' ? deps.database : null
+
+      const extPayload = extRes.status === 'fulfilled' ? extRes.value : null
+      const extensionsTotal = Array.isArray(extPayload)
+        ? extPayload.length
+        : Array.isArray(extPayload?.extensions)
+          ? extPayload.extensions.length
+          : Array.isArray(extPayload?.data)
+            ? extPayload.data.length
+            : (extPayload?.count ?? 0)
+
       const snapshot: PlatformInventorySnapshot = {
         agentsTotal,
         agentsActive,
@@ -479,6 +578,13 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
         llmActiveBackend: activeBackend ? (activeBackend.name || activeBackend.model || activeBackend.id) : null,
         llmActiveModel: activeBackend?.model ?? null,
         llmStatus,
+        wifiSsid,
+        networkIp,
+        serverUrl,
+        lanReachable,
+        mqttReady,
+        databaseReady,
+        extensionsTotal,
       }
       platformInventoryCache.set('raw', snapshot)
       return snapshot
@@ -503,14 +609,10 @@ function buildHostSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | n
       : ''
     lines.push(`- **Compute**: ${stats.cpu_count} cores${totalMemGb}`)
   }
-  if (Array.isArray(stats?.networks) && stats.networks.length > 0) {
-    const primaryNet = stats.networks.find(
-      (n: any) => n?.ip && n.ip !== '127.0.0.1' && !String(n.ip).startsWith('127.'),
-    ) ?? stats.networks[0]
-    if (primaryNet?.ip) {
-      lines.push(`- **Network**: \`${primaryNet.ip}\`${primaryNet.name ? ` (${primaryNet.name})` : ''}`)
-    }
-  }
+  const activeNets = getActiveNetworkInterfaces(stats?.networks)
+  const primaryIp = resolvePrimaryHostIp(stats, inv)
+  const primaryName = activeNets[0]?.name ? ` (${activeNets[0].name})` : ''
+  lines.push(`- **Network**: \`${primaryIp}\`${primaryName}`)
   if (Array.isArray(stats?.gpus) && stats.gpus.length > 0 && stats.gpus[0]?.name) {
     lines.push(`- **GPU**: ${stats.gpus[0].name}`)
   }
@@ -526,6 +628,42 @@ function buildHostSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | n
   }
   if (stats?.data_dir?.path) {
     lines.push(`- **Data Dir**: \`${stats.data_dir.path}\``)
+  }
+  return lines.join('\n')
+}
+
+function buildServicesSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const lines: string[] = []
+  const osArch = [stats?.platform, stats?.arch].filter(Boolean).join(' / ') || '-'
+  const coresMem = typeof stats?.cpu_count === 'number'
+    ? ` · ${stats.cpu_count}c${typeof stats.total_memory === 'number' ? ` / ${(stats.total_memory / (1024 ** 3)).toFixed(0)}GB` : ''}`
+    : ''
+  const ver = stats?.version ? ` · \`v${String(stats.version).replace(/^v/i, '')}\`` : ''
+  lines.push(`- **Host**: \`${osArch}\`${coresMem}${ver}`)
+
+  const activeNets = getActiveNetworkInterfaces(stats?.networks)
+  const primaryIp = resolvePrimaryHostIp(stats, inv)
+  const nicBadges = activeNets.slice(0, 3).map((n) => `\`${n.name}: ${n.ip}\``).join(' · ')
+  const lanNote = inv?.lanReachable === true ? 'LAN' : inv?.lanReachable === false ? 'Local' : ''
+  lines.push(`- **IP / Endpoint**: \`${primaryIp}\`${lanNote ? ` (${lanNote})` : ''}${inv?.serverUrl ? ` · \`${inv.serverUrl}\`` : ''}`)
+  if (nicBadges) {
+    lines.push(`- **Interfaces (${activeNets.length})**: ${nicBadges}`)
+  }
+
+  const wifiText = resolveWifiDisplay(stats, inv)
+  const bleText = detectBluetoothStatus()
+  const cellText = detectCellularStatus(stats?.networks)
+  lines.push(`- **Radio & Links**: WiFi \`${wifiText}\` · BLE \`${bleText}\` · Cellular \`${cellText}\``)
+
+  const dbText = inv?.databaseReady === false ? 'Error' : 'OK'
+  const mqttText = inv?.mqttReady ? 'Embedded' : inv?.mqttReady === false ? 'External' : 'Unknown'
+  const llmText = inv?.llmActiveBackend ? `\`${inv.llmActiveBackend}\` (${inv.llmBackendsTotal})` : 'None'
+  const extCount = inv?.extensionsTotal ?? 0
+  lines.push(`- **Services**: DB \`${dbText}\` · MQTT \`${mqttText}\` · LLM ${llmText} · Ext \`${extCount}\``)
+
+  if (inv) {
+    const rulesCount = stats?.stats?.rules?.total_rules ?? 0
+    lines.push(`- **Runtime**: ${inv.agentsActive}/${inv.agentsTotal} agents · ${rulesCount} rules · ${inv.transformsEnabled}/${inv.transformsTotal} transforms`)
   }
   return lines.join('\n')
 }
@@ -602,7 +740,16 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'llm_backends_total': value = inv?.llmBackendsTotal ?? 0; break
       case 'llm_active_backend': value = inv?.llmActiveBackend || 'Unconfigured'; break
       case 'llm_status': value = inv?.llmStatus ?? 'unconfigured'; break
+      case 'host_ip': value = resolvePrimaryHostIp(stats, inv); break
+      case 'wifi_ssid': value = resolveWifiDisplay(stats, inv); break
+      case 'bluetooth_status': value = detectBluetoothStatus(); break
+      case 'cellular_status': value = detectCellularStatus(stats?.networks); break
+      case 'network_interfaces_count': value = getActiveNetworkInterfaces(stats?.networks).length; break
+      case 'mqtt_status': value = inv?.mqttReady ? 'Running' : inv?.mqttReady === false ? 'External' : 'Unknown'; break
+      case 'database_status': value = inv?.databaseReady === false ? 'Error' : 'OK'; break
+      case 'extensions_total': value = inv?.extensionsTotal ?? 0; break
       case 'host_summary_md': value = buildHostSummaryMarkdown(stats, inv); break
+      case 'services_summary_md': value = buildServicesSummaryMarkdown(stats, inv); break
     }
 
     if (value !== null && value !== undefined) systemStatsCache.set(cacheKey, value)

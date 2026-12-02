@@ -240,7 +240,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         ? {
             text: sysFormatted.text,
             num: sysFormatted.num,
-            isLongText: sysFormatted.text.length > 10,
+            isLongText: sysFormatted.num === null ? sysFormatted.text.length > 6 : sysFormatted.text.length > 10,
             isEmpty: sysFormatted.text === '--',
           }
         : formatKpiScalar(current, itemCfg.decimals)

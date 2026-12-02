@@ -140,4 +140,23 @@ describe('chartTelemetry & timeRange pipeline', () => {
     expect(aligned?.series[0].data).toEqual([22.5, 30.0])
     expect(aligned?.series[1].data).toEqual([null, null])
   })
+
+  it('preserves mode="latest" on system sources only when preserveLatest option is enabled', () => {
+    const latestSys = {
+      type: 'system',
+      source: 'system',
+      id: 'host',
+      field: 'used_memory_gb',
+      mode: 'latest',
+    } as DataSource
+
+    const defaultConverted = toTelemetrySource(latestSys)
+    expect(defaultConverted?.mode).toBe('timeseries')
+
+    const preserved = toTelemetrySource(latestSys, 50, 1, { preserveLatest: true })
+    expect(preserved?.mode).toBe('latest')
+    expect(preserved?.source).toBe('system')
+    expect(preserved?.id).toBe('host')
+    expect(preserved?.field).toBe('used_memory_gb')
+  })
 })

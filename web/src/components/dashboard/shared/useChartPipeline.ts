@@ -86,6 +86,7 @@ export interface UseChartPipelineOptions {
   timeRange?: number
   fallback?: unknown
   preserveMultiple?: boolean
+  preserveLatest?: boolean
 }
 
 export interface UseChartPipelineReturn<T = unknown> {
@@ -115,6 +116,7 @@ export function useChartPipeline<T = unknown>(
     timeRange = 1,
     fallback,
     preserveMultiple = true,
+    preserveLatest = false,
   } = options
 
   const { t, i18n } = useTranslation('dashboardComponents')
@@ -122,8 +124,8 @@ export function useChartPipeline<T = unknown>(
   // Always normalize through toTelemetrySource so timeseries/system/device sources
   // carry params.includeRawPoints = true, transform = 'raw', and effective timeWindow.
   const telemetrySourceTransform = useCallback((ds: DataSource): DataSource | undefined => {
-    return toTelemetrySource(ds, ds.limit ?? limit, ds.timeRange ?? timeRange)
-  }, [limit, timeRange])
+    return toTelemetrySource(ds, ds.limit ?? limit, ds.timeRange ?? timeRange, { preserveLatest })
+  }, [limit, timeRange, preserveLatest])
 
   // Fetch data — useDataSource normalizes internally, returns normalized sources
   const { data, loading, error, sources, latestTimestamp } = useDataSource<T>(

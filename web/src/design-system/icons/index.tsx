@@ -65,6 +65,24 @@ import {
   Calendar,
   List,
   Table,
+
+  // System & Platform
+  Cpu,
+  Bot,
+  Workflow,
+  MessageSquare,
+  Sparkles,
+  Server,
+  HardDrive,
+  Bluetooth,
+  Radio,
+  Globe,
+  Network,
+  Puzzle,
+  Database,
+  Bell,
+  Layers,
+  ShieldCheck,
 } from 'lucide-react'
 
 // Icon mapping for common entity types
@@ -153,6 +171,26 @@ export const entityIcons = {
   barChart: BarChart3,
   pieChart: PieChartIcon,
   radarChart: Radar,
+
+  // Platform & Connectivity
+  cpu: Cpu,
+  memory: Layers,
+  disk: HardDrive,
+  device: Server,
+  agent: Bot,
+  rule: Zap,
+  transform: Workflow,
+  message: MessageSquare,
+  llm: Sparkles,
+  wifi: Wifi,
+  bluetooth: Bluetooth,
+  cellular: Radio,
+  globe: Globe,
+  network: Network,
+  extension: Puzzle,
+  database: Database,
+  alert: Bell,
+  security: ShieldCheck,
 } as const
 
 export type EntityIcon = keyof typeof entityIcons
@@ -160,10 +198,38 @@ export type EntityIcon = keyof typeof entityIcons
 // Default icon fallback
 export const DefaultIcon = Activity
 
+const KEYWORD_ICON_RULES: Array<[RegExp, React.ComponentType<{ className?: string; style?: React.CSSProperties }>]> = [
+  [/wifi|ssid/i, Wifi],
+  [/bluetooth|ble/i, Bluetooth],
+  [/cellular|modem|lte|wwan/i, Radio],
+  [/host_ip|\bip\b|globe/i, Globe],
+  [/network|net_|nic|mqtt/i, Network],
+  [/extension|plugin/i, Puzzle],
+  [/database|storage/i, Database],
+  [/device/i, Server],
+  [/agent/i, Bot],
+  [/rule/i, Zap],
+  [/transform/i, Workflow],
+  [/message/i, MessageSquare],
+  [/llm|model|sparkle/i, Sparkles],
+  [/uptime|clock/i, Clock],
+  [/disk|drive/i, HardDrive],
+  [/memory|ram/i, Layers],
+  [/cpu|process/i, Cpu],
+  [/alert|bell/i, Bell],
+]
+
 // Helper to get icon for entity type
 export function getIconForEntity(type: string): React.ComponentType<{ className?: string; style?: React.CSSProperties }> {
-  const key = type.toLowerCase() as EntityIcon
-  return (entityIcons[key] || DefaultIcon) as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
+  const lower = (type || '').toLowerCase()
+  const exact = entityIcons[lower as EntityIcon]
+  if (exact) {
+    return exact as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
+  }
+  for (const [pattern, icon] of KEYWORD_ICON_RULES) {
+    if (pattern.test(lower)) return icon
+  }
+  return DefaultIcon as React.ComponentType<{ className?: string; style?: React.CSSProperties }>
 }
 
 // Helper component for rendering entity icons

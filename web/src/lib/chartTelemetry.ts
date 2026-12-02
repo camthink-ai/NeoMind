@@ -25,7 +25,8 @@ import {
 export function toTelemetrySource(
   dataSource?: DataSource,
   limit: number = 50,
-  _timeRange: number = 1
+  _timeRange: number = 1,
+  options?: { preserveLatest?: boolean }
 ): DataSource | undefined {
   if (!dataSource) return undefined
 
@@ -38,6 +39,19 @@ export function toTelemetrySource(
     const scope = (dataSource.id === 'host' || dataSource.id === 'neomind')
       ? dataSource.id
       : resolveSystemScope(field)
+    if (options?.preserveLatest && dataSource.mode === 'latest') {
+      return {
+        ...dataSource,
+        type: 'system',
+        source: 'system',
+        id: scope,
+        sourceId: scope,
+        field,
+        property: field,
+        metricId: field,
+        mode: 'latest',
+      }
+    }
     return {
       ...dataSource,
       type: 'system',

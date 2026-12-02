@@ -1,5 +1,8 @@
 import { describe, it, expect, beforeAll, beforeEach, vi } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
+import { getDynamicIcon } from '@/lib/dynamicIcons'
+import { getIconForEntity } from '@/design-system/icons'
+import { formatYAxisTick, computeYAxisWidth } from '@/components/dashboard/shared/TimeSeriesChartCore'
 import { LEDIndicator } from '../LEDIndicator'
 import { ProgressBar } from '../ProgressBar'
 import { Sparkline } from '../Sparkline'
@@ -212,6 +215,28 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(screen.getByText('1h 1m')).toBeInTheDocument()
       expect(screen.getByText('System clock')).toBeInTheDocument()
       second.unmount()
+
+      mockUseDataSource.mockReturnValue({
+        data: [{ timestamp: 1, value: 300 }, { timestamp: 2, value: 345 }],
+        sources: [ds],
+        loading: false,
+        error: null,
+      })
+      const sparkLive = render(
+        <ValueCard dataSource={ds} title="NeoMind RAM" variant="sparkline-bg" unit="MB" />
+      )
+      const sparkPath = sparkLive.container.querySelector('[data-sparkline-band="true"] path[fill="none"]')
+      expect(sparkPath).not.toBeNull()
+      expect(sparkPath?.getAttribute('stroke')).not.toContain('oklch(')
+      sparkLive.unmount()
+
+      expect(getDynamicIcon('sparkles')).toBeTruthy()
+      expect(getDynamicIcon('clock')).toBeTruthy()
+      expect(getDynamicIcon('globe')).toBeTruthy()
+      expect(getIconForEntity('wifi_ssid')).not.toBe(getIconForEntity('unknown_xyz'))
+      expect(getIconForEntity('bluetooth_status')).not.toBe(getIconForEntity('cellular_status'))
+      expect(formatYAxisTick(2200, 'KB/s')).toBe('2.2kKB/s')
+      expect(computeYAxisWidth([{ series0: 2200 }], 1, 'KB/s')).toBeGreaterThanOrEqual(44)
 
       mockUseDataSource.mockReturnValue({ data: 2500, sources: [ds], loading: false, error: null })
       const third = render(
