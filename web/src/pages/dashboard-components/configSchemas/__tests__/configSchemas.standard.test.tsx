@@ -375,4 +375,86 @@ describe('Standardized Component Config Schemas & Dialog', () => {
       })
     )
   })
+
+  it('normalizes raw aggregate for value-card, exposes full time windows/aggregations, and uses standard card form spacing', () => {
+    const onChange = vi.fn()
+    const dtView = render(
+      <DataTransformConfig
+        chartType="card"
+        dataSource={{
+          type: 'telemetry',
+          sourceId: 'dev-1',
+          metricId: 'temp',
+          aggregate: 'raw',
+          timeWindow: { type: 'last_1hour' },
+        }}
+        onChange={onChange}
+      />
+    )
+    const { container, rerender } = dtView
+
+    // Normalizes legacy 'raw' to 'latest' and never leaves the Aggregation Select blank
+    expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ aggregateExt: 'latest' }))
+    const triggers = container.querySelectorAll('[role="combobox"]')
+    expect(triggers.length).toBe(2)
+    expect(triggers[1].textContent).toContain('dataTransform.aggregate.latest')
+    triggers.forEach((tr) => {
+      expect(tr.className).toContain('bg-background')
+      expect(tr.className).toContain('h-9')
+    })
+
+    // Consistent gap-2 label-to-control spacing inside Field wrappers
+    const fieldEls = container.querySelectorAll('.flex.flex-col')
+    expect(fieldEls.length).toBeGreaterThanOrEqual(2)
+    fieldEls.forEach((el) => {
+      expect(el.className).toContain('gap-2')
+    })
+
+    // Allows sum/min/max/count and custom range for value-card (not locked into simplified mode)
+    rerender(
+      <DataTransformConfig
+        chartType="card"
+        dataSource={{
+          type: 'telemetry',
+          sourceId: 'dev-1',
+          metricId: 'temp',
+          aggregateExt: 'sum',
+          timeWindow: { type: 'custom', startTime: 1700000000, endTime: 1700003600 },
+        }}
+        onChange={onChange}
+      />
+    )
+    expect(container.querySelector('[data-custom-time-range="true"]')).not.toBeNull()
+    expect(container.querySelectorAll('[role="combobox"]')[1].textContent).toContain('dataTransform.aggregate.sum')
+    dtView.unmount()
+
+    // ValueCard style schema exposes 'icon' focus variant & ComponentConfigDialog wraps Transform in ConfigSectionCard
+    const valueSchema = generateConfigSchema('value-card', { variant: 'icon' }, makeCtx())
+    const styleRender = valueSchema?.styleSections?.[0]
+    if (styleRender && styleRender.type === 'custom') {
+      const styleView = render(<>{styleRender.render()}</>)
+      const styleCombos = styleView.container.querySelectorAll('[role="combobox"]')
+      expect(styleCombos.length).toBeGreaterThanOrEqual(2)
+      expect(styleCombos[1].textContent).toContain('visualDashboard.iconCard')
+      styleView.unmount()
+    }
+
+    const dialogView = render(
+      <ComponentConfigDialog
+        open={true}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        title="Power"
+        onTitleChange={vi.fn()}
+        configSchema={valueSchema}
+        componentType="value-card"
+        previewConfig={{ variant: 'icon' }}
+        previewDataSource={{ type: 'telemetry', sourceId: 'dev-1', metricId: 'power', aggregate: 'raw' }}
+        showTitleInDisplay={true}
+      />
+    )
+    fireEvent.click(screen.getByRole('tab', { name: 'componentConfig.transform' }))
+    expect(document.querySelector('[data-config-section-card]')).not.toBeNull()
+    dialogView.unmount()
+  })
 })

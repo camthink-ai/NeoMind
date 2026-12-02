@@ -61,6 +61,7 @@
     },
     "style": "样式",
     "default": "默认",
+    "iconCard": "图标卡片",
     "hero": "突出大数字",
     "sparklineBg": "迷你趋势背景",
     "segmented": "分段进度",

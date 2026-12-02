@@ -61,6 +61,7 @@
     },
     "style": "Style",
     "default": "Default",
+    "iconCard": "Icon Focus",
     "hero": "Hero",
     "sparklineBg": "Sparkline Background",
     "segmented": "Segmented",

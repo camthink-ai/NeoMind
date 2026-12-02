@@ -94,10 +94,10 @@ const AGGREGATE_OPTIONS_BY_CHART_TYPE: Record<string, TelemetryAggregate[]> = {
   'sparkline': ['raw'],
   // Pie chart: part-to-whole, single values only
   'pie': ['latest', 'avg', 'sum', 'count'],
-  // Single-value indicators: latest or aggregated values
-  'card': ['latest', 'avg', 'min', 'max'],
+  // Single-value indicators: latest or aggregated values over selected window
+  'card': ['latest', 'avg', 'min', 'max', 'sum', 'count'],
   'led': ['latest', 'avg', 'min', 'max'],
-  'progress': ['latest', 'avg', 'min', 'max'],
+  'progress': ['latest', 'avg', 'min', 'max', 'sum', 'count'],
   // Image history: raw points for history
   'image-history': ['raw', 'latest'],
   // Default: show all options
@@ -167,17 +167,54 @@ export function DataTransformConfig({
   const hasMultipleSources = sources.length > 1
   const firstSource = sources[0]
 
-  // Determine if this is a single-value component that needs simplified options
-  const isSimplified = simplified || ['card', 'led', 'progress'].includes(chartType)
+  // Determine if this component needs simplified options (only explicit simplified prop or LED state indicator)
+  const isSimplified = simplified || chartType === 'led'
+  const isTimeseriesChart = chartType === 'line' || chartType === 'area' || chartType === 'bar' || chartType === 'sparkline'
 
-  // Get current values from the first source with defaults
-  const currentAggregate = useMemo(() => {
+  // Choose aggregate options based on mode and chart type
+  const aggregateOptions = useMemo(
+    () => (isSimplified ? getSimplifiedAggregateOptions(t) : getAggregateOptions(t, chartType)),
+    [isSimplified, t, chartType],
+  )
+
+  // Raw aggregate from first source (falls back to chart default)
+  const rawAggregate = useMemo(() => {
     // For card and progress types, prefer 'latest' over 'raw' as default
     if (chartType === 'card' || chartType === 'progress') {
       return firstSource?.aggregateExt ?? firstSource?.aggregate ?? 'latest'
     }
     return firstSource?.aggregateExt ?? firstSource?.aggregate ?? DEFAULTS_BY_CHART[chartType]?.aggregate ?? 'raw'
-  }, [firstSource, chartType])
+  }, [firstSource?.aggregateExt, firstSource?.aggregate, chartType])
+
+  // Clamp against allowed aggregate options so <Select> never renders blank on legacy values (e.g. aggregate: 'raw')
+  const effectiveAggregate = useMemo<TelemetryAggregate>(() => {
+    if (aggregateOptions.some((o) => o.value === rawAggregate)) {
+      return rawAggregate
+    }
+    const chartDefault = DEFAULTS_BY_CHART[chartType]?.aggregate
+    if (chartDefault && aggregateOptions.some((o) => o.value === chartDefault)) {
+      return chartDefault
+    }
+    return aggregateOptions[0]?.value ?? 'latest'
+  }, [aggregateOptions, rawAggregate, chartType])
+
+  const filteredTimeWindowOptions = useMemo(() => {
+    return getTimeWindowOptions(t).filter((o) => {
+      if (isSimplified) {
+        return (
+          o.value === 'now' ||
+          o.value === 'last_5min' ||
+          o.value === 'last_15min' ||
+          o.value === 'last_30min' ||
+          o.value === 'last_1hour'
+        )
+      }
+      if (isTimeseriesChart && o.value === 'now') {
+        return false
+      }
+      return true
+    })
+  }, [t, isSimplified, isTimeseriesChart])
 
   const currentTimeWindow = useMemo(() => {
     // Use the same logic as the data pipeline to ensure UI matches actual behavior
@@ -200,6 +237,13 @@ export function DataTransformConfig({
     }
     return 'last_30days'
   }, [firstSource])
+
+  const effectiveTimeWindow = useMemo<TimeWindowType>(() => {
+    if (filteredTimeWindowOptions.some((o) => o.value === currentTimeWindow)) {
+      return currentTimeWindow
+    }
+    return filteredTimeWindowOptions[0]?.value ?? 'last_1hour'
+  }, [filteredTimeWindowOptions, currentTimeWindow])
 
   const currentLimit = useMemo(() => {
     return firstSource?.limit ?? DEFAULTS_BY_CHART[chartType]?.limit ?? 50
@@ -229,37 +273,42 @@ export function DataTransformConfig({
     return { hasMixedAggregate, hasMixedTimeWindow, hasMixedLimit }
   }, [sources, firstSource])
 
-  // Choose aggregate options based on mode and chart type
-  const aggregateOptions = isSimplified
-    ? getSimplifiedAggregateOptions(t)
-    : getAggregateOptions(t, chartType)
+  const isSourceAggregateSupported = useMemo(() => {
+    const srcAgg = firstSource?.aggregateExt ?? firstSource?.aggregate
+    if (!srcAgg) return true
+    return aggregateOptions.some((o) => o.value === srcAgg)
+  }, [firstSource?.aggregateExt, firstSource?.aggregate, aggregateOptions])
 
-  // Initialize aggregate to correct default for card/progress when not explicitly set
-  // Also backfill timeWindow from legacy timeRange when timeWindow is missing
-  // Also normalize line/area charts that have stale non-'raw' aggregateExt from
-  // the old key-mismatch bug (AGGREGATE_OPTIONS_BY_CHART_TYPE used '-chart' suffix
-  // keys that never matched the short chartType prop, so all options were shown).
+  // Initialize aggregate to correct default when source carries an unsupported value (e.g. 'raw' on card)
+  // Also backfill timeWindow from legacy timeRange when timeWindow is missing.
   useEffect(() => {
     const updates: Partial<DataSource> = {}
 
-    // Normalize line/area/sparkline: force aggregateExt to 'raw' (only supported value)
-    // and upgrade legacy `now` window to `last_1hour` (charts need a non-zero time span).
+    // Normalize timeseries charts: force 'raw' for line/area/sparkline and upgrade legacy 'now' window
     if (chartType === 'line' || chartType === 'area' || chartType === 'sparkline') {
       if (firstSource?.aggregateExt && firstSource.aggregateExt !== 'raw') {
         updates.aggregateExt = 'raw'
         updates.aggregate = 'raw'
       }
-      if (firstSource?.timeWindow?.type === 'now') {
-        updates.timeWindow = { type: 'last_1hour' }
-        updates.timeRange = 1
-      }
+    }
+    if (isTimeseriesChart && firstSource?.timeWindow?.type === 'now') {
+      updates.timeWindow = { type: 'last_1hour' }
+      updates.timeRange = 1
     }
 
-    const shouldDefaultToLatest = (chartType === 'card' || chartType === 'progress') &&
-      !firstSource?.aggregateExt &&
-      firstSource?.aggregate === 'raw'
-    if (shouldDefaultToLatest) {
-      updates.aggregateExt = 'latest'
+    // If firstSource carries a stale/unsupported aggregate (such as aggregate: 'raw' created by data source selector),
+    // promote it to effectiveAggregate so state matches the dropdown.
+    if (firstSource && !isSourceAggregateSupported) {
+      updates.aggregateExt = effectiveAggregate
+      if (
+        effectiveAggregate === 'raw' ||
+        effectiveAggregate === 'avg' ||
+        effectiveAggregate === 'min' ||
+        effectiveAggregate === 'max' ||
+        effectiveAggregate === 'sum'
+      ) {
+        updates.aggregate = effectiveAggregate
+      }
     }
 
     // Skip remaining timeWindow backfill if already resolved
@@ -289,7 +338,18 @@ export function DataTransformConfig({
     if (Object.keys(updates).length > 0) {
       onChange(updates)
     }
-  }, [chartType, firstSource?.aggregateExt, firstSource?.timeWindow?.type, firstSource?.timeRange, onChange])
+  }, [
+    chartType,
+    isTimeseriesChart,
+    firstSource,
+    firstSource?.aggregateExt,
+    firstSource?.aggregate,
+    firstSource?.timeWindow?.type,
+    firstSource?.timeRange,
+    isSourceAggregateSupported,
+    effectiveAggregate,
+    onChange,
+  ])
 
   // Update handlers
   const handleAggregateChange = (value: string) => {
@@ -301,8 +361,6 @@ export function DataTransformConfig({
         : {}),
     })
   }
-
-  const isTimeseriesChart = chartType === 'line' || chartType === 'area' || chartType === 'bar' || chartType === 'sparkline'
 
   const handleTimeWindowChange = (value: string) => {
     const type = value as TimeWindowType
@@ -386,52 +444,43 @@ export function DataTransformConfig({
   }
 
   return (
-    <div className="space-y-3">
+    <div className="space-y-4">
       {/* Multi-source indicator */}
       {hasMultipleSources && (
-        <div className="flex items-center gap-2 px-2.5 py-1.5 bg-info-light border border-info rounded-md">
-          <Layers className="h-4 w-4 text-info" />
+        <div className="flex items-center gap-2 px-3 py-2 bg-info-light border border-info rounded-lg">
+          <Layers className="h-4 w-4 text-info shrink-0" />
           <span className="text-xs text-info font-medium">
             {t('dataTransform.appliesToAll', { count: sources.length })}
           </span>
         </div>
       )}
 
-      {/* Time Window - simplified mode only shows now and last_1hour */}
-      <Field>
-        <div className="flex items-center justify-between">
-          <Label>{t('dataTransform.timeRange')}</Label>
+      {/* Time Window - simplified mode only shows now and short windows */}
+      <Field className="gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-xs font-medium text-foreground">{t('dataTransform.timeRange')}</Label>
           {hasMixedSettings?.hasMixedTimeWindow && (
             <span className={cn(textNano, "text-warning bg-warning-light px-1.5 py-0.5 rounded")}>
               {t('dataTransform.mixedValues')}
             </span>
           )}
         </div>
-        <Select value={currentTimeWindow} onValueChange={handleTimeWindowChange} disabled={readonly}>
-          <SelectTrigger>
+        <Select value={effectiveTimeWindow} onValueChange={handleTimeWindowChange} disabled={readonly}>
+          <SelectTrigger className="h-9 sm:h-9 bg-background">
             <SelectValue placeholder={t('dataTransform.selectTimeRange')} />
           </SelectTrigger>
           <SelectContent>
-            {getTimeWindowOptions(t).filter(o => {
-              if (isSimplified) {
-                // Single-value components only need current/recent values
-                return o.value === 'now' || o.value === 'last_5min' || o.value === 'last_15min' || o.value === 'last_30min' || o.value === 'last_1hour'
-              }
-              if (isTimeseriesChart && o.value === 'now') {
-                return false
-              }
-              return true
-            }).map((option) => (
+            {filteredTimeWindowOptions.map((option) => (
               <SelectItem key={option.value} value={option.value}>
                 {option.label}
               </SelectItem>
             ))}
           </SelectContent>
         </Select>
-        {!isSimplified && currentTimeWindow === 'custom' && (
+        {!isSimplified && effectiveTimeWindow === 'custom' && (
           <div
             data-custom-time-range="true"
-            className="grid grid-cols-1 sm:grid-cols-2 gap-3 mt-2 p-3 rounded-lg border border-border bg-muted-20"
+            className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1 p-3 rounded-lg border border-border bg-muted-20"
           >
             {(
               [
@@ -441,8 +490,8 @@ export function DataTransformConfig({
             ).map(({ bound, label }) => {
               const dateObj = getCustomBoundDate(bound)
               return (
-                <div key={bound} className="space-y-1.5 min-w-0">
-                  <Label className="text-xs font-medium text-muted-foreground">{label}</Label>
+                <div key={bound} className="space-y-2 min-w-0">
+                  <Label className="text-xs font-medium text-muted-foreground block">{label}</Label>
                   <Popover>
                     <PopoverTrigger asChild>
                       <Button
@@ -450,7 +499,7 @@ export function DataTransformConfig({
                         variant="outline"
                         disabled={readonly}
                         data-custom-date={bound}
-                        className="h-9 w-full justify-start text-left text-xs font-normal bg-background tabular-nums"
+                        className="h-9 sm:h-9 w-full justify-start text-left text-xs font-normal bg-background tabular-nums"
                       >
                         <CalendarIcon className="mr-1.5 h-3.5 w-3.5 shrink-0 text-muted-foreground" />
                         <span>{format(dateObj, 'yyyy-MM-dd')}</span>
@@ -471,7 +520,7 @@ export function DataTransformConfig({
                     data-custom-time={bound}
                     value={format(dateObj, 'HH:mm')}
                     onChange={(e) => handleCustomClockChange(bound, e.target.value)}
-                    className="h-9 w-full text-xs tabular-nums appearance-none bg-background [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:appearance-none"
+                    className="h-9 sm:h-9 w-full text-xs tabular-nums appearance-none bg-background [&::-webkit-calendar-picker-indicator]:hidden [&::-webkit-calendar-picker-indicator]:appearance-none"
                   />
                 </div>
               )
@@ -482,17 +531,17 @@ export function DataTransformConfig({
 
       {/* Aggregation Method — hidden when chart type only supports one option (e.g. line/area = raw only) */}
       {aggregateOptions.length > 1 && (
-      <Field>
-        <div className="flex items-center justify-between">
-          <Label>{t('dataTransform.aggregation')}</Label>
+      <Field className="gap-2">
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-xs font-medium text-foreground">{t('dataTransform.aggregation')}</Label>
           {hasMixedSettings?.hasMixedAggregate && (
             <span className={cn(textNano, "text-warning bg-warning-light px-1.5 py-0.5 rounded")}>
               {t('dataTransform.mixedValues')}
             </span>
           )}
         </div>
-        <Select value={currentAggregate} onValueChange={handleAggregateChange} disabled={readonly}>
-          <SelectTrigger>
+        <Select value={effectiveAggregate} onValueChange={handleAggregateChange} disabled={readonly}>
+          <SelectTrigger className="h-9 sm:h-9 bg-background">
             <SelectValue placeholder={t('dataTransform.selectAggregation')} />
           </SelectTrigger>
           <SelectContent>
@@ -507,10 +556,10 @@ export function DataTransformConfig({
       )}
 
       {/* Data Points Limit - only for charts with raw aggregate */}
-      {!isSimplified && (currentAggregate === 'raw' || chartType === 'bar' || chartType === 'line' || chartType === 'area' || chartType === 'sparkline') && (
-        <Field>
-          <div className="flex items-center justify-between">
-            <Label>{t('dataTransform.dataPointLimit')}</Label>
+      {!isSimplified && (effectiveAggregate === 'raw' || chartType === 'bar' || chartType === 'line' || chartType === 'area' || chartType === 'sparkline') && (
+        <Field className="gap-2">
+          <div className="flex items-center justify-between gap-2">
+            <Label className="text-xs font-medium text-foreground">{t('dataTransform.dataPointLimit')}</Label>
             {hasMixedSettings?.hasMixedLimit && (
               <span className={cn(textNano, "text-warning bg-warning-light px-1.5 py-0.5 rounded")}>
                 {t('dataTransform.mixedValues')}
@@ -522,7 +571,7 @@ export function DataTransformConfig({
             onValueChange={handleLimitChange}
             disabled={readonly}
           >
-            <SelectTrigger>
+            <SelectTrigger className="h-9 sm:h-9 bg-background">
               <SelectValue />
             </SelectTrigger>
             <SelectContent>

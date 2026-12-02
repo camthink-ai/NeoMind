@@ -47,6 +47,7 @@ export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters)
                     onChange={updateConfig('variant')}
                     options={[
                       { value: 'default', label: t('visualDashboard.default') },
+                      { value: 'icon', label: t('visualDashboard.iconCard') },
                       { value: 'hero', label: t('visualDashboard.hero') },
                       { value: 'sparkline-bg', label: t('visualDashboard.sparklineBg') },
                       { value: 'vertical', label: t('visualDashboard.vertical') },

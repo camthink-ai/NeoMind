@@ -101,7 +101,7 @@ export const componentRegistry: ComponentRegistry = {
       variant: 'default',
       showTrend: false,
     },
-    variants: ['default', 'vertical', 'compact', 'minimal', 'hero', 'sparkline-bg'],
+    variants: ['default', 'icon', 'vertical', 'compact', 'minimal', 'hero', 'sparkline-bg'],
   },
 
   'led-indicator': {

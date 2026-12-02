@@ -133,7 +133,7 @@ export interface ValueCardProps {
 
   // Styling - controls relative scale, not fixed size
   size?: ValueCardSize
-  variant?: 'default' | 'vertical' | 'compact' | 'minimal' | 'hero' | 'sparkline-bg'
+  variant?: 'default' | 'icon' | 'vertical' | 'compact' | 'minimal' | 'hero' | 'sparkline-bg'
   iconColor?: string
   valueColor?: string
 
@@ -146,6 +146,7 @@ interface ValueIconProps {
   iconType?: 'auto' | 'entity' | 'emoji' | 'class'
   size: ValueCardSize
   spotlight?: boolean
+  iconSizePx?: number
   className?: string
   iconColor?: string
 }
@@ -156,6 +157,7 @@ function ValueIcon({
   iconType = 'entity',
   size,
   spotlight = false,
+  iconSizePx,
   className,
   iconColor,
 }: ValueIconProps) {
@@ -180,9 +182,11 @@ function ValueIcon({
 
   const IconComponent = getIcon()
 
-  const iconPx = spotlight
-    ? size === 'sm' ? 16 : size === 'lg' ? 22 : 18
-    : size === 'sm' ? 12 : size === 'lg' ? 15 : 13
+  const iconPx = iconSizePx ?? (
+    spotlight
+      ? size === 'sm' ? 16 : size === 'lg' ? 22 : 18
+      : size === 'sm' ? 12 : size === 'lg' ? 15 : 13
+  )
 
   const containerSizeClass = spotlight
     ? size === 'sm' ? 'w-9 h-9 rounded-xl' : size === 'lg' ? 'w-11 h-11 rounded-xl' : 'w-10 h-10 rounded-xl'
@@ -786,6 +790,127 @@ export const ValueCard = memo(function ValueCard({
         <span className="w-1.5 h-1.5 rounded-full bg-muted-foreground opacity-50 shrink-0" aria-hidden="true" />
         <span className="truncate">{emptyHint}</span>
       </span>
+    )
+  }
+
+  // ============================================================================
+  // Icon Focus variant — prominent tinted squircle icon badge paired with value
+  // ============================================================================
+
+  if (variant === 'icon') {
+    const iconAccent = iconColor || thresholdAccentColor || valueColor || indicatorColors.primary.base
+    const iconCardStyle: React.CSSProperties = {
+      ...(thresholdRingStyle ?? {}),
+      backgroundImage: `radial-gradient(circle at 50% 0%, color-mix(in oklch, ${iconAccent} 9%, transparent), transparent 65%)`,
+    }
+
+    if (heightTier === 'tight') {
+      return (
+        <div
+          ref={cardRef}
+          data-kpi-variant="icon"
+          data-kpi-height-tier={heightTier}
+          data-kpi-empty={effectiveEmptyAttr}
+          className={cn(
+            dashboardCardBase,
+            'flex-row items-center justify-between gap-3',
+            adaptivePadding,
+            className,
+          )}
+          style={iconCardStyle}
+        >
+          <div className="flex items-center gap-3 min-w-0 flex-1">
+            <ValueIcon
+              icon={icon}
+              title={title}
+              iconType={iconType}
+              size={safeSize}
+              spotlight
+              iconSizePx={18}
+              iconColor={iconAccent}
+              className="w-9 h-9 rounded-xl"
+            />
+            <div className="flex flex-col justify-center gap-0.5 min-w-0 flex-1">
+              {title && (
+                <div className="flex items-center gap-1.5 min-w-0 leading-tight">
+                  {thresholdDot}
+                  <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                    {title}
+                  </span>
+                </div>
+              )}
+              <MetricValue
+                parts={valueParts}
+                isLongText={isLongText}
+                isPlaceholder={usePlaceholder}
+                placeholderLabel={emptyHint}
+                className={cn(rowValueTextClass, 'text-foreground', !isLongText && 'leading-[1.15]')}
+                color={usePlaceholder ? undefined : finalValueColor}
+              />
+            </div>
+          </div>
+
+          {showTrendBadge && trendDirection ? (
+            <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
+          ) : isUnbound && showTrend ? (
+            <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+          ) : statusPill}
+        </div>
+      )
+    }
+
+    return (
+      <div
+        ref={cardRef}
+        data-kpi-variant="icon"
+        data-kpi-height-tier={heightTier}
+        data-kpi-empty={effectiveEmptyAttr}
+        className={cn(
+          dashboardCardBase,
+          'flex-col items-center justify-center text-center',
+          heightTier === 'tall' ? 'gap-2.5' : 'gap-2',
+          adaptivePadding,
+          className,
+        )}
+        style={iconCardStyle}
+      >
+        <ValueIcon
+          icon={icon}
+          title={title}
+          iconType={iconType}
+          size={safeSize}
+          spotlight
+          iconSizePx={heightTier === 'tall' ? 24 : 22}
+          iconColor={iconAccent}
+          className={heightTier === 'tall' ? 'w-12 h-12 rounded-2xl' : 'w-11 h-11 rounded-2xl'}
+        />
+
+        <MetricValue
+          parts={valueParts}
+          isLongText={isLongText}
+          isPlaceholder={usePlaceholder}
+          placeholderLabel={emptyHint}
+          className={cn(blockValueTextClass, 'text-foreground justify-center text-center', !isLongText && 'leading-[1.15]')}
+          color={usePlaceholder ? undefined : finalValueColor}
+        />
+
+        {title && (
+          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0 leading-tight">
+            {thresholdDot}
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+              {title}
+            </span>
+          </div>
+        )}
+
+        {renderEmptyHintLine(true)}
+
+        {showTrendBadge && trendDirection ? (
+          <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
+        ) : isUnbound && showTrend ? (
+          <GhostTrendBadge label={t('visualDashboard.showTrend')} className="mt-0.5" />
+        ) : null}
+      </div>
     )
   }
 

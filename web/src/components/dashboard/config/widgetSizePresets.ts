@@ -37,7 +37,7 @@ export function getRecommendedWidgetSize(
   switch (componentType) {
     case 'value-card':
       if (variant === 'compact' || variant === 'minimal') target = { w: 2, h: 1 }
-      else if (variant === 'vertical' || variant === 'hero') target = { w: 2, h: 2 }
+      else if (variant === 'icon' || variant === 'vertical' || variant === 'hero') target = { w: 2, h: 2 }
       else if (variant === 'sparkline-bg') target = { w: 3, h: 2 }
       else target = { w: 3, h: 1 }
       break

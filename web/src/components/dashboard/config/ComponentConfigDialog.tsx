@@ -616,11 +616,13 @@ export function ComponentConfigDialog({
 
               {shouldShowDataTransform && (
                 <TabsContent value="transform" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0 bg-muted-20">
-                  <DataTransformConfig
-                    dataSource={previewDataSource}
-                    onChange={handleDataTransformChange}
-                    chartType={toTransformChartType(componentType)}
-                  />
+                  <ConfigSectionCard title={t('componentConfig.transform')} icon={SlidersHorizontal}>
+                    <DataTransformConfig
+                      dataSource={previewDataSource}
+                      onChange={handleDataTransformChange}
+                      chartType={toTransformChartType(componentType)}
+                    />
+                  </ConfigSectionCard>
                 </TabsContent>
               )}
 

@@ -407,5 +407,21 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
         globalThis.ResizeObserver = OriginalResizeObserver
       }
     })
+
+    it('renders icon-focus variant with prominent tinted squircle icon badge even without explicit icon/iconColor', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'humidity' } as any
+      mockUseDataSource.mockReturnValue({ data: 64.2, sources: [ds], loading: false, error: null })
+
+      const { container } = render(
+        <ValueCard dataSource={ds} title="Humidity" unit="%" variant="icon" />
+      )
+      const root = container.firstElementChild as HTMLElement
+      expect(root.getAttribute('data-kpi-variant')).toBe('icon')
+      const iconBadge = container.querySelector('[data-kpi-icon="true"]') as HTMLElement | null
+      expect(iconBadge).not.toBeNull()
+      expect(iconBadge?.getAttribute('style') || '').toContain('color-mix')
+      expect(screen.getByText('Humidity')).toBeInTheDocument()
+      expect(screen.getByText('64.2 %')).toBeInTheDocument()
+    })
   })
 })

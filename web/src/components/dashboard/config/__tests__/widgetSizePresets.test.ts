@@ -5,6 +5,7 @@ describe('getRecommendedWidgetSize', () => {
   it('adapts value-card recommended dimensions by style variant', () => {
     expect(getRecommendedWidgetSize('value-card', { variant: 'compact' })).toEqual({ w: 2, h: 1 })
     expect(getRecommendedWidgetSize('value-card', { variant: 'minimal' })).toEqual({ w: 2, h: 1 })
+    expect(getRecommendedWidgetSize('value-card', { variant: 'icon' })).toEqual({ w: 2, h: 2 })
     expect(getRecommendedWidgetSize('value-card', { variant: 'hero' })).toEqual({ w: 2, h: 2 })
     expect(getRecommendedWidgetSize('value-card', { variant: 'sparkline-bg' })).toEqual({ w: 3, h: 2 })
     expect(getRecommendedWidgetSize('value-card', { variant: 'default' })).toEqual({ w: 3, h: 1 })
