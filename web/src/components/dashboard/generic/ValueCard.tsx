@@ -65,16 +65,31 @@ interface ValueIconProps {
   title?: string
   iconType?: 'auto' | 'entity' | 'emoji' | 'class'
   size: ValueCardSize
+  spotlight?: boolean
   className?: string
   iconColor?: string
 }
 
-function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColor }: ValueIconProps) {
+function ValueIcon({
+  icon,
+  title,
+  iconType = 'entity',
+  size,
+  spotlight = false,
+  className,
+  iconColor,
+}: ValueIconProps) {
   const config = valueCardSize[size]
 
   if (icon && iconType === 'emoji') {
-    const emojiSize = size === 'sm' ? '1.125rem' : size === 'md' ? '1.25rem' : '1.5rem'
-    return <span className={cn('opacity-80 shrink-0', className)} style={{ fontSize: emojiSize }}>{icon}</span>
+    const emojiSize = spotlight
+      ? size === 'sm' ? '1.35rem' : size === 'md' ? '1.5rem' : '1.75rem'
+      : size === 'sm' ? '1rem' : size === 'md' ? '1.125rem' : '1.35rem'
+    return (
+      <span className={cn('opacity-90 shrink-0 leading-none', className)} style={{ fontSize: emojiSize }}>
+        {icon}
+      </span>
+    )
   }
 
   const getIcon = () => {
@@ -85,40 +100,31 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
 
   const IconComponent = getIcon()
 
-  const hexToRgba = (hex: string, alpha: number) => {
-    const cleanHex = hex.replace('#', '')
-    const r = parseInt(cleanHex.substring(0, 2), 16)
-    const g = parseInt(cleanHex.substring(2, 4), 16)
-    const b = parseInt(cleanHex.substring(4, 6), 16)
-    return `rgba(${r}, ${g}, ${b}, ${alpha})`
-  }
+  const iconPx = spotlight
+    ? size === 'sm' ? 16 : size === 'lg' ? 22 : 18
+    : size === 'sm' ? 14 : size === 'lg' ? 18 : 15
 
-  const iconBgColor = iconColor ? hexToRgba(iconColor, 0.15) : undefined
-  const iconTextColor = iconColor || undefined
+  const containerSizeClass = spotlight
+    ? size === 'sm' ? 'w-9 h-9 rounded-xl' : size === 'lg' ? 'w-11 h-11 rounded-xl' : 'w-10 h-10 rounded-xl'
+    : cn(config.iconContainer, 'rounded-lg')
 
-  const getIconSize = () => {
-    switch (size) {
-      case 'sm': return 14
-      case 'md': return 16
-      case 'lg': return 20
-      default: return 16
-    }
-  }
-
-  const iconPx = getIconSize()
+  const tintedStyle = iconColor
+    ? {
+        backgroundColor: `color-mix(in oklch, ${iconColor} 12%, transparent)`,
+        boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${iconColor} 20%, transparent)`,
+        color: iconColor,
+      }
+    : undefined
 
   return (
     <div
       className={cn(
-        'flex items-center justify-center rounded-lg shrink-0',
-        'bg-muted text-primary',
-        config.iconContainer,
+        'flex items-center justify-center shrink-0 transition-colors',
+        !iconColor && 'bg-muted-50 border border-border text-muted-foreground',
+        containerSizeClass,
         className,
       )}
-      style={{
-        backgroundColor: iconBgColor,
-        color: iconTextColor,
-      }}
+      style={tintedStyle}
     >
       {iconType === 'class' && icon ? (
         <span
@@ -129,14 +135,21 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
         </span>
       ) : (
         <IconComponent
-          className={cn('shrink-0')}
+          className="shrink-0"
           width={iconPx}
           height={iconPx}
-          strokeWidth={2}
+          strokeWidth={1.9}
         />
       )}
     </div>
   )
+}
+
+interface FormattedValueParts {
+  full: string
+  prefix: string
+  main: string
+  unit: string
 }
 
 function formatNumericValue(
@@ -145,7 +158,7 @@ function formatNumericValue(
   decimals?: number,
   prefix: string = '',
   unit?: string,
-): string {
+): FormattedValueParts {
   const roundNum = (n: number) => {
     if (decimals !== undefined) return n.toFixed(decimals)
     const abs = Math.abs(n)
@@ -153,7 +166,7 @@ function formatNumericValue(
   }
 
   let valueStr: string
-  let effectiveUnit = unit
+  let effectiveUnit = unit || ''
 
   if (valueFormat === 'bytes') {
     const abs = Math.abs(rawValue)
@@ -187,7 +200,126 @@ function formatNumericValue(
   }
 
   const unitStr = effectiveUnit ? ` ${effectiveUnit}` : ''
-  return `${prefix}${valueStr}${unitStr}`
+  return {
+    full: `${prefix}${valueStr}${unitStr}`,
+    prefix,
+    main: valueStr,
+    unit: effectiveUnit,
+  }
+}
+
+interface MetricValueProps {
+  parts: FormattedValueParts
+  isLongText: boolean
+  className?: string
+  color?: string
+}
+
+function MetricValue({ parts, isLongText, className, color }: MetricValueProps) {
+  if (isLongText || (!parts.prefix && !parts.unit)) {
+    return (
+      <span className={className} style={{ color }} title={parts.full}>
+        {parts.full}
+      </span>
+    )
+  }
+
+  return (
+    <span
+      className={cn(className, 'relative inline-flex items-baseline max-w-full')}
+      style={{ color }}
+      title={parts.full}
+    >
+      <span className="sr-only">{parts.full}</span>
+      <span aria-hidden="true" className="inline-flex items-baseline max-w-full min-w-0">
+        {parts.prefix && (
+          <span className="text-[0.65em] font-medium opacity-75 mr-0.5 shrink-0">{parts.prefix}</span>
+        )}
+        <span className="truncate">{parts.main}</span>
+        {parts.unit && (
+          <span
+            data-kpi-unit="true"
+            className="text-[0.52em] font-medium text-muted-foreground ml-1 shrink-0"
+          >
+            {parts.unit}
+          </span>
+        )}
+      </span>
+    </span>
+  )
+}
+
+interface TrendBadgeProps {
+  direction: string
+  value: number
+  styleVariant: 'pill' | 'inline'
+  className?: string
+}
+
+function TrendBadge({ direction, value, styleVariant, className }: TrendBadgeProps) {
+  const absVal = Math.abs(value)
+  if (styleVariant === 'inline') {
+    return (
+      <span
+        className={cn(
+          'inline-flex items-center gap-0.5 text-xs font-medium tabular-nums shrink-0',
+          direction === 'up' && indicatorColors.success.text,
+          direction === 'down' && indicatorColors.error.text,
+          direction === 'neutral' && indicatorColors.neutral.text,
+          className,
+        )}
+      >
+        {direction === 'up' && <TrendingUp className="h-3.5 w-3.5" />}
+        {direction === 'down' && <TrendingDown className="h-3.5 w-3.5" />}
+        {direction === 'neutral' && <Minus className="h-3.5 w-3.5" />}
+        <span>{absVal}%</span>
+      </span>
+    )
+  }
+
+  return (
+    <span
+      className={cn(
+        'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums shrink-0',
+        direction === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
+        direction === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
+        direction === 'neutral' && cn(indicatorColors.neutral.bg, indicatorColors.neutral.text),
+        className,
+      )}
+    >
+      {direction === 'up' && <ArrowUpRight className="h-3 w-3" />}
+      {direction === 'down' && <ArrowDownRight className="h-3 w-3" />}
+      {direction === 'neutral' && <Minus className="h-3 w-3" />}
+      <span>{absVal}%</span>
+    </span>
+  )
+}
+
+function buildSmoothSparkPath(values: number[]): {
+  linePath: string
+  areaPath: string
+  lastPt: { x: number; y: number }
+} {
+  const min = Math.min(...values)
+  const max = Math.max(...values)
+  const range = max - min || 1
+  const pts = values.map((v, idx) => {
+    const x = (idx / (values.length - 1)) * 100
+    const y = max === min ? 52 : 82 - ((v - min) / range) * 66
+    return { x: Number(x.toFixed(2)), y: Number(y.toFixed(2)) }
+  })
+
+  let linePath = `M ${pts[0].x} ${pts[0].y}`
+  for (let i = 0; i < pts.length - 1; i++) {
+    const p0 = pts[i]
+    const p1 = pts[i + 1]
+    const cx = Number(((p0.x + p1.x) / 2).toFixed(2))
+    linePath += ` C ${cx} ${p0.y}, ${cx} ${p1.y}, ${p1.x} ${p1.y}`
+  }
+
+  const lastPt = pts[pts.length - 1]
+  const areaPath = `${linePath} L ${lastPt.x} 100 L ${pts[0].x} 100 Z`
+  return { linePath, areaPath, lastPt }
 }
 
 export const ValueCard = memo(function ValueCard({
@@ -322,38 +454,56 @@ export const ValueCard = memo(function ValueCard({
     return { trendDirection: null, trendValue: 0, hasValidTrend: false }
   }, [showTrend, data, dataSource, trendCache])
 
-  const { formattedValue, isNumericValue, isLongText } = useMemo(() => {
+  const { valueParts, isNumericValue, isLongText } = useMemo(() => {
     if (error || data === null || data === undefined || (Array.isArray(data) && data.length === 0)) {
-      return { formattedValue: '-', isNumericValue: false, isLongText: false }
+      return {
+        valueParts: { full: '-', prefix: '', main: '-', unit: '' },
+        isNumericValue: false,
+        isLongText: false,
+      }
     }
 
     const rawValue = unwrapTelemetryValue(data)
     if (rawValue === null || rawValue === undefined) {
-      return { formattedValue: '-', isNumericValue: false, isLongText: false }
+      return {
+        valueParts: { full: '-', prefix: '', main: '-', unit: '' },
+        isNumericValue: false,
+        isLongText: false,
+      }
     }
 
     const strictNum = parseStrictNumber(rawValue)
     if (strictNum !== null) {
-      const formatted = formatNumericValue(strictNum, valueFormat, decimals, prefix || '', unit)
+      const parts = formatNumericValue(strictNum, valueFormat, decimals, prefix || '', unit)
       return {
-        formattedValue: formatted,
+        valueParts: parts,
         isNumericValue: true,
-        isLongText: formatted.length > 14,
+        isLongText: parts.full.length > 14,
       }
     }
 
     const scalar = formatDisplayScalar(rawValue)
     if (scalar.text === '-') {
-      return { formattedValue: '-', isNumericValue: false, isLongText: false }
+      return {
+        valueParts: { full: '-', prefix: '', main: '-', unit: '' },
+        isNumericValue: false,
+        isLongText: false,
+      }
     }
 
     // Never append numeric units to booleans or serialized JSON objects
     const allowAffix = typeof rawValue === 'string' && !scalar.isBoolean
-    const unitStr = allowAffix && unit ? ` ${unit}` : ''
+    const effectiveUnit = allowAffix && unit ? unit : ''
     const pref = allowAffix ? prefix || '' : ''
+    const unitStr = effectiveUnit ? ` ${effectiveUnit}` : ''
     const out = `${pref}${scalar.text}${unitStr}`
     return {
-      formattedValue: out,
+      valueParts: {
+        full: out,
+        prefix: pref,
+        main: scalar.text,
+        unit: effectiveUnit,
+      },
       isNumericValue: false,
       isLongText: scalar.isLongText || out.length > 10,
     }
@@ -379,6 +529,17 @@ export const ValueCard = memo(function ValueCard({
     return 'normal'
   }, [_extractNumericValue, warningThreshold, dangerThreshold])
 
+  const thresholdAccentColor =
+    thresholdState === 'error'
+      ? indicatorColors.error.base
+      : thresholdState === 'warning'
+        ? indicatorColors.warning.base
+        : undefined
+
+  const thresholdRingStyle = thresholdAccentColor
+    ? { boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${thresholdAccentColor} 28%, transparent)` }
+    : undefined
+
   const finalValueColor =
     valueColor ||
     (thresholdState === 'error'
@@ -392,20 +553,18 @@ export const ValueCard = memo(function ValueCard({
             : undefined)
 
   const accentStrokeColor =
-    thresholdState === 'error'
-      ? indicatorColors.error.base
-      : thresholdState === 'warning'
-        ? indicatorColors.warning.base
-        : valueColor || iconColor || indicatorColors.primary.base
+    thresholdAccentColor || valueColor || iconColor || indicatorColors.primary.base
 
   // Adaptive non-numeric typography so long OCR strings / codes never clip out of cards
   const blockValueTextClass = isLongText
     ? 'text-sm sm:text-base font-medium leading-snug line-clamp-2 break-words max-w-full'
-    : cn(indicatorFontWeight.value, 'tabular-nums truncate max-w-full', sizeConfig.valueText)
+    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', sizeConfig.valueText)
 
   const rowValueTextClass = isLongText
     ? 'text-xs sm:text-sm font-medium truncate max-w-full'
-    : cn(indicatorFontWeight.value, 'tabular-nums truncate max-w-full', sizeConfig.valueText)
+    : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', sizeConfig.valueText)
+
+  const showTrendBadge = Boolean(showTrend && hasValidTrend && trendDirection && isNumericValue)
 
   if (error && hasDataSource) {
     return <ErrorState size={safeSize} className={className} />
@@ -415,178 +574,177 @@ export const ValueCard = memo(function ValueCard({
     return <LoadingState size={safeSize} className={className} />
   }
 
+  const thresholdDot = thresholdAccentColor ? (
+    <span
+      className="w-1.5 h-1.5 rounded-full shrink-0"
+      style={{ backgroundColor: thresholdAccentColor }}
+      aria-hidden="true"
+    />
+  ) : null
+
   // ============================================================================
-  // Hero KPI variant (clean surface — no top stripe or radial wash)
+  // Hero KPI variant — bold centered focal metric with tracked micro-label
   // ============================================================================
 
   if (variant === 'hero') {
     const heroValueClass = isLongText
-      ? 'text-base sm:text-lg font-semibold leading-snug line-clamp-2 break-words max-w-full mt-1'
+      ? 'text-base sm:text-lg font-semibold leading-snug line-clamp-2 break-words max-w-full'
       : cn(
-          indicatorFontWeight.value,
-          'text-foreground tracking-tight tabular-nums mt-1 text-2xl sm:text-3xl max-w-full truncate',
+          'font-bold text-foreground tracking-tight tabular-nums leading-none max-w-full',
+          safeSize === 'sm' ? 'text-2xl' : 'text-3xl sm:text-4xl',
         )
     return (
       <div
         className={cn(
           dashboardCardBase,
-          'flex-col items-center justify-center text-center',
+          'flex-col items-center justify-center text-center gap-1.5',
           sizeConfig.padding,
           className,
         )}
+        style={thresholdRingStyle}
       >
-        {title && (
-          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground max-w-full truncate', sizeConfig.labelText)}>
-            {title}
-          </span>
+        {icon && (
+          <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
         )}
-        <span
+        {title && (
+          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0">
+            {thresholdDot}
+            <span className="text-[11px] font-medium uppercase tracking-wider text-muted-foreground truncate">
+              {title}
+            </span>
+          </div>
+        )}
+        <MetricValue
+          parts={valueParts}
+          isLongText={isLongText}
           className={heroValueClass}
-          style={{ color: finalValueColor }}
-          title={formattedValue}
-        >
-          {formattedValue}
-        </span>
+          color={finalValueColor}
+        />
         {description && (
-          <span className="text-xs text-muted-foreground max-w-full truncate mt-0.5">
+          <span className="text-[11px] text-muted-foreground max-w-full truncate">
             {description}
           </span>
         )}
-        {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-          <div
-            className={cn(
-              'flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full text-xs shrink-0',
-              trendDirection === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
-              trendDirection === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
-              trendDirection === 'neutral' && cn(indicatorColors.neutral.bg, indicatorColors.neutral.text),
-            )}
-          >
-            {trendDirection === 'up' && <ArrowUpRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'down' && <ArrowDownRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'neutral' && <Minus className="h-3.5 w-3.5" />}
-            <span className="tabular-nums">{Math.abs(trendValue ?? 0)}%</span>
-          </div>
+        {showTrendBadge && trendDirection && (
+          <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
         )}
       </div>
     )
   }
 
   // ============================================================================
-  // Sparkline-bg variant
+  // Sparkline-bg variant — crisp upper KPI row + smooth non-overlapping bottom trend
   // ============================================================================
 
   if (variant === 'sparkline-bg') {
     const lineColor = accentStrokeColor
-    let pathD = ''
-    let areaD = ''
-    if (sparkSeries.length >= 2) {
-      const min = Math.min(...sparkSeries)
-      const max = Math.max(...sparkSeries)
-      const range = max - min || 1
-      const pts = sparkSeries.map((v, idx) => {
-        const x = (idx / (sparkSeries.length - 1)) * 100
-        const y = max === min ? 55 : 88 - ((v - min) / range) * 55
-        return { x, y }
-      })
-      pathD = pts.map((p, idx) => `${idx === 0 ? 'M' : 'L'} ${p.x} ${p.y}`).join(' ')
-      areaD = `${pathD} L 100 100 L 0 100 Z`
-    }
+    const sparkGeo = sparkSeries.length >= 2 ? buildSmoothSparkPath(sparkSeries) : null
 
     return (
-      <div className={cn(dashboardCardBase, 'relative flex-col justify-between', sizeConfig.padding, className)}>
-        {sparkSeries.length >= 2 && (
+      <div
+        className={cn(dashboardCardBase, 'relative flex-col justify-between overflow-hidden', sizeConfig.padding, className)}
+        style={thresholdRingStyle}
+      >
+        {sparkGeo && (
           <svg
-            className="absolute inset-0 w-full h-full pointer-events-none opacity-40"
+            data-sparkline-band="true"
+            className="absolute inset-x-0 bottom-0 h-[42%] w-full pointer-events-none"
             viewBox="0 0 100 100"
             preserveAspectRatio="none"
             aria-hidden="true"
           >
             <defs>
               <linearGradient id={`vc-spark-${sparkBgId}`} x1="0" y1="0" x2="0" y2="1">
-                <stop offset="0%" stopColor={lineColor} stopOpacity="0.28" />
-                <stop offset="100%" stopColor={lineColor} stopOpacity="0.02" />
+                <stop offset="0%" stopColor={lineColor} stopOpacity="0.22" />
+                <stop offset="100%" stopColor={lineColor} stopOpacity="0.0" />
               </linearGradient>
             </defs>
-            <path d={areaD} fill={`url(#vc-spark-${sparkBgId})`} />
-            <path d={pathD} fill="none" stroke={lineColor} strokeWidth="1.5" vectorEffect="non-scaling-stroke" />
+            <path d={sparkGeo.areaPath} fill={`url(#vc-spark-${sparkBgId})`} />
+            <path
+              d={sparkGeo.linePath}
+              fill="none"
+              stroke={lineColor}
+              strokeWidth="1.75"
+              strokeLinecap="round"
+              vectorEffect="non-scaling-stroke"
+            />
+            <circle cx={sparkGeo.lastPt.x} cy={sparkGeo.lastPt.y} r="2.2" fill={lineColor} />
           </svg>
         )}
-        <div className="relative z-10 flex items-center justify-between gap-2 w-full min-w-0">
-          <div className="min-w-0 flex-1">
-            {title && (
-              <div className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
-                {title}
-              </div>
-            )}
-            {description && (
-              <div className="text-[11px] text-muted-foreground opacity-80 truncate">{description}</div>
+
+        <div className="relative z-10 flex flex-col gap-1.5 w-full min-w-0">
+          <div className="flex items-start justify-between gap-2 w-full min-w-0">
+            <div className="min-w-0 flex-1">
+              {title && (
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {thresholdDot}
+                  <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                    {title}
+                  </span>
+                </div>
+              )}
+              {description && (
+                <div className="text-[11px] text-muted-foreground truncate mt-0.5">{description}</div>
+              )}
+            </div>
+            {icon && <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />}
+          </div>
+
+          <div className="flex items-baseline justify-between gap-2 w-full min-w-0">
+            <MetricValue
+              parts={valueParts}
+              isLongText={isLongText}
+              className={cn(blockValueTextClass, 'text-foreground')}
+              color={finalValueColor}
+            />
+            {showTrendBadge && trendDirection && (
+              <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
             )}
           </div>
-          {icon && <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />}
-        </div>
-        <div className="relative z-10 flex items-baseline justify-between gap-2 mt-1 w-full min-w-0">
-          <span
-            className={cn(blockValueTextClass, 'text-foreground tracking-tight')}
-            style={{ color: finalValueColor }}
-            title={formattedValue}
-          >
-            {formattedValue}
-          </span>
-          {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-            <span
-              className={cn(
-                'inline-flex items-center gap-0.5 text-xs tabular-nums shrink-0',
-                trendDirection === 'up' && indicatorColors.success.text,
-                trendDirection === 'down' && indicatorColors.error.text,
-                trendDirection === 'neutral' && indicatorColors.neutral.text,
-              )}
-            >
-              {trendDirection === 'up' && <TrendingUp className="h-3.5 w-3.5" />}
-              {trendDirection === 'down' && <TrendingDown className="h-3.5 w-3.5" />}
-              {Math.abs(trendValue ?? 0)}%
-            </span>
-          )}
         </div>
       </div>
     )
   }
 
   // ============================================================================
-  // Minimal variant — retains crisp card surface (`dashboardCardBase`) without icon chrome
+  // Minimal variant — pure typographic card surface without icon chrome
   // ============================================================================
 
   if (variant === 'minimal') {
+    const hasFooter = Boolean(description || showTrendBadge)
     return (
-      <div className={cn(dashboardCardBase, 'justify-center', sizeConfig.padding, className)}>
+      <div
+        className={cn(dashboardCardBase, 'flex-col justify-between', sizeConfig.padding, className)}
+        style={thresholdRingStyle}
+      >
         {title && (
-          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground mb-0.5 truncate max-w-full', sizeConfig.labelText)}>
-            {title}
-          </span>
-        )}
-        <span
-          className={cn(blockValueTextClass, 'text-foreground tracking-tight')}
-          style={{ color: finalValueColor }}
-          title={formattedValue}
-        >
-          {formattedValue}
-        </span>
-        {description && (
-          <span className="text-xs text-muted-foreground truncate mt-0.5 max-w-full">{description}</span>
-        )}
-        {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-          <div
-            className={cn(
-              'flex items-center gap-1 mt-1 shrink-0',
-              trendDirection === 'up' && indicatorColors.success.text,
-              trendDirection === 'down' && indicatorColors.error.text,
-              trendDirection === 'neutral' && indicatorColors.neutral.text,
-            )}
-          >
-            {trendDirection === 'up' && <TrendingUp className="h-4 w-4" />}
-            {trendDirection === 'down' && <TrendingDown className="h-4 w-4" />}
-            <span className={cn(indicatorFontWeight.meta, 'text-xs', sizeConfig.labelText)}>
-              {Math.abs(trendValue ?? 0)}%
+          <div className="flex items-center gap-1.5 min-w-0 w-full">
+            {thresholdDot}
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+              {title}
             </span>
+          </div>
+        )}
+
+        <div className="my-auto py-0.5 min-w-0 w-full">
+          <MetricValue
+            parts={valueParts}
+            isLongText={isLongText}
+            className={cn(blockValueTextClass, 'text-foreground')}
+            color={finalValueColor}
+          />
+        </div>
+
+        {hasFooter && (
+          <div className="flex items-center justify-between gap-2 w-full min-w-0">
+            {description ? (
+              <span className="text-[11px] text-muted-foreground truncate min-w-0">{description}</span>
+            ) : (
+              <span />
+            )}
+            {showTrendBadge && trendDirection && (
+              <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="inline" />
+            )}
           </div>
         )}
       </div>
@@ -594,144 +752,149 @@ export const ValueCard = memo(function ValueCard({
   }
 
   // ============================================================================
-  // Vertical variant
+  // Vertical variant — centered icon spotlight + metric + muted context
   // ============================================================================
 
   if (variant === 'vertical') {
     return (
-      <div className={cn(dashboardCardBase, 'flex-col items-center justify-center', sizeConfig.padding, className)}>
+      <div
+        className={cn(
+          dashboardCardBase,
+          'flex-col items-center justify-center text-center gap-1.5',
+          sizeConfig.padding,
+          className,
+        )}
+        style={thresholdRingStyle}
+      >
         {icon && (
-          <div className="mb-1.5 shrink-0">
-            <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
+          <ValueIcon
+            icon={icon}
+            title={title}
+            iconType={iconType}
+            size={safeSize}
+            spotlight
+            iconColor={iconColor}
+          />
+        )}
+
+        <MetricValue
+          parts={valueParts}
+          isLongText={isLongText}
+          className={cn(blockValueTextClass, 'text-foreground justify-center text-center')}
+          color={finalValueColor}
+        />
+
+        {title && (
+          <div className="inline-flex items-center justify-center gap-1.5 max-w-full min-w-0">
+            {thresholdDot}
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+              {title}
+            </span>
           </div>
         )}
 
-        <span
-          className={cn(blockValueTextClass, 'text-foreground tracking-tight text-center')}
-          style={{ color: finalValueColor }}
-          title={formattedValue}
-        >
-          {formattedValue}
-        </span>
-
-        {title && (
-          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground text-center max-w-full truncate mt-0.5', sizeConfig.labelText)}>
-            {title}
-          </span>
-        )}
         {description && (
-          <span className="text-[11px] text-muted-foreground opacity-80 text-center max-w-full truncate mt-0.5">
+          <span className="text-[11px] text-muted-foreground max-w-full truncate">
             {description}
           </span>
         )}
 
-        {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-          <div
-            className={cn(
-              'flex items-center gap-1 mt-1.5 px-2 py-0.5 rounded-full shrink-0',
-              trendDirection === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
-              trendDirection === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
-              trendDirection === 'neutral' && cn(indicatorColors.neutral.bg, indicatorColors.neutral.text),
-            )}
-          >
-            {trendDirection === 'up' && <ArrowUpRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'down' && <ArrowDownRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'neutral' && <Minus className="h-3.5 w-3.5" />}
-            <span className={cn(indicatorFontWeight.meta, 'text-xs', sizeConfig.labelText)}>
-              {Math.abs(trendValue ?? 0)}%
-            </span>
-          </div>
+        {showTrendBadge && trendDirection && (
+          <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
         )}
       </div>
     )
   }
 
   // ============================================================================
-  // Compact variant — icon + label + value in single row
+  // Compact variant — dense single-row stat bar
   // ============================================================================
 
   if (variant === 'compact') {
     return (
-      <div className={cn(dashboardCardBase, 'flex-row items-center gap-3', sizeConfig.padding, className)}>
-        {icon && <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />}
-
-        <div className="flex flex-col min-w-0 flex-1">
-          {title && (
-            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
-              {title}
-            </span>
+      <div
+        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2.5 px-3 py-2', className)}
+        style={thresholdRingStyle}
+      >
+        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+          {icon && (
+            <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
           )}
-          <span
-            className={cn(rowValueTextClass, 'text-foreground')}
-            style={{ color: finalValueColor }}
-            title={formattedValue}
-          >
-            {formattedValue}
-          </span>
+
+          <div className="flex flex-col justify-center gap-0.5 min-w-0 flex-1">
+            {title && (
+              <div className="flex items-center gap-1.5 min-w-0">
+                {thresholdDot}
+                <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                  {title}
+                </span>
+              </div>
+            )}
+            <MetricValue
+              parts={valueParts}
+              isLongText={isLongText}
+              className={cn(rowValueTextClass, 'text-foreground')}
+              color={finalValueColor}
+            />
+            {description && (
+              <span className="text-[11px] text-muted-foreground truncate">{description}</span>
+            )}
+          </div>
         </div>
 
-        {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-          <div
-            className={cn(
-              'flex items-center gap-1 px-2 py-0.5 rounded-full shrink-0',
-              trendDirection === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
-              trendDirection === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
-            )}
-          >
-            {trendDirection === 'up' && <ArrowUpRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'down' && <ArrowDownRight className="h-3.5 w-3.5" />}
-            <span className={cn(indicatorFontWeight.meta, 'text-xs tabular-nums')}>{Math.abs(trendValue ?? 0)}%</span>
-          </div>
+        {showTrendBadge && trendDirection && (
+          <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
         )}
       </div>
     )
   }
 
   // ============================================================================
-  // Default variant — clean horizontal layout with consistent card surface & hierarchy
+  // Default variant — structured KPI card: header (title + icon) / metric / footer
   // ============================================================================
 
-  return (
-    <div className={cn(dashboardCardBase, 'flex-row items-center', sizeConfig.padding, className)}>
-      <div className="flex items-center gap-2.5 w-full min-w-0">
-        <div className={cn('flex items-center justify-center shrink-0', sizeConfig.iconContainer)}>
-          <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
-        </div>
+  const hasDefaultFooter = Boolean(description || showTrendBadge)
 
-        <div className="flex flex-col min-w-0 flex-1">
-          {title && (
+  return (
+    <div
+      className={cn(dashboardCardBase, 'flex-col justify-between', sizeConfig.padding, className)}
+      style={thresholdRingStyle}
+    >
+      <div className="flex items-center justify-between gap-2 w-full min-w-0">
+        {title ? (
+          <div className="flex items-center gap-1.5 min-w-0 flex-1">
+            {thresholdDot}
             <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
               {title}
             </span>
+          </div>
+        ) : (
+          <span />
+        )}
+        <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
+      </div>
+
+      <div className="my-auto py-0.5 min-w-0 w-full">
+        <MetricValue
+          parts={valueParts}
+          isLongText={isLongText}
+          className={cn(rowValueTextClass, 'text-foreground')}
+          color={finalValueColor}
+        />
+      </div>
+
+      {hasDefaultFooter && (
+        <div className="flex items-center justify-between gap-2 w-full min-w-0">
+          {description ? (
+            <span className="text-[11px] text-muted-foreground truncate min-w-0">{description}</span>
+          ) : (
+            <span />
           )}
-          <span
-            className={cn(rowValueTextClass, 'text-foreground leading-tight')}
-            style={{ color: finalValueColor }}
-            title={formattedValue}
-          >
-            {formattedValue}
-          </span>
-          {description && (
-            <span className="text-[11px] text-muted-foreground truncate">{description}</span>
+          {showTrendBadge && trendDirection && (
+            <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="ml-auto" />
           )}
         </div>
-
-        {showTrend && hasValidTrend && trendDirection && isNumericValue && (
-          <div
-            className={cn(
-              'flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium shrink-0',
-              trendDirection === 'up' && cn(indicatorColors.success.bg, indicatorColors.success.text),
-              trendDirection === 'down' && cn(indicatorColors.error.bg, indicatorColors.error.text),
-              trendDirection === 'neutral' && cn(indicatorColors.neutral.bg, indicatorColors.neutral.text),
-            )}
-          >
-            {trendDirection === 'up' && <ArrowUpRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'down' && <ArrowDownRight className="h-3.5 w-3.5" />}
-            {trendDirection === 'neutral' && <Minus className="h-3.5 w-3.5" />}
-            <span>{Math.abs(trendValue ?? 0)}%</span>
-          </div>
-        )}
-      </div>
+      )}
     </div>
   )
 })

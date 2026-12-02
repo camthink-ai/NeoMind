@@ -8,6 +8,7 @@
 
 import { useMemo, useRef, memo } from 'react'
 import { useTranslation } from 'react-i18next'
+import { ArrowUpRight, ArrowDownRight } from 'lucide-react'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
 import { createStableKey } from '@/lib/stable-key'
@@ -39,21 +40,54 @@ export interface KpiGroupCardProps {
   className?: string
 }
 
+type KpiSeverity = 'normal' | 'warning' | 'error'
+
 interface KpiCellData {
   label: string
   valueText: string
   unit?: string
   colorClass?: string
+  severity: KpiSeverity
   deltaText?: string
   deltaPositive?: boolean
   isLongText?: boolean
 }
 
 const PREVIEW_ITEMS: KpiCellData[] = [
-  { label: 'CPU', valueText: '34.2', unit: '%', colorClass: 'text-foreground' },
-  { label: 'Memory', valueText: '61.8', unit: '%', colorClass: 'text-foreground' },
-  { label: 'Latency', valueText: '18', unit: 'ms', colorClass: 'text-success' },
+  {
+    label: 'CPU',
+    valueText: '34.2',
+    unit: '%',
+    colorClass: 'text-foreground',
+    severity: 'normal',
+    deltaText: '-2.1%',
+    deltaPositive: false,
+  },
+  {
+    label: 'Memory',
+    valueText: '61.8',
+    unit: '%',
+    colorClass: 'text-foreground',
+    severity: 'normal',
+    deltaText: '+1.4%',
+    deltaPositive: true,
+  },
+  {
+    label: 'Latency',
+    valueText: '18',
+    unit: 'ms',
+    colorClass: 'text-success',
+    severity: 'normal',
+    deltaText: '-3.2%',
+    deltaPositive: false,
+  },
 ]
+
+const CELL_VALUE_SIZE: Record<'sm' | 'md' | 'lg', string> = {
+  sm: 'text-base sm:text-lg leading-none',
+  md: 'text-xl sm:text-2xl leading-none',
+  lg: 'text-2xl sm:text-3xl font-bold leading-none',
+}
 
 function extractLatestAndPrev(raw: unknown): { current: unknown; prev: number | null } {
   if (Array.isArray(raw) && raw.length > 0) {
@@ -143,11 +177,14 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       const dangerThresh = itemCfg.dangerThreshold ?? sysMeta?.dangerThreshold
 
       let colorClass = 'text-foreground'
+      let severity: KpiSeverity = 'normal'
       if (num !== null) {
         if (dangerThresh !== undefined && num >= dangerThresh) {
           colorClass = 'text-error'
+          severity = 'error'
         } else if (warnThresh !== undefined && num >= warnThresh) {
           colorClass = 'text-warning'
+          severity = 'warning'
         }
       }
 
@@ -166,6 +203,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         valueText: text,
         unit: effectiveUnit,
         colorClass,
+        severity,
         deltaText,
         deltaPositive,
         isLongText: formatted.isLongText,
@@ -200,9 +238,9 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
-        <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
+        <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
           {Array.from({ length: Math.min(sources.length || 3, 6) }).map((_, i) => (
-            <Skeleton key={i} className="h-full min-h-[44px] w-full rounded-lg" />
+            <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
           ))}
         </div>
       </WidgetCardFrame>
@@ -213,6 +251,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     return <ErrorState size={size} className={className} />
   }
 
+  const valueScaleClass = CELL_VALUE_SIZE[size] ?? CELL_VALUE_SIZE.md
+
   return (
     <WidgetCardFrame
       cardStyle={cardStyle}
@@ -221,44 +261,103 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       accentColor={indicatorColors.primary.base}
       className={className}
     >
-      <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}>
-        {cells.map((cell, i) => (
-          <div
-            key={`${cell.label}-${i}`}
-            className="flex flex-col justify-between rounded-lg border border-border px-2.5 py-1.5 min-w-0"
-            style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 32%, transparent)' }}
-          >
-            <span className="truncate text-[11px] font-medium text-muted-foreground leading-tight" title={cell.label}>
-              {cell.label}
-            </span>
-            <div className="mt-1 flex items-baseline gap-1 min-w-0">
-              <span
-                className={cn(
-                  cell.isLongText
-                    ? 'text-xs sm:text-sm font-medium leading-tight truncate'
-                    : cn(indicatorFontWeight.value, 'tabular-nums text-base sm:text-lg leading-none truncate'),
-                  cell.colorClass,
+      <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr overflow-y-auto', gridColsClass)}>
+        {cells.map((cell, i) => {
+          const severityColor =
+            cell.severity === 'error'
+              ? indicatorColors.error.base
+              : cell.severity === 'warning'
+                ? indicatorColors.warning.base
+                : undefined
+
+          const cellClass =
+            cardStyle === 'minimal'
+              ? 'flex flex-col justify-between pl-3 pr-2 py-1.5 border-l-2 border-border min-w-0'
+              : 'flex flex-col justify-between rounded-lg px-3 py-2.5 min-w-0 transition-colors'
+
+          const cellStyle =
+            cardStyle === 'minimal'
+              ? severityColor
+                ? { borderLeftColor: severityColor }
+                : undefined
+              : cardStyle === 'accent'
+                ? (() => {
+                    const tint = severityColor ?? indicatorColors.primary.base
+                    return {
+                      backgroundColor: `color-mix(in oklch, ${tint} 7%, transparent)`,
+                      boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${tint} 18%, transparent)`,
+                    }
+                  })()
+                : {
+                    backgroundColor: severityColor
+                      ? `color-mix(in oklch, ${severityColor} ${cell.severity === 'error' ? '8%' : '9%'}, transparent)`
+                      : 'color-mix(in oklch, var(--muted) 42%, transparent)',
+                  }
+
+          return (
+            <div
+              key={`${cell.label}-${i}`}
+              data-kpi-cell-style={cardStyle}
+              className={cellClass}
+              style={cellStyle}
+            >
+              <div className="flex items-center justify-between gap-1.5 min-w-0">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  {severityColor && (
+                    <span
+                      data-kpi-severity={cell.severity}
+                      className="w-1.5 h-1.5 rounded-full shrink-0"
+                      style={{ backgroundColor: severityColor }}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span
+                    className="truncate text-[11px] font-medium text-muted-foreground leading-tight"
+                    title={cell.label}
+                  >
+                    {cell.label}
+                  </span>
+                </div>
+
+                {cell.deltaText && (
+                  <span
+                    data-kpi-delta="true"
+                    className={cn(
+                      'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[10px] font-semibold tabular-nums shrink-0 leading-none',
+                      cell.deltaPositive ? 'bg-success-light text-success' : 'bg-error-light text-error',
+                    )}
+                  >
+                    {cell.deltaPositive ? (
+                      <ArrowUpRight className="w-2.5 h-2.5" />
+                    ) : (
+                      <ArrowDownRight className="w-2.5 h-2.5" />
+                    )}
+                    {cell.deltaText}
+                  </span>
                 )}
-                title={cell.valueText}
-              >
-                {cell.valueText}
-              </span>
-              {cell.unit && (
-                <span className="text-[11px] text-muted-foreground shrink-0 leading-none">{cell.unit}</span>
-              )}
-              {cell.deltaText && (
+              </div>
+
+              <div className="mt-2 flex items-baseline gap-1 min-w-0">
                 <span
                   className={cn(
-                    'ml-auto text-[10px] font-medium tabular-nums shrink-0 leading-none',
-                    cell.deltaPositive ? 'text-success' : 'text-error',
+                    cell.isLongText
+                      ? 'text-xs sm:text-sm font-medium leading-tight truncate'
+                      : cn(indicatorFontWeight.value, 'tabular-nums tracking-tight truncate', valueScaleClass),
+                    cell.colorClass,
                   )}
+                  title={cell.valueText}
                 >
-                  {cell.deltaText}
+                  {cell.valueText}
                 </span>
-              )}
+                {cell.unit && (
+                  <span className="text-xs font-medium text-muted-foreground shrink-0 leading-none">
+                    {cell.unit}
+                  </span>
+                )}
+              </div>
             </div>
-          </div>
-        ))}
+          )
+        })}
       </div>
     </WidgetCardFrame>
   )

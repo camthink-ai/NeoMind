@@ -251,5 +251,57 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(trendNumberEl.style.color).not.toBe('')
       expect(trendNumberEl.style.color).not.toContain('text-')
     })
+
+    it('renders structured unit typography, OKLCH color-mix icon tinting, and smooth non-overlapping sparkline-bg curves', () => {
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as any
+      mockUseDataSource.mockReturnValue({ data: 1536, sources: [ds], loading: false, error: null })
+
+      const { container, rerender } = render(
+        <ValueCard
+          dataSource={ds}
+          title="Memory"
+          valueFormat="bytes"
+          icon="cpu"
+          iconColor="oklch(0.65 0.18 300)"
+          variant="default"
+        />
+      )
+      expect(screen.getByText('1.5 KB')).toBeInTheDocument()
+      expect(screen.getByTitle('1.5 KB')).toBeInTheDocument()
+      const unitEl = container.querySelector('[data-kpi-unit="true"]')
+      expect(unitEl).not.toBeNull()
+      expect(unitEl?.textContent?.trim()).toBe('KB')
+
+      const tintedIcon = container.querySelector('[style*="color-mix"]') as HTMLElement | null
+      expect(tintedIcon).not.toBeNull()
+      expect(tintedIcon?.style.backgroundColor).not.toContain('NaN')
+
+      mockUseDataSource.mockReturnValue({
+        data: [
+          { timestamp: 1, value: 12 },
+          { timestamp: 2, value: 18 },
+          { timestamp: 3, value: 15 },
+          { timestamp: 4, value: 24 },
+        ],
+        sources: [ds],
+        loading: false,
+        error: null,
+      })
+      rerender(
+        <ValueCard
+          dataSource={ds}
+          title="Bandwidth"
+          unit="MB/s"
+          variant="sparkline-bg"
+          showTrend
+        />
+      )
+      const sparkSvg = container.querySelector('svg[data-sparkline-band="true"]')
+      expect(sparkSvg).not.toBeNull()
+      expect(sparkSvg?.getAttribute('class')).toContain('h-[42%]')
+      const paths = sparkSvg?.querySelectorAll('path') ?? []
+      expect(paths.length).toBeGreaterThanOrEqual(2)
+      expect(paths[1].getAttribute('d')).toContain(' C ')
+    })
   })
 })

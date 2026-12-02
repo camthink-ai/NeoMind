@@ -101,54 +101,42 @@ export const responsiveCols = {
  */
 export const valueCardSize = {
   sm: {
-    // Minimal padding, tight spacing for compact display
-    padding: 'p-2.5',
+    // Compact KPI card for dense 2x1 / 1x1 grids
+    padding: 'px-3 py-2.5',
     headerPadding: 'pb-1.5',
-    // Text: value is primary, keep it readable
     titleText: 'text-xs',
-    labelText: 'text-mini',
-    valueText: 'text-base font-semibold tabular-nums',
-    // Icons: smaller but still visible
+    labelText: 'text-[11px]',
+    valueText: 'text-lg font-semibold tracking-tight tabular-nums leading-none',
     iconSize: 'w-3.5 h-3.5',
     iconContainer: 'w-7 h-7',
-    // Gaps: tighter spacing
     contentGap: 'gap-2',
     itemGap: 'gap-1.5',
-    // Border radius
     radius: 'rounded-md',
   },
   md: {
-    // Balanced padding for standard display
+    // Standard balanced KPI card
     padding: 'p-3.5',
     headerPadding: 'pb-2',
-    // Text: stronger value/label contrast for data focus
-    titleText: 'text-xs uppercase tracking-wide',
-    labelText: 'text-mini',
-    valueText: 'text-xl font-semibold tracking-tight tabular-nums',
-    // Icons: standard size
+    titleText: 'text-xs font-medium',
+    labelText: 'text-xs',
+    valueText: 'text-2xl font-semibold tracking-tight tabular-nums leading-none',
     iconSize: 'w-4 h-4',
     iconContainer: 'w-8 h-8',
-    // Gaps: comfortable spacing
     contentGap: 'gap-2.5',
     itemGap: 'gap-2',
-    // Border radius
     radius: 'rounded-lg',
   },
   lg: {
-    // More padding for visual prominence
+    // Prominent KPI card for hero/expanded grids
     padding: 'p-4',
     headerPadding: 'pb-2.5',
-    // Text: emphasize value as the hero of the card
-    titleText: 'text-xs uppercase tracking-wide',
-    labelText: 'text-xs',
-    valueText: 'text-2xl font-bold tracking-tight tabular-nums',
-    // Icons: slightly larger for emphasis
+    titleText: 'text-[13px] font-medium',
+    labelText: 'text-[13px]',
+    valueText: 'text-3xl font-bold tracking-tight tabular-nums leading-none',
     iconSize: 'w-5 h-5',
-    iconContainer: 'w-10 h-10',
-    // Gaps: more breathing room
+    iconContainer: 'w-9 h-9',
     contentGap: 'gap-3',
     itemGap: 'gap-2',
-    // Border radius
     radius: 'rounded-lg',
   },
 } as const

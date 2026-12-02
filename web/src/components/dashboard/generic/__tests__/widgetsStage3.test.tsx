@@ -235,6 +235,62 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getAllByText('--').length).toBe(2)
   })
 
+  it('KpiGroupCard renders borderless default tiles, minimal hairline cells, severity dots, and trend pills', () => {
+    const dsList = [
+      { type: 'device-metric', sourceId: 'd1', metricId: 'temp' },
+      { type: 'device-metric', sourceId: 'd1', metricId: 'load' },
+    ] as any
+    mockUseDataSource.mockReturnValue({
+      data: [
+        [
+          { timestamp: 1, value: 40 },
+          { timestamp: 2, value: 82 },
+        ],
+        [
+          { timestamp: 1, value: 50 },
+          { timestamp: 2, value: 95 },
+        ],
+      ],
+      sources: dsList,
+      loading: false,
+      error: null,
+    })
+
+    const { container, rerender } = render(
+      <KpiGroupCard
+        dataSource={dsList}
+        title="Cluster KPIs"
+        cardStyle="default"
+        items={[
+          { label: 'Temp', unit: '°C', warningThreshold: 80, dangerThreshold: 90 },
+          { label: 'Load', unit: '%', warningThreshold: 70, dangerThreshold: 90 },
+        ]}
+      />
+    )
+
+    const defaultCells = container.querySelectorAll('[data-kpi-cell-style="default"]')
+    expect(defaultCells.length).toBe(2)
+    expect(defaultCells[0].className).not.toContain('border-border')
+    expect(container.querySelector('[data-kpi-severity="warning"]')).not.toBeNull()
+    expect(container.querySelector('[data-kpi-severity="error"]')).not.toBeNull()
+    expect(container.querySelectorAll('[data-kpi-delta="true"]').length).toBe(2)
+
+    rerender(
+      <KpiGroupCard
+        dataSource={dsList}
+        title="Cluster KPIs"
+        cardStyle="minimal"
+        items={[
+          { label: 'Temp', unit: '°C', warningThreshold: 80, dangerThreshold: 90 },
+          { label: 'Load', unit: '%', warningThreshold: 70, dangerThreshold: 90 },
+        ]}
+      />
+    )
+    const minimalCells = container.querySelectorAll('[data-kpi-cell-style="minimal"]')
+    expect(minimalCells.length).toBe(2)
+    expect(minimalCells[0].className).toContain('border-l-2')
+  })
+
   it('DeviceCard renders a clean single-line header, displays metrics, and enforces ShareMode read-only command protection', async () => {
     const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
     const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)
