@@ -26,7 +26,7 @@ describe('CreateDashboardDialog', () => {
     })
     const payload = onCreateDashboard.mock.calls[0][0]
     expect(payload.name).toBe('Edge Wall')
-    expect(payload.components).toHaveLength(18)
+    expect(payload.components).toHaveLength(19)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
@@ -55,7 +55,7 @@ describe('CreateDashboardDialog', () => {
     fireEvent.change(textarea, { target: { value: json } })
 
     expect(screen.getByText('2× gauge')).toBeInTheDocument()
-    expect(screen.getByText('4× value-card')).toBeInTheDocument()
+    expect(screen.getByText('5× value-card')).toBeInTheDocument()
 
     const overrideInput = screen.getByLabelText('visualDashboard.createDialog.nameOverrideLabel')
     fireEvent.change(overrideInput, { target: { value: 'Imported Copy' } })
@@ -65,7 +65,7 @@ describe('CreateDashboardDialog', () => {
       expect(onCreateDashboard).toHaveBeenCalledTimes(1)
     })
     expect(onCreateDashboard.mock.calls[0][0].name).toBe('Imported Copy')
-    expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(18)
+    expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(19)
   })
 
   it('supports switching to Blank Canvas and toggling sidebar mode tabs cleanly', async () => {

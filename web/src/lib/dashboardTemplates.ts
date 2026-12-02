@@ -169,7 +169,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         ],
         config: { variant: 'donut', innerRadius: '58%', outerRadius: '82%', showLegend: true, unit: 'GB' },
       },
-      // Row 5..7 (y=5, h=3): Dual Symmetric Icon-Tile KPI Groups (Platform + Connectivity & Services)
+      // Row 5..7 (y=5, h=3): Single Platform KPI Group (6) + Full Host/Network/Services Summary (6)
       {
         type: 'kpi-group',
         title: 'Platform Overview',
@@ -185,24 +185,17 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         config: { variant: 'icon', columns: 3, showTrend: false },
       },
       {
-        type: 'kpi-group',
-        title: 'Connectivity & Services',
+        type: 'markdown-display',
+        title: 'Host, Network & Services',
         position: { x: 6, y: 5, w: 6, h: 3 },
-        dataSource: [
-          sysLatest('host', 'wifi_ssid', 30),
-          sysLatest('host', 'bluetooth_status', 60),
-          sysLatest('host', 'cellular_status', 30),
-          sysLatest('host', 'network_interfaces_count', 30),
-          sysLatest('neomind', 'mqtt_status', 30),
-          sysLatest('neomind', 'extensions_total', 30),
-        ],
-        config: { variant: 'icon', columns: 3, showTrend: false },
+        dataSource: sysLatest('neomind', 'services_summary_md', 30),
+        config: { variant: 'callout', size: 'sm' },
       },
-      // Row 8..10 (y=8, h=3): Network I/O (4) + Resource Distribution (4) + Host/Network/Services Summary (4)
+      // Row 8..10 (y=8, h=3): Network I/O (6) + MQTT Broker & WiFi/Link (3+3, y=8, h=1) + NeoMind CPU Sparkline (6, y=9, h=2)
       {
         type: 'line-chart',
         title: 'Network I/O',
-        position: { x: 0, y: 8, w: 4, h: 3 },
+        position: { x: 0, y: 8, w: 6, h: 3 },
         dataSource: [
           sysSeries('host', 'net_rx_kbps'),
           sysSeries('host', 'net_tx_kbps'),
@@ -210,25 +203,33 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         config: { unit: 'KB/s', showLegend: true, showSummary: true, showGrid: true },
       },
       {
-        type: 'bar-chart',
-        title: 'Resource Distribution',
-        position: { x: 4, y: 8, w: 4, h: 3 },
-        dataSource: [
-          sysLatest('neomind', 'devices_total', 15),
-          sysLatest('neomind', 'agents_total', 15),
-          sysLatest('neomind', 'rules_total', 15),
-          sysLatest('neomind', 'transforms_total', 15),
-          sysLatest('neomind', 'llm_backends_total', 15),
-          sysLatest('neomind', 'extensions_total', 30),
-        ],
-        config: { showGrid: true },
+        type: 'led-indicator',
+        title: 'MQTT Broker',
+        position: { x: 6, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('neomind', 'mqtt_status', 30),
+        config: {
+          variant: 'badge-card',
+          defaultState: 'unknown',
+          showGlow: true,
+          rules: [
+            { values: 'Running', state: 'on', label: 'Running' },
+            { values: 'External', state: 'warning', label: 'External' },
+          ],
+        },
       },
       {
-        type: 'markdown-display',
-        title: 'Host, Network & Services',
-        position: { x: 8, y: 8, w: 4, h: 3 },
-        dataSource: sysLatest('neomind', 'services_summary_md', 30),
-        config: { variant: 'callout', size: 'sm' },
+        type: 'value-card',
+        title: 'WiFi / Link',
+        position: { x: 9, y: 8, w: 3, h: 1 },
+        dataSource: sysLatest('host', 'wifi_ssid', 30),
+        config: { variant: 'default', size: 'sm', icon: 'wifi' },
+      },
+      {
+        type: 'sparkline',
+        title: 'NeoMind CPU (%)',
+        position: { x: 6, y: 9, w: 6, h: 2 },
+        dataSource: sysSeries('neomind', 'process_cpu_percent'),
+        config: { colorMode: 'fixed', color: '#a170eb', fill: true, curved: true, showValue: true, showCard: true, size: 'sm' },
       },
       // Row 11..14 (y=11, h=4): Live System Telemetry table (7) + System Alerts & Messages feed (5)
       {

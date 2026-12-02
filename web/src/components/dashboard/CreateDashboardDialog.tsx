@@ -96,7 +96,7 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
             <div className="h-4 w-4 rounded-full border-[3px] border-primary border-r-muted" />
           </div>
         </div>
-        {/* Row 3: Dual 6-tile Icon KPI Groups (Platform + Connectivity & Services) */}
+        {/* Row 3: Single 6-tile Platform KPI Group (6) + Host, Network & Services Callout (6) */}
         <div className="grid grid-cols-12 gap-1 h-4">
           <div className={cn('col-span-6 rounded-sm border p-0.5 grid grid-cols-3 gap-0.5', tone)}>
             <span className="rounded-[2px] bg-muted-50" />
@@ -106,26 +106,20 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
             <span className="rounded-[2px] bg-muted-50" />
             <span className="rounded-[2px] bg-muted-50" />
           </div>
-          <div className={cn('col-span-6 rounded-sm border p-0.5 grid grid-cols-3 gap-0.5', tone)}>
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-          </div>
+          <div className="col-span-6 rounded-sm border bg-primary-light border-primary" />
         </div>
-        {/* Row 4: Line + Bar + Markdown Callout */}
+        {/* Row 4: Network I/O (6) + MQTT/WiFi & NeoMind CPU Sparkline (6) */}
         <div className="grid grid-cols-12 gap-1 h-3">
-          <div className={cn('col-span-4 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
+          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
             <span className="h-1 flex-1 rounded-t-[1px] bg-success opacity-45" />
             <span className="h-2 flex-1 rounded-t-[1px] bg-success opacity-60" />
+            <span className="h-1.5 flex-1 rounded-t-[1px] bg-success opacity-45" />
           </div>
-          <div className={cn('col-span-4 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
+          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
             <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-45" />
             <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary opacity-60" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-50" />
           </div>
-          <div className={cn('col-span-4 rounded-sm border bg-primary-light border-primary')} />
         </div>
       </div>
     )

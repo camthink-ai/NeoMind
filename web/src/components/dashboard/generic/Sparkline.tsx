@@ -17,6 +17,7 @@ import {
   indicatorColors,
   getValueStateColor,
 } from '@/design-system/tokens/indicator'
+import { chartColorsHex } from '@/design-system/tokens/color'
 
 import type { DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
 import { EmptyState, ErrorState, useChartPipeline } from '../shared'
@@ -74,6 +75,15 @@ export interface SparklineProps {
   editMode?: boolean
 
   className?: string
+}
+
+function toSvgHexColor(rawColor: string): string {
+  if (!rawColor.trim().toLowerCase().startsWith('oklch(')) return rawColor
+  if (rawColor === indicatorColors.success.base) return '#00ac5f'
+  if (rawColor === indicatorColors.error.base) return '#e45b63'
+  if (rawColor === indicatorColors.warning.base) return '#d29a00'
+  if (rawColor === indicatorColors.neutral.base) return '#64748b'
+  return chartColorsHex[0]
 }
 
 // Default sample data for preview
@@ -382,7 +392,7 @@ const SparklineContent = memo(function SparklineContent({
           curved={curved}
           showThreshold={showThreshold}
           threshold={effectiveThreshold}
-          thresholdColor={thresholdColor || indicatorColors.neutral.base}
+          thresholdColor={toSvgHexColor(thresholdColor || indicatorColors.neutral.base)}
         />
       </div>
     </>
@@ -503,23 +513,23 @@ function SparklineComponent({
   // Derive threshold from dataMapping if not explicitly provided
   const effectiveThreshold = threshold ?? dataMapping?.thresholds?.warning?.value
 
-  // Memoize color calculation to prevent flickering
+  // Memoize color calculation to prevent flickering (mapped to SVG-safe hex colors for WKWebView)
   const lineColor = useMemo(() => {
+    let raw = color || indicatorColors.primary.base
     if (colorMode === 'auto') {
       if (chartData.length >= 2) {
         const first = chartData[0]
         const last = chartData[chartData.length - 1]
-        if (last > first) return indicatorColors.success.base
-        if (last < first) return indicatorColors.error.base
+        raw = last > first ? indicatorColors.success.base : last < first ? indicatorColors.error.base : indicatorColors.primary.base
+      } else {
+        raw = indicatorColors.primary.base
       }
-      return indicatorColors.primary.base
     } else if (colorMode === 'value') {
-      return getValueStateColor(stats.latestValue, stats.effectiveMax)
+      raw = getValueStateColor(stats.latestValue, stats.effectiveMax)
     } else if (colorMode === 'primary') {
-      return indicatorColors.primary.base
+      raw = indicatorColors.primary.base
     }
-    // 'fixed' mode - use the configured color or default to primary
-    return color || indicatorColors.primary.base
+    return toSvgHexColor(raw)
   }, [color, colorMode, chartData, stats.latestValue, stats.effectiveMax])
 
 
