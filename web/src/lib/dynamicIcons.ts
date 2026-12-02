@@ -47,10 +47,14 @@ import {
   // Extra icons used by registries, dialogs, and backend suggestions
   PackagePlus, FileArchive, BoxSelect, LayoutGrid, LayoutDashboard, Store as StoreIcon,
 
-  // Icons used by backend (suggestions.rs, dashboards.rs, frontend_components.rs)
+  // Backend-used icons
   Zap, Lightbulb, History, Bot, Send, Map, Webcam, ScanEye,
   Code, Hash, Layers, Sliders, List, Type,
   Gauge, Heading, Table,
+
+  // IoT & Sensor icons
+  Thermometer, Droplets, Battery, BatteryCharging, Fan, AirVent,
+  Lock, Unlock, DoorOpen, Shield, Server, Router, Signal,
 } from 'lucide-react'
 
 /**
@@ -100,6 +104,10 @@ export const dynamicIconMap: Record<string, LucideIcon> = {
   Zap, Lightbulb, History, Bot, Send, Map, Webcam, ScanEye,
   Code, Hash, Layers, Sliders, List, Type,
   Gauge, Heading, Table,
+
+  // IoT & Sensors
+  Thermometer, Droplets, Battery, BatteryCharging, Fan, AirVent,
+  Lock, Unlock, DoorOpen, Shield, Server, Router, Signal,
 }
 
 /**

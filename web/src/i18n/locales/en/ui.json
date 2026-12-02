@@ -1,6 +1,7 @@
 {
   "iconPicker": {
     "allCategories": "All",
+    "iot": "IoT & Sensors",
     "common": "Common",
     "status": "Status",
     "arrows": "Arrows",

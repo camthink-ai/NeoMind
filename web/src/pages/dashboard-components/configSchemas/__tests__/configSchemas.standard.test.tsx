@@ -207,6 +207,11 @@ describe('Standardized Component Config Schemas & Dialog', () => {
         expect(screen.getAllByText('visualDashboard.maxZoom').length).toBe(1)
       }
 
+      if (type === 'value-card') {
+        expect(screen.queryByText('visualDashboard.iconType')).toBeNull()
+        expect(screen.getByText('visualDashboard.icon')).toBeTruthy()
+      }
+
       unmount()
     }
   })
@@ -251,5 +256,41 @@ describe('Standardized Component Config Schemas & Dialog', () => {
     expect(screen.queryByRole('tab', { name: 'componentConfig.dataSource' })).toBeNull()
     const configTab = screen.getByRole('tab', { name: 'componentConfig.config' })
     expect(configTab.getAttribute('data-state')).toBe('active')
+  })
+
+  it('exposes interactive WxH grid size steppers and style-linked recommended size apply button in preview footer', () => {
+    const ctx = makeCtx()
+    const onSizeChange = vi.fn()
+    const progressSchema = generateConfigSchema('progress-bar', { variant: 'circular' }, ctx)
+
+    render(
+      <ComponentConfigDialog
+        open={true}
+        onClose={vi.fn()}
+        onSave={vi.fn()}
+        title="Circular Progress"
+        onTitleChange={vi.fn()}
+        configSchema={progressSchema}
+        componentType="progress-bar"
+        previewConfig={{ variant: 'circular' }}
+        position={{ x: 0, y: 0, w: 4, h: 1 }}
+        onSizeChange={onSizeChange}
+        showTitleInDisplay={true}
+      />
+    )
+
+    const sizeControls = document.querySelector('[data-preview-size-controls]')
+    expect(sizeControls).not.toBeNull()
+    expect(document.querySelector('[data-preview-grid-w]')?.textContent).toBe('4')
+    expect(document.querySelector('[data-preview-grid-h]')?.textContent).toBe('1')
+
+    fireEvent.click(screen.getByLabelText('Increase grid height'))
+    expect(onSizeChange).toHaveBeenCalledWith(4, 2)
+
+    const recommendedBtn = document.querySelector('[data-apply-recommended-size]') as HTMLElement | null
+    expect(recommendedBtn).not.toBeNull()
+    expect(recommendedBtn!.textContent).toContain('2×2')
+    fireEvent.click(recommendedBtn!)
+    expect(onSizeChange).toHaveBeenCalledWith(2, 2)
   })
 })

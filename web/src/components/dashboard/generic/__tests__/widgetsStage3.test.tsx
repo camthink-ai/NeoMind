@@ -386,6 +386,49 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     })
   })
 
+  it('DeviceCard caps visible scalar metrics below media and opens searchable "+N" all-metrics popover', async () => {
+    mockGetDeviceCurrent.mockResolvedValue({
+      device: {
+        id: 'cam-2',
+        device_id: 'cam-2',
+        name: 'AI Edge Cam',
+        online: true,
+        last_seen: new Date().toISOString(),
+      },
+      metrics: {
+        snapshot_image: { name: 'snapshot_image', display_name: 'Snapshot', unit: '', data_type: 'binary', value: '/api/images/cam2.jpg', is_virtual: false },
+        battery: { name: 'battery', display_name: 'Battery', unit: '%', data_type: 'integer', value: 91, is_virtual: false },
+        rssi: { name: 'rssi', display_name: 'RSSI', unit: 'dBm', data_type: 'integer', value: -58, is_virtual: false },
+        temp: { name: 'temp', display_name: 'Temp', unit: '°C', data_type: 'float', value: 36.2, is_virtual: false },
+        humidity: { name: 'humidity', display_name: 'Humidity', unit: '%', data_type: 'float', value: 49.0, is_virtual: false },
+        cpu_load: { name: 'cpu_load', display_name: 'CPU Load', unit: '%', data_type: 'float', value: 22.5, is_virtual: false },
+        fps: { name: 'fps', display_name: 'FPS', unit: '', data_type: 'integer', value: 30, is_virtual: false },
+        uptime: { name: 'uptime', display_name: 'Uptime', unit: 'h', data_type: 'integer', value: 144, is_virtual: false },
+      },
+      commands: [],
+    })
+
+    const ds = { type: 'device', source: 'device', id: 'cam-2', sourceId: 'cam-2' } as any
+    const { container } = render(<DeviceCard dataSource={ds} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Battery')).toBeInTheDocument()
+      expect(container.querySelector('[data-device-more-metrics]')).not.toBeNull()
+    })
+
+    // With media present: first 4 scalar metrics show inline, remaining 3 go into +3 metrics popover
+    expect(screen.queryByText('CPU Load')).not.toBeInTheDocument()
+    const moreMetricsBtn = container.querySelector('[data-device-more-metrics]') as HTMLElement
+    expect(moreMetricsBtn.textContent).toContain('+3')
+
+    fireEvent.click(moreMetricsBtn)
+    await waitFor(() => {
+      expect(screen.getByText('CPU Load')).toBeInTheDocument()
+      expect(screen.getByText('Uptime')).toBeInTheDocument()
+      expect(screen.getByPlaceholderText('visualDashboard.searchMetrics')).toBeInTheDocument()
+    })
+  })
+
   it('StatusTable renders metrics rows with sparklines/units and supports device fleet search + offline filter', () => {
     const sysMetrics = [
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage', mode: 'timeseries' },

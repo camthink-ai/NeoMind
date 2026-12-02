@@ -37,6 +37,7 @@ import {
 } from '@/components/automation/dialog'
 import { ConfigRenderer } from './ConfigRenderer'
 import { ComponentPreview } from './ComponentPreview'
+import { getRecommendedWidgetSize } from './widgetSizePresets'
 import { UnifiedDataSourceConfig } from './UnifiedDataSourceConfig'
 import { DataTransformConfig } from './DataTransformConfig'
 import { getComponentMeta } from '@/components/dashboard/registry/registry'
@@ -62,6 +63,7 @@ export interface ComponentConfigDialogProps {
   showTitleInDisplay?: boolean
   // Component position & parent grid geometry for 1:1 proportional preview
   position?: ComponentPosition
+  onSizeChange?: (w: number, h: number) => void
   density?: 'compact' | 'normal' | 'spacious'
   dashboardWidth?: number
 }
@@ -126,6 +128,7 @@ export function ComponentConfigDialog({
   previewConfig = {},
   showTitleInDisplay = true,
   position,
+  onSizeChange,
   density,
   dashboardWidth,
 }: ComponentConfigDialogProps) {
@@ -264,6 +267,10 @@ export function ComponentConfigDialog({
 
   const livePreviewConfig = useMemo(() => ({ ...previewConfig, title }), [previewConfig, title])
   const livePreviewDataSource = useMemo(() => previewDataSource, [previewDataSource])
+  const recommendedSize = useMemo(
+    () => getRecommendedWidgetSize(componentType, livePreviewConfig, meta?.sizeConstraints),
+    [componentType, livePreviewConfig, meta]
+  )
 
   // Render unified Config tab body (Title + Style + Display / Legacy)
   const renderUnifiedConfigSections = () => (
@@ -367,6 +374,12 @@ export function ComponentConfigDialog({
                         maxContentHeight={240}
                         gridW={previewGridW}
                         gridH={previewGridH}
+                        onSizeChange={onSizeChange}
+                        minW={meta?.sizeConstraints.minW}
+                        maxW={meta?.sizeConstraints.maxW}
+                        minH={meta?.sizeConstraints.minH}
+                        maxH={meta?.sizeConstraints.maxH}
+                        recommendedSize={recommendedSize}
                         density={density}
                         dashboardWidth={dashboardWidth}
                       />
@@ -522,6 +535,12 @@ export function ComponentConfigDialog({
               fillContainer={true}
               gridW={previewGridW}
               gridH={previewGridH}
+              onSizeChange={onSizeChange}
+              minW={meta?.sizeConstraints.minW}
+              maxW={meta?.sizeConstraints.maxW}
+              minH={meta?.sizeConstraints.minH}
+              maxH={meta?.sizeConstraints.maxH}
+              recommendedSize={recommendedSize}
               density={density}
               dashboardWidth={dashboardWidth}
             />

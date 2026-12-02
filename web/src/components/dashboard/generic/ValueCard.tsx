@@ -10,6 +10,7 @@
 import { useMemo, useId, memo } from 'react'
 import { ArrowUpRight, ArrowDownRight, Minus, Activity, TrendingUp, TrendingDown } from 'lucide-react'
 import { cn, getIconForEntity } from '@/lib/utils'
+import { getDynamicIcon } from '@/lib/dynamicIcons'
 import { indicatorFontWeight, indicatorColors, dashboardCardBase } from '@/design-system'
 import { valueCardSize, type ValueCardSize } from '@/design-system/tokens/size'
 import { IconDisplay } from '@/components/ui/icon-picker'
@@ -77,8 +78,8 @@ function ValueIcon({ icon, title, iconType = 'entity', size, className, iconColo
   }
 
   const getIcon = () => {
-    if (!icon && title) return getIconForEntity(title)
-    if (icon) return getIconForEntity(icon)
+    if (icon) return getDynamicIcon(icon) ?? getIconForEntity(icon)
+    if (title) return getIconForEntity(title)
     return Activity
   }
 

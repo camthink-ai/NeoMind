@@ -13,7 +13,6 @@ import {
 import { Checkbox } from '@/components/ui/checkbox'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { IconPicker } from '@/components/ui/icon-picker'
-import { EntityIconPicker } from '@/components/ui/entity-icon-picker'
 import { DataMappingConfig } from '@/components/dashboard/config/UIConfigSections'
 import { LEDStateRulesConfig } from '@/components/dashboard/config/LEDStateRulesConfig'
 import type { StateRule } from '@/components/dashboard/generic/LEDIndicator'
@@ -56,20 +55,10 @@ export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters)
                     ]}
                   />
 
-                  <EntityIconPicker
+                  <IconPicker
                     value={config.icon || ''}
-                    onChange={(icon) => updateConfig('icon')(icon)}
+                    onChange={(icon) => updateConfig('icon')(icon || undefined)}
                     label={t('visualDashboard.icon')}
-                  />
-
-                  <SelectField
-                    label={t('visualDashboard.iconType')}
-                    value={config.iconType || 'entity'}
-                    onChange={updateConfig('iconType')}
-                    options={[
-                      { value: 'entity', label: t('visualDashboard.entityIcon') },
-                      { value: 'class', label: t('visualDashboard.lucideIcon') },
-                    ]}
                   />
 
                   <ColorPicker

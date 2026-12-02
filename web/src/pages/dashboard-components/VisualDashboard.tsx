@@ -607,6 +607,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     componentConfig,
     configSchema,
     configTitle,
+    configPosition,
     handleOpenConfig,
     handleCancelConfig,
     handleSaveConfig,
@@ -614,6 +615,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
     handleLayerEditorSave,
     handleCenterPickerSave,
     handleTitleChange,
+    handleSizeChange,
   } = useComponentConfigDialog({
     currentDashboard,
     updateComponent,
@@ -1376,7 +1378,8 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         previewDataSource={componentConfig.dataSource as DataSource | undefined}
         previewConfig={componentConfig}
         showTitleInDisplay={isTitleInDisplayComponent(selectedComponent?.type)}
-        position={selectedComponent?.position}
+        position={configPosition ?? selectedComponent?.position}
+        onSizeChange={handleSizeChange}
         density={density}
         dashboardWidth={dashboardCaptureRef.current?.clientWidth || undefined}
       />

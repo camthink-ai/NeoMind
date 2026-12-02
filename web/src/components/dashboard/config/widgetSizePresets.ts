@@ -1,0 +1,104 @@
+/**
+ * Recommended grid dimensions (`w × h`) for built-in dashboard widgets,
+ * adapted to each widget's active visual style/variant and control mode.
+ */
+
+export interface RecommendedWidgetSize {
+  w: number
+  h: number
+}
+
+export interface WidgetSizeConstraintBounds {
+  minW?: number
+  maxW?: number
+  minH?: number
+  maxH?: number
+  defaultW?: number
+  defaultH?: number
+}
+
+function clampGridSpan(val: number, min: number | undefined, max: number | undefined, fallbackMax = 12): number {
+  const lo = min ?? 1
+  const hi = max ?? fallbackMax
+  return Math.max(lo, Math.min(hi, val))
+}
+
+export function getRecommendedWidgetSize(
+  componentType: string,
+  config: Record<string, unknown>,
+  constraints?: WidgetSizeConstraintBounds,
+): RecommendedWidgetSize {
+  const variant = typeof config.variant === 'string' ? config.variant : ''
+  const controlMode = typeof config.controlMode === 'string' ? config.controlMode : ''
+  const showMedia = config.showMedia !== false
+
+  let target: RecommendedWidgetSize
+
+  switch (componentType) {
+    case 'value-card':
+      if (variant === 'compact' || variant === 'minimal') target = { w: 2, h: 1 }
+      else if (variant === 'vertical' || variant === 'hero') target = { w: 2, h: 2 }
+      else target = { w: 3, h: 2 }
+      break
+
+    case 'progress-bar':
+      if (variant === 'circular' || variant === 'icon') target = { w: 2, h: 2 }
+      else target = { w: 4, h: 1 }
+      break
+
+    case 'gauge':
+      if (variant === 'semi') target = { w: 3, h: 2 }
+      else target = { w: 2, h: 3 }
+      break
+
+    case 'led-indicator':
+      target = { w: 2, h: 1 }
+      break
+
+    case 'toggle-switch':
+      if (controlMode === 'slider' || controlMode === 'segmented') target = { w: 3, h: 1 }
+      else target = { w: 2, h: 1 }
+      break
+
+    case 'section-header':
+    case 'clock-banner':
+      target = { w: 12, h: 1 }
+      break
+
+    case 'device-card':
+      target = showMedia ? { w: 4, h: 4 } : { w: 3, h: 3 }
+      break
+
+    case 'kpi-group':
+      target = config.columns === 4 || config.columns === '4' ? { w: 6, h: 2 } : { w: 6, h: 3 }
+      break
+
+    case 'sparkline':
+      target = { w: 3, h: 2 }
+      break
+
+    case 'pie-chart':
+      target = { w: 4, h: 4 }
+      break
+
+    case 'line-chart':
+    case 'area-chart':
+    case 'bar-chart':
+    case 'status-table':
+    case 'alert-feed':
+      target = { w: 6, h: 4 }
+      break
+
+    default:
+      target = {
+        w: constraints?.defaultW ?? 4,
+        h: constraints?.defaultH ?? 3,
+      }
+      break
+  }
+
+  return {
+    w: clampGridSpan(target.w, constraints?.minW, constraints?.maxW, 12),
+    h: clampGridSpan(target.h, constraints?.minH, constraints?.maxH, 12),
+  }
+}

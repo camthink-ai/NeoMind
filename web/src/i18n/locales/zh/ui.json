@@ -1,6 +1,7 @@
 {
   "iconPicker": {
     "allCategories": "全部",
+    "iot": "物联与传感",
     "common": "常用",
     "status": "状态",
     "arrows": "箭头",

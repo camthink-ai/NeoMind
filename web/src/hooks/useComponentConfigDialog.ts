@@ -18,7 +18,7 @@ import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store'
 import { clearTelemetryCache, bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
 import { getSourceId } from '@/types/dashboard'
-import type { Dashboard, DashboardComponent, DataSource, DataSourceOrList } from '@/types/dashboard'
+import type { ComponentPosition, Dashboard, DashboardComponent, DataSource, DataSourceOrList } from '@/types/dashboard'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import type { MapBinding } from '@/components/dashboard/generic/MapEditorDialog'
 import type { LayerBinding } from '@/components/dashboard/generic/CustomLayer'
@@ -67,6 +67,7 @@ export interface UseComponentConfigDialogReturn {
   componentConfig: Record<string, unknown>
   configSchema: ComponentConfigSchema | null
   configTitle: string
+  configPosition: ComponentPosition | undefined
   handleOpenConfig: (componentId: string) => void
   handleCancelConfig: () => void
   handleSaveConfig: () => Promise<void>
@@ -74,6 +75,7 @@ export interface UseComponentConfigDialogReturn {
   handleLayerEditorSave: (bindings: LayerBinding[]) => Promise<void>
   handleCenterPickerSave: (center: { lat: number; lng: number }) => Promise<void>
   handleTitleChange: (title: string) => void
+  handleSizeChange: (w: number, h: number) => void
 }
 
 export function useComponentConfigDialog(params: UseComponentConfigDialogParams): UseComponentConfigDialogReturn {
@@ -100,10 +102,12 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
   const [configTitle, setConfigTitle] = useState('')
   const [componentConfig, setComponentConfig] = useState<Record<string, unknown>>({})
   const [configSchema, setConfigSchema] = useState<ComponentConfigSchema | null>(null)
+  const [configPosition, setConfigPosition] = useState<ComponentPosition | undefined>(undefined)
 
   // Store original config for revert on cancel
   const [originalComponentConfig, setOriginalComponentConfig] = useState<Record<string, unknown>>({})
   const [originalTitle, setOriginalTitle] = useState('')
+  const [originalPosition, setOriginalPosition] = useState<ComponentPosition | undefined>(undefined)
 
   // Track initial config load to avoid unnecessary updates
   const initialConfigRef = useRef<unknown>(null)
@@ -148,8 +152,10 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
     // Store original config for revert on cancel
     setOriginalComponentConfig(mergedConfig)
     setOriginalTitle(component.title || '')
+    setOriginalPosition(component.position ? { ...component.position } : undefined)
 
     setConfigTitle(component.title || '')
+    setConfigPosition(component.position ? { ...component.position } : undefined)
     setComponentConfig(mergedConfig)
     setConfigOpen(true)
   }, [currentDashboard?.components])
@@ -229,13 +235,19 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
       }
       updateComponent(selectedComponent.id, updateData, false)
 
-      // Revert title
+      // Revert title & grid dimensions
       if (originalTitle !== (liveComponent?.title ?? selectedComponent.title)) {
         updateComponent(selectedComponent.id, { title: originalTitle }, false)
       }
+      if (
+        originalPosition &&
+        (liveComponent?.position?.w !== originalPosition.w || liveComponent?.position?.h !== originalPosition.h)
+      ) {
+        updateComponent(selectedComponent.id, { position: originalPosition }, false)
+      }
     }
     setConfigOpen(false)
-  }, [selectedComponent, originalComponentConfig, originalTitle, updateComponent])
+  }, [selectedComponent, originalComponentConfig, originalTitle, originalPosition, updateComponent])
 
   // Handle saving component config - persist the dashboard to localStorage
   const handleSaveConfig = async () => {
@@ -281,6 +293,10 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
       const updateData: ComponentUpdate = {
         config: mergedConfig,
         title: configTitle,
+      }
+      if (configPosition) {
+        const basePos = latestComponent?.position ?? configPosition
+        updateData.position = { ...basePos, w: configPosition.w, h: configPosition.h }
       }
       if (finalDataSource !== undefined) {
         updateData.dataSource = finalDataSource
@@ -425,12 +441,24 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
     setComponentConfig(prev => ({ ...prev, title: newTitle }))
   }
 
+  // Handle grid size change (w × h) — live update preview & store position
+  const handleSizeChange = useCallback((w: number, h: number) => {
+    if (!selectedComponent) return
+    setConfigPosition((prev) => {
+      const base = prev ?? selectedComponent.position
+      const nextPos: ComponentPosition = { ...base, w, h }
+      updateComponent(selectedComponent.id, { position: nextPos }, false)
+      return nextPos
+    })
+  }, [selectedComponent, updateComponent])
+
   return {
     configOpen,
     selectedComponent,
     componentConfig,
     configSchema,
     configTitle,
+    configPosition,
     handleOpenConfig,
     handleCancelConfig,
     handleSaveConfig,
@@ -438,5 +466,6 @@ export function useComponentConfigDialog(params: UseComponentConfigDialogParams)
     handleLayerEditorSave,
     handleCenterPickerSave,
     handleTitleChange,
+    handleSizeChange,
   }
 }

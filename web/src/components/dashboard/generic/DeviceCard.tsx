@@ -10,6 +10,7 @@
 import { useState, useEffect, useMemo, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
+  Activity,
   Camera,
   Loader2,
   Maximize2,
@@ -201,6 +202,8 @@ export const DeviceCard = memo(function DeviceCard({
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [cmdPopoverOpen, setCmdPopoverOpen] = useState(false)
   const [cmdSearch, setCmdSearch] = useState('')
+  const [metricsPopoverOpen, setMetricsPopoverOpen] = useState(false)
+  const [metricSearch, setMetricSearch] = useState('')
   const [activeParamCommand, setActiveParamCommand] = useState<ResolvedDeviceCommand | null>(null)
   const [commandParams, setCommandParams] = useState<Record<string, unknown>>({})
 
@@ -268,33 +271,12 @@ export const DeviceCard = memo(function DeviceCard({
     return firstImage
   }, [showMedia, currentState?.metrics, liveValues])
 
-  // Scalar metrics grid (excludes primary media and non-scalar blobs)
-  const metricRows = useMemo<MetricRow[]>(() => {
-    const maxRows = primaryMedia ? 4 : 6
+  // Collect ALL renderable scalar metrics (used both for the card grid and +N metrics palette)
+  const allScalarMetrics = useMemo<MetricRow[]>(() => {
     const entries: MetricRow[] = []
     const metricDefs = currentState?.metrics ?? {}
-
-    if (selectedMetrics && selectedMetrics.length > 0) {
-      for (const key of selectedMetrics) {
-        if (key === primaryMedia?.key) continue
-        const def = metricDefs[key]
-        const liveRaw = extractValueFromData(liveValues, key)
-        const raw = liveRaw !== undefined ? liveRaw : def?.value
-        if (!isRenderableScalarValue(key, raw, def?.data_type) && raw !== undefined && raw !== null) continue
-        const formatted = formatMetricVal(raw, def?.unit)
-        entries.push({
-          key,
-          label: def?.display_name || key,
-          value: formatted.text,
-          isBoolean: formatted.isBoolean,
-          boolVal: formatted.boolVal,
-        })
-        if (entries.length >= maxRows) break
-      }
-      return entries
-    }
-
     const seen = new Set<string>()
+
     for (const [key, def] of Object.entries(metricDefs)) {
       if (key === primaryMedia?.key) continue
       const liveRaw = extractValueFromData(liveValues, key)
@@ -309,7 +291,6 @@ export const DeviceCard = memo(function DeviceCard({
         isBoolean: formatted.isBoolean,
         boolVal: formatted.boolVal,
       })
-      if (entries.length >= maxRows) return entries
     }
 
     for (const [key, raw] of Object.entries(liveValues)) {
@@ -322,10 +303,52 @@ export const DeviceCard = memo(function DeviceCard({
         isBoolean: formatted.isBoolean,
         boolVal: formatted.boolVal,
       })
-      if (entries.length >= maxRows) break
     }
+
     return entries
-  }, [currentState?.metrics, liveValues, selectedMetrics, primaryMedia?.key])
+  }, [currentState?.metrics, liveValues, primaryMedia?.key])
+
+  // Visible metrics grid (respects selectedMetrics when configured, otherwise caps to 4 with media / 6 without)
+  const metricRows = useMemo<MetricRow[]>(() => {
+    if (selectedMetrics && selectedMetrics.length > 0) {
+      const metricDefs = currentState?.metrics ?? {}
+      const byKey = new Map(allScalarMetrics.map((m) => [m.key, m]))
+      const pinned: MetricRow[] = []
+      for (const key of selectedMetrics) {
+        if (key === primaryMedia?.key) continue
+        const existing = byKey.get(key)
+        if (existing) {
+          pinned.push(existing)
+          continue
+        }
+        const def = metricDefs[key]
+        const liveRaw = extractValueFromData(liveValues, key)
+        const raw = liveRaw !== undefined ? liveRaw : def?.value
+        if (raw !== undefined && raw !== null && !isRenderableScalarValue(key, raw, def?.data_type)) continue
+        const formatted = formatMetricVal(raw, def?.unit)
+        pinned.push({
+          key,
+          label: def?.display_name || key,
+          value: formatted.text,
+          isBoolean: formatted.isBoolean,
+          boolVal: formatted.boolVal,
+        })
+      }
+      return pinned
+    }
+
+    return allScalarMetrics.slice(0, primaryMedia ? 4 : 6)
+  }, [allScalarMetrics, selectedMetrics, currentState?.metrics, liveValues, primaryMedia])
+
+  const overflowMetricsCount = Math.max(0, allScalarMetrics.length - metricRows.length)
+
+  const filteredPaletteMetrics = useMemo(() => {
+    const q = metricSearch.trim().toLowerCase()
+    if (!q) return allScalarMetrics
+    return allScalarMetrics.filter(
+      (m) => m.label.toLowerCase().includes(q) || m.key.toLowerCase().includes(q)
+    )
+  }, [allScalarMetrics, metricSearch])
 
   // 2-tier command resolution: max 2 pinned quick actions + overflow command palette
   const allCommands = useMemo<ResolvedDeviceCommand[]>(() => {
@@ -576,10 +599,10 @@ export const DeviceCard = memo(function DeviceCard({
           </div>
         )}
 
-        {/* Footer: 2 pinned quick commands + "+N" searchable command palette + last seen */}
-        {(allCommands.length > 0 || (showLastSeen && lastSeenRaw)) && (
+        {/* Footer: 2 pinned quick commands + "+N" command palette + "+N" all metrics + last seen */}
+        {(allCommands.length > 0 || overflowMetricsCount > 0 || (showLastSeen && lastSeenRaw)) && (
           <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border shrink-0">
-            {allCommands.length > 0 && (
+            {(allCommands.length > 0 || overflowMetricsCount > 0) && (
               <div className="flex items-center gap-1.5 min-w-0 flex-1">
                 {primaryCommands.map((cmd) => (
                   <Button
@@ -685,6 +708,97 @@ export const DeviceCard = memo(function DeviceCard({
                                 <Play className="h-3 w-3 text-muted-foreground shrink-0" />
                               )}
                             </button>
+                          ))
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                )}
+
+                {overflowMetricsCount > 0 && (
+                  <Popover
+                    open={metricsPopoverOpen}
+                    onOpenChange={(next) => {
+                      setMetricsPopoverOpen(next)
+                      if (!next) setMetricSearch('')
+                    }}
+                  >
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-device-more-metrics
+                        className="h-7 px-2 text-xs gap-1 shrink-0 tabular-nums"
+                        title={t('visualDashboard.allMetrics')}
+                      >
+                        <Activity className="h-3 w-3 shrink-0" />
+                        <span>+{overflowMetricsCount}</span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-64 p-0 rounded-xl border border-border bg-popover shadow-md overflow-hidden"
+                    >
+                      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted-20">
+                        <span className="text-xs font-semibold text-foreground">
+                          {t('visualDashboard.allMetrics')}
+                        </span>
+                        <span className="text-[11px] tabular-nums text-muted-foreground bg-background border border-border px-1.5 py-0.5 rounded-md">
+                          {allScalarMetrics.length}
+                        </span>
+                      </div>
+
+                      {allScalarMetrics.length > 5 && (
+                        <div className="p-2 border-b border-border">
+                          <div className="relative">
+                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                            <Input
+                              value={metricSearch}
+                              onChange={(e) => setMetricSearch(e.target.value)}
+                              placeholder={t('visualDashboard.searchMetrics')}
+                              className="h-8 pl-8 text-xs bg-background"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                        {filteredPaletteMetrics.length === 0 ? (
+                          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                            {t('visualDashboard.noMatchingMetrics')}
+                          </div>
+                        ) : (
+                          filteredPaletteMetrics.map((m) => (
+                            <div
+                              key={m.key}
+                              className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg hover:bg-muted-20"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium text-foreground truncate" title={m.label}>
+                                  {m.label}
+                                </div>
+                                {m.key !== m.label && (
+                                  <div className="text-[10px] font-mono text-muted-foreground truncate">
+                                    {m.key}
+                                  </div>
+                                )}
+                              </div>
+                              {m.isBoolean ? (
+                                <span
+                                  className={cn(
+                                    'shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                                    m.boolVal ? 'bg-success-light text-success' : 'bg-muted-50 text-muted-foreground'
+                                  )}
+                                >
+                                  {m.value}
+                                </span>
+                              ) : (
+                                <span className="shrink-0 text-xs font-semibold tabular-nums text-foreground">
+                                  {m.value}
+                                </span>
+                              )}
+                            </div>
                           ))
                         )}
                       </div>

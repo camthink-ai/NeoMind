@@ -6,9 +6,11 @@
  */
 
 import { useState, useMemo } from 'react'
+import type * as React from 'react'
 import { useTranslation } from 'react-i18next'
 import { Search, X } from 'lucide-react'
 import { dynamicIconMap } from '@/lib/dynamicIcons'
+import { entityIcons } from '@/design-system/icons'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -21,6 +23,12 @@ import {
 import { cn } from '@/lib/utils'
 // Icon categories with their icons (no duplicates across categories)
 const ICON_CATEGORIES = {
+  iot: [
+    'Thermometer', 'Droplets', 'Battery', 'BatteryCharging',
+    'Zap', 'Lightbulb', 'Gauge', 'Fan',
+    'AirVent', 'Lock', 'Unlock', 'DoorOpen',
+    'Shield', 'Server', 'Router', 'Signal',
+  ],
   common: [
     'Settings', 'Home', 'User', 'Users', 'Search', 'Bell', 'Heart',
     'Star', 'Check', 'X', 'Plus', 'Minus', 'Filter', 'Menu',
@@ -82,6 +90,7 @@ export function IconPicker({
   // Get category labels from i18n
   const CATEGORY_LABELS: Record<keyof typeof ICON_CATEGORIES | 'all', string> = {
     all: t('iconPicker.allCategories', 'All'),
+    iot: t('iconPicker.iot'),
     common: t('iconPicker.common', 'Common'),
     status: t('iconPicker.status', 'Status'),
     arrows: t('iconPicker.arrows', 'Arrows'),
@@ -122,9 +131,15 @@ export function IconPicker({
     return ICON_CATEGORIES[activeCategory as keyof typeof ICON_CATEGORIES] || []
   }, [activeCategory, filteredIcons])
 
-  // Get icon component by name - returns JSX element or null
+  // Get icon component by name (Lucide unified + legacy entityIcons fallback)
+  const resolveIcon = (name: string) =>
+    (dynamicIconMap[name] ??
+      entityIcons[name.toLowerCase() as keyof typeof entityIcons]) as
+      | React.ComponentType<{ className?: string }>
+      | undefined
+
   const renderIcon = (name: string, className = 'h-4 w-4') => {
-    const Icon = dynamicIconMap[name]
+    const Icon = resolveIcon(name)
     return Icon ? <Icon className={className} /> : null
   }
 
@@ -286,7 +301,10 @@ export interface IconDisplayProps {
 }
 
 export function IconDisplay({ name, className }: IconDisplayProps) {
-  const Icon = dynamicIconMap[name]
+  const Icon = (dynamicIconMap[name] ??
+    entityIcons[name.toLowerCase() as keyof typeof entityIcons]) as
+    | React.ComponentType<{ className?: string }>
+    | undefined
   if (!Icon) return null
   return <Icon className={className} />
 }
