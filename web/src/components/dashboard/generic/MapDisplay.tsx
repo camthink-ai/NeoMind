@@ -13,6 +13,7 @@ import { createPortal } from 'react-dom'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
+import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import { normalizeImageUrl } from '@/lib/imageUtils'
 import { findDevice } from '@/lib/deviceUtils'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
@@ -1206,29 +1207,14 @@ export function MapDisplay({
       {/* Normal view (hidden when fullscreen to avoid dual rendering) */}
       {!isFullscreen && mapContent}
       {fullscreenOverlay}
-      {fullscreenImage && createPortal(
-        <div
-          className="fixed inset-0 z-[110] bg-overlay-heavy backdrop-blur-sm flex items-center justify-center"
-          onClick={() => setFullscreenImage(null)}
-        >
-          <div className="absolute top-4 left-4 right-4 flex items-center justify-between">
-            <div className="flex items-center gap-3 px-3 py-2 rounded-lg bg-overlay-medium text-white">
-              {fullscreenImage.deviceName && <span className="text-sm font-medium">{fullscreenImage.deviceName}</span>}
-              {fullscreenImage.metricName && <span className="text-xs text-white/70 font-mono">{fullscreenImage.metricName}</span>}
-            </div>
-            <Button variant="ghost" size="icon" className="text-white hover:bg-white/20" onClick={() => setFullscreenImage(null)}>
-              <X className="h-5 w-5" />
-            </Button>
-          </div>
-          <img
-            src={fullscreenImage.src}
-            alt={fullscreenImage.metricName || 'metric'}
-            className="max-w-[95vw] max-h-[90vh] object-contain"
-            onClick={(e) => e.stopPropagation()}
-          />
-        </div>,
-        getPortalRoot()
-      )}
+      <MediaLightbox
+        open={Boolean(fullscreenImage)}
+        onClose={() => setFullscreenImage(null)}
+        src={fullscreenImage?.src}
+        title={fullscreenImage?.deviceName}
+        subtitle={fullscreenImage?.metricName}
+        alt={fullscreenImage?.metricName || 'metric'}
+      />
     </>
   )
 }

@@ -10,16 +10,9 @@ import {
   validateCommandParams,
 } from "@/components/devices/commandParams"
 import { CommandDeliveryLadderPanel } from "@/components/devices/CommandDeliveryLadderPanel"
-import {
-  Dialog,
-  DialogContent,
-  DialogHeader,
-  DialogTitle,
-  DialogDescription,
-} from "@/components/ui/dialog"
-import { ResponsiveTable, type TableColumn, EmptyState, Pagination } from "@/components/shared"
+import { ResponsiveTable, type TableColumn, EmptyState, Pagination, MediaLightbox } from "@/components/shared"
 import { DeviceStatusBadge } from "@/components/shared/DeviceStatusBadge"
-import { ChevronLeft, Send, Clock, Zap, Sparkles, Settings, Info, ChevronRight, X, Image as ImageIcon, Database, Download } from "lucide-react"
+import { ChevronLeft, Send, Clock, Zap, Sparkles, Settings, Info, ChevronRight, Image as ImageIcon, Database, Download } from "lucide-react"
 import { toast } from "@/components/ui/use-toast"
 import { formatTimestamp } from "@/lib/utils/format"
 import { useServerUrl } from "@/lib/server-url"
@@ -890,39 +883,18 @@ export function DeviceDetail({
         })()}
       </UnifiedFormDialog>
 
-      {/* Image Preview Dialog */}
-      <Dialog open={imagePreviewOpen} onOpenChange={setImagePreviewOpen}>
-        <DialogContent className="sm:max-w-4xl p-0 sm:p-0 overflow-hidden z-[110]">
-          <DialogHeader className="sr-only">
-            <DialogTitle>{t('devices:detailPage.preview')}</DialogTitle>
-            <DialogDescription>{t('devices:detailPage.imagePreview')}</DialogDescription>
-          </DialogHeader>
-          <div className="absolute right-4 top-4 flex items-center gap-2 z-10">
-            {previewImageSrc && (
-              <button
-                type="button"
-                onClick={() => downloadImage(previewImageSrc)}
-                className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-overlay-medium text-white transition-colors hover:bg-overlay-heavy"
-                title={t('devices:detailPage.downloadImage')}
-              >
-                <Download className="h-5 w-5" />
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => setImagePreviewOpen(false)}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-full bg-overlay-medium text-white transition-colors hover:bg-overlay-heavy"
-            >
-              <X className="h-5 w-5" />
-            </button>
-          </div>
-          {previewImageSrc && (
-            <div className="flex items-center justify-center min-h-[300px]">
-              <img src={previewImageSrc} alt={t('devices:detailPage.preview')} className="max-w-full max-h-[70vh] object-contain" />
-            </div>
-          )}
-        </DialogContent>
-      </Dialog>
+      {/* Global Fullscreen Image Lightbox */}
+      <MediaLightbox
+        open={imagePreviewOpen}
+        onClose={() => setImagePreviewOpen(false)}
+        src={previewImageSrc}
+        title={device?.name || t('devices:detailPage.preview')}
+        subtitle={t('devices:detailPage.imagePreview')}
+        alt={t('devices:detailPage.preview')}
+        onDownload={() => {
+          if (previewImageSrc) downloadImage(previewImageSrc)
+        }}
+      />
 
       {/* Command Dialog */}
       {selectedCommandDef && (

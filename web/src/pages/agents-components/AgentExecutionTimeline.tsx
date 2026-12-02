@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next"
 import { useIsMobile } from "@/hooks/useMobile"
 import { resolveImageSrc } from "@/lib/imageUtils"
 import { LoadingState } from "@/components/shared/LoadingState"
+import { MediaLightbox } from "@/components/shared/MediaLightbox"
 import { Badge } from "@/components/ui/badge"
 import { Card } from "@/components/ui/card"
 import {
@@ -1158,14 +1159,13 @@ function InputDataImage({ source, image }: { source: string; image: string }) {
           <Maximize2 className="h-3.5 w-3.5 text-white" />
         </div>
       </div>
-      {fullscreen && (
-        <div
-          className="fixed inset-0 z-[110] bg-overlay-heavy flex items-center justify-center"
-          onClick={() => setFullscreen(false)}
-        >
-          <img src={image} alt={source} className="max-w-[90vw] max-h-[90vh] object-contain rounded-lg" />
-        </div>
-      )}
+      <MediaLightbox
+        open={fullscreen}
+        onClose={() => setFullscreen(false)}
+        src={image}
+        title={source}
+        alt={source}
+      />
     </>
   )
 }

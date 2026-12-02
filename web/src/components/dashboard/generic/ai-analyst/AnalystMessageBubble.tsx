@@ -11,7 +11,7 @@ import {
   Cpu,
   Database,
 } from 'lucide-react'
-import { Dialog, DialogContent } from '@/components/ui/dialog'
+import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import { ConclusionContent } from '@/pages/agents-components/ConclusionContent'
 import type { AnalystMessage } from './types'
 import { cn } from "@/lib/utils"
@@ -64,17 +64,13 @@ export function AnalystMessageBubble({ message, streamingContent }: AnalystMessa
             </div>
           </div>
         </div>
-        {fullscreenImage && (
-          <Dialog open={!!fullscreenImage} onOpenChange={() => setFullscreenImage(null)}>
-            <DialogContent className="max-w-4xl p-2 z-[110]">
-              <img
-                src={fullscreenImage}
-                alt="Fullscreen"
-                className="w-full h-auto max-h-[80vh] object-contain rounded-lg"
-              />
-            </DialogContent>
-          </Dialog>
-        )}
+        <MediaLightbox
+          open={Boolean(fullscreenImage)}
+          onClose={() => setFullscreenImage(null)}
+          src={fullscreenImage}
+          title={message.dataSource || t('aiAnalyst.dataSourceFallback')}
+          alt="Fullscreen"
+        />
       </>
     )
   }
@@ -129,17 +125,13 @@ export function AnalystMessageBubble({ message, streamingContent }: AnalystMessa
             </div>
           </div>
         </div>
-        {fullscreenImage && (
-          <Dialog open={!!fullscreenImage} onOpenChange={() => setFullscreenImage(null)}>
-            <DialogContent className="max-w-4xl p-2 z-[110]">
-              <img
-                src={fullscreenImage}
-                alt="Fullscreen"
-                className="w-full h-auto max-h-[80vh] object-contain rounded-lg"
-              />
-            </DialogContent>
-          </Dialog>
-        )}
+        <MediaLightbox
+          open={Boolean(fullscreenImage)}
+          onClose={() => setFullscreenImage(null)}
+          src={fullscreenImage}
+          title={message.dataSource || t('aiAnalyst.dataSourceFallback')}
+          alt="Fullscreen"
+        />
       </>
     )
   }

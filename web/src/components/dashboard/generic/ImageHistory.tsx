@@ -12,10 +12,11 @@ import { Slider } from '@/components/ui/slider'
 import { cn } from '@/lib/utils'
 import { useDataSource } from '@/hooks/useDataSource'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
-import { ImageOff, AlertTriangle, RefreshCw, Images } from 'lucide-react'
+import { ImageOff, AlertTriangle, RefreshCw, Images, Maximize2 } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { LoadingState } from '../shared'
+import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import {
   normalizeImageUrl,
   extractTimestamp,
@@ -326,6 +327,7 @@ export const ImageHistory = memo(function ImageHistory({
   const imageFingerprintsRef = useRef<string[]>([])
   const [currentIndex, setCurrentIndex] = useState(0)
   const [imageLoadState, setImageLoadState] = useState<ImageLoadState>('loading')
+  const [isFullscreen, setIsFullscreen] = useState(false)
   const loadedFingerprintsRef = useRef<Set<string>>(new Set())
 
   const currentImage = images[currentIndex]
@@ -399,37 +401,67 @@ export const ImageHistory = memo(function ImageHistory({
   }
 
   // --- Main render ---
+  const canOpenFullscreen = Boolean(currentImageSrc) && imageLoadState !== 'error'
+  const lightboxTitle = title || currentImage?.label || currentImage?.alt
+  const lightboxSubtitle = currentImage?.timestamp
+    ? formatTimestamp(currentImage.timestamp, i18n.language)
+    : undefined
+
   return (
-    <div className={cn(dashboardCardBase, 'relative flex flex-col overflow-hidden h-full', className)}>
-      <div className={imageHistoryFrameClass(size)}>
-        <img
-          src={currentImageSrc}
-          alt={currentImage?.alt || `Image ${currentIndex + 1}`}
-          className={cn('w-full h-full', imageHistoryObjectFitClass(fit))}
-          onLoad={handleImageLoad}
-          onError={handleImageError}
-        />
+    <>
+      <div className={cn(dashboardCardBase, 'group relative flex flex-col overflow-hidden h-full', className)}>
+        <div className={imageHistoryFrameClass(size)}>
+          <img
+            src={currentImageSrc}
+            alt={currentImage?.alt || `Image ${currentIndex + 1}`}
+            className={cn(
+              'w-full h-full',
+              imageHistoryObjectFitClass(fit),
+              canOpenFullscreen && 'cursor-pointer',
+            )}
+            onClick={() => canOpenFullscreen && setIsFullscreen(true)}
+            onLoad={handleImageLoad}
+            onError={handleImageError}
+          />
 
-        {/* Title + index overlay */}
-        {/* Top-left title badge (index pill lives once in bottom slider) */}
-        <div className={cn(
-          "absolute left-2 flex items-center gap-2 bg-overlay-medium text-white text-xs px-2 py-1 rounded z-10",
-          title && showTitle ? "top-2" : "hidden",
-        )}>
-          {title && showTitle && (
-            <>
-              <Images className="h-4 w-4 text-white/90 shrink-0" />
-              <span className="font-medium text-xs truncate max-w-[140px] text-white drop-shadow-md">{title}</span>
-            </>
-          )}
-        </div>
-
-        {/* Timestamp overlay */}
-        {currentImage?.timestamp && (
-          <div className="absolute top-2 right-2 bg-overlay-medium text-white text-xs px-2 py-1 rounded z-10">
-            {formatTimestamp(currentImage.timestamp, i18n.language)}
+          {/* Title + index overlay */}
+          {/* Top-left title badge (index pill lives once in bottom slider) */}
+          <div className={cn(
+            "absolute left-2 flex items-center gap-2 bg-overlay-medium text-white text-xs px-2 py-1 rounded z-10",
+            title && showTitle ? "top-2" : "hidden",
+          )}>
+            {title && showTitle && (
+              <>
+                <Images className="h-4 w-4 text-white/90 shrink-0" />
+                <span className="font-medium text-xs truncate max-w-[140px] text-white drop-shadow-md">{title}</span>
+              </>
+            )}
           </div>
-        )}
+
+          {/* Top-right timestamp + fullscreen trigger */}
+          {(currentImage?.timestamp || canOpenFullscreen) && (
+            <div className="absolute top-2 right-2 flex items-center gap-1.5 z-10">
+              {currentImage?.timestamp && (
+                <div className="bg-overlay-medium text-white text-xs px-2 py-1 rounded">
+                  {formatTimestamp(currentImage.timestamp, i18n.language)}
+                </div>
+              )}
+              {canOpenFullscreen && (
+                <button
+                  type="button"
+                  aria-label={t('imageDisplay.viewFullscreen')}
+                  title={t('imageDisplay.viewFullscreen')}
+                  onClick={(e) => {
+                    e.stopPropagation()
+                    setIsFullscreen(true)
+                  }}
+                  className="h-6 w-6 rounded bg-overlay-medium text-white inline-flex items-center justify-center opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity hover:bg-overlay-heavy"
+                >
+                  <Maximize2 className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </div>
+          )}
 
         {/* Label overlay */}
         {currentImage?.label && (
@@ -473,5 +505,14 @@ export const ImageHistory = memo(function ImageHistory({
         )}
       </div>
     </div>
+      <MediaLightbox
+        open={isFullscreen}
+        onClose={() => setIsFullscreen(false)}
+        src={currentImageSrc}
+        title={lightboxTitle}
+        subtitle={lightboxSubtitle}
+        alt={currentImage?.alt || `Image ${currentIndex + 1}`}
+      />
+    </>
   )
 })

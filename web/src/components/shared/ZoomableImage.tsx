@@ -11,11 +11,7 @@ import { useState, type MouseEvent } from "react"
 import { useTranslation } from "react-i18next"
 import { Maximize2 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import {
-  Dialog,
-  DialogContent,
-  DialogTitle,
-} from "@/components/ui/dialog"
+import { MediaLightbox } from "./MediaLightbox"
 
 interface ZoomableImageProps {
   src: string
@@ -116,19 +112,13 @@ export function ZoomableImage({
         </span>
       </span>
 
-      <Dialog open={open} onOpenChange={setOpen}>
-        <DialogContent
-          fullScreenOnMobile={false}
-          className="max-w-[92vw] overflow-hidden border-none bg-transparent p-2 text-white shadow-none sm:max-w-[92vw] sm:p-2"
-        >
-          <DialogTitle className="sr-only">{description}</DialogTitle>
-          <img
-            src={src}
-            alt={alt ?? ""}
-            className="mx-auto max-h-[85vh] w-auto max-w-full rounded-lg object-contain"
-          />
-        </DialogContent>
-      </Dialog>
+      <MediaLightbox
+        open={open}
+        onClose={() => setOpen(false)}
+        src={src}
+        title={description}
+        alt={alt ?? ""}
+      />
     </>
   )
 }

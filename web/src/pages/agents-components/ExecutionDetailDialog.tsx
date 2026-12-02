@@ -14,7 +14,9 @@ import {
   ChevronUp,
   Check,
   X,
+  Maximize2,
 } from "lucide-react"
+import { MediaLightbox } from "@/components/shared/MediaLightbox"
 import { api } from "@/lib/api"
 import { resolveImageSrc } from "@/lib/imageUtils"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
@@ -177,9 +179,12 @@ export function ExecutionDetailDialog({
   const [execution, setExecution] = useState<AgentExecutionDetail | null>(null)
   const [loading, setLoading] = useState(false)
   const [expandedDataIndices, setExpandedDataIndices] = useState<Set<number>>(new Set())
+  const [previewImage, setPreviewImage] = useState<{ src: string; title: string } | null>(null)
 
   useEffect(() => {
-    if (open && agentId && executionId) {
+    if (!open) {
+      setPreviewImage(null)
+    } else if (agentId && executionId) {
       loadExecution()
     }
   }, [open, agentId, executionId])
@@ -226,7 +231,8 @@ export function ExecutionDetailDialog({
   }
 
   return (
-    <UnifiedFormDialog
+    <>
+      <UnifiedFormDialog
       open={open}
       onOpenChange={onOpenChange}
       title={t('agents:execution.title', { defaultValue: 'Execution' }) + ' #' + executionId?.slice(-6)}
@@ -478,12 +484,37 @@ export function ExecutionDetailDialog({
                           </div>
 
                           {hasImage && (
-                            <div className="p-2 bg-overlay-light">
+                            <div
+                              role="button"
+                              tabIndex={0}
+                              onClick={() =>
+                                setPreviewImage({
+                                  src: imageData!.src,
+                                  title: `${data.source} · ${t('agents:execution.inputImage', { defaultValue: 'Input Image' })}`,
+                                })
+                              }
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter' || e.key === ' ') {
+                                  e.preventDefault()
+                                  setPreviewImage({
+                                    src: imageData!.src,
+                                    title: `${data.source} · ${t('agents:execution.inputImage', { defaultValue: 'Input Image' })}`,
+                                  })
+                                }
+                              }}
+                              className="group relative p-2 bg-overlay-light cursor-zoom-in"
+                            >
                               <img
                                 src={imageData!.src}
                                 alt={`${data.source} - ${t('agents:execution.inputImage', { defaultValue: 'Input Image' })}`}
                                 className="w-full max-h-[200px] object-contain rounded-md bg-background"
                               />
+                              <span
+                                aria-hidden="true"
+                                className="pointer-events-none absolute top-3 right-3 h-6 w-6 rounded bg-overlay-medium text-white inline-flex items-center justify-center opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100 transition-opacity"
+                              >
+                                <Maximize2 className="h-3.5 w-3.5" />
+                              </span>
                             </div>
                           )}
 
@@ -681,5 +712,13 @@ export function ExecutionDetailDialog({
         </div>
       )}
     </UnifiedFormDialog>
+    <MediaLightbox
+      open={Boolean(previewImage)}
+      onClose={() => setPreviewImage(null)}
+      src={previewImage?.src}
+      title={previewImage?.title}
+      alt={previewImage?.title}
+    />
+    </>
   )
 }

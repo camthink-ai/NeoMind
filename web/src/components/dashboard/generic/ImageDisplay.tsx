@@ -7,17 +7,16 @@
  */
 
 import { useState, useCallback, useRef, useEffect, useMemo, memo } from 'react'
-import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { getPortalRoot } from '@/lib/portal'
 import { useDataSource } from '@/hooks/useDataSource'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
-import { Maximize2, Minimize2, Download, ImageOff, AlertTriangle, RefreshCw, Image as ImageIcon } from 'lucide-react'
+import { Maximize2, Download, ImageOff, AlertTriangle, RefreshCw, Image as ImageIcon } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { LoadingState } from '../shared'
+import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import {
   normalizeImageUrl,
   extractImageValue,
@@ -49,24 +48,6 @@ export interface ImageDisplayProps {
 
   className?: string
 }
-
-// ============================================================================
-// Fullscreen overlay (stable — own component avoids parent re-renders)
-// ============================================================================
-
-const FullscreenImage = memo(function FullscreenImage({ src, alt, onClose }: {
-  src: string | undefined; alt: string; onClose: () => void
-}) {
-  if (!src) return null
-  return (
-    <div className="fixed inset-0 z-[110] bg-bg-95 backdrop-blur-sm flex items-center justify-center" onClick={onClose}>
-      <Button variant="ghost" size="icon" className="absolute top-4 right-4" onClick={onClose}>
-        <Minimize2 className="h-5 w-5" />
-      </Button>
-      <img src={src} alt={alt} className="max-w-[95vw] max-h-[95vh] object-contain" onClick={(e) => e.stopPropagation()} />
-    </div>
-  )
-})
 
 // ============================================================================
 // Helpers
@@ -326,10 +307,15 @@ export const ImageDisplay = memo(function ImageDisplay({
         )}
       </div>
 
-      {isFullscreen && createPortal(
-        <FullscreenImage src={originalSrc} alt={altText} onClose={() => setIsFullscreen(false)} />,
-        getPortalRoot(),
-      )}
+      <MediaLightbox
+        open={isFullscreen}
+        onClose={() => setIsFullscreen(false)}
+        src={originalSrc}
+        title={title || altText}
+        alt={altText}
+        downloadable={downloadable}
+        onDownload={handleDownload}
+      />
     </>
   )
 })
