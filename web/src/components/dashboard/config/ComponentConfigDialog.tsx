@@ -511,7 +511,7 @@ export function ComponentConfigDialog({
       <FullScreenDialogContent className="!p-0">
         <div className="h-full w-full flex">
           {/* Left: Proportional True-Pixel Preview */}
-          <div className="w-[36%] min-w-[300px] max-w-[440px] shrink-0 flex flex-col overflow-hidden border-r border-border">
+          <div data-preview-pane className="flex-1 min-w-0 flex flex-col overflow-hidden border-r border-border">
             <ComponentPreview
               key={previewKey}
               componentType={componentType}
@@ -528,7 +528,7 @@ export function ComponentConfigDialog({
           </div>
 
           {/* Right: Standardized Tabs */}
-          <div className="flex-1 flex flex-col overflow-hidden min-w-0 bg-background">
+          <div data-editor-pane className="flex-1 min-w-0 flex flex-col overflow-hidden bg-background">
             <Tabs
               value={configTabValue}
               onValueChange={(v) => setConfigTabValue(v as ConfigTabValue)}
@@ -560,7 +560,7 @@ export function ComponentConfigDialog({
               </TabsContent>
 
               {hasDataSource && (
-                <TabsContent value="datasource" className="flex-1 min-h-0 overflow-y-auto mt-0">
+                <TabsContent value="datasource" className="flex-1 min-h-0 flex flex-col overflow-hidden mt-0 bg-muted-20">
                   {dataSourceSection ? (
                     <>
                       <UnifiedDataSourceConfig
@@ -570,23 +570,28 @@ export function ComponentConfigDialog({
                         multiple={multiple}
                         maxSources={maxSources}
                         suggestedMode={suggestedMode}
+                        className="flex-1 min-h-0"
                       />
                       {dataSourceSections.length > 1 && (
-                        <div className="px-5 py-3 border-t">
-                          <ConfigRenderer sections={dataSourceSections.slice(1)} />
+                        <div className="p-3 border-t border-border bg-muted-20 shrink-0 max-h-[38%] overflow-y-auto">
+                          <div className="rounded-xl border border-border bg-card shadow-xs p-3.5">
+                            <ConfigRenderer sections={dataSourceSections.slice(1)} />
+                          </div>
                         </div>
                       )}
                     </>
                   ) : (
-                    <div className="p-4">
-                      <ConfigRenderer sections={dataSourceSections} />
+                    <div className="flex-1 min-h-0 overflow-y-auto p-4">
+                      <div className="rounded-xl border border-border bg-card shadow-xs p-3.5">
+                        <ConfigRenderer sections={dataSourceSections} />
+                      </div>
                     </div>
                   )}
                 </TabsContent>
               )}
 
               {shouldShowDataTransform && (
-                <TabsContent value="transform" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
+                <TabsContent value="transform" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0 bg-muted-20">
                   <DataTransformConfig
                     dataSource={previewDataSource}
                     onChange={handleDataTransformChange}
@@ -596,8 +601,10 @@ export function ComponentConfigDialog({
               )}
 
               {hasAdvancedConfig && (
-                <TabsContent value="advanced" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
-                  <ConfigRenderer sections={advancedSections} />
+                <TabsContent value="advanced" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0 bg-muted-20">
+                  <div className="rounded-xl border border-border bg-card shadow-xs p-3.5">
+                    <ConfigRenderer sections={advancedSections} />
+                  </div>
                 </TabsContent>
               )}
             </Tabs>

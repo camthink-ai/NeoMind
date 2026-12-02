@@ -169,10 +169,14 @@ describe('Standardized Component Config Schemas & Dialog', () => {
         />
       )
 
-      const previewPane = document.querySelector('.border-r.border-border.shrink-0')
-      expect(previewPane, `${type} desktop preview pane should be bounded`).not.toBeNull()
-      expect(previewPane?.className).toContain('max-w-[440px]')
-      expect(previewPane?.className).not.toContain('flex-1')
+      const previewPane = document.querySelector('[data-preview-pane]')
+      const editorPane = document.querySelector('[data-editor-pane]')
+      expect(previewPane, `${type} desktop preview pane should exist`).not.toBeNull()
+      expect(editorPane, `${type} desktop editor pane should exist`).not.toBeNull()
+      expect(previewPane?.className).toContain('flex-1')
+      expect(previewPane?.className).toContain('min-w-0')
+      expect(editorPane?.className).toContain('flex-1')
+      expect(editorPane?.className).toContain('min-w-0')
 
       const sectionCards = document.querySelectorAll('[data-config-section-card]')
       expect(sectionCards.length, `${type} should render grouped config section cards`).toBeGreaterThanOrEqual(1)

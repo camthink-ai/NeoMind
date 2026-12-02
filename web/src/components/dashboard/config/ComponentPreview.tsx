@@ -219,7 +219,7 @@ export const ComponentPreview = memo(function ComponentPreview({
   }, [measureStage])
 
   const effectiveAvail = stageSize ?? {
-    availW: fillContainer ? 380 : 320,
+    availW: fillContainer ? 560 : 320,
     availH: fillContainer ? 420 : Math.max(100, maxContentHeight - 16),
   }
 

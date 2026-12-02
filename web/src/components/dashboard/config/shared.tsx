@@ -11,7 +11,7 @@ export function ItemBadge({ itemType, t }: { itemType: 'template' | 'ai' | 'virt
     info: { label: t('dataSource.badgeInfo'), className: 'bg-warning-light text-warning border-warning' },
   }[itemType]
   return (
-    <span className={cn('px-1.5 py-0.5', textNano, 'font-medium rounded-[3px] border shrink-0', config.className)}>
+    <span className={cn('px-1.5 py-0.5', textNano, 'font-medium rounded-md border border-transparent shrink-0', config.className)}>
       {config.label}
     </span>
   )
@@ -20,15 +20,15 @@ export function ItemBadge({ itemType, t }: { itemType: 'template' | 'ai' | 'virt
 export function DataIndicator({ hasData, count, t }: { hasData: boolean | null; count?: number; t: (key: string) => string }) {
   if (hasData === true) {
     return (
-      <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-success-light border border-success-light" title={`${t('dataSource.hasHistoricalData')} (${count ?? 0} ${t('dataSource.dataPoints')})`}>
+      <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-success-light border border-success-light" title={`${t('dataSource.hasHistoricalData')} (${count ?? 0} ${t('dataSource.dataPoints')})`}>
         <Circle className="h-1.5 w-1.5 fill-success text-success" />
-        <span className={cn(textNano, "text-success font-medium")}>{count ?? 0}</span>
+        <span className={cn(textNano, "text-success font-medium tabular-nums")}>{count ?? 0}</span>
       </div>
     )
   }
   if (hasData === false) {
     return (
-      <div className="flex items-center gap-1 px-1.5 py-0.5 rounded bg-muted-30 border border-muted" title={t('dataSource.noHistoricalData')}>
+      <div className="flex items-center gap-1 px-1.5 py-0.5 rounded-md bg-muted-30 border border-muted" title={t('dataSource.noHistoricalData')}>
         <Circle className="h-1.5 w-1.5 fill-muted-foreground text-muted-foreground" />
         <span className={cn(textNano, "text-muted-foreground")}>{t('dataSource.noData')}</span>
       </div>
