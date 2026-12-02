@@ -8,7 +8,7 @@
 
 import { memo, useRef, useEffect, useState, useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Eye, Loader2, Minus, Plus, Sparkles } from 'lucide-react'
+import { Check, Eye, LayoutGrid, Loader2, Minus, Plus, Sparkles } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import ComponentRenderer from '@/components/dashboard/registry/ComponentRenderer'
 import { getComponentMeta } from '@/components/dashboard/registry/registry'
@@ -253,14 +253,20 @@ export const ComponentPreview = memo(function ComponentPreview({
   return (
     <div className={cn('flex flex-col overflow-hidden', fillContainer && 'h-full', className)}>
       {showHeader && (
-        <div className="flex items-center justify-between px-3 py-2 border-b bg-muted-30 shrink-0">
-          <div className="flex items-center gap-2">
-            <Eye className="h-4 w-4 text-muted-foreground" />
-            <span className="text-sm font-medium">{t('componentPreview.title')}</span>
+        <div className="flex items-center justify-between gap-2 px-4 h-12 border-b border-border bg-card shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="h-4 w-4 text-muted-foreground shrink-0" />
+            <span className="text-sm font-medium shrink-0">{t('componentPreview.title')}</span>
+            <span className="px-2 py-0.5 rounded-md bg-muted-30 text-[11px] font-medium text-muted-foreground truncate">
+              {meta?.name || componentType}
+            </span>
             {isTransitioning && (
-              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground" />
+              <Loader2 className="h-4 w-4 animate-spin text-muted-foreground shrink-0" />
             )}
           </div>
+          <span className="px-2 py-0.5 rounded-md bg-muted-30 text-[11px] tabular-nums text-muted-foreground shrink-0">
+            {frame.naturalW}×{frame.naturalH}px · {Math.round(frame.scale * 100)}%
+          </span>
         </div>
       )}
 
@@ -300,88 +306,117 @@ export const ComponentPreview = memo(function ComponentPreview({
         </div>
       </div>
 
-      {/* Footer with grid units, natural pixels, scale percentage & interactive W×H controls */}
-      <div className="px-3 py-2 border-t shrink-0 bg-background">
-        <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground flex-wrap">
-          <span className="truncate font-medium text-foreground">{meta?.name || componentType}</span>
-          <div className="flex items-center gap-2 shrink-0 tabular-nums ml-auto">
-            {onSizeChange ? (
-              <div data-preview-size-controls className="inline-flex items-center gap-1.5 flex-wrap justify-end">
-                <div className="inline-flex items-center rounded-md border border-border bg-card h-6 overflow-hidden">
-                  <span className="px-1.5 text-[10px] font-medium text-muted-foreground border-r border-border bg-muted-20 leading-6">
-                    {t('visualDashboard.gridWidth')}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Decrease grid width"
-                    disabled={defaultW <= (minW ?? 1)}
-                    onClick={() => onSizeChange(Math.max(minW ?? 1, defaultW - 1), defaultH)}
-                    className="h-6 w-5 inline-flex items-center justify-center hover:bg-muted-30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Minus className="h-2.5 w-2.5" />
-                  </button>
-                  <span data-preview-grid-w className="px-1.5 text-[11px] font-semibold text-foreground min-w-[18px] text-center">
-                    {defaultW}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Increase grid width"
-                    disabled={defaultW >= (maxW ?? 12)}
-                    onClick={() => onSizeChange(Math.min(maxW ?? 12, defaultW + 1), defaultH)}
-                    className="h-6 w-5 inline-flex items-center justify-center hover:bg-muted-30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Plus className="h-2.5 w-2.5" />
-                  </button>
-                </div>
+      {/* Dedicated Card Size Dock with tactile W×H steppers & style-linked recommendation */}
+      <div className="px-4 py-3 border-t border-border shrink-0 bg-card">
+        {onSizeChange ? (
+          <div>
+            <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <LayoutGrid className="h-3.5 w-3.5 text-primary shrink-0" />
+                <span className="text-xs font-semibold text-foreground">
+                  {t('visualDashboard.cardSize')}
+                </span>
+                <span className="text-[11px] text-muted-foreground tabular-nums">
+                  {defaultW} × {defaultH}
+                </span>
+              </div>
 
-                <span className="text-muted-foreground text-[11px]">×</span>
-
-                <div className="inline-flex items-center rounded-md border border-border bg-card h-6 overflow-hidden">
-                  <span className="px-1.5 text-[10px] font-medium text-muted-foreground border-r border-border bg-muted-20 leading-6">
-                    {t('visualDashboard.gridHeight')}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Decrease grid height"
-                    disabled={defaultH <= (minH ?? 1)}
-                    onClick={() => onSizeChange(defaultW, Math.max(minH ?? 1, defaultH - 1))}
-                    className="h-6 w-5 inline-flex items-center justify-center hover:bg-muted-30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Minus className="h-2.5 w-2.5" />
-                  </button>
-                  <span data-preview-grid-h className="px-1.5 text-[11px] font-semibold text-foreground min-w-[18px] text-center">
-                    {defaultH}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="Increase grid height"
-                    disabled={defaultH >= (maxH ?? 12)}
-                    onClick={() => onSizeChange(defaultW, Math.min(maxH ?? 12, defaultH + 1))}
-                    className="h-6 w-5 inline-flex items-center justify-center hover:bg-muted-30 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
-                  >
-                    <Plus className="h-2.5 w-2.5" />
-                  </button>
-                </div>
-
-                {recommendedSize && (recommendedSize.w !== defaultW || recommendedSize.h !== defaultH) && (
+              {recommendedSize && (
+                recommendedSize.w !== defaultW || recommendedSize.h !== defaultH ? (
                   <button
                     type="button"
                     data-apply-recommended-size
                     onClick={() => onSizeChange(recommendedSize.w, recommendedSize.h)}
-                    className="inline-flex items-center gap-1 h-6 px-2 rounded-md border border-primary bg-primary-light text-primary text-[11px] font-medium hover:bg-primary hover:text-primary-foreground transition-colors"
+                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-primary bg-primary-light text-primary text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors shrink-0"
                   >
-                    <Sparkles className="h-2.5 w-2.5" />
-                    <span>{t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}</span>
+                    <Sparkles className="h-3 w-3 shrink-0" />
+                    <span>
+                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
+                    </span>
                   </button>
-                )}
+                ) : (
+                  <span className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-muted-30 text-muted-foreground text-xs font-medium shrink-0">
+                    <Check className="h-3 w-3 text-success shrink-0" />
+                    <span>
+                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
+                    </span>
+                  </span>
+                )
+              )}
+            </div>
+
+            <div data-preview-size-controls className="flex items-center gap-3 flex-wrap">
+              <div className="inline-flex items-center rounded-lg border border-border bg-background shadow-xs overflow-hidden h-9">
+                <span className="px-2.5 h-full inline-flex items-center text-xs font-medium text-muted-foreground bg-muted-30 border-r border-border select-none">
+                  {t('visualDashboard.gridWidth')}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Decrease grid width"
+                  disabled={defaultW <= (minW ?? 1)}
+                  onClick={() => onSizeChange(Math.max(minW ?? 1, defaultW - 1), defaultH)}
+                  className="h-9 w-9 inline-flex items-center justify-center hover:bg-muted-50 active:bg-muted disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <span
+                  data-preview-grid-w
+                  className="min-w-[38px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
+                >
+                  {defaultW}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Increase grid width"
+                  disabled={defaultW >= (maxW ?? 12)}
+                  onClick={() => onSizeChange(Math.min(maxW ?? 12, defaultW + 1), defaultH)}
+                  className="h-9 w-9 inline-flex items-center justify-center hover:bg-muted-50 active:bg-muted disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
               </div>
-            ) : (
-              <span>{defaultW}×{defaultH}</span>
-            )}
-            <span>{frame.naturalW}×{frame.naturalH}px</span>
-            <span>{Math.round(frame.scale * 100)}%</span>
+
+              <span className="text-sm font-medium text-muted-foreground select-none">×</span>
+
+              <div className="inline-flex items-center rounded-lg border border-border bg-background shadow-xs overflow-hidden h-9">
+                <span className="px-2.5 h-full inline-flex items-center text-xs font-medium text-muted-foreground bg-muted-30 border-r border-border select-none">
+                  {t('visualDashboard.gridHeight')}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Decrease grid height"
+                  disabled={defaultH <= (minH ?? 1)}
+                  onClick={() => onSizeChange(defaultW, Math.max(minH ?? 1, defaultH - 1))}
+                  className="h-9 w-9 inline-flex items-center justify-center hover:bg-muted-50 active:bg-muted disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Minus className="h-4 w-4" />
+                </button>
+                <span
+                  data-preview-grid-h
+                  className="min-w-[38px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
+                >
+                  {defaultH}
+                </span>
+                <button
+                  type="button"
+                  aria-label="Increase grid height"
+                  disabled={defaultH >= (maxH ?? 12)}
+                  onClick={() => onSizeChange(defaultW, Math.min(maxH ?? 12, defaultH + 1))}
+                  className="h-9 w-9 inline-flex items-center justify-center hover:bg-muted-50 active:bg-muted disabled:opacity-35 disabled:cursor-not-allowed transition-colors"
+                >
+                  <Plus className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
           </div>
-        </div>
+        ) : (
+          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+            <span className="truncate font-medium text-foreground">{meta?.name || componentType}</span>
+            <span className="tabular-nums shrink-0">
+              {defaultW}×{defaultH} · {frame.naturalW}×{frame.naturalH}px · {Math.round(frame.scale * 100)}%
+            </span>
+          </div>
+        )}
       </div>
     </div>
   )

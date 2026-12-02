@@ -726,4 +726,45 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.queryByText('Old Metric')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /old_cmd|Old Command/ })).not.toBeInTheDocument()
   })
+
+  it('DeviceCard opens image lightbox globally in a portal with zoom controls and closes on Escape', async () => {
+    mockGetDeviceCurrent.mockResolvedValue({
+      device: { id: 'cam-1', device_id: 'cam-1', name: 'Smart Cam', online: true, last_seen: new Date().toISOString() },
+      metrics: {
+        snapshot_image: {
+          name: 'snapshot_image',
+          display_name: 'Snapshot',
+          unit: '',
+          data_type: 'binary',
+          value: '/api/images/cam1.jpg',
+          is_virtual: false,
+        },
+      },
+      commands: [],
+    })
+
+    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as any
+    const { container } = render(<DeviceCard dataSource={ds} />)
+
+    await waitFor(() => {
+      expect(container.querySelector('[data-device-media-stage]')).not.toBeNull()
+    })
+
+    fireEvent.click(screen.getByLabelText('visualDashboard.fullscreen'))
+
+    // Lightbox mounts via global portal OUTSIDE the DeviceCard container
+    expect(container.querySelector('[data-device-media-lightbox="true"]')).toBeNull()
+    const portalLightbox = document.querySelector('[data-device-media-lightbox="true"]')
+    expect(portalLightbox).not.toBeNull()
+
+    expect(document.querySelector('[data-lightbox-zoom]')?.textContent).toBe('100%')
+    fireEvent.click(screen.getByLabelText('Zoom in'))
+    expect(document.querySelector('[data-lightbox-zoom]')?.textContent).toBe('150%')
+
+    fireEvent.click(screen.getByLabelText('Zoom out'))
+    expect(document.querySelector('[data-lightbox-zoom]')?.textContent).toBe('100%')
+
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(document.querySelector('[data-device-media-lightbox="true"]')).toBeNull()
+  })
 })

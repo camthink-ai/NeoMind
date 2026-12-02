@@ -281,10 +281,14 @@ describe('Standardized Component Config Schemas & Dialog', () => {
 
     const sizeControls = document.querySelector('[data-preview-size-controls]')
     expect(sizeControls).not.toBeNull()
+    expect(screen.getByText('visualDashboard.cardSize')).toBeInTheDocument()
+    const increaseHeightBtn = screen.getByLabelText('Increase grid height')
+    expect(increaseHeightBtn.className).toContain('h-9')
+    expect(increaseHeightBtn.className).toContain('w-9')
     expect(document.querySelector('[data-preview-grid-w]')?.textContent).toBe('4')
     expect(document.querySelector('[data-preview-grid-h]')?.textContent).toBe('1')
 
-    fireEvent.click(screen.getByLabelText('Increase grid height'))
+    fireEvent.click(increaseHeightBtn)
     expect(onSizeChange).toHaveBeenCalledWith(4, 2)
 
     const recommendedBtn = document.querySelector('[data-apply-recommended-size]') as HTMLElement | null

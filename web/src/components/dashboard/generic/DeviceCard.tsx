@@ -8,10 +8,12 @@
  */
 
 import { useState, useEffect, useMemo, useCallback, memo } from 'react'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import {
   Activity,
   Camera,
+  Download,
   Loader2,
   Maximize2,
   Play,
@@ -20,8 +22,11 @@ import {
   Terminal,
   Video,
   X,
+  ZoomIn,
+  ZoomOut,
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { getPortalRoot } from '@/lib/portal'
 import { findDevice } from '@/lib/deviceUtils'
 import { formatRelativeTime } from '@/lib/utils/format'
 import { api } from '@/lib/api'
@@ -214,6 +219,7 @@ export const DeviceCard = memo(function DeviceCard({
 
   const [sendingCmd, setSendingCmd] = useState<string | null>(null)
   const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [lightboxZoom, setLightboxZoom] = useState(1)
   const [cmdPopoverOpen, setCmdPopoverOpen] = useState(false)
   const [cmdSearch, setCmdSearch] = useState('')
   const [metricsPopoverOpen, setMetricsPopoverOpen] = useState(false)
@@ -227,6 +233,7 @@ export const DeviceCard = memo(function DeviceCard({
     setMetricSearch('')
     setActiveParamCommand(null)
     setLightboxOpen(false)
+    setLightboxZoom(1)
     if (!targetDeviceId) {
       return
     }
@@ -243,6 +250,20 @@ export const DeviceCard = memo(function DeviceCard({
       cancelled = true
     }
   }, [targetDeviceId])
+
+  useEffect(() => {
+    if (!lightboxOpen) {
+      setLightboxZoom(1)
+      return
+    }
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setLightboxOpen(false)
+      }
+    }
+    window.addEventListener('keydown', handleKeyDown)
+    return () => window.removeEventListener('keydown', handleKeyDown)
+  }, [lightboxOpen])
 
   const liveValues = useMemo<Record<string, unknown>>(() => {
     if (!targetDeviceId) return {}
@@ -845,38 +866,115 @@ export const DeviceCard = memo(function DeviceCard({
         )}
       </div>
 
-      {/* Media fullscreen lightbox */}
-      {lightboxOpen && primaryMedia && (
-        <div
-          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
-          onClick={() => setLightboxOpen(false)}
-        >
-          <button
-            type="button"
+      {/* Global media fullscreen lightbox (rendered via portal to escape grid transforms) */}
+      {lightboxOpen &&
+        primaryMedia &&
+        createPortal(
+          <div
+            data-device-media-lightbox="true"
+            className="fixed inset-0 z-[110] bg-black/85 backdrop-blur-sm flex flex-col"
             onClick={() => setLightboxOpen(false)}
-            className="absolute top-4 right-4 h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors"
-            aria-label={t('common.close')}
           >
-            <X className="h-5 w-5" />
-          </button>
-          <div onClick={(e) => e.stopPropagation()} className="max-w-[95vw] max-h-[90vh]">
-            {primaryMedia.kind === 'video' ? (
-              <video
-                src={primaryMedia.src}
-                controls
-                autoPlay
-                className="max-w-[95vw] max-h-[90vh] rounded-lg object-contain"
-              />
-            ) : (
-              <img
-                src={primaryMedia.src}
-                alt={primaryMedia.label}
-                className="max-w-[95vw] max-h-[90vh] rounded-lg object-contain"
-              />
-            )}
-          </div>
-        </div>
-      )}
+            <div
+              className="flex items-center justify-between gap-3 px-4 py-3 shrink-0 text-white border-b border-white/10"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center gap-2 min-w-0">
+                {primaryMedia.kind === 'video' ? (
+                  <Video className="h-4 w-4 text-primary shrink-0" />
+                ) : (
+                  <Camera className="h-4 w-4 text-primary shrink-0" />
+                )}
+                <span className="text-sm font-medium truncate">
+                  {deviceName} · {primaryMedia.label}
+                </span>
+              </div>
+
+              <div className="flex items-center gap-1.5 shrink-0">
+                {primaryMedia.kind === 'image' && (
+                  <>
+                    <button
+                      type="button"
+                      aria-label="Zoom out"
+                      disabled={lightboxZoom <= 1}
+                      onClick={() => setLightboxZoom((z) => Math.max(1, Math.round((z - 0.5) * 10) / 10))}
+                      className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors"
+                    >
+                      <ZoomOut className="h-4 w-4" />
+                    </button>
+                    <button
+                      type="button"
+                      data-lightbox-zoom
+                      onClick={() => setLightboxZoom(1)}
+                      className="h-8 px-2.5 rounded-lg bg-white/10 hover:bg-white/20 text-xs font-medium tabular-nums inline-flex items-center justify-center transition-colors"
+                    >
+                      {Math.round(lightboxZoom * 100)}%
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Zoom in"
+                      disabled={lightboxZoom >= 3}
+                      onClick={() => setLightboxZoom((z) => Math.min(3, Math.round((z + 0.5) * 10) / 10))}
+                      className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center justify-center transition-colors"
+                    >
+                      <ZoomIn className="h-4 w-4" />
+                    </button>
+                    <a
+                      href={primaryMedia.src}
+                      download={`${deviceName || 'device'}-${primaryMedia.key}`}
+                      aria-label={t('imageDisplay.download')}
+                      className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 inline-flex items-center justify-center transition-colors"
+                    >
+                      <Download className="h-4 w-4" />
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setLightboxOpen(false)}
+                  className="h-8 w-8 rounded-lg bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors"
+                  aria-label={t('common.close')}
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+
+            <div
+              className="flex-1 min-h-0 overflow-auto flex p-4"
+              onClick={() => setLightboxOpen(false)}
+            >
+              <div className="m-auto" onClick={(e) => e.stopPropagation()}>
+                {primaryMedia.kind === 'video' ? (
+                  <video
+                    src={primaryMedia.src}
+                    controls
+                    autoPlay
+                    className="max-w-[92vw] max-h-[82vh] rounded-lg object-contain shadow-2xl"
+                  />
+                ) : (
+                  <img
+                    src={primaryMedia.src}
+                    alt={primaryMedia.label}
+                    onClick={() => setLightboxZoom((z) => (z > 1 ? 1 : 2))}
+                    className={cn(
+                      'rounded-lg shadow-2xl select-none transition-all duration-150',
+                      lightboxZoom > 1
+                        ? 'cursor-zoom-out max-w-none'
+                        : 'max-w-[92vw] max-h-[82vh] object-contain cursor-zoom-in',
+                    )}
+                    style={
+                      lightboxZoom > 1
+                        ? { width: `${Math.round(lightboxZoom * 72)}vw`, height: 'auto' }
+                        : undefined
+                    }
+                  />
+                )}
+              </div>
+            </div>
+          </div>,
+          getPortalRoot(),
+        )}
 
       {/* Parameterized command dialog */}
       <UnifiedFormDialog

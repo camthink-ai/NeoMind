@@ -137,6 +137,7 @@
     "pinnedMetricsHint": "Leave empty to auto-select key metrics",
     "pinnedCommands": "Pinned Quick Commands",
     "pinnedCommandsHint": "First 2 stay in footer; others go into +N menu",
+    "cardSize": "Card Size",
     "recommendedSize": "Recommended",
     "gridWidth": "W",
     "gridHeight": "H",
