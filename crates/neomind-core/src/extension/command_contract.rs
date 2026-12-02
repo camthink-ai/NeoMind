@@ -3633,6 +3633,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn nm247_ai_extension_catalog_lists_published_pair() {
         for id in ["weather-nm247-cat", "ocr-nm247-cat", "yolo-nm247-cat"] {
             invalidate_instance_capability(id);
@@ -3669,10 +3670,19 @@ mod tests {
         }
     }
 
+    struct Nm252FixturesDropGuard;
+
+    impl Drop for Nm252FixturesDropGuard {
+        fn drop(&mut self) {
+            clear_nm252_search_fixtures();
+        }
+    }
+
     #[test]
     #[serial_test::serial]
     fn nm252_search_ranks_weather_in_top3_among_many() {
         clear_nm252_search_fixtures();
+        let _cleanup = Nm252FixturesDropGuard;
         let weather = "weather-nm252-search";
         invalidate_instance_capability(weather);
         let gen = begin_instance_generation(weather);
@@ -3995,6 +4005,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn nm247_catalog_honors_ai_enabled_and_disabled_commands() {
         let id = "weather-nm247-ai-vis";
         invalidate_instance_capability(id);
@@ -4051,6 +4062,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn nm247_catalog_skips_without_ai_visibility_policy() {
         let id = "weather-nm247-no-policy";
         invalidate_instance_capability(id);
@@ -4074,6 +4086,7 @@ mod tests {
     }
 
     #[test]
+    #[serial_test::serial]
     fn nm247_catalog_byte_budget_keeps_complete_entries() {
         for id in ["a-nm247-budget", "b-nm247-budget", "c-nm247-budget"] {
             invalidate_instance_capability(id);
@@ -4099,5 +4112,104 @@ mod tests {
         for id in ["a-nm247-budget", "b-nm247-budget", "c-nm247-budget"] {
             invalidate_instance_capability(id);
         }
+    }
+
+    /// Guardrail against the parallel CapCache race that broke `nm247_catalog_*`
+    /// in CI when `nm252_search_ranks_weather_in_top3_among_many` populated 40
+    /// `noise-nm252-*` entries concurrently: every test mutating or reading the
+    /// process-global AI extension catalog/search cache must carry
+    /// `#[serial_test::serial]`, and fixture cleanup leaves zero noise behind.
+    #[test]
+    #[serial_test::serial]
+    fn every_global_capcache_catalog_test_is_serialized() {
+        let src = include_str!("command_contract.rs");
+        let lines: Vec<&str> = src.lines().collect();
+        let test_mod_start = lines
+            .iter()
+            .position(|l| l.trim() == "mod tests {")
+            .expect("mod tests { must exist in command_contract.rs");
+
+        let needles = [
+            "format_ai_extension_catalog(",
+            "search_ai_extension_commands(",
+            "set_instance_ai_visibility(",
+        ];
+
+        let mut i = test_mod_start + 1;
+        let mut checked = 0usize;
+        while i < lines.len() {
+            let trimmed = lines[i].trim();
+            if trimmed == "#[test]" {
+                // Collect contiguous attributes around `#[test]`.
+                let mut attr_start = i;
+                while attr_start > test_mod_start
+                    && (lines[attr_start - 1].trim().starts_with("#[")
+                        || lines[attr_start - 1].trim().starts_with("///"))
+                {
+                    attr_start -= 1;
+                }
+                let mut attr_end = i + 1;
+                while attr_end < lines.len()
+                    && (lines[attr_end].trim().starts_with("#[")
+                        || lines[attr_end].trim().starts_with("///"))
+                {
+                    attr_end += 1;
+                }
+                let attrs = lines[attr_start..attr_end].join("\n");
+                let is_serial =
+                    attrs.contains("#[serial_test::serial]") || attrs.contains("#[serial]");
+
+                if attr_end < lines.len() {
+                    let fn_line = lines[attr_end].trim();
+                    let fn_name = fn_line
+                        .strip_prefix("fn ")
+                        .and_then(|rest| rest.split('(').next())
+                        .unwrap_or("<unknown>");
+                    let mut depth = 0i32;
+                    let mut seen_open = false;
+                    let mut body_end = attr_end;
+                    while body_end < lines.len() {
+                        for ch in lines[body_end].chars() {
+                            if ch == '{' {
+                                depth += 1;
+                                seen_open = true;
+                            } else if ch == '}' {
+                                depth -= 1;
+                            }
+                        }
+                        if seen_open && depth <= 0 {
+                            break;
+                        }
+                        body_end += 1;
+                    }
+                    let body = lines[attr_end..=body_end.min(lines.len() - 1)].join("\n");
+                    if fn_name != "every_global_capcache_catalog_test_is_serialized"
+                        && needles.iter().any(|n| body.contains(n))
+                    {
+                        checked += 1;
+                        assert!(
+                            is_serial,
+                            "Test `{fn_name}` touches process-global CapCache AI catalog without #[serial_test::serial]"
+                        );
+                    }
+                    i = body_end + 1;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        assert!(
+            checked >= 9,
+            "expected at least 9 serialized global CapCache catalog tests, found {checked}"
+        );
+
+        // Runtime regression check: after clear_nm252_search_fixtures(), none of the 40 noise
+        // fixtures remain to crowd out a freshly published extension in the 12-entry catalog.
+        clear_nm252_search_fixtures();
+        let catalog = format_ai_extension_catalog(12, 2000);
+        assert!(
+            !catalog.contains("noise-nm252-"),
+            "clear_nm252_search_fixtures must purge all noise entries: {catalog}"
+        );
     }
 }
