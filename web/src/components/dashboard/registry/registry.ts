@@ -458,7 +458,6 @@ export const componentRegistry: ComponentRegistry = {
     hasDisplayConfig: true,
     hasActions: true,
     defaultProps: {
-      center: { lat: 39.9042, lng: 116.4074 },
       zoom: 10,
       showControls: true,
       interactive: true,

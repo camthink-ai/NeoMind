@@ -20,6 +20,7 @@ import { useDashboardPrefetch } from '@/hooks/useDashboardPrefetch'
 import { useDashboardRealtime } from '@/hooks/useDashboardRealtime'
 import { useComponentConfigDialog } from '@/hooks/useComponentConfigDialog'
 import { fetchCache } from '@/lib/utils/async'
+import { resolveDefaultMapRegion } from '@/lib/defaultMapRegion'
 import { cn } from '@/lib/utils'
 import { chartColorsHex } from '@/design-system/tokens/color'
 import { useIsMobile } from '@/hooks/useMobile'
@@ -833,10 +834,11 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           showFullscreen: true,
         }
         break
-      case 'map-display':
+      case 'map-display': {
+        const region = resolveDefaultMapRegion()
         defaultConfig = {
-          center: { lat: 39.9042, lng: 116.4074 }, // Beijing
-          zoom: 10,
+          center: region.center,
+          zoom: region.zoom,
           minZoom: 2,
           maxZoom: 18,
           showControls: true,
@@ -845,12 +847,11 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           interactive: true,
           tileLayer: 'osm',
           markers: [
-            { id: '1', latitude: 39.9042, longitude: 116.4074, label: 'Beijing', status: 'online' },
-            { id: '2', latitude: 31.2304, longitude: 121.4737, label: 'Shanghai', status: 'online' },
-            { id: '3', latitude: 23.1291, longitude: 113.2644, label: 'Guangzhou', status: 'warning' },
+            { id: '1', latitude: region.center.lat, longitude: region.center.lng, label: region.label, status: 'online' },
           ],
         }
         break
+      }
       case 'custom-layer':
         defaultConfig = {
           backgroundType: 'grid',
@@ -1390,7 +1391,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         open={mapEditorOpen}
         onOpenChange={setMapEditorOpen}
         bindings={mapEditorBindings}
-        center={(componentConfig.center as { lat: number; lng: number }) || { lat: 39.9042, lng: 116.4074 }}
+        center={(componentConfig.center as { lat: number; lng: number }) || resolveDefaultMapRegion().center}
         zoom={componentConfig.zoom as number || 10}
         tileLayer={componentConfig.tileLayer as string || 'osm'}
         onSave={handleMapEditorSave}
@@ -1400,7 +1401,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       <CenterPickerDialog
         open={centerPickerOpen}
         onOpenChange={setCenterPickerOpen}
-        center={(componentConfig.center as { lat: number; lng: number }) || { lat: 39.9042, lng: 116.4074 }}
+        center={(componentConfig.center as { lat: number; lng: number }) || resolveDefaultMapRegion().center}
         zoom={componentConfig.zoom as number || 10}
         tileLayer={componentConfig.tileLayer as string || 'osm'}
         onSave={handleCenterPickerSave}

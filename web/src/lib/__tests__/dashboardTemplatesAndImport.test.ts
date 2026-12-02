@@ -16,25 +16,26 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(ids).toEqual(['system-health', 'blank'])
 
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
-    expect(sysHealth.components).toHaveLength(23)
+    expect(sysHealth.components).toHaveLength(24)
     expect(sysHealth.requiredResources?.devices).toBe(0)
     expect(sysHealth.components.some((c) => c.type === 'section-header')).toBe(false)
     expect(sysHealth.components.filter((c) => c.type === 'kpi-group')).toHaveLength(1)
     expect(sysHealth.components.filter((c) => c.type === 'bar-chart')).toHaveLength(0)
     expect(sysHealth.components.filter((c) => c.type === 'alert-feed')).toHaveLength(0)
     expect(sysHealth.components.filter((c) => c.type === 'image-display')).toHaveLength(1)
+    expect(sysHealth.components.filter((c) => c.type === 'map-display')).toHaveLength(1)
     expect(sysHealth.components.filter((c) => c.type === 'sparkline').length).toBeGreaterThanOrEqual(1)
     const distinctTypes = new Set(sysHealth.components.map((c) => c.type))
-    expect(distinctTypes.size).toBeGreaterThanOrEqual(13)
+    expect(distinctTypes.size).toBeGreaterThanOrEqual(14)
   })
 
   it('builds system-health dashboard with fresh unique component IDs, zero overlaps, backend min sizes, and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
-    expect(built.components).toHaveLength(23)
+    expect(built.components).toHaveLength(24)
 
     const ids = new Set(built.components.map((c) => c.id))
-    expect(ids.size).toBe(23)
+    expect(ids.size).toBe(24)
 
     const backendMins: Record<string, [number, number]> = {
       'clock-banner': [2, 1],
@@ -50,11 +51,12 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       'markdown-display': [3, 2],
       'status-table': [3, 2],
       'image-display': [2, 2],
+      'map-display': [4, 3],
       'alert-feed': [3, 3],
     }
 
     // Verify Row 1 status tiles stay compact h=1, Row 5 shows LAN/Wi-Fi/Bluetooth/Cellular connectivity,
-    // KPI Group is compact 2-column vertical block (w=4, h=6, columns=2), Edge AI image demo is configured, 12-col bounds, and zero overlaps
+    // custom mosaic matches user's exported layout, and region-aware MapDisplay omits hardcoded center
     const row1 = built.components.filter((c) => c.position.y === 1)
     expect(row1).toHaveLength(6)
     expect(row1.every((c) => c.position.w === 2 && c.position.h === 1)).toBe(true)
@@ -64,12 +66,27 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(row5.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
 
     const kpiGroup = built.components.find((c) => c.type === 'kpi-group') as GenericComponent
-    expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 4, h: 6 })
-    expect(kpiGroup.config?.columns).toBe(2)
+    expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 3, h: 3 })
+    expect(kpiGroup.config?.size).toBe('sm')
+
+    const mapComp = built.components.find((c) => c.type === 'map-display') as GenericComponent
+    expect(mapComp).toBeDefined()
+    expect(mapComp.position).toMatchObject({ x: 3, y: 8, w: 5, h: 5 })
+    expect(mapComp.config?.center).toBeUndefined()
+    expect(mapComp.config?.autoRegionMarker).toBe(true)
 
     const imageDemo = built.components.find((c) => c.type === 'image-display') as GenericComponent
-    expect(imageDemo).toBeDefined()
+    expect(imageDemo.position).toMatchObject({ x: 8, y: 7, w: 4, h: 5 })
     expect(imageDemo.config?.src).toBe('/demo-edge-vision.jpg')
+
+    const statusTable = built.components.find((c) => c.type === 'status-table') as GenericComponent
+    expect(statusTable.position).toMatchObject({ x: 0, y: 9, w: 3, h: 4 })
+
+    const markdownComp = built.components.find((c) => c.type === 'markdown-display') as GenericComponent
+    expect(markdownComp.position).toMatchObject({ x: 8, y: 12, w: 4, h: 5 })
+
+    const lineChart = built.components.find((c) => c.type === 'line-chart') as GenericComponent
+    expect(lineChart.position).toMatchObject({ x: 0, y: 13, w: 8, h: 4 })
 
     const occupied = new Set<string>()
     for (const c of built.components) {
@@ -77,7 +94,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       expect(x).toBeGreaterThanOrEqual(0)
       expect(y).toBeGreaterThanOrEqual(0)
       expect(x + w).toBeLessThanOrEqual(12)
-      expect(y + h).toBeLessThanOrEqual(16)
+      expect(y + h).toBeLessThanOrEqual(17)
       expect(h).toBeGreaterThanOrEqual(1)
       const [minW, minH] = backendMins[c.type] ?? [1, 1]
       expect(w).toBeGreaterThanOrEqual(minW)
@@ -126,9 +143,9 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
   it('aliases legacy "overview" template id to "system-health"', () => {
     const overviewBuilt = buildDashboardFromTemplate('overview', 'Legacy Overview')
-    expect(overviewBuilt.components).toHaveLength(23)
+    expect(overviewBuilt.components).toHaveLength(24)
     expect(overviewBuilt.components.some((c) => c.type === 'gauge')).toBe(true)
-    expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 16)).toBe(true)
+    expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 17)).toBe(true)
   })
 
   it('falls back to blank canvas for unknown template ids', () => {
@@ -169,7 +186,7 @@ describe('Dashboard JSON Export & Import', () => {
 
     expect(imported.warnings).toEqual([])
     expect(imported.dashboard.name).toBe('Exportable Monitor')
-    expect(imported.dashboard.components).toHaveLength(23)
+    expect(imported.dashboard.components).toHaveLength(24)
     expect(imported.dashboard.settings?.density).toBe('compact')
 
     const originalIds = new Set(dashboard.components.map((c) => c.id))

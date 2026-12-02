@@ -16,6 +16,7 @@ import { cn } from '@/lib/utils'
 import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import { normalizeImageUrl } from '@/lib/imageUtils'
 import { findDevice } from '@/lib/deviceUtils'
+import { resolveDefaultMapRegion } from '@/lib/defaultMapRegion'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { useDataSource } from '@/hooks/useDataSource'
 import { useShareMode } from '@/components/dashboard/ShareModeContext'
@@ -72,6 +73,7 @@ export interface MapDisplayProps {
 
   // Map options
   center?: { lat: number; lng: number }
+  autoRegionMarker?: boolean
   zoom?: number
   minZoom?: number
   maxZoom?: number
@@ -807,7 +809,8 @@ export function MapDisplay({
   dataSource,
   markers: propMarkers = [],
   bindings,
-  center = { lat: 39.9042, lng: 116.4074 }, // Default: Beijing
+  center,
+  autoRegionMarker = false,
   zoom = 10,
   minZoom = 2,
   maxZoom = 18,
@@ -824,6 +827,15 @@ export function MapDisplay({
 }: MapDisplayProps & { title?: string }) {
   const { t } = useTranslation('dashboardComponents')
   const _sendCommand = useSendCommand()
+
+  const defaultRegion = useMemo(() => resolveDefaultMapRegion(), [])
+  const resolvedCenter = useMemo(
+    () =>
+      center && Number.isFinite(center.lat) && Number.isFinite(center.lng)
+        ? center
+        : defaultRegion.center,
+    [center?.lat, center?.lng, defaultRegion.center],
+  )
 
   // Get devices from store for real-time metric updates
   const devices = useStore(state => state.devices)
@@ -875,7 +887,7 @@ export function MapDisplay({
 
     return bindings.map((binding): MapMarker => {
       const position = binding.position === 'auto' || !binding.position
-        ? center
+        ? resolvedCenter
         : binding.position
 
       const ds = binding.dataSource
@@ -917,7 +929,7 @@ export function MapDisplay({
 
       return marker
     })
-  }, [center, devices, getDeviceMetricValue, getDeviceStatus])
+  }, [resolvedCenter, devices, getDeviceMetricValue, getDeviceStatus])
 
   // Transform function to convert device data to MapMarker format
   const transformDeviceDataToMarkers = useCallback((rawData: unknown): MapMarker[] => {
@@ -1009,7 +1021,8 @@ export function MapDisplay({
   // 1. bindings (highest priority - contains type info from config)
   // 2. dataSource data (for backward compatibility)
   // 3. propMarkers (fallback)
-  const markers = bindings && bindings.length > 0
+  // 4. Optional offline regional pin when autoRegionMarker is enabled
+  const baseMarkers = bindings && bindings.length > 0
     ? bindingsMarkers
     : !dataSource
       ? propMarkers
@@ -1017,8 +1030,22 @@ export function MapDisplay({
         ? propMarkers
         : ((data && data.length > 0) ? data : propMarkers))
 
+  const markers = useMemo(() => {
+    if (baseMarkers.length > 0 || !autoRegionMarker) return baseMarkers
+    return [
+      {
+        id: 'local-region',
+        latitude: resolvedCenter.lat,
+        longitude: resolvedCenter.lng,
+        label: defaultRegion.label,
+        status: 'online' as const,
+        markerType: 'device' as const,
+      },
+    ]
+  }, [baseMarkers, autoRegionMarker, resolvedCenter.lat, resolvedCenter.lng, defaultRegion.label])
+
   const [currentZoom, setCurrentZoom] = useState(zoom)
-  const [currentCenter, setCurrentCenter] = useState(center)
+  const [currentCenter, setCurrentCenter] = useState(resolvedCenter)
   const [isFullscreen, setIsFullscreen] = useState(false)
   const [selectedMarker, setSelectedMarker] = useState<MapMarker | null>(null)
   const [fullscreenImage, setFullscreenImage] = useState<{ src: string; deviceName?: string; metricName?: string } | null>(null)
@@ -1033,12 +1060,12 @@ export function MapDisplay({
   useEffect(() => {
     setCurrentCenter(prev => {
       // Only update if values actually changed (prevent infinite loop)
-      if (prev.lat === center.lat && prev.lng === center.lng) {
+      if (prev.lat === resolvedCenter.lat && prev.lng === resolvedCenter.lng) {
         return prev
       }
-      return center
+      return resolvedCenter
     })
-  }, [center.lat, center.lng])
+  }, [resolvedCenter.lat, resolvedCenter.lng])
 
   // Track container size
   useEffect(() => {

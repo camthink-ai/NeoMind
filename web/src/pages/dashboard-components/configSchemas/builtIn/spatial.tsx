@@ -1,5 +1,6 @@
 import React from 'react'
 import { compressImageFile } from '@/lib/imageUtils'
+import { getDefaultMapCenter } from '@/lib/defaultMapRegion'
 import { chartColorsHex } from '@/design-system/tokens/color'
 import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
@@ -41,6 +42,7 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
 (config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
   const { t, setCenterPickerOpen, setMapEditorBindings, setMapEditorOpen, currentDashboard: _currentDashboard, selectedComponent } = ctx
   const { updateConfig, updateDataSource, updateDataMapping: _updateDataMapping, updateNestedConfig: _updateNestedConfig } = u
+  const defaultCenter = getDefaultMapCenter()
   return {
           styleSections: [
             {
@@ -81,9 +83,9 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
                         <Input
                           type="number"
                           step="0.0001"
-                          value={(config.center as { lat: number } | undefined)?.lat ?? 39.9042}
-                          onChange={(e) => updateConfig('center')({ ...(config.center as { lat: number; lng: number } | undefined) || { lat: 39.9042, lng: 116.4074 }, lat: parseFloat(e.target.value) })}
-                          placeholder={t('mapDisplay.defaultLatitude', '39.9042')}
+                          value={(config.center as { lat: number } | undefined)?.lat ?? defaultCenter.lat}
+                          onChange={(e) => updateConfig('center')({ ...(config.center as { lat: number; lng: number } | undefined) || defaultCenter, lat: parseFloat(e.target.value) })}
+                          placeholder={t('mapDisplay.defaultLatitude', String(defaultCenter.lat))}
                           className="h-9"
                         />
                       </Field>
@@ -92,9 +94,9 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
                         <Input
                           type="number"
                           step="0.0001"
-                          value={(config.center as { lng: number } | undefined)?.lng ?? 116.4074}
-                          onChange={(e) => updateConfig('center')({ ...(config.center as { lat: number; lng: number } | undefined) || { lat: 39.9042, lng: 116.4074 }, lng: parseFloat(e.target.value) })}
-                          placeholder={t('mapDisplay.defaultLongitude', '116.4074')}
+                          value={(config.center as { lng: number } | undefined)?.lng ?? defaultCenter.lng}
+                          onChange={(e) => updateConfig('center')({ ...(config.center as { lat: number; lng: number } | undefined) || defaultCenter, lng: parseFloat(e.target.value) })}
+                          placeholder={t('mapDisplay.defaultLongitude', String(defaultCenter.lng))}
                           className="h-9"
                         />
                       </Field>
@@ -216,7 +218,7 @@ export function getMapDisplaySchema// eslint-disable-next-line @typescript-eslin
 
                           const baseBinding = existingBinding || {
                             id: generateBindingId(),
-                            position: { lat: 39.9042, lng: 116.4074 },
+                            position: defaultCenter,
                           }
 
                           return {

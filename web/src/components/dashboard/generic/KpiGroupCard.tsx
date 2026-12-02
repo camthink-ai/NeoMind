@@ -335,10 +335,10 @@ export const KpiGroupCard = memo(function KpiGroupCard({
 
   const effectiveCols = useMemo(() => {
     if (containerWidth <= 0) return colCount
-    const minTileWidth = variant === 'icon' ? 144 : 128
+    const minTileWidth = variant === 'icon' ? (size === 'sm' ? 120 : 144) : 128
     const maxFitting = Math.max(1, Math.floor((containerWidth + 10) / minTileWidth))
     return Math.min(colCount, maxFitting)
-  }, [containerWidth, colCount, variant])
+  }, [containerWidth, colCount, variant, size])
 
   const gridColsClass =
     effectiveCols === 1

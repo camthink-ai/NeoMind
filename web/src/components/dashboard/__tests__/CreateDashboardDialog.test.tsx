@@ -26,7 +26,7 @@ describe('CreateDashboardDialog', () => {
     })
     const payload = onCreateDashboard.mock.calls[0][0]
     expect(payload.name).toBe('Edge Wall')
-    expect(payload.components).toHaveLength(23)
+    expect(payload.components).toHaveLength(24)
     expect(onOpenChange).toHaveBeenCalledWith(false)
   })
 
@@ -66,7 +66,7 @@ describe('CreateDashboardDialog', () => {
       expect(onCreateDashboard).toHaveBeenCalledTimes(1)
     })
     expect(onCreateDashboard.mock.calls[0][0].name).toBe('Imported Copy')
-    expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(23)
+    expect(onCreateDashboard.mock.calls[0][0].components).toHaveLength(24)
   })
 
   it('supports switching to Blank Canvas and toggling sidebar mode tabs cleanly', async () => {
