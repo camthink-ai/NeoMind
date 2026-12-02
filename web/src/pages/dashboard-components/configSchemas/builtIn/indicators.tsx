@@ -777,7 +777,7 @@ export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters):
           onChange: updateDataSource,
           allowedTypes: ['device-metric', 'system', 'extension', 'transform', 'ai'],
           multiple: true,
-          maxSources: 6,
+          maxSources: 50,
         },
       },
     ],

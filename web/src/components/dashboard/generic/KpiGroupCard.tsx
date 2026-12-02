@@ -1,7 +1,7 @@
 /**
  * KPI Group Card Component
  *
- * Displays 2 to 6 metrics in an aligned multi-column KPI grid inside a single card.
+ * Displays multiple metrics in an aligned multi-column KPI grid inside a single card.
  * Automatically resolves human labels, canonical units, duration formatting, and
  * threshold highlights for built-in system metrics.
  */
@@ -149,7 +149,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     if (sources.length === 0) return PREVIEW_ITEMS
 
     const rawList = sources.length > 1 && Array.isArray(data) ? data : [data]
-    return sources.slice(0, 6).map((ds, idx) => {
+    return sources.map((ds, idx) => {
       const itemCfg = items[idx] ?? {}
       const label =
         itemCfg.label ||
@@ -227,8 +227,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     if (columns !== 'auto') return Number(columns)
     const count = cells.length
     if (count <= 2) return 2
-    if (count === 4) return 4
-    return 3
+    if (count === 3 || count === 5 || count === 6) return 3
+    return 4
   }, [columns, cells.length])
 
   const gridColsClass =
@@ -239,7 +239,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
         <div className={cn('grid gap-2.5 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>
-          {Array.from({ length: Math.min(sources.length || 3, 6) }).map((_, i) => (
+          {Array.from({ length: Math.min(sources.length || 3, 12) }).map((_, i) => (
             <Skeleton key={i} className="h-full min-h-[56px] w-full rounded-lg" />
           ))}
         </div>

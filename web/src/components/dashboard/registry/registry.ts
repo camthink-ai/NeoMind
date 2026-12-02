@@ -190,12 +190,12 @@ export const componentRegistry: ComponentRegistry = {
   'kpi-group': {
     type: 'kpi-group',
     name: 'KPI Group',
-    description: 'Multi-metric KPI grid displaying 2 to 6 metrics in one card',
+    description: 'Multi-metric KPI grid displaying multiple metrics in one card',
     category: 'indicators',
     icon: LayoutGrid,
     sizeConstraints: getSizeConstraints('kpi-group'),
     hasDataSource: true,
-    maxDataSources: 6,
+    maxDataSources: 50,
     hasDisplayConfig: true,
     hasActions: false,
     defaultProps: {

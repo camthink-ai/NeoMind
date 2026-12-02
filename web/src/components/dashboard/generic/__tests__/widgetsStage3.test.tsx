@@ -650,4 +650,80 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('Release Notes')).toBeInTheDocument()
     expect(screen.getByText('Ready')).toBeInTheDocument()
   })
+
+  it('KpiGroupCard renders more than 6 metrics without truncating the source list', () => {
+    const dsList = Array.from({ length: 8 }, (_, idx) => ({
+      type: 'device-metric',
+      source: 'device',
+      sourceId: 'dev-1',
+      metricId: `m${idx + 1}`,
+      field: `m${idx + 1}`,
+    })) as any
+    mockUseDataSource.mockReturnValue({
+      data: [10, 20, 30, 40, 50, 60, 70, 80],
+      sources: dsList,
+      loading: false,
+      error: null,
+    })
+
+    const { container } = render(
+      <KpiGroupCard
+        dataSource={dsList}
+        title="Full Fleet KPIs"
+        items={dsList.map((_: unknown, idx: number) => ({ label: `Metric ${idx + 1}` }))}
+      />
+    )
+    expect(container.querySelectorAll('[data-kpi-cell-style]').length).toBe(8)
+    expect(screen.getByText('Metric 7')).toBeInTheDocument()
+    expect(screen.getByText('Metric 8')).toBeInTheDocument()
+    expect(screen.getByText('80')).toBeInTheDocument()
+  })
+
+  it('DeviceCard filters stale selectedMetrics/quickCommands and clears old device state on device switch', async () => {
+    mockGetDeviceCurrent
+      .mockResolvedValueOnce({
+        device: { id: 'dev-1', device_id: 'dev-1', name: 'Sensor A', device_type: 'sensor', adapter_type: 'mqtt', status: 'online', last_seen: '', online: true },
+        metrics: {
+          old_metric: { name: 'old_metric', display_name: 'Old Metric', unit: 'rpm', data_type: 'integer', value: 1200, is_virtual: false },
+        },
+        commands: [
+          { name: 'old_cmd', display_name: 'Old Command', parameters: [] },
+        ],
+      })
+      .mockResolvedValueOnce({
+        device: { id: 'dev-2', device_id: 'dev-2', name: 'Gateway B', device_type: 'gateway', adapter_type: 'mqtt', status: 'online', last_seen: '', online: true },
+        metrics: {
+          voltage: { name: 'voltage', display_name: 'Voltage', unit: 'V', data_type: 'float', value: 12.6, is_virtual: false },
+        },
+        commands: [
+          { name: 'restart_gw', display_name: 'Restart GW', parameters: [] },
+        ],
+      })
+
+    const ds1 = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const { rerender } = render(
+      <DeviceCard dataSource={ds1} selectedMetrics={['old_metric']} quickCommands={['old_cmd']} />
+    )
+
+    await waitFor(() => {
+      expect(screen.getByText('Old Metric')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Old Command/ })).toBeInTheDocument()
+    })
+
+    // Switching dataSource to dev-2 (even while carrying stale selectedMetrics/quickCommands)
+    // immediately clears dev-1 state and filters out non-existent dev-1 fields once dev-2 loads.
+    const ds2 = { type: 'device', source: 'device', id: 'dev-2', sourceId: 'dev-2' } as any
+    rerender(
+      <DeviceCard dataSource={ds2} selectedMetrics={['old_metric']} quickCommands={['old_cmd']} />
+    )
+    expect(screen.queryByText('Old Metric')).not.toBeInTheDocument()
+
+    await waitFor(() => {
+      expect(screen.getByText('Voltage')).toBeInTheDocument()
+      expect(screen.getByText('12.6 V')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /Restart GW/ })).toBeInTheDocument()
+    })
+    expect(screen.queryByText('Old Metric')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /old_cmd|Old Command/ })).not.toBeInTheDocument()
+  })
 })

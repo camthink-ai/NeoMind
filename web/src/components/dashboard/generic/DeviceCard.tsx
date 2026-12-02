@@ -183,13 +183,16 @@ export const DeviceCard = memo(function DeviceCard({
   const isReadOnly = isShared && !allowInteractive
 
   const targetDeviceId = useMemo(() => {
-    if (propDeviceId) return propDeviceId
     const primary = Array.isArray(dataSource) ? dataSource[0] : dataSource
-    if (!primary || typeof primary === 'string') return undefined
-    return getSourceId(primary) || primary.id || primary.sourceId
+    if (primary && typeof primary !== 'string') {
+      const dsId = getSourceId(primary) || primary.id || primary.sourceId
+      if (dsId) return dsId
+    }
+    return propDeviceId
   }, [propDeviceId, dataSource])
 
   const devices = useStore((s) => s.devices)
+  const deviceTypes = useStore((s) => s.deviceTypes)
   const deviceTelemetry = useStore((s) => s.deviceTelemetry)
 
   const storeDevice = useMemo(
@@ -197,7 +200,18 @@ export const DeviceCard = memo(function DeviceCard({
     [devices, targetDeviceId]
   )
 
-  const [currentState, setCurrentState] = useState<DeviceCurrentStateResponse | null>(null)
+  const storeDeviceType = useMemo(
+    () => (storeDevice ? deviceTypes.find((dt) => dt.device_type === storeDevice.device_type) : undefined),
+    [deviceTypes, storeDevice]
+  )
+
+  const [fetchedState, setFetchedState] = useState<{
+    deviceId: string
+    data: DeviceCurrentStateResponse
+  } | null>(null)
+  const currentState =
+    fetchedState && fetchedState.deviceId === targetDeviceId ? fetchedState.data : null
+
   const [sendingCmd, setSendingCmd] = useState<string | null>(null)
   const [lightboxOpen, setLightboxOpen] = useState(false)
   const [cmdPopoverOpen, setCmdPopoverOpen] = useState(false)
@@ -208,18 +222,22 @@ export const DeviceCard = memo(function DeviceCard({
   const [commandParams, setCommandParams] = useState<Record<string, unknown>>({})
 
   useEffect(() => {
+    setFetchedState(null)
+    setCmdSearch('')
+    setMetricSearch('')
+    setActiveParamCommand(null)
+    setLightboxOpen(false)
     if (!targetDeviceId) {
-      setCurrentState(null)
       return
     }
     let cancelled = false
     api
       .getDeviceCurrent(targetDeviceId)
       .then((res) => {
-        if (!cancelled) setCurrentState(res)
+        if (!cancelled) setFetchedState({ deviceId: targetDeviceId, data: res })
       })
       .catch(() => {
-        // Fallback smoothly to store telemetry + device snapshot
+        if (!cancelled) setFetchedState(null)
       })
     return () => {
       cancelled = true
@@ -308,7 +326,7 @@ export const DeviceCard = memo(function DeviceCard({
     return entries
   }, [currentState?.metrics, liveValues, primaryMedia?.key])
 
-  // Visible metrics grid (respects selectedMetrics when configured, otherwise caps to 4 with media / 6 without)
+  // Visible metrics grid (respects selectedMetrics when valid on this device, otherwise caps to 4 with media / 6 without)
   const metricRows = useMemo<MetricRow[]>(() => {
     if (selectedMetrics && selectedMetrics.length > 0) {
       const metricDefs = currentState?.metrics ?? {}
@@ -323,6 +341,8 @@ export const DeviceCard = memo(function DeviceCard({
         }
         const def = metricDefs[key]
         const liveRaw = extractValueFromData(liveValues, key)
+        const hasMetricOnDevice = key in metricDefs || liveRaw !== undefined
+        if (!hasMetricOnDevice) continue
         const raw = liveRaw !== undefined ? liveRaw : def?.value
         if (raw !== undefined && raw !== null && !isRenderableScalarValue(key, raw, def?.data_type)) continue
         const formatted = formatMetricVal(raw, def?.unit)
@@ -334,7 +354,7 @@ export const DeviceCard = memo(function DeviceCard({
           boolVal: formatted.boolVal,
         })
       }
-      return pinned
+      if (pinned.length > 0) return pinned
     }
 
     return allScalarMetrics.slice(0, primaryMedia ? 4 : 6)
@@ -352,7 +372,8 @@ export const DeviceCard = memo(function DeviceCard({
 
   // 2-tier command resolution: max 2 pinned quick actions + overflow command palette
   const allCommands = useMemo<ResolvedDeviceCommand[]>(() => {
-    const defs = currentState?.commands ?? []
+    const hasAuthoritativeDefs = currentState !== null || storeDeviceType !== undefined
+    const defs = currentState !== null ? (currentState.commands ?? []) : (storeDeviceType?.commands ?? [])
     const toResolved = (name: string): ResolvedDeviceCommand => {
       const def = defs.find((c) => c.name === name)
       const parameters = def?.parameters ?? []
@@ -368,8 +389,12 @@ export const DeviceCard = memo(function DeviceCard({
     }
 
     if (quickCommands && quickCommands.length > 0) {
-      const pinnedSet = new Set(quickCommands)
-      const pinned = quickCommands.map(toResolved)
+      const validNames = new Set(defs.map((c) => c.name))
+      const effectivePinned = hasAuthoritativeDefs
+        ? quickCommands.filter((name) => validNames.has(name))
+        : quickCommands
+      const pinnedSet = new Set(effectivePinned)
+      const pinned = effectivePinned.map(toResolved)
       const rest = defs
         .filter((c) => !pinnedSet.has(c.name))
         .map((c) => toResolved(c.name))
@@ -379,7 +404,7 @@ export const DeviceCard = memo(function DeviceCard({
     const direct = defs.filter((c) => !c.parameters?.some((p) => p.required))
     const parameterized = defs.filter((c) => c.parameters?.some((p) => p.required))
     return [...direct, ...parameterized].map((c) => toResolved(c.name))
-  }, [currentState?.commands, quickCommands])
+  }, [currentState, storeDeviceType, quickCommands])
 
   const primaryCommands = useMemo(() => allCommands.slice(0, 2), [allCommands])
   const overflowCommands = useMemo(() => allCommands.slice(2), [allCommands])

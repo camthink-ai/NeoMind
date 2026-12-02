@@ -1116,7 +1116,7 @@
     "gauge": "仪表盘",
     "gaugeDesc": "SVG 弧形 / 半圆 / 环形仪表盘，支持阈值变色",
     "kpiGroup": "多指标组合卡",
-    "kpiGroupDesc": "在一张对齐卡片中展示 2–6 项关键指标",
+    "kpiGroupDesc": "在一张对齐卡片中展示多项关键指标",
     "sectionHeader": "分区标题栏",
     "sectionHeaderDesc": "用于看板分组和视觉分隔的标题栏组件",
     "statusTable": "状态列表",

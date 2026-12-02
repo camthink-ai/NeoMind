@@ -1116,7 +1116,7 @@
     "gauge": "Gauge",
     "gaugeDesc": "SVG arc, semi-circle, or ring gauge with threshold zones",
     "kpiGroup": "KPI Group",
-    "kpiGroupDesc": "Compact multi-metric KPI grid card (2–6 indicators)",
+    "kpiGroupDesc": "Compact multi-metric KPI grid card",
     "sectionHeader": "Section Header",
     "sectionHeaderDesc": "Visual section divider and heading banner",
     "statusTable": "Status Table",

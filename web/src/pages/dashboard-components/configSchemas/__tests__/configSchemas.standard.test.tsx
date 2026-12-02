@@ -293,4 +293,39 @@ describe('Standardized Component Config Schemas & Dialog', () => {
     fireEvent.click(recommendedBtn!)
     expect(onSizeChange).toHaveBeenCalledWith(2, 2)
   })
+
+  it('raises getKpiGroupSchema maxSources above 6 and clears stale DeviceCard fields on device switch only', () => {
+    const kpiSchema = generateConfigSchema('kpi-group', {}, makeCtx())
+    const kpiDsSection = kpiSchema?.dataSourceSections?.[0] as { props?: { maxSources?: number } } | undefined
+    expect(kpiDsSection?.props?.maxSources).toBe(50)
+
+    let currentState: Record<string, any> = {
+      deviceId: 'dev-1',
+      dataSource: { type: 'device', id: 'dev-1', sourceId: 'dev-1' },
+      selectedMetrics: ['temp', 'humidity'],
+      quickCommands: ['reboot'],
+    }
+    const ctx = {
+      ...makeCtx(),
+      setComponentConfig: (updater: any) => {
+        currentState = typeof updater === 'function' ? updater(currentState) : updater
+      },
+    } as SchemaContext
+
+    const deviceSchema = generateConfigSchema('device-card', currentState, ctx)
+    const dsSection = deviceSchema?.dataSourceSections?.[0] as { props?: { onChange?: (ds: any) => void } } | undefined
+    expect(typeof dsSection?.props?.onChange).toBe('function')
+
+    // Calling onChange with the SAME device preserves selectedMetrics & quickCommands
+    dsSection?.props?.onChange?.({ type: 'device', id: 'dev-1', sourceId: 'dev-1' })
+    expect(currentState.selectedMetrics).toEqual(['temp', 'humidity'])
+    expect(currentState.quickCommands).toEqual(['reboot'])
+
+    // Switching to a DIFFERENT device clears stale deviceId, selectedMetrics, and quickCommands
+    dsSection?.props?.onChange?.({ type: 'device', id: 'dev-2', sourceId: 'dev-2' })
+    expect(currentState.dataSource).toEqual({ type: 'device', id: 'dev-2', sourceId: 'dev-2' })
+    expect(currentState.deviceId).toBeUndefined()
+    expect(currentState.selectedMetrics).toBeUndefined()
+    expect(currentState.quickCommands).toBeUndefined()
+  })
 })

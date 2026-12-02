@@ -151,6 +151,12 @@ export function getAIAnalystSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
+function extractDeviceIdFromDs(ds: any): string | undefined {
+  const primary = Array.isArray(ds) ? ds[0] : ds
+  if (!primary || typeof primary !== 'object') return undefined
+  return getSourceId(primary) || primary.id || primary.sourceId
+}
+
 interface DeviceCardFieldSelectorsProps {
   deviceId?: string
   selectedMetrics?: string[]
@@ -171,8 +177,8 @@ function DeviceCardFieldSelectors({
   const [deviceState, setDeviceState] = useState<DeviceCurrentStateResponse | null>(null)
 
   useEffect(() => {
+    setDeviceState(null)
     if (!deviceId) {
-      setDeviceState(null)
       return
     }
     let cancelled = false
@@ -272,12 +278,25 @@ function DeviceCardFieldSelectors({
 }
 
 export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
-  const { t } = ctx
-  const { updateConfig, updateDataSource } = u
-  const primaryDs = Array.isArray(config.dataSource) ? config.dataSource[0] : config.dataSource
-  const boundDeviceId =
-    config.deviceId ||
-    (primaryDs && typeof primaryDs === 'object' ? getSourceId(primaryDs) || primaryDs.id || primaryDs.sourceId : undefined)
+  const { t, setComponentConfig } = ctx
+  const { updateConfig } = u
+  const boundDeviceId = extractDeviceIdFromDs(config.dataSource) || config.deviceId
+
+  const handleDeviceDataSourceChange = (nextDs: any) => {
+    setComponentConfig((prev) => {
+      const prevDeviceId = extractDeviceIdFromDs(prev.dataSource) || prev.deviceId
+      const nextDeviceId = extractDeviceIdFromDs(nextDs)
+      if (prevDeviceId === nextDeviceId) {
+        return { ...prev, dataSource: nextDs }
+      }
+      const next: Record<string, any> = { ...prev, dataSource: nextDs }
+      delete next.deviceId
+      delete next.selectedMetrics
+      delete next.quickCommands
+      return next
+    })
+  }
+
   return {
     styleSections: [
       {
@@ -334,7 +353,7 @@ export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters
         type: 'data-source' as const,
         props: {
           dataSource: config.dataSource,
-          onChange: updateDataSource,
+          onChange: handleDeviceDataSourceChange,
           allowedTypes: ['device'],
         },
       },
