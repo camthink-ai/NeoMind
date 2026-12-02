@@ -197,6 +197,41 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('68.4')).toBeInTheDocument()
   })
 
+  it('KpiGroupCard shows skeletons on initial empty load, preserves values during refresh, and resets when dataSource changes', () => {
+    const dsList = [
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
+      { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
+    ] as any
+
+    // 1) Initial loading with [null, null] shows skeleton instead of '--'
+    mockUseDataSource.mockReturnValue({ data: [null, null], sources: dsList, loading: true, error: null })
+    const { rerender } = render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
+    expect(screen.queryByText('--')).not.toBeInTheDocument()
+
+    // 2) Live values arrive (shallow new array ref keeps sourcesKey stable across memo)
+    mockUseDataSource.mockReturnValue({ data: [12.4, 88.0], sources: dsList, loading: false, error: null })
+    rerender(<KpiGroupCard dataSource={[...dsList]} title="Host Resources" />)
+    expect(screen.getByText('12.4')).toBeInTheDocument()
+    expect(screen.getByText('88')).toBeInTheDocument()
+
+    // 3) Refresh temporarily returns [null, '-'] -> previous valid values are preserved, no '--'
+    mockUseDataSource.mockReturnValue({ data: [null, '-'], sources: dsList, loading: true, error: null })
+    rerender(<KpiGroupCard dataSource={[...dsList]} title="Host Resources" />)
+    expect(screen.getByText('12.4')).toBeInTheDocument()
+    expect(screen.getByText('88')).toBeInTheDocument()
+    expect(screen.queryByText('--')).not.toBeInTheDocument()
+
+    // 4) Changing dataSource resets stale cache cleanly
+    const otherDs = [
+      { type: 'system', source: 'system', id: 'host', field: 'disk_usage_percent', metricId: 'disk_usage_percent' },
+      { type: 'system', source: 'system', id: 'neomind', field: 'process_cpu_percent', metricId: 'process_cpu_percent' },
+    ] as any
+    mockUseDataSource.mockReturnValue({ data: [null, null], sources: otherDs, loading: false, error: null })
+    rerender(<KpiGroupCard dataSource={otherDs} title="Host Resources" />)
+    expect(screen.queryByText('12.4')).not.toBeInTheDocument()
+    expect(screen.getAllByText('--').length).toBe(2)
+  })
+
   it('DeviceCard renders a clean single-line header, displays metrics, and enforces ShareMode read-only command protection', async () => {
     const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
     const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)

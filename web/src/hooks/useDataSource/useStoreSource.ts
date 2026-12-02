@@ -317,15 +317,49 @@ export function useStoreSource<T = unknown>(
         return result
       })
 
-      let finalData: unknown
-      if (nonTelemetrySources.length > 0 && currentDataSources.length > 1) {
-        finalData = results
-      } else {
-        finalData = results[0]
-      }
+      state.setData((prevData) => {
+        const isValidSlot = (v: unknown) => v !== undefined && v !== null && v !== '-'
+        let finalData: unknown
 
-      const transformedData = transformFn ? transformFn(finalData) : (finalData as T)
-      state.setData(transformedData)
+        if (currentDataSources.length > 1) {
+          const nextArr = Array.isArray(prevData)
+            ? [...(prevData as unknown[])]
+            : new Array(currentDataSources.length).fill(null)
+          while (nextArr.length < currentDataSources.length) nextArr.push(null)
+
+          const claimed = new Set<number>()
+          nonTelemetrySources.forEach((ds, k) => {
+            let slotIdx = currentDataSources.findIndex((s, idx) => s === ds && !claimed.has(idx))
+            if (slotIdx === -1) {
+              const dsId = getUnifiedId(ds) ?? ''
+              const dsField = getUnifiedField(ds) ?? ''
+              slotIdx = currentDataSources.findIndex(
+                (s, idx) =>
+                  !claimed.has(idx) &&
+                  s.source === ds.source &&
+                  (getUnifiedId(s) ?? '') === dsId &&
+                  (getUnifiedField(s) ?? '') === dsField
+              )
+            }
+            if (slotIdx !== -1) {
+              claimed.add(slotIdx)
+              const nextVal = results[k]
+              if (isValidSlot(nextVal) || !isValidSlot(nextArr[slotIdx])) {
+                nextArr[slotIdx] = nextVal
+              }
+            }
+          })
+          finalData = nextArr
+        } else {
+          const nextVal = results[0]
+          if (!isValidSlot(nextVal) && isValidSlot(prevData)) {
+            return prevData
+          }
+          finalData = nextVal
+        }
+
+        return transformFn ? transformFn(finalData) : (finalData as T)
+      })
       state.setLastUpdate(Date.now())
     } catch (err) {
       const { devicesLoading } = useStore.getState()

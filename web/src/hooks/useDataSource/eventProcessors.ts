@@ -329,7 +329,8 @@ export function processNonTelemetryEvent(
       result = resolveDeviceInfoValue(device, infoProperty, fallback)
       result = safeExtractValue(result as unknown, (fallback ?? '-') as any)
     } else if (mode === 'latest' && source === 'system') {
-      result = fallback ?? null
+      // System metrics are managed by usePollingSource; never wipe with null on WS events
+      return
     } else if (mode === 'timeseries') {
       // Timeseries is handled by processTelemetryEvent; preserve existing
       return
@@ -346,6 +347,12 @@ export function processNonTelemetryEvent(
 
   // Multi-source path
   setData((prevData: unknown) => {
+    const hasPrevSlot = (idx: number) => {
+      if (!Array.isArray(prevData)) return false
+      const slot = (prevData as unknown[])[idx]
+      return slot !== undefined && slot !== null && slot !== '-'
+    }
+
     const results = dataSources.map((ds, index) => {
       let result: unknown
 
@@ -372,6 +379,7 @@ export function processNonTelemetryEvent(
           result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
         }
         result = safeExtractValue(result, '-')
+        if (result === '-' && hasPrevSlot(index)) return (prevData as unknown[])[index]
         return result
       }
 
@@ -394,6 +402,7 @@ export function processNonTelemetryEvent(
           result = cv ? (extractValueFromData(cv, property) ?? '-') : '-'
         }
         result = safeExtractValue(result, '-')
+        if (result === '-' && hasPrevSlot(index)) return (prevData as unknown[])[index]
         return result
       }
 
@@ -448,8 +457,10 @@ export function processNonTelemetryEvent(
       }
 
       if (mode === 'latest' && source === 'system') {
-        result = fallback ?? null
-        return result
+        if (Array.isArray(prevData) && (prevData as unknown[])[index] !== undefined && (prevData as unknown[])[index] !== null) {
+          return (prevData as unknown[])[index]
+        }
+        return fallback ?? null
       }
 
       if (mode === 'timeseries') {

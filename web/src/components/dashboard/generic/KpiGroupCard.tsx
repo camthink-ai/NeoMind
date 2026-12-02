@@ -6,10 +6,11 @@
  * threshold highlights for built-in system metrics.
  */
 
-import { useMemo, memo } from 'react'
+import { useMemo, useRef, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Skeleton } from '@/components/ui/skeleton'
 import { cn } from '@/lib/utils'
+import { createStableKey } from '@/lib/stable-key'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
@@ -99,12 +100,18 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     return normalizeDataSource(dataSource)
   }, [dataSource])
 
+  const sourcesKey = useMemo(() => createStableKey(sources), [sources])
+  const lastValidRef = useRef<{ key: string; cells: Record<number, KpiCellData> }>({ key: '', cells: {} })
+
   const { data, loading, error } = useDataSource<unknown>(dataSource, {
     preserveMultiple: true,
     sourceTransform: latestValueSourceTransform,
   })
 
   const cells: KpiCellData[] = useMemo(() => {
+    if (lastValidRef.current.key !== sourcesKey) {
+      lastValidRef.current = { key: sourcesKey, cells: {} }
+    }
     if (sources.length === 0) return PREVIEW_ITEMS
 
     const rawList = sources.length > 1 && Array.isArray(data) ? data : [data]
@@ -154,7 +161,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         }
       }
 
-      return {
+      const nextCell: KpiCellData = {
         label,
         valueText: text,
         unit: effectiveUnit,
@@ -163,8 +170,20 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         deltaPositive,
         isLongText: formatted.isLongText,
       }
+
+      if (text !== '--') {
+        lastValidRef.current.cells[idx] = nextCell
+        return nextCell
+      }
+
+      const cachedCell = lastValidRef.current.cells[idx]
+      if (cachedCell) {
+        return { ...cachedCell, label }
+      }
+
+      return nextCell
     })
-  }, [sources, data, items, showTrend, t, i18n.language])
+  }, [sources, sourcesKey, data, items, showTrend, t, i18n.language])
 
   const colCount = useMemo(() => {
     if (columns !== 'auto') return Number(columns)
@@ -177,7 +196,8 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   const gridColsClass =
     colCount === 2 ? 'grid-cols-2' : colCount === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'
 
-  if (loading && !data && sources.length > 0) {
+  const hasAnyValue = cells.some((c) => c.valueText !== '--')
+  if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
         <div className={cn('grid gap-2 flex-1 min-h-0 auto-rows-fr', gridColsClass)}>

@@ -82,6 +82,8 @@ export function clearGlobalCacheIntervals() {
 /** Clear all telemetry cache entries — forces fresh fetch on next data request */
 export function clearTelemetryCache() {
   telemetryCache.deleteWhere(() => true)
+  systemStatsCache.deleteWhere(() => true)
+  systemStatsRawCache.deleteWhere(() => true)
 }
 
 // ============================================================================
@@ -443,7 +445,7 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'version': value = stats.version; break
     }
 
-    systemStatsCache.set(cacheKey, value)
+    if (value !== null && value !== undefined) systemStatsCache.set(cacheKey, value)
     return { data: value, success: true }
   } catch (error) {
     if (isNetworkError(error)) {

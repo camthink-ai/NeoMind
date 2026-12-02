@@ -229,11 +229,12 @@ export function useDataSource<T = unknown>(
   }, [telemetrySources, refreshEpoch])
 
   const pollingKey = useMemo(() => {
-    return pollingSources
+    const base = pollingSources
       .map((ds) => `${ds.source}|${getUnifiedId(ds) ?? ''}|${getUnifiedField(ds) ?? ''}|${ds.refresh ?? ''}`)
       .sort()
       .join('|')
-  }, [pollingSources])
+    return base ? `${base}|r:${refreshEpoch}` : ''
+  }, [pollingSources, refreshEpoch])
 
   const extensionKey = useMemo(() => {
     const base = extensionSources
@@ -344,7 +345,7 @@ export function useDataSource<T = unknown>(
 
   usePollingSource(pollingSources, pollingKey, enabled, {
     setData: setDataAdapter,
-    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, optionsRef,
+    setDataRaw, setLoading: legacySetLoading, setError, setLastUpdate, dataSourcesRef, optionsRef,
     sourceAdapters,
   })
 

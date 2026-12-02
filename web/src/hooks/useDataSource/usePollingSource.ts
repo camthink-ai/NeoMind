@@ -10,7 +10,7 @@
  */
 
 import { useEffect, useRef } from 'react'
-import type { DataSource } from '@/types/dashboard'
+import { getUnifiedField, getUnifiedId, type DataSource } from '@/types/dashboard'
 import { logError } from '@/lib/errors'
 import { pollDataSource } from './fetch'
 
@@ -20,6 +20,7 @@ export interface PollingSourceState {
   setLoading: (l: boolean) => void
   setError: (e: string | null) => void
   setLastUpdate: (ts: number | null) => void
+  dataSourcesRef?: React.MutableRefObject<DataSource[]>
   optionsRef: React.MutableRefObject<{
     enabled: boolean
     transform?: (data: unknown) => unknown
@@ -143,13 +144,56 @@ export function usePollingSource(
             return transformFn ? transformFn(finalData) : finalData
           })
         } else {
-          // All latest/list mode: direct set (no accumulation)
-          let finalData: unknown
-          if (results.length > 1) finalData = results.map((r) => r.data)
-          else finalData = results[0]?.data ?? null
+          // All latest/list mode: preserve valid previous values per slot when refreshing
+          state.setData((prevData: unknown) => {
+            const allSources = state.dataSourcesRef?.current ?? sources
+            let finalData: unknown
 
-          const transformedData = transformFn ? transformFn(finalData) : finalData
-          state.setDataRaw(transformedData)
+            if (allSources.length > sources.length) {
+              const nextArr = Array.isArray(prevData)
+                ? [...(prevData as unknown[])]
+                : new Array(allSources.length).fill(null)
+              while (nextArr.length < allSources.length) nextArr.push(null)
+
+              const claimed = new Set<number>()
+              sources.forEach((ds, i) => {
+                let slotIdx = allSources.findIndex((s, idx) => s === ds && !claimed.has(idx))
+                if (slotIdx === -1) {
+                  const dsId = getUnifiedId(ds) ?? ''
+                  const dsField = getUnifiedField(ds) ?? ''
+                  slotIdx = allSources.findIndex(
+                    (s, idx) =>
+                      !claimed.has(idx) &&
+                      s.source === ds.source &&
+                      (getUnifiedId(s) ?? '') === dsId &&
+                      (getUnifiedField(s) ?? '') === dsField
+                  )
+                }
+                if (slotIdx !== -1) {
+                  claimed.add(slotIdx)
+                  const r = results[i]
+                  if (r?.success && r.data !== null && r.data !== undefined) {
+                    nextArr[slotIdx] = r.data
+                  }
+                }
+              })
+              finalData = nextArr
+            } else if (results.length > 1) {
+              const prevArr = Array.isArray(prevData) ? (prevData as unknown[]) : []
+              finalData = results.map((r, i) => {
+                if (r.success && r.data !== null && r.data !== undefined) return r.data
+                return prevArr[i] !== undefined && prevArr[i] !== null ? prevArr[i] : r.data
+              })
+            } else {
+              const r = results[0]
+              if ((!r?.success || r.data === null || r.data === undefined) && prevData !== undefined && prevData !== null) {
+                return prevData
+              }
+              finalData = r?.data ?? null
+            }
+
+            return transformFn ? transformFn(finalData) : finalData
+          })
         }
 
         state.setLastUpdate(Date.now())
@@ -158,7 +202,9 @@ export function usePollingSource(
         if (fetchGenerationRef.current !== currentGeneration) return
         logError(err, { operation: 'Fetch polling data' })
         state.setError(err instanceof Error ? err.message : 'Failed to fetch data')
-        state.setDataRaw(state.optionsRef.current.fallback ?? null)
+        if (!initialDoneRef.current) {
+          state.setDataRaw(state.optionsRef.current.fallback ?? null)
+        }
         initialDoneRef.current = true
       } finally {
         if (fetchGenerationRef.current === currentGeneration) {
