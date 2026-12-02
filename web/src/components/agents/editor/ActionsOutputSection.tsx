@@ -8,7 +8,7 @@
  */
 import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Check, ChevronDown, Cpu, Link2, Plus, Trash2, Zap } from 'lucide-react'
+import { Braces, Check, ChevronDown, Cpu, Link2, Plus, Trash2, Zap } from 'lucide-react'
 import { Button, IconButton } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -259,17 +259,15 @@ export function ActionsOutputSection({
   }
   const outputEnabled = outputContract.fields.length > 0
 
-  const setOutputEnabled = (on: boolean) => {
-    if (on) {
-      onOutputChange({
-        fields: outputContract.fields.length
-          ? outputContract.fields
-          : [{ name: 'result', description: '', depends_on: [] }],
-        publish: outputContract.publish,
-      })
-    } else {
-      onOutputChange({ fields: [], publish: false })
-    }
+  const addOutputField = () => {
+    const isFirstField = outputContract.fields.length === 0
+    const nextField: OutputFieldV2 = isFirstField
+      ? { name: 'result', description: '', depends_on: [] }
+      : { name: '', description: '', depends_on: [] }
+    onOutputChange({
+      fields: [...outputContract.fields, nextField],
+      publish: isFirstField ? true : outputContract.publish,
+    })
   }
 
   const updateOutputField = (index: number, patch: Partial<OutputFieldV2>) => {
@@ -392,16 +390,36 @@ export function ActionsOutputSection({
       </div>
 
       {/* 2. Controlled Actions */}
-      <div className="space-y-2.5" data-section="controlled-actions">
+      <div className="space-y-3" data-section="controlled-actions">
         <div className="flex items-center justify-between gap-2">
-          <Label className="text-sm font-medium">{t('editorV2.actions.title')}</Label>
+          <Label className="text-sm font-medium">
+            {t('editorV2.actions.title')}
+            {controlledActions.length > 0 && (
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                ({controlledActions.length})
+              </span>
+            )}
+          </Label>
           <Button type="button" variant="outline" size="sm" onClick={addControlledAction}>
             <Plus className="mr-1.5 h-3.5 w-3.5" />
             {t('editorV2.actions.add')}
           </Button>
         </div>
         {controlledActions.length === 0 ? (
-          <p className="text-xs text-muted-foreground">{t('editorV2.actions.empty')}</p>
+          <button
+            type="button"
+            onClick={addControlledAction}
+            className="flex w-full items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-muted-20 px-4 py-4 text-left transition-colors hover:bg-muted-30"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <Zap className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t('editorV2.actions.empty')}
+              </p>
+            </div>
+          </button>
         ) : (
           <div className="space-y-2.5">
             {controlledActions.map((action, idx) => (
@@ -525,18 +543,37 @@ export function ActionsOutputSection({
 
       {/* 3. Structured Output Contract */}
       <div className="space-y-3" data-section="output">
-        <div className="flex items-center justify-between gap-3 rounded-lg border border-border bg-muted-20 px-3 py-2.5">
-          <Label htmlFor="unified-output-enabled" className="text-sm font-medium">
-            {t('editorV2.output.enabled')}
+        <div className="flex items-center justify-between gap-2">
+          <Label className="text-sm font-medium">
+            {t('editorV2.output.structuredTitle')}
+            {outputContract.fields.length > 0 && (
+              <span className="ml-1.5 text-xs font-normal text-muted-foreground">
+                ({outputContract.fields.length})
+              </span>
+            )}
           </Label>
-          <Switch
-            id="unified-output-enabled"
-            checked={outputEnabled}
-            onCheckedChange={setOutputEnabled}
-          />
+          <Button type="button" variant="outline" size="sm" onClick={addOutputField}>
+            <Plus className="mr-1.5 h-3.5 w-3.5" />
+            {t('editorV2.output.addField')}
+          </Button>
         </div>
 
-        {outputEnabled && (
+        {!outputEnabled ? (
+          <button
+            type="button"
+            onClick={addOutputField}
+            className="flex w-full items-center justify-between gap-3 rounded-lg border border-dashed border-border bg-muted-20 px-4 py-4 text-left transition-colors hover:bg-muted-30"
+          >
+            <div className="flex min-w-0 items-center gap-3">
+              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-muted text-muted-foreground">
+                <Braces className="h-4 w-4" aria-hidden="true" />
+              </div>
+              <p className="text-xs leading-relaxed text-muted-foreground">
+                {t('editorV2.output.empty')}
+              </p>
+            </div>
+          </button>
+        ) : (
           <div className="space-y-3">
             <div className="flex items-center justify-between gap-3 rounded-lg border border-border px-3 py-2">
               <div className="min-w-0">
@@ -613,9 +650,10 @@ export function ActionsOutputSection({
                       size="sm"
                       className="shrink-0 text-muted-foreground hover:text-error"
                       onClick={() => {
+                        const remaining = outputContract.fields.filter((_, i) => i !== index)
                         onOutputChange({
-                          ...outputContract,
-                          fields: outputContract.fields.filter((_, i) => i !== index),
+                          fields: remaining,
+                          publish: remaining.length > 0 ? outputContract.publish : false,
                         })
                         setOpenFieldDeps((prev) => reindexOpenMap(prev, index))
                         setOpenFieldTargets((prev) => reindexOpenMap(prev, index))
@@ -680,7 +718,11 @@ export function ActionsOutputSection({
                                 updateWriteTarget(index, wtIdx, { metric: e.target.value || undefined })
                               }
                               placeholder={
-                                field.name || t('editorV2.output.targetMetricPlaceholder')
+                                field.name.trim()
+                                  ? t('agents:editorV2.output.targetMetricDefaultPlaceholder', {
+                                      field: field.name.trim(),
+                                    })
+                                  : t('editorV2.output.targetMetricPlaceholder')
                               }
                               className="h-8 min-w-[7rem] flex-1 font-mono text-xs"
                             />
@@ -715,20 +757,6 @@ export function ActionsOutputSection({
                   )}
                 </div>
               ))}
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  onOutputChange({
-                    ...outputContract,
-                    fields: [...outputContract.fields, { name: '', description: '', depends_on: [] }],
-                  })
-                }
-              >
-                <Plus className="mr-1.5 h-3.5 w-3.5" />
-                {t('editorV2.output.add')}
-              </Button>
             </div>
           </div>
         )}

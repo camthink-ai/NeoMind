@@ -91,7 +91,7 @@ const IconButton = React.forwardRef<HTMLButtonElement, IconButtonProps>(
       variant={variant}
       size={size === "sm" ? "icon-sm" : "icon"}
       className={cn(
-        "shrink-0 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted",
+        "shrink-0 rounded-full text-muted-foreground hover:text-foreground hover:bg-muted active:scale-100",
         className,
       )}
       {...props}

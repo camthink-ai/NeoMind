@@ -5,7 +5,17 @@ import { Check, ChevronRight, Circle } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { getPortalRoot } from "@/lib/portal"
 
-const DropdownMenu = DropdownMenuPrimitive.Root
+// Default `modal={false}` so opening a row/card action menu does not mount
+// react-remove-scroll on `document.body` (which injects `body[data-scroll-locked]`
+// with `pointer-events: none` and scrollbar margin compensation, causing the
+// page/row to jitter and flicker hover states on open/close). Click-outside and
+// Escape dismissal remain handled by Radix DismissableLayer.
+const DropdownMenu = ({
+  modal = false,
+  ...props
+}: React.ComponentPropsWithoutRef<typeof DropdownMenuPrimitive.Root>) => (
+  <DropdownMenuPrimitive.Root modal={modal} {...props} />
+)
 
 const DropdownMenuTrigger = DropdownMenuPrimitive.Trigger
 

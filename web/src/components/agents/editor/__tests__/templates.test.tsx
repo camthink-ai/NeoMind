@@ -4,6 +4,7 @@
 import { describe, expect, it } from 'vitest'
 import {
   seedVision,
+  seedMetricWriteback,
   seedDailyBrief,
   seedWeekly,
   seedScheduledPatrol,
@@ -16,9 +17,10 @@ import {
 import { emptyDraft } from '../defaults'
 
 describe('task templates', () => {
-  it('exports working-only presets including vision', () => {
+  it('exports working-only presets including vision and metric_writeback', () => {
     expect(TASK_TEMPLATES.map((t) => t.id)).toEqual([
       'vision',
+      'metric_writeback',
       'daily_brief',
       'meter_inspect',
       'event_review',
@@ -28,6 +30,18 @@ describe('task templates', () => {
       'qa',
       'custom',
     ])
+  })
+
+  it('metric_writeback seeds event trigger + published fields with trigger_device write_targets', () => {
+    const d = seedMetricWriteback()
+    expect(d.trigger).toEqual({ kind: 'event', filter: {} })
+    expect(d.tool_policy).toBe('disabled')
+    expect(d.notify?.on_alert).toBe(true)
+    expect(d.output?.publish).toBe(true)
+    expect(d.output?.fields.map((f) => f.name)).toEqual(['reading', 'status'])
+    expect(d.output?.fields.every((f) => f.write_targets?.[0]?.target.kind === 'trigger_device')).toBe(
+      true,
+    )
   })
 
   it('vision seeds 5m interval + alert notify + published structured output', () => {

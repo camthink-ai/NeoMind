@@ -7,6 +7,7 @@ import {
   AlertTriangle,
   Calendar,
   Clock,
+  Cpu,
   Eye,
   Gauge,
   Radar,
@@ -27,6 +28,7 @@ type Icon = ComponentType<{ className?: string; style?: CSSProperties }>
 
 export type TaskTemplateId =
   | 'vision'
+  | 'metric_writeback'
   | 'daily_brief'
   | 'meter_inspect'
   | 'event_review'
@@ -105,6 +107,39 @@ export function seedVision(): AgentSpecDraft {
       { name: 'status', description: 'Normal or abnormal verdict' },
       { name: 'summary', description: 'Key visual observations' },
     ),
+  })
+}
+
+export function seedMetricWriteback(): AgentSpecDraft {
+  return baseSeed({
+    name: '',
+    user_prompt: '',
+    preset: 'event_vision',
+    trigger: { kind: 'event', filter: {} },
+    notify: ALERT_NOTIFY,
+    pacing: {
+      burst_merge_secs: 10,
+      min_interval_secs: 30,
+      max_runs_per_day: 240,
+      failure_threshold: 3,
+    },
+    output: {
+      publish: true,
+      fields: [
+        {
+          name: 'reading',
+          description: 'Extracted numeric value or count',
+          depends_on: [],
+          write_targets: [{ target: { kind: 'trigger_device' } }],
+        },
+        {
+          name: 'status',
+          description: 'Normal or abnormal verdict',
+          depends_on: [],
+          write_targets: [{ target: { kind: 'trigger_device' } }],
+        },
+      ],
+    },
   })
 }
 
@@ -238,6 +273,15 @@ export const TASK_TEMPLATES: TaskTemplate[] = [
     descKey: 'creator.preset.image.desc',
     requiresVision: true,
     seed: seedVision,
+  },
+  {
+    id: 'metric_writeback',
+    preset: 'event_vision',
+    icon: Cpu,
+    nameKey: 'editorV2.templates.metric_writeback.name',
+    promptKey: 'creator.preset.metricWriteback.prompt',
+    descKey: 'creator.preset.metricWriteback.desc',
+    seed: seedMetricWriteback,
   },
   {
     id: 'daily_brief',

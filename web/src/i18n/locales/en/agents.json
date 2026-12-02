@@ -765,6 +765,11 @@
         "desc": "Look every half hour, report what changed",
         "prompt": "You are on inspection duty. Take a quick look at the bound sources:\n1. Compare against the last time you looked;\n2. Report only what changed — a reading that held steady is not news;\n3. If something is drifting toward trouble, say which way and how fast.\nTwo lines is usually enough. Say \"nothing new\" when that is the truth; a report that pads every round is one nobody reads."
       },
+      "metricWriteback": {
+        "name": "AI metric write-back",
+        "desc": "Extract structured metrics and write back to the device",
+        "prompt": "You are a metric extraction specialist. Whenever the bound device reports a new frame or telemetry:\n1. Extract the target numeric reading or count accurately (e.g. gauge reading, headcount, fill level);\n2. Judge whether the current state is normal or abnormal;\n3. Return clean structured values for the configured output fields so they can be written back to the device's AI metrics.\nIf the image or reading is unclear, report status as abnormal instead of guessing."
+      },
       "all": "All templates",
       "allTitle": "Start from a template",
       "allSubtitle": "Starting points, not locks — every field a template fills stays editable.",
@@ -958,6 +963,9 @@
       "vision": {
         "name": "Vision check"
       },
+      "metric_writeback": {
+        "name": "AI metric write-back"
+      },
       "custom": {
         "name": "Custom"
       }
@@ -1140,7 +1148,10 @@
     },
     "output": {
       "title": "Output",
+      "structuredTitle": "Structured Output",
       "enabled": "JSON fields",
+      "addField": "Add Field",
+      "empty": "Free-form conclusion by default — click 'Add Field' to define structured JSON fields for dashboards, rules, or device metric write-back.",
       "fields": "Field names",
       "add": "Add",
       "remove": "Remove field",
@@ -1154,6 +1165,7 @@
       "triggerDevice": "Trigger device",
       "targetDevicePlaceholder": "Select target device",
       "targetMetricPlaceholder": "Metric name (default: field)",
+      "targetMetricDefaultPlaceholder": "Default: {{field}}",
       "targetUnitPlaceholder": "Unit"
     },
     "flow": {
@@ -1211,7 +1223,7 @@
     "actions": {
       "title": "Controlled Actions",
       "add": "Add Action",
-      "empty": "No controlled actions configured.",
+      "empty": "No controlled actions configured yet — click 'Add Action' to declare device commands this agent may execute.",
       "actionName": "Action name",
       "actionDestination": "Target destination",
       "namePlaceholder": "Action name (e.g. restart)",

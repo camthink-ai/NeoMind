@@ -765,6 +765,11 @@
         "desc": "每半小时看一眼，只说变化",
         "prompt": "你在做巡检。快速看一眼绑定的数据源：\n1. 和上次看的时候对比；\n2. 只报告发生变化的部分——没变的值不是新闻；\n3. 如果某项正在往坏的方向漂，说明方向和速度。\n通常两行就够。没事就说「无变化」——每一轮都凑字数的报告，最后没人看。"
       },
+      "metricWriteback": {
+        "name": "AI 指标回写",
+        "desc": "从画面或遥测提取指标并回写到设备",
+        "prompt": "你是设备指标提取员。每当绑定设备上报新画面或遥测数据时：\n1. 准确提取目标数值或计数（如表计读数、人数、液位等）；\n2. 判断当前状态是否正常；\n3. 按配置的输出字段返回清晰的结构化结果，自动回写为该设备的 AI 指标。\n画面模糊或读数无法确认时，请在状态中标明异常，不要猜测数值。"
+      },
       "all": "全部模板",
       "allTitle": "从模板开始",
       "allSubtitle": "模板只是起点，不是锁死——填进去的每一项都能改。",
@@ -958,6 +963,9 @@
       "vision": {
         "name": "图像理解"
       },
+      "metric_writeback": {
+        "name": "AI 指标回写"
+      },
       "custom": {
         "name": "自定义"
       }
@@ -1140,7 +1148,10 @@
     },
     "output": {
       "title": "输出",
+      "structuredTitle": "结构化输出",
       "enabled": "JSON 字段",
+      "addField": "添加字段",
+      "empty": "默认输出自由文本结论 — 点击「添加字段」定义结构化 JSON 字段，支持发布为平台数据源或回写到设备指标。",
       "fields": "字段名",
       "add": "添加",
       "remove": "删除字段",
@@ -1154,6 +1165,7 @@
       "triggerDevice": "触发源设备",
       "targetDevicePlaceholder": "选择目标设备",
       "targetMetricPlaceholder": "指标名（默认同字段名）",
+      "targetMetricDefaultPlaceholder": "默认: {{field}}",
       "targetUnitPlaceholder": "单位"
     },
     "flow": {
@@ -1211,7 +1223,7 @@
     "actions": {
       "title": "受控动作",
       "add": "添加动作",
-      "empty": "未配置受控动作。",
+      "empty": "尚未配置受控动作 — 点击「添加动作」声明智能体可执行的目标设备指令。",
       "actionName": "动作名称",
       "actionDestination": "目标指令",
       "namePlaceholder": "动作名称（如 restart）",

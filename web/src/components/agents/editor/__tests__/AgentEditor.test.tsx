@@ -283,4 +283,33 @@ describe('AgentEditor unified BuilderShell UX', () => {
       },
     ])
   })
+
+  it('renders an interactive dashed empty-state card for Controlled Actions that adds an action on click', () => {
+    const { baseElement } = render(
+      <AgentEditor open onOpenChange={vi.fn()} onSave={vi.fn()} />,
+    )
+    const section = baseElement.querySelector('[data-section="controlled-actions"]')
+    expect(section).toBeTruthy()
+    const emptyButton = screen.getByRole('button', { name: 'editorV2.actions.empty' })
+    expect(emptyButton.className).toContain('border-dashed')
+
+    fireEvent.click(emptyButton)
+    expect(screen.queryByRole('button', { name: 'editorV2.actions.empty' })).toBeNull()
+    expect(screen.getByPlaceholderText('editorV2.actions.namePlaceholder')).toBeTruthy()
+  })
+
+  it('renders an interactive dashed empty-state card for Structured Output and adds a field on click', () => {
+    const { baseElement } = render(
+      <AgentEditor open onOpenChange={vi.fn()} onSave={vi.fn()} />,
+    )
+    const section = baseElement.querySelector('[data-section="output"]')
+    expect(section).toBeTruthy()
+    const emptyButton = screen.getByRole('button', { name: 'editorV2.output.empty' })
+    expect(emptyButton.className).toContain('border-dashed')
+
+    fireEvent.click(emptyButton)
+    expect(screen.queryByRole('button', { name: 'editorV2.output.empty' })).toBeNull()
+    expect(screen.getByDisplayValue('result')).toBeTruthy()
+    expect(screen.getByRole('switch', { name: 'editorV2.output.publish' })).toBeChecked()
+  })
 })
