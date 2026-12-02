@@ -181,6 +181,13 @@ export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters
               />
               <span className="text-sm">{t('visualDashboard.showLastSeen')}</span>
             </label>
+            <label className="flex items-center gap-2 cursor-pointer">
+              <Checkbox
+                checked={config.showMedia ?? true}
+                onCheckedChange={(checked) => updateConfig('showMedia')(!!checked)}
+              />
+              <span className="text-sm">{t('visualDashboard.showDeviceMedia')}</span>
+            </label>
           </div>
         ),
       },

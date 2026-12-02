@@ -2,12 +2,24 @@
  * Device Card Component
  *
  * All-in-one IoT device monitoring card showing device name, 4-state DeviceStatusBadge,
- * last-seen timestamp, key telemetry metrics grid, and optional quick command triggers.
+ * automatic media-first stage (image/video when present) paired with key scalar metrics,
+ * last-seen timestamp, and a scalable 2-tier command bar (2 pinned quick actions +
+ * searchable overflow palette with ParameterForm support).
  */
 
 import { useState, useEffect, useMemo, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Loader2, Play } from 'lucide-react'
+import {
+  Camera,
+  Loader2,
+  Maximize2,
+  Play,
+  Search,
+  SlidersHorizontal,
+  Terminal,
+  Video,
+  X,
+} from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { findDevice } from '@/lib/deviceUtils'
 import { formatRelativeTime } from '@/lib/utils/format'
@@ -16,13 +28,30 @@ import { useToast } from '@/hooks/use-toast'
 import { useStore } from '@/store'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
 import { useShareMode } from '@/components/dashboard/ShareModeContext'
-import { extractValueFromData } from '@/hooks/useDataSource/helpers'
+import {
+  extractValueFromData,
+  isImageDataSource,
+  normalizeImageValue,
+} from '@/hooks/useDataSource/helpers'
 import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
+import { ParameterForm } from '@/components/devices/ParameterForm'
+import { seedCommandDefaults } from '@/components/devices/seedCommandDefaults'
+import {
+  prepareCommandParams,
+  validateCommandParams,
+} from '@/components/devices/commandParams'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import type { DataSourceOrList } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
-import type { DeviceCurrentStateResponse } from '@/types/device'
+import type {
+  DeviceCurrentStateResponse,
+  ParameterDefinition,
+  ParameterGroup,
+} from '@/types/device'
 import { EmptyState, WidgetCardFrame, type WidgetCardStyle } from '../shared'
 
 export interface DeviceCardProps {
@@ -32,35 +61,106 @@ export interface DeviceCardProps {
   selectedMetrics?: string[]
   quickCommands?: string[]
   showLastSeen?: boolean
+  showMedia?: boolean
   editMode?: boolean
   cardStyle?: WidgetCardStyle
   size?: 'sm' | 'md' | 'lg'
   className?: string
 }
 
-function isRenderableMetricValue(val: unknown): boolean {
-  if (val === null || val === undefined) return false
-  if (typeof val === 'string') {
-    if (val.startsWith('data:image/') || val.length > 160) return false
+interface MediaItem {
+  kind: 'video' | 'image'
+  key: string
+  label: string
+  src: string
+}
+
+interface MetricRow {
+  key: string
+  label: string
+  value: string
+  isBoolean?: boolean
+  boolVal?: boolean
+}
+
+interface ResolvedDeviceCommand {
+  name: string
+  label: string
+  description?: string
+  parameters: ParameterDefinition[]
+  parameterGroups: ParameterGroup[]
+  hasParams: boolean
+  hasRequiredParams: boolean
+}
+
+function isPlayableVideoUrl(raw: unknown, key?: string): boolean {
+  if (typeof raw !== 'string') return false
+  const trimmed = raw.trim()
+  if (!trimmed || /^rtsp:/i.test(trimmed)) return false
+  if (!/^(https?:\/\/|\/api\/)/i.test(trimmed)) return false
+  const path = trimmed.split(/[?#]/)[0]?.toLowerCase() ?? ''
+  if (/\.(mp4|webm|ogg|m3u8)$/.test(path)) return true
+  const keyLower = (key ?? '').toLowerCase()
+  if ((keyLower.includes('video') || keyLower.includes('stream')) && !/\.(png|jpe?g|webp|gif|bmp)$/.test(path)) {
+    return true
   }
-  if (typeof val === 'object' && !Array.isArray(val)) return false
+  return false
+}
+
+function resolveImageSrc(key: string, val: unknown, dataType?: string): string | null {
+  const unwrapped = unwrapTelemetryValue(val)
+  if (typeof unwrapped !== 'string') return null
+  const trimmed = unwrapped.trim()
+  if (!trimmed || isPlayableVideoUrl(trimmed, key)) return null
+
+  const path = trimmed.split(/[?#]/)[0]?.toLowerCase() ?? ''
+  const looksLikeImage =
+    dataType === 'binary' ||
+    isImageDataSource({ field: key }) ||
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('/api/images/') ||
+    /\.(png|jpe?g|webp|gif|bmp)$/.test(path) ||
+    (trimmed.length > 100 && !trimmed.startsWith('http') && !/\s/.test(trimmed))
+
+  if (!looksLikeImage) return null
+  const normalized = normalizeImageValue(trimmed)
+  if (typeof normalized !== 'string') return null
+  if (/^(data:image\/|https?:\/\/|\/api\/|blob:)/i.test(normalized)) {
+    return normalized
+  }
+  return null
+}
+
+function isRenderableScalarValue(key: string, val: unknown, dataType?: string): boolean {
+  if (val === null || val === undefined) return false
+  if (dataType === 'binary' || isImageDataSource({ field: key })) return false
+  const unwrapped = unwrapTelemetryValue(val)
+  if (unwrapped === null || unwrapped === undefined) return false
+  if (typeof unwrapped === 'string') {
+    const trimmed = unwrapped.trim()
+    if (!trimmed) return false
+    if (trimmed.startsWith('data:image/') || trimmed.startsWith('/api/images/')) return false
+    if (isPlayableVideoUrl(trimmed, key)) return false
+    if (trimmed.length > 160) return false
+  }
+  if (typeof unwrapped === 'object' && !Array.isArray(unwrapped)) return false
   return true
 }
 
-function formatMetricVal(val: unknown, unit?: string): string {
+function formatMetricVal(val: unknown, unit?: string): { text: string; isBoolean?: boolean; boolVal?: boolean } {
   const unwrapped = unwrapTelemetryValue(val)
-  if (unwrapped === null || unwrapped === undefined) return '--'
+  if (unwrapped === null || unwrapped === undefined) return { text: '--' }
+  if (typeof unwrapped === 'boolean') {
+    return { text: unwrapped ? 'ON' : 'OFF', isBoolean: true, boolVal: unwrapped }
+  }
   const num = parseStrictNumber(unwrapped)
   if (num !== null) {
     const text = Number.isInteger(num) ? String(num) : num.toFixed(1)
-    return unit ? `${text} ${unit}` : text
-  }
-  if (typeof unwrapped === 'boolean') {
-    return unwrapped ? 'ON' : 'OFF'
+    return { text: unit ? `${text} ${unit}` : text }
   }
   const scalar = formatDisplayScalar(unwrapped)
-  if (scalar.text === '-') return '--'
-  return typeof unwrapped === 'string' && unit ? `${scalar.text} ${unit}` : scalar.text
+  if (scalar.text === '-') return { text: '--' }
+  return { text: typeof unwrapped === 'string' && unit ? `${scalar.text} ${unit}` : scalar.text }
 }
 
 export const DeviceCard = memo(function DeviceCard({
@@ -70,6 +170,7 @@ export const DeviceCard = memo(function DeviceCard({
   selectedMetrics,
   quickCommands,
   showLastSeen = true,
+  showMedia = true,
   editMode = false,
   cardStyle = 'default',
   size = 'md',
@@ -97,6 +198,11 @@ export const DeviceCard = memo(function DeviceCard({
 
   const [currentState, setCurrentState] = useState<DeviceCurrentStateResponse | null>(null)
   const [sendingCmd, setSendingCmd] = useState<string | null>(null)
+  const [lightboxOpen, setLightboxOpen] = useState(false)
+  const [cmdPopoverOpen, setCmdPopoverOpen] = useState(false)
+  const [cmdSearch, setCmdSearch] = useState('')
+  const [activeParamCommand, setActiveParamCommand] = useState<ResolvedDeviceCommand | null>(null)
+  const [commandParams, setCommandParams] = useState<Record<string, unknown>>({})
 
   useEffect(() => {
     if (!targetDeviceId) {
@@ -126,87 +232,203 @@ export const DeviceCard = memo(function DeviceCard({
     )
   }, [targetDeviceId, deviceTelemetry, storeDevice])
 
-  const metricRows = useMemo(() => {
-    const entries: Array<{ key: string; label: string; value: string }> = []
+  // Detect primary video/image media when showMedia is enabled
+  const primaryMedia = useMemo<MediaItem | null>(() => {
+    if (!showMedia) return null
+    const metricDefs = currentState?.metrics ?? {}
+    let firstImage: MediaItem | null = null
+
+    const inspectEntry = (key: string, rawVal: unknown, label: string, dataType?: string): MediaItem | null => {
+      const unwrapped = unwrapTelemetryValue(rawVal)
+      if (typeof unwrapped === 'string' && isPlayableVideoUrl(unwrapped, key)) {
+        return { kind: 'video', key, label, src: unwrapped.trim() }
+      }
+      if (!firstImage) {
+        const imgSrc = resolveImageSrc(key, unwrapped, dataType)
+        if (imgSrc) {
+          firstImage = { kind: 'image', key, label, src: imgSrc }
+        }
+      }
+      return null
+    }
+
+    for (const [key, def] of Object.entries(metricDefs)) {
+      const liveRaw = extractValueFromData(liveValues, key)
+      const raw = liveRaw !== undefined ? liveRaw : def.value
+      const video = inspectEntry(key, raw, def.display_name || key, def.data_type)
+      if (video) return video
+    }
+
+    for (const [key, raw] of Object.entries(liveValues)) {
+      if (key in metricDefs) continue
+      const video = inspectEntry(key, raw, key)
+      if (video) return video
+    }
+
+    return firstImage
+  }, [showMedia, currentState?.metrics, liveValues])
+
+  // Scalar metrics grid (excludes primary media and non-scalar blobs)
+  const metricRows = useMemo<MetricRow[]>(() => {
+    const maxRows = primaryMedia ? 4 : 6
+    const entries: MetricRow[] = []
     const metricDefs = currentState?.metrics ?? {}
 
     if (selectedMetrics && selectedMetrics.length > 0) {
-      for (const key of selectedMetrics.slice(0, 6)) {
+      for (const key of selectedMetrics) {
+        if (key === primaryMedia?.key) continue
         const def = metricDefs[key]
         const liveRaw = extractValueFromData(liveValues, key)
         const raw = liveRaw !== undefined ? liveRaw : def?.value
+        if (!isRenderableScalarValue(key, raw, def?.data_type) && raw !== undefined && raw !== null) continue
+        const formatted = formatMetricVal(raw, def?.unit)
         entries.push({
           key,
           label: def?.display_name || key,
-          value: formatMetricVal(raw, def?.unit),
+          value: formatted.text,
+          isBoolean: formatted.isBoolean,
+          boolVal: formatted.boolVal,
         })
+        if (entries.length >= maxRows) break
       }
       return entries
     }
 
     const seen = new Set<string>()
     for (const [key, def] of Object.entries(metricDefs)) {
-      if (def.data_type === 'binary') continue
+      if (key === primaryMedia?.key) continue
       const liveRaw = extractValueFromData(liveValues, key)
       const raw = liveRaw !== undefined ? liveRaw : def.value
-      if (!isRenderableMetricValue(raw)) continue
+      if (!isRenderableScalarValue(key, raw, def.data_type)) continue
       seen.add(key)
+      const formatted = formatMetricVal(raw, def.unit)
       entries.push({
         key,
         label: def.display_name || key,
-        value: formatMetricVal(raw, def.unit),
+        value: formatted.text,
+        isBoolean: formatted.isBoolean,
+        boolVal: formatted.boolVal,
       })
-      if (entries.length >= 6) return entries
+      if (entries.length >= maxRows) return entries
     }
 
     for (const [key, raw] of Object.entries(liveValues)) {
-      if (seen.has(key) || !isRenderableMetricValue(raw)) continue
+      if (key === primaryMedia?.key || seen.has(key) || !isRenderableScalarValue(key, raw)) continue
+      const formatted = formatMetricVal(raw)
       entries.push({
         key,
         label: key,
-        value: formatMetricVal(raw),
+        value: formatted.text,
+        isBoolean: formatted.isBoolean,
+        boolVal: formatted.boolVal,
       })
-      if (entries.length >= 6) break
+      if (entries.length >= maxRows) break
     }
     return entries
-  }, [currentState, liveValues, selectedMetrics])
+  }, [currentState?.metrics, liveValues, selectedMetrics, primaryMedia?.key])
 
-  const commandsToRender = useMemo(() => {
+  // 2-tier command resolution: max 2 pinned quick actions + overflow command palette
+  const allCommands = useMemo<ResolvedDeviceCommand[]>(() => {
     const defs = currentState?.commands ?? []
-    if (quickCommands && quickCommands.length > 0) {
-      return quickCommands.map((name) => {
-        const def = defs.find((c) => c.name === name)
-        return { name, label: def?.display_name || name }
-      })
+    const toResolved = (name: string): ResolvedDeviceCommand => {
+      const def = defs.find((c) => c.name === name)
+      const parameters = def?.parameters ?? []
+      return {
+        name,
+        label: def?.display_name || name,
+        description: def?.llm_hints,
+        parameters,
+        parameterGroups: def?.parameter_groups ?? [],
+        hasParams: parameters.length > 0,
+        hasRequiredParams: parameters.some((p) => p.required),
+      }
     }
-    return defs
-      .filter((c) => !c.parameters?.some((p) => p.required))
-      .slice(0, 2)
-      .map((c) => ({ name: c.name, label: c.display_name || c.name }))
+
+    if (quickCommands && quickCommands.length > 0) {
+      const pinnedSet = new Set(quickCommands)
+      const pinned = quickCommands.map(toResolved)
+      const rest = defs
+        .filter((c) => !pinnedSet.has(c.name))
+        .map((c) => toResolved(c.name))
+      return [...pinned, ...rest]
+    }
+
+    const direct = defs.filter((c) => !c.parameters?.some((p) => p.required))
+    const parameterized = defs.filter((c) => c.parameters?.some((p) => p.required))
+    return [...direct, ...parameterized].map((c) => toResolved(c.name))
   }, [currentState?.commands, quickCommands])
 
-  const handleRunCommand = useCallback(
-    async (cmdName: string) => {
-      if (!targetDeviceId || editMode || isReadOnly || sendingCmd) return
+  const primaryCommands = useMemo(() => allCommands.slice(0, 2), [allCommands])
+  const overflowCommands = useMemo(() => allCommands.slice(2), [allCommands])
+
+  const filteredPaletteCommands = useMemo(() => {
+    const q = cmdSearch.trim().toLowerCase()
+    if (!q) return allCommands
+    return allCommands.filter(
+      (c) =>
+        c.label.toLowerCase().includes(q) ||
+        c.name.toLowerCase().includes(q) ||
+        (c.description && c.description.toLowerCase().includes(q))
+    )
+  }, [allCommands, cmdSearch])
+
+  const dispatchCommand = useCallback(
+    async (cmdName: string, payload: Record<string, unknown>) => {
+      if (!targetDeviceId || editMode || isReadOnly || sendingCmd) return false
       setSendingCmd(cmdName)
       try {
-        const res = await api.sendCommand(targetDeviceId, cmdName, {})
+        const res = await api.sendCommand(targetDeviceId, cmdName, payload)
         toast({
           title: t('commandButton.commandSent'),
           description: res.delivery_note || t('commandButton.commandSentDesc'),
         })
+        return true
       } catch (err) {
         toast({
           title: t('commandButton.commandFailed'),
           description: err instanceof Error ? err.message : undefined,
           variant: 'destructive',
         })
+        return false
       } finally {
         setSendingCmd(null)
       }
     },
     [targetDeviceId, editMode, isReadOnly, sendingCmd, t, toast]
   )
+
+  const handleCommandTrigger = useCallback(
+    (cmd: ResolvedDeviceCommand) => {
+      if (!targetDeviceId || editMode || isReadOnly || sendingCmd) return
+      setCmdPopoverOpen(false)
+      if (cmd.hasParams) {
+        setCommandParams(seedCommandDefaults(cmd.parameters))
+        setActiveParamCommand(cmd)
+        return
+      }
+      void dispatchCommand(cmd.name, {})
+    },
+    [targetDeviceId, editMode, isReadOnly, sendingCmd, dispatchCommand]
+  )
+
+  const handleConfirmParamSend = useCallback(async () => {
+    if (!activeParamCommand) return
+    const validated = validateCommandParams(activeParamCommand.parameters, commandParams)
+    if (!validated.ok) {
+      toast({
+        title: t('commandButton.commandFailed'),
+        description: validated.errors.map((e) => e.message).join('\n'),
+        variant: 'destructive',
+      })
+      return
+    }
+    const payload = prepareCommandParams(activeParamCommand.parameters, commandParams)
+    const ok = await dispatchCommand(activeParamCommand.name, payload)
+    if (ok) {
+      setActiveParamCommand(null)
+      setCommandParams({})
+    }
+  }, [activeParamCommand, commandParams, dispatchCommand, toast, t])
 
   if (!targetDeviceId) {
     return (
@@ -227,6 +449,22 @@ export const DeviceCard = memo(function DeviceCard({
     : { online: false, last_seen: '' })
   const lastSeenRaw = storeDevice?.last_seen ?? currentState?.device?.last_seen
 
+  const mediaMetricGridCols =
+    metricRows.length <= 1
+      ? 'grid-cols-1'
+      : metricRows.length === 3
+        ? 'grid-cols-3'
+        : metricRows.length >= 4
+          ? 'grid-cols-2 sm:grid-cols-4'
+          : 'grid-cols-2'
+
+  const plainMetricGridCols =
+    metricRows.length <= 1
+      ? 'grid-cols-1'
+      : metricRows.length >= 5
+        ? 'grid-cols-2 sm:grid-cols-3'
+        : 'grid-cols-2'
+
   return (
     <WidgetCardFrame
       cardStyle={cardStyle}
@@ -236,62 +474,229 @@ export const DeviceCard = memo(function DeviceCard({
       className={className}
     >
       <div className="flex-1 min-h-0 flex flex-col justify-between gap-2">
-        {metricRows.length === 0 ? (
-          <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
-            {t('defaultStates.noData')}
+        {/* Media-first hero stage when image/video stream metric is present */}
+        {primaryMedia && (
+          <div
+            data-device-media-stage
+            className="relative flex-1 min-h-[104px] rounded-lg overflow-hidden border border-border bg-muted-30 group cursor-pointer"
+            onClick={() => !editMode && setLightboxOpen(true)}
+          >
+            {primaryMedia.kind === 'video' ? (
+              <video
+                src={primaryMedia.src}
+                muted
+                autoPlay
+                loop
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            ) : (
+              <img
+                src={primaryMedia.src}
+                alt={primaryMedia.label}
+                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-[1.02]"
+              />
+            )}
+
+            <div
+              className="absolute bottom-1.5 left-1.5 inline-flex items-center gap-1 max-w-[75%] rounded-md px-2 py-0.5 text-[10px] font-medium text-foreground border border-border backdrop-blur-sm"
+              style={{ backgroundColor: 'color-mix(in oklch, var(--background) 82%, transparent)' }}
+            >
+              {primaryMedia.kind === 'video' ? (
+                <Video className="h-3 w-3 text-primary shrink-0" />
+              ) : (
+                <Camera className="h-3 w-3 text-primary shrink-0" />
+              )}
+              <span className="truncate">{primaryMedia.label}</span>
+            </div>
+
+            {!editMode && (
+              <button
+                type="button"
+                aria-label={t('visualDashboard.fullscreen')}
+                onClick={(e) => {
+                  e.stopPropagation()
+                  setLightboxOpen(true)
+                }}
+                className="absolute top-1.5 right-1.5 h-6 w-6 rounded-md inline-flex items-center justify-center border border-border text-foreground opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity backdrop-blur-sm"
+                style={{ backgroundColor: 'color-mix(in oklch, var(--background) 82%, transparent)' }}
+              >
+                <Maximize2 className="h-3 w-3" />
+              </button>
+            )}
           </div>
+        )}
+
+        {/* Metrics grid (compact strip below media, or full body without media) */}
+        {metricRows.length === 0 ? (
+          !primaryMedia && (
+            <div className="flex-1 flex items-center justify-center text-xs text-muted-foreground">
+              {t('defaultStates.noData')}
+            </div>
+          )
         ) : (
-          <div className="flex-1 min-h-0 overflow-y-auto pr-0.5">
-            <div className={cn('grid gap-1.5', metricRows.length === 1 ? 'grid-cols-1' : 'grid-cols-2')}>
+          <div className={cn(primaryMedia ? 'shrink-0' : 'flex-1 min-h-0 overflow-y-auto pr-0.5')}>
+            <div className={cn('grid gap-1.5', primaryMedia ? mediaMetricGridCols : plainMetricGridCols)}>
               {metricRows.map((m) => (
                 <div
                   key={m.key}
-                  className="rounded-md border border-border px-2.5 py-1.5 min-w-0"
-                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 22%, transparent)' }}
+                  className={cn(
+                    'rounded-lg border border-border min-w-0',
+                    primaryMedia ? 'px-2 py-1' : 'px-2.5 py-1.5'
+                  )}
+                  style={{ backgroundColor: 'color-mix(in oklch, var(--muted) 26%, transparent)' }}
                 >
-                  <div className="truncate text-[11px] text-muted-foreground" title={m.label}>{m.label}</div>
-                  <div
-                    className={cn(indicatorFontWeight.value, 'truncate text-sm tabular-nums text-foreground')}
-                    title={m.value}
-                  >
-                    {m.value}
+                  <div className="truncate text-[11px] text-muted-foreground leading-tight" title={m.label}>
+                    {m.label}
                   </div>
+                  {m.isBoolean ? (
+                    <span
+                      className={cn(
+                        'mt-0.5 inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
+                        m.boolVal ? 'bg-success-light text-success' : 'bg-muted-50 text-muted-foreground'
+                      )}
+                    >
+                      {m.value}
+                    </span>
+                  ) : (
+                    <div
+                      className={cn(
+                        indicatorFontWeight.value,
+                        'truncate tabular-nums text-foreground',
+                        !primaryMedia && metricRows.length === 1 ? 'text-xl mt-0.5' : primaryMedia ? 'text-xs mt-0.5' : 'text-sm mt-0.5'
+                      )}
+                      title={m.value}
+                    >
+                      {m.value}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
           </div>
         )}
 
-        {(commandsToRender.length > 0 || (showLastSeen && lastSeenRaw)) && (
+        {/* Footer: 2 pinned quick commands + "+N" searchable command palette + last seen */}
+        {(allCommands.length > 0 || (showLastSeen && lastSeenRaw)) && (
           <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-border shrink-0">
-            {commandsToRender.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                {commandsToRender.map((cmd) => (
+            {allCommands.length > 0 && (
+              <div className="flex items-center gap-1.5 min-w-0 flex-1">
+                {primaryCommands.map((cmd) => (
                   <Button
                     key={cmd.name}
                     type="button"
                     variant="outline"
                     size="sm"
                     disabled={editMode || isReadOnly || sendingCmd !== null}
-                    onClick={() => {
-                      void handleRunCommand(cmd.name)
-                    }}
-                    className="h-7 px-2.5 text-xs gap-1"
-                    title={isReadOnly ? t('sharedDashboard.readOnly') : undefined}
+                    onClick={() => handleCommandTrigger(cmd)}
+                    className="h-7 px-2.5 text-xs gap-1 min-w-0"
+                    title={isReadOnly ? t('sharedDashboard.readOnly') : cmd.label}
                   >
                     {sendingCmd === cmd.name ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
+                      <Loader2 className="h-3 w-3 animate-spin shrink-0" />
+                    ) : cmd.hasParams ? (
+                      <SlidersHorizontal className="h-3 w-3 shrink-0" />
                     ) : (
-                      <Play className="h-3 w-3" />
+                      <Play className="h-3 w-3 shrink-0" />
                     )}
-                    <span className="truncate max-w-[120px]">{cmd.label}</span>
+                    <span className="truncate max-w-[100px]">{cmd.label}</span>
                   </Button>
                 ))}
+
+                {overflowCommands.length > 0 && (
+                  <Popover
+                    open={cmdPopoverOpen}
+                    onOpenChange={(next) => {
+                      setCmdPopoverOpen(next)
+                      if (!next) setCmdSearch('')
+                    }}
+                  >
+                    <PopoverTrigger asChild>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-device-more-commands
+                        disabled={editMode || isReadOnly}
+                        className="h-7 px-2 text-xs gap-1 shrink-0 tabular-nums"
+                        title={isReadOnly ? t('sharedDashboard.readOnly') : t('visualDashboard.allCommands')}
+                      >
+                        <Terminal className="h-3 w-3 shrink-0" />
+                        <span>+{overflowCommands.length}</span>
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent
+                      align="start"
+                      className="w-64 p-0 rounded-xl border border-border bg-popover shadow-md overflow-hidden"
+                    >
+                      <div className="flex items-center justify-between px-3 py-2 border-b border-border bg-muted-20">
+                        <span className="text-xs font-semibold text-foreground">
+                          {t('visualDashboard.allCommands')}
+                        </span>
+                        <span className="text-[11px] tabular-nums text-muted-foreground bg-background border border-border px-1.5 py-0.5 rounded-md">
+                          {allCommands.length}
+                        </span>
+                      </div>
+
+                      {allCommands.length > 5 && (
+                        <div className="p-2 border-b border-border">
+                          <div className="relative">
+                            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+                            <Input
+                              value={cmdSearch}
+                              onChange={(e) => setCmdSearch(e.target.value)}
+                              placeholder={t('visualDashboard.searchCommands')}
+                              className="h-8 pl-8 text-xs bg-background"
+                            />
+                          </div>
+                        </div>
+                      )}
+
+                      <div className="max-h-60 overflow-y-auto p-1.5 space-y-0.5">
+                        {filteredPaletteCommands.length === 0 ? (
+                          <div className="px-3 py-4 text-center text-xs text-muted-foreground">
+                            {t('visualDashboard.noMatchingCommands')}
+                          </div>
+                        ) : (
+                          filteredPaletteCommands.map((cmd) => (
+                            <button
+                              key={cmd.name}
+                              type="button"
+                              disabled={sendingCmd !== null}
+                              onClick={() => handleCommandTrigger(cmd)}
+                              className="w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-lg text-left hover:bg-muted-30 transition-colors disabled:opacity-50"
+                            >
+                              <div className="min-w-0 flex-1">
+                                <div className="text-xs font-medium text-foreground truncate">
+                                  {cmd.label}
+                                </div>
+                                {cmd.description && (
+                                  <div className="text-[11px] text-muted-foreground truncate">
+                                    {cmd.description}
+                                  </div>
+                                )}
+                              </div>
+                              {cmd.hasParams ? (
+                                <span className="inline-flex items-center gap-1 shrink-0 rounded-md bg-muted-50 px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                  <SlidersHorizontal className="h-2.5 w-2.5" />
+                                  {t('visualDashboard.requiresParams')}
+                                </span>
+                              ) : (
+                                <Play className="h-3 w-3 text-muted-foreground shrink-0" />
+                              )}
+                            </button>
+                          ))
+                        )}
+                      </div>
+                    </PopoverContent>
+                  </Popover>
+                )}
               </div>
             )}
+
             {showLastSeen && lastSeenRaw && (
               <span
-                className="ml-auto text-[10px] text-muted-foreground opacity-80 tabular-nums truncate"
+                className="ml-auto text-[10px] text-muted-foreground opacity-80 tabular-nums shrink-0 truncate"
                 title={`${t('visualDashboard.lastSeen')}: ${formatRelativeTime(lastSeenRaw)}`}
               >
                 {formatRelativeTime(lastSeenRaw)}
@@ -300,6 +705,71 @@ export const DeviceCard = memo(function DeviceCard({
           </div>
         )}
       </div>
+
+      {/* Media fullscreen lightbox */}
+      {lightboxOpen && primaryMedia && (
+        <div
+          className="fixed inset-0 z-50 bg-black/80 flex items-center justify-center p-4"
+          onClick={() => setLightboxOpen(false)}
+        >
+          <button
+            type="button"
+            onClick={() => setLightboxOpen(false)}
+            className="absolute top-4 right-4 h-9 w-9 rounded-full bg-white/10 hover:bg-white/20 text-white inline-flex items-center justify-center transition-colors"
+            aria-label={t('common.close')}
+          >
+            <X className="h-5 w-5" />
+          </button>
+          <div onClick={(e) => e.stopPropagation()} className="max-w-[95vw] max-h-[90vh]">
+            {primaryMedia.kind === 'video' ? (
+              <video
+                src={primaryMedia.src}
+                controls
+                autoPlay
+                className="max-w-[95vw] max-h-[90vh] rounded-lg object-contain"
+              />
+            ) : (
+              <img
+                src={primaryMedia.src}
+                alt={primaryMedia.label}
+                className="max-w-[95vw] max-h-[90vh] rounded-lg object-contain"
+              />
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* Parameterized command dialog */}
+      <UnifiedFormDialog
+        open={activeParamCommand !== null}
+        onOpenChange={(next) => {
+          if (!next) {
+            setActiveParamCommand(null)
+            setCommandParams({})
+          }
+        }}
+        title={activeParamCommand?.label || t('commandButton.sendCommand')}
+        icon={<Terminal className="h-5 w-5" />}
+        width="sm"
+        isSubmitting={sendingCmd !== null}
+        onSubmit={handleConfirmParamSend}
+        submitLabel={sendingCmd !== null ? t('commandButton.sending') : t('commandButton.send')}
+      >
+        {activeParamCommand && (
+          <div className="space-y-4">
+            <ParameterForm
+              parameters={activeParamCommand.parameters}
+              groups={activeParamCommand.parameterGroups}
+              values={commandParams}
+              onChange={(paramName, val) =>
+                setCommandParams((prev) => ({ ...prev, [paramName]: val }))
+              }
+              hideDefault={false}
+              grouped={activeParamCommand.parameterGroups.length > 0}
+            />
+          </div>
+        )}
+      </UnifiedFormDialog>
     </WidgetCardFrame>
   )
 })

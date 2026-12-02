@@ -257,6 +257,135 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByRole('button', { name: /reboot/i })).toBeDisabled()
   })
 
+  it('DeviceCard prioritizes media stage when image metric exists and keeps raw URLs out of metric tiles', async () => {
+    mockGetDeviceCurrent.mockResolvedValue({
+      device: {
+        id: 'cam-1',
+        device_id: 'cam-1',
+        name: 'Smart Cam',
+        online: true,
+        last_seen: new Date().toISOString(),
+      },
+      metrics: {
+        snapshot_image: {
+          name: 'snapshot_image',
+          display_name: 'Snapshot',
+          unit: '',
+          data_type: 'binary',
+          value: '/api/images/cam1.jpg',
+          is_virtual: false,
+        },
+        battery: {
+          name: 'battery',
+          display_name: 'Battery',
+          unit: '%',
+          data_type: 'integer',
+          value: 92,
+          is_virtual: false,
+        },
+        rssi: {
+          name: 'rssi',
+          display_name: 'RSSI',
+          unit: 'dBm',
+          data_type: 'integer',
+          value: -61,
+          is_virtual: false,
+        },
+      },
+      commands: [],
+    })
+
+    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as any
+    const { container } = render(<DeviceCard dataSource={ds} />)
+
+    await waitFor(() => {
+      const stage = container.querySelector('[data-device-media-stage]')
+      expect(stage).not.toBeNull()
+      const img = stage!.querySelector('img')
+      expect(img).not.toBeNull()
+      expect(img!.getAttribute('src')).toContain('/api/images/cam1.jpg')
+    })
+
+    expect(screen.getByText('Battery')).toBeInTheDocument()
+    expect(screen.getByText('92 %')).toBeInTheDocument()
+    expect(screen.getByText('RSSI')).toBeInTheDocument()
+    expect(screen.queryByText('/api/images/cam1.jpg')).not.toBeInTheDocument()
+  })
+
+  it('DeviceCard caps footer buttons at 2, opens searchable "+N" command palette, and dispatches parameterized commands', async () => {
+    mockSendCommand.mockClear()
+    mockGetDeviceCurrent.mockResolvedValue({
+      device: {
+        id: 'dev-1',
+        device_id: 'dev-1',
+        name: 'Sensor A',
+        online: true,
+        last_seen: new Date().toISOString(),
+      },
+      metrics: {
+        temp: {
+          name: 'temp',
+          display_name: 'Temp',
+          unit: '°C',
+          data_type: 'float',
+          value: 24.5,
+          is_virtual: false,
+        },
+      },
+      commands: [
+        { name: 'capture', display_name: 'Capture Frame', parameters: [] },
+        { name: 'reboot', display_name: 'Reboot Device', parameters: [] },
+        { name: 'sync_time', display_name: 'Sync Clock', parameters: [] },
+        { name: 'calibrate', display_name: 'Calibrate Sensor', parameters: [] },
+        { name: 'clear_log', display_name: 'Clear Logs', parameters: [] },
+        {
+          name: 'set_interval',
+          display_name: 'Set Report Interval',
+          parameters: [
+            {
+              name: 'seconds',
+              display_name: 'Seconds',
+              data_type: 'integer',
+              required: true,
+              default_value: 30,
+            },
+          ],
+        },
+      ],
+    })
+
+    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const { container } = render(<DeviceCard dataSource={ds} />)
+
+    await waitFor(() => {
+      expect(screen.getByText('Capture Frame')).toBeInTheDocument()
+      expect(screen.getByText('Reboot Device')).toBeInTheDocument()
+    })
+    // Overflow commands stay behind "+4" trigger instead of wrapping footer
+    expect(screen.queryByText('Sync Clock')).not.toBeInTheDocument()
+    const moreBtn = container.querySelector('[data-device-more-commands]') as HTMLElement | null
+    expect(moreBtn).not.toBeNull()
+    expect(moreBtn!.textContent).toContain('+4')
+
+    // Open command palette popover
+    fireEvent.click(moreBtn!)
+    await waitFor(() => {
+      expect(screen.getByText('Set Report Interval')).toBeInTheDocument()
+      expect(screen.getByPlaceholderText('visualDashboard.searchCommands')).toBeInTheDocument()
+    })
+
+    // Trigger parameterized command -> opens UnifiedFormDialog with seeded defaults
+    fireEvent.click(screen.getByText('Set Report Interval'))
+    await waitFor(() => {
+      expect(screen.getByText('Seconds')).toBeInTheDocument()
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'commandButton.send' }))
+
+    await waitFor(() => {
+      expect(mockSendCommand).toHaveBeenCalledWith('dev-1', 'set_interval', { seconds: 30 })
+    })
+  })
+
   it('StatusTable renders metrics rows with sparklines/units and supports device fleet search + offline filter', () => {
     const sysMetrics = [
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage', mode: 'timeseries' },
