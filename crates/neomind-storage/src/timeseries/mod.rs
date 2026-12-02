@@ -688,6 +688,8 @@ pub struct TimeSeriesStore {
     /// Whether `metrics_info` holds a complete post-boot scan of `TIMESERIES_TABLE`.
     /// Must only be set by full-table scans (`list_all_metrics_grouped`), NEVER by incremental writes.
     index_rebuilt: AtomicBool,
+    /// Single-flight lock serializing cold-start index rebuilds across concurrent callers.
+    index_rebuild_lock: tokio::sync::Mutex<()>,
     /// Guards concurrent apply_retention() invocations.
     ///
     /// Both the hourly background task and the PUT /settings/retention HTTP
@@ -810,6 +812,7 @@ impl TimeSeriesStore {
             write_buffer: WriteBuffer::new(config.write_buffer_size),
             metrics_initialized: AtomicBool::new(false),
             index_rebuilt: AtomicBool::new(false),
+            index_rebuild_lock: tokio::sync::Mutex::new(()),
             retention_in_progress: AtomicBool::new(false),
         });
 

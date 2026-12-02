@@ -1,7 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { useStore } from '@/store'
 import { api } from '@/lib/api'
-import { fetchDerivedMetricLatest } from '../fetch'
+import * as apiClient from '@/lib/api/client'
+import { fetchDerivedMetricLatest, fetchSystemStats } from '../fetch'
 import { extractValueFromData } from '../helpers'
 import { processNonTelemetryEvent } from '../eventProcessors'
 import type { DataSource } from '@/types/dashboard'
@@ -216,5 +217,55 @@ describe('ai & virtual metric live store updates', () => {
       () => {},
     )
     expect(latestValue).toBe(25)
+  })
+
+  it('falls back to stats.agents and stats.transforms when /agents or /automations/transforms are forbidden via share proxy', async () => {
+    vi.spyOn(api, 'getSystemStats').mockResolvedValue({
+      version: '1.4.3',
+      uptime: 100,
+      platform: 'linux',
+      arch: 'x86_64',
+      cpu_count: 8,
+      total_memory: 32 * 1024 ** 3,
+      used_memory: 4 * 1024 ** 3,
+      free_memory: 1 * 1024 ** 3,
+      available_memory: 28 * 1024 ** 3,
+      cpu_usage: 12.5,
+      gpus: [],
+      disks: [],
+      networks: [],
+      data_dir: null,
+      stats: {
+        devices: { total_devices: 32, online_devices: 1, offline_devices: 31, devices_with_metrics: 12 },
+        rules: { total_rules: 3, enabled_rules: 2, disabled_rules: 1, triggered_today: 0 },
+        alerts: { active_alerts: 1, alerts_today: 1 },
+        agents: { total: 6, active: 4 },
+        transforms: { total: 5, enabled: 3 },
+      },
+    })
+
+    vi.spyOn(apiClient, 'fetchAPI').mockImplementation(async (endpoint: string) => {
+      if (endpoint.startsWith('/agents') || endpoint.startsWith('/automations/transforms')) {
+        throw new Error('403 FORBIDDEN')
+      }
+      if (endpoint.startsWith('/messages')) return { total: 9 }
+      if (endpoint.startsWith('/llm-backends')) return { backends: [{ id: 'b1', name: 'Local', is_active: true, healthy: true }], count: 1, active_id: 'b1' }
+      if (endpoint.startsWith('/system/network-info')) return { ip: '10.0.0.2', connectivity: { lan: { status: 'connected' }, wifi: { status: 'unavailable' } } }
+      if (endpoint.startsWith('/health/ready')) return { dependencies: { mqtt: true, database: true } }
+      if (endpoint.startsWith('/extensions')) return [{ id: 'ext1' }]
+      return {}
+    })
+
+    const [agentsTotal, agentsActive, transformsTotal, transformsEnabled] = await Promise.all([
+      fetchSystemStats('agents_total'),
+      fetchSystemStats('agents_active'),
+      fetchSystemStats('transforms_total'),
+      fetchSystemStats('transforms_enabled'),
+    ])
+
+    expect(agentsTotal).toEqual({ data: 6, success: true })
+    expect(agentsActive).toEqual({ data: 4, success: true })
+    expect(transformsTotal).toEqual({ data: 5, success: true })
+    expect(transformsEnabled).toEqual({ data: 3, success: true })
   })
 })

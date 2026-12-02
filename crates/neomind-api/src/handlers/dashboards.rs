@@ -2741,12 +2741,14 @@ fn is_share_proxy_path_allowed(path: &str) -> bool {
         "messages", // alerts shown on dashboard (list + detail); channel mutation blocked by method
         "frontend-components", // community widget manifests + bundles (GET only; install/uninstall blocked by method check)
         "stats/system", // system KPI widgets in shared dashboards (GET only; host data_dir.path redacted)
+        "system/network-info", // host connectivity status (Wi-Fi/LAN/BT/Cellular) already public
+        "health/ready", // service dependency status (MQTT/Database) already public
     ];
 
     // Exact segment boundary match: prevents `devices-admin` or `extensions_evil`
-    // from passing via a loose `starts_with` check. `stats/system` only permits exact path.
+    // from passing via a loose `starts_with` check. System endpoints only permit exact paths.
     let prefix_allowed = ALLOWED_PREFIXES.iter().any(|p| {
-        if *p == "stats/system" {
+        if matches!(*p, "stats/system" | "system/network-info" | "health/ready") {
             path == *p
         } else {
             path == *p || path.starts_with(&format!("{p}/"))
@@ -4129,8 +4131,12 @@ mod dto_contract_tests {
     #[test]
     fn share_proxy_allows_stats_system_and_redacts_data_dir_path() {
         assert!(is_share_proxy_path_allowed("stats/system"));
+        assert!(is_share_proxy_path_allowed("system/network-info"));
+        assert!(is_share_proxy_path_allowed("health/ready"));
         assert!(!is_share_proxy_path_allowed("stats/devices"));
         assert!(!is_share_proxy_path_allowed("stats/system/extra"));
+        assert!(!is_share_proxy_path_allowed("system/network-info/extra"));
+        assert!(!is_share_proxy_path_allowed("health/ready/extra"));
 
         let mut payload = serde_json::json!({
             "success": true,

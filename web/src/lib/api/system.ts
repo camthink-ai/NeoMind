@@ -40,6 +40,8 @@ export const systemApi = {
       devices?: { total_devices: number; online_devices: number; offline_devices: number; devices_with_metrics: number };
       rules?: { total_rules: number; enabled_rules: number; disabled_rules: number; triggered_today: number };
       alerts?: { active_alerts: number; alerts_today: number };
+      agents?: { total: number; active: number };
+      transforms?: { total: number; enabled: number };
     };
   }>('/stats/system'),
   getRuleStats: () => fetchAPI<{ stats: { total_rules: number; enabled_rules: number; disabled_rules: number; by_type: Record<string, number> } }>('/stats/rules'),

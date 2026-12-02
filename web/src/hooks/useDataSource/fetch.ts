@@ -588,24 +588,31 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
       }
       const [agentsRes, transformsRes, messagesRes, llmRes, netRes, readyRes, extRes] = settled
 
+      const needStatsFallback = agentsRes.status !== 'fulfilled' || transformsRes.status !== 'fulfilled'
+      const fallbackStats = needStatsFallback ? await getSystemStatsRawSingleFlight() : null
+
       const agentsList = agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value?.agents)
         ? agentsRes.value.agents
         : []
       const agentsTotal = agentsRes.status === 'fulfilled'
         ? (agentsRes.value?.count ?? agentsList.length)
-        : 0
-      const agentsActive = agentsList.filter((a) => {
-        const st = String(a?.status ?? '').toLowerCase()
-        return st === 'active' || st === 'executing'
-      }).length
+        : (fallbackStats?.stats?.agents?.total ?? 0)
+      const agentsActive = agentsRes.status === 'fulfilled'
+        ? agentsList.filter((a) => {
+            const st = String(a?.status ?? '').toLowerCase()
+            return st === 'active' || st === 'executing'
+          }).length
+        : (fallbackStats?.stats?.agents?.active ?? 0)
 
       const transformsList = transformsRes.status === 'fulfilled' && Array.isArray(transformsRes.value?.transforms)
         ? transformsRes.value.transforms
         : []
       const transformsTotal = transformsRes.status === 'fulfilled'
         ? (transformsRes.value?.count ?? transformsList.length)
-        : 0
-      const transformsEnabled = transformsList.filter((tr) => Boolean(tr?.enabled)).length
+        : (fallbackStats?.stats?.transforms?.total ?? 0)
+      const transformsEnabled = transformsRes.status === 'fulfilled'
+        ? transformsList.filter((tr) => Boolean(tr?.enabled)).length
+        : (fallbackStats?.stats?.transforms?.enabled ?? 0)
 
       const messagesTotal = messagesRes.status === 'fulfilled'
         ? (messagesRes.value?.total ?? messagesRes.value?.messages?.length ?? 0)

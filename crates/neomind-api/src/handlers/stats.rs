@@ -23,8 +23,32 @@ pub struct SystemStats {
     pub rules: RuleStats,
     /// Alert statistics
     pub alerts: AlertStats,
+    /// Hosted AI Agent summary counts
+    #[serde(default)]
+    pub agents: AgentSummaryStats,
+    /// Data transform automation summary counts
+    #[serde(default)]
+    pub transforms: TransformSummaryStats,
     /// System info
     pub system: SystemInfo,
+}
+
+/// Hosted AI Agent summary statistics (safe aggregate counts for shared dashboards).
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct AgentSummaryStats {
+    /// Total agents
+    pub total: usize,
+    /// Active or currently executing agents
+    pub active: usize,
+}
+
+/// Transform automation summary statistics.
+#[derive(Debug, Clone, Default, serde::Serialize)]
+pub struct TransformSummaryStats {
+    /// Total transforms
+    pub total: usize,
+    /// Enabled transforms
+    pub enabled: usize,
 }
 
 /// Device statistics.
@@ -306,18 +330,22 @@ pub async fn get_system_stats_handler(
         .timestamp();
 
     // Fetch all independent data sources in parallel
-    let (device_stats_result, rule_stats_result, all_messages) = tokio::join!(
+    let (device_stats_result, rule_stats_result, all_messages, agent_stats, transform_stats) = tokio::join!(
         async {
-            // Device stats
+            // Device stats (use telemetry metric metadata index instead of reading values per device)
             let configs = state.devices.service.list_devices();
-            let metrics_futures: Vec<_> = configs
+            let grouped_metrics = state
+                .devices
+                .telemetry
+                .list_all_metrics_grouped()
+                .await
+                .unwrap_or_default();
+            let devices_with_metrics = configs
                 .iter()
-                .map(|c| state.devices.service.get_current_metrics(&c.device_id))
-                .collect();
-            let metrics_results = futures::future::join_all(metrics_futures).await;
-            let devices_with_metrics = metrics_results
-                .iter()
-                .filter(|r| r.as_ref().is_ok_and(|m| !m.is_empty()))
+                .filter(|c| {
+                    let key = format!("device:{}", c.device_id);
+                    grouped_metrics.get(&key).is_some_and(|m| !m.is_empty())
+                })
                 .count();
 
             let mut online = 0usize;
@@ -361,6 +389,37 @@ pub async fn get_system_stats_handler(
         },
         // Messages
         state.core.message_manager.list_messages(),
+        async {
+            if let Some(rt) = state.agents.clean_slate.read().await.as_ref() {
+                let rows = rt.list();
+                let total = rows.len();
+                let active = rows
+                    .iter()
+                    .filter(|(agent, _)| {
+                        matches!(
+                            rt.runtime_status(&agent.id),
+                            None | Some(
+                                neomind_ai_agent::AgentStatus::Active
+                                    | neomind_ai_agent::AgentStatus::Executing
+                            )
+                        )
+                    })
+                    .count();
+                AgentSummaryStats { total, active }
+            } else {
+                AgentSummaryStats::default()
+            }
+        },
+        async {
+            if let Some(ref store) = state.automation.automation_store {
+                let list = store.list_automations().await.unwrap_or_default();
+                let total = list.len();
+                let enabled = list.iter().filter(|a| a.is_enabled()).count();
+                TransformSummaryStats { total, enabled }
+            } else {
+                TransformSummaryStats::default()
+            }
+        },
     );
 
     let device_stats = device_stats_result;
@@ -436,6 +495,8 @@ pub async fn get_system_stats_handler(
         devices: device_stats,
         rules: rule_stats,
         alerts: alert_stats,
+        agents: agent_stats,
+        transforms: transform_stats,
         system: system_info.clone(),
     };
 
@@ -831,6 +892,14 @@ mod tests {
                 by_severity: json!({"critical": 1}),
                 alerts_today: 3,
             },
+            agents: AgentSummaryStats {
+                total: 4,
+                active: 2,
+            },
+            transforms: TransformSummaryStats {
+                total: 3,
+                enabled: 2,
+            },
             system: SystemInfo {
                 version: "0.1.0".to_string(),
                 uptime: 3600,
@@ -946,6 +1015,14 @@ mod s1_3_system_stats_tests {
         assert!(
             resp["stats"].get("alerts").is_some(),
             "SystemStats must serialize `alerts` field"
+        );
+        assert!(
+            resp["stats"].get("agents").is_some(),
+            "SystemStats must serialize `agents` summary field"
+        );
+        assert!(
+            resp["stats"].get("transforms").is_some(),
+            "SystemStats must serialize `transforms` summary field"
         );
     }
 }

@@ -792,25 +792,40 @@ impl TimeSeriesStore {
                 }
             }
         } else {
-            // Before full index rebuild finishes, perform a bounded per-source range scan on
+            // Before full index rebuild finishes, perform a bounded per-source B-tree skip-scan on
             // the blocking pool AND union any matching metrics already flushed into metrics_info.
             let db = Arc::clone(&self.db);
             let sid_owned = source_id.to_string();
             let disk_metrics = tokio::task::spawn_blocking(
                 move || -> Result<std::collections::HashSet<String>, Error> {
+                    use std::ops::Bound;
+
                     let read_txn = db.begin_read()?;
                     let mut found = std::collections::HashSet::new();
                     match read_txn.open_table(TIMESERIES_TABLE) {
                         Ok(table) => {
-                            for result in table.range((sid_owned.as_str(), "", i64::MIN)..)? {
-                                let (key, _value) = result?;
+                            let mut cursor = table
+                                .range((sid_owned.as_str(), "", i64::MIN)..)?
+                                .next()
+                                .transpose()?;
+                            while let Some((key, _)) = cursor {
                                 let (sid, metric, _) = key.value();
                                 if sid != sid_owned {
                                     break;
                                 }
-                                if !found.contains(metric) {
-                                    found.insert(metric.to_string());
-                                }
+                                let metric_owned = metric.to_string();
+                                found.insert(metric_owned.clone());
+                                cursor = table
+                                    .range((
+                                        Bound::Excluded((
+                                            sid_owned.as_str(),
+                                            metric_owned.as_str(),
+                                            i64::MAX,
+                                        )),
+                                        Bound::Unbounded,
+                                    ))?
+                                    .next()
+                                    .transpose()?;
                             }
                         }
                         Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -873,9 +888,8 @@ impl TimeSeriesStore {
     pub async fn list_all_metrics_grouped(
         &self,
     ) -> Result<std::collections::HashMap<String, std::collections::HashSet<String>>, Error> {
-        // Fast path: only trust metrics_info as complete AFTER a full cold-start table
-        // scan has populated all historical keys from redb (`index_rebuilt`).
-        if self.index_rebuilt.load(Ordering::Acquire) {
+        // Fast path helper: only valid AFTER `index_rebuilt` has been set.
+        let collect_from_index = || {
             let mut grouped: std::collections::HashMap<String, std::collections::HashSet<String>> =
                 std::collections::HashMap::new();
 
@@ -900,11 +914,25 @@ impl TimeSeriesStore {
             }
 
             self.merge_pending_grouped(&mut grouped);
-            return Ok(grouped);
+            grouped
+        };
+
+        // Fast path: only trust metrics_info as complete AFTER a full cold-start
+        // skip-scan has populated all historical keys from redb (`index_rebuilt`).
+        if self.index_rebuilt.load(Ordering::Acquire) {
+            return Ok(collect_from_index());
+        }
+
+        // Single-flight guard: serialize cold-start rebuilds so concurrent callers
+        // on a multi-GB telemetry.redb do not spawn redundant parallel table scans.
+        let _rebuild_guard = self.index_rebuild_lock.lock().await;
+        if self.index_rebuilt.load(Ordering::Acquire) {
+            return Ok(collect_from_index());
         }
 
         // Cold-start fallback: full index not yet rebuilt since process start.
-        // Scan redb once to populate metrics_info with all pre-restart metrics.
+        // Use B-tree skip-scan over distinct (source_id, metric) pairs instead of
+        // scanning every telemetry row in redb.
         tracing::info!(
             "list_all_metrics_grouped: cold start, rebuilding metrics index from database"
         );
@@ -914,6 +942,8 @@ impl TimeSeriesStore {
             std::collections::HashMap<String, std::collections::HashSet<String>>,
             std::collections::HashMap<String, i64>,
         ) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
+            use std::ops::Bound;
+
             let read_txn = db.begin_read()?;
             let table = match read_txn.open_table(TIMESERIES_TABLE) {
                 Ok(t) => t,
@@ -928,19 +958,36 @@ impl TimeSeriesStore {
             let mut metric_last_ts: std::collections::HashMap<String, i64> =
                 std::collections::HashMap::new();
 
-            for result in table.iter()? {
-                let (key, _value) = result?;
-                let (source_id, metric, ts) = key.value();
-                grouped
-                    .entry(source_id.to_string())
-                    .or_default()
-                    .insert(metric.to_string());
+            let mut cursor = table.first()?;
+            while let Some((key, _value)) = cursor {
+                let (sid, metric, first_ts) = key.value();
+                let sid_owned = sid.to_string();
+                let metric_owned = metric.to_string();
 
-                let metric_key = format!("{}:{}", source_id, metric);
-                let entry = metric_last_ts.entry(metric_key).or_insert(i64::MIN);
-                if ts > *entry {
-                    *entry = ts;
-                }
+                grouped
+                    .entry(sid_owned.clone())
+                    .or_default()
+                    .insert(metric_owned.clone());
+
+                let last_ts = table
+                    .range(
+                        (sid_owned.as_str(), metric_owned.as_str(), i64::MIN)
+                            ..=(sid_owned.as_str(), metric_owned.as_str(), i64::MAX),
+                    )?
+                    .next_back()
+                    .transpose()?
+                    .map(|(k, _)| k.value().2)
+                    .unwrap_or(first_ts);
+
+                metric_last_ts.insert(format!("{}:{}", sid_owned, metric_owned), last_ts);
+
+                cursor = table
+                    .range((
+                        Bound::Excluded((sid_owned.as_str(), metric_owned.as_str(), i64::MAX)),
+                        Bound::Unbounded,
+                    ))?
+                    .next()
+                    .transpose()?;
             }
             Ok((grouped, metric_last_ts))
         })

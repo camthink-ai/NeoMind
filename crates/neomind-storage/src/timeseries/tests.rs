@@ -1449,3 +1449,111 @@ async fn restart_partial_flush_preserves_older_metrics_in_list_and_grouped() {
     let host_group = grouped.get("system:host").expect("system:host group");
     assert!(host_group.contains("cpu_usage"));
 }
+
+#[tokio::test]
+async fn skip_scan_lists_all_distinct_metrics_and_serializes_cold_start() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("telemetry_skip_scan.redb");
+
+    // Process 1: populate multiple sources, overlapping metric prefixes, negative and i64::MAX timestamps.
+    {
+        let store = TimeSeriesStore::with_config(&path, TimeSeriesConfig::default()).unwrap();
+        let samples = [
+            ("device:d1", "a", -10_i64, 1.0),
+            ("device:d1", "a", 100, 2.0),
+            ("device:d1", "temp", 10, 20.0),
+            ("device:d1", "temp", 250, 22.5),
+            ("device:d1", "temp_max", 300, 30.0),
+            ("device:d1", "temp_min", 50, 12.0),
+            ("device:d1", "temp_min", i64::MAX, 13.0),
+            ("device:d2", "humidity", 400, 61.0),
+            ("device:d2", "humidity", 900, 65.0),
+            ("system:host", "cpu_usage", 700, 34.0),
+        ];
+        for (sid, metric, ts, val) in samples {
+            store
+                .write(
+                    sid,
+                    metric,
+                    DataPoint {
+                        timestamp: ts,
+                        value: serde_json::json!(val),
+                        quality: None,
+                        metadata: None,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        store.flush().unwrap();
+        store.write_buffer.abort();
+        let flush_handle = store.write_buffer.flush_task.lock().take();
+        if let Some(h) = flush_handle {
+            h.abort();
+            let _ = h.await;
+        }
+        let mut singleton = TIMESERIES_STORE_SINGLETON.lock();
+        if singleton.as_ref().is_some_and(|s| s.path == store.path) {
+            *singleton = None;
+        }
+        drop(singleton);
+        drop(store);
+    }
+
+    // Process 2: reopen cold store (index_rebuilt == false) and verify skip-scan & concurrent rebuild.
+    let store = TimeSeriesStore::with_config(&path, TimeSeriesConfig::default()).unwrap();
+    assert!(!store.index_rebuilt.load(Ordering::Acquire));
+
+    let d1_metrics = store.list_metrics("device:d1").await.unwrap();
+    assert_eq!(
+        d1_metrics,
+        vec![
+            "a".to_string(),
+            "temp".to_string(),
+            "temp_max".to_string(),
+            "temp_min".to_string(),
+        ]
+    );
+    let d2_metrics = store.list_metrics("device:d2").await.unwrap();
+    assert_eq!(d2_metrics, vec!["humidity".to_string()]);
+
+    let (g1, g2) = tokio::join!(
+        store.list_all_metrics_grouped(),
+        store.list_all_metrics_grouped()
+    );
+    let g1 = g1.unwrap();
+    let g2 = g2.unwrap();
+    assert_eq!(g1, g2);
+    assert!(store.index_rebuilt.load(Ordering::Acquire));
+    assert_eq!(
+        g1.get("device:d1").unwrap(),
+        &["a", "temp", "temp_max", "temp_min"]
+            .into_iter()
+            .map(str::to_string)
+            .collect()
+    );
+    assert_eq!(
+        store
+            .metrics_info
+            .get("device:d1:temp")
+            .unwrap()
+            .last_update,
+        250
+    );
+    assert_eq!(
+        store
+            .metrics_info
+            .get("device:d1:temp_min")
+            .unwrap()
+            .last_update,
+        i64::MAX
+    );
+    assert_eq!(
+        store
+            .metrics_info
+            .get("device:d2:humidity")
+            .unwrap()
+            .last_update,
+        900
+    );
+}
