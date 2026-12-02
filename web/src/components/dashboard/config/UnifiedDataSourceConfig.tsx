@@ -19,7 +19,7 @@ import type { MetricDefinition, CommandDefinition } from '@/types'
 import { useDataAvailability } from '@/hooks/useDataAvailability'
 import { useIsMobile, useSafeAreaInsets } from '@/hooks/useMobile'
 import { api } from '@/lib/api'
-import type { ExtensionCommandDescriptor, UnifiedDataSourceInfo } from '@/types'
+import type { ExtensionCommandDescriptor, ExtensionDataSourceInfo, UnifiedDataSourceInfo } from '@/types'
 import { findDevice } from '@/lib/deviceUtils'
 import { type CategoryType, getDeviceInfoProperties, getSystemMetrics, getCategories, normalizeAllowedTypes } from './categories'
 import { MobileItemSelector } from './mobile'
@@ -92,7 +92,7 @@ function createSystemDS(metric: string, scope: 'host' | 'neomind' = 'host', sugg
 }
 
 function createExtensionMetricDS(extId: string, metricName: string, suggestedMode?: DataSourceMode): DataSource {
-  const extMetric = `produce:${metricName}`
+  const extMetric = metricName.includes(':') ? metricName : `produce:${metricName}`
   return {
     type: 'extension', extensionId: extId, extensionMetric: extMetric,
     refresh: DEFAULT_REFRESH, timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE,
@@ -218,6 +218,7 @@ export function UnifiedDataSourceConfig({
   const [unifiedDataSources, setUnifiedDataSources] = useState<UnifiedDataSourceInfo[]>([])
   const [unifiedSourcesLoading, setUnifiedSourcesLoading] = useState(false)
   const hasFetchedUnifiedSources = useRef(false)
+  const hasFetchedExtensionSources = useRef(false)
 
   // Stable ref to store actions to avoid useEffect dependency issues
   const storeActions = useStore((s) => ({
@@ -339,15 +340,20 @@ export function UnifiedDataSourceConfig({
     // AI fields ride in the same unified listing as transforms — a widget
     // may allow 'ai' without 'transform', and the fetch must still happen.
     const needsUnified = availableCategories.some(c => c.id === 'transform' || c.id === 'ai')
+    if (!needsExt) {
+      hasFetchedExtensionSources.current = false
+    }
     if (!needsExt && !needsUnified) {
       hasFetchedUnifiedSources.current = false
       return
     }
 
     // Skip if all needed data already loaded
-    const extAlreadyLoaded = !needsExt || (storeRef.current.extensions.length > 0 && storeRef.current.extensionDataSources.length > 0)
+    const extListAlreadyLoaded = !needsExt || storeRef.current.extensions.length > 0
+    const extSourcesAlreadyLoaded =
+      !needsExt || storeRef.current.extensionDataSources.length > 0 || hasFetchedExtensionSources.current
     const unifiedAlreadyLoaded = !needsUnified || hasFetchedUnifiedSources.current
-    if (extAlreadyLoaded && unifiedAlreadyLoaded) return
+    if (extListAlreadyLoaded && extSourcesAlreadyLoaded && unifiedAlreadyLoaded) return
 
     let cancelled = false
     const fetchData = async () => {
@@ -357,8 +363,33 @@ export function UnifiedDataSourceConfig({
         const promises: Promise<unknown>[] = []
 
         // Fetch extensions list via store (separate endpoint)
-        if (needsExt && !extAlreadyLoaded) {
+        if (needsExt && !extListAlreadyLoaded) {
           promises.push(storeRef.current.fetchExtensions())
+        }
+
+        // Fetch extension data sources (store does not auto-fetch them unless visited elsewhere)
+        if (needsExt && !extSourcesAlreadyLoaded) {
+          promises.push(
+            api.listUnifiedDataSources({ limit: 500, skip_telemetry: 'true', source_type: 'extension' }).then((result) => {
+              if (cancelled) return
+              const mapped: ExtensionDataSourceInfo[] = (result?.data ?? [])
+                .filter((ds) => ds.source_type === 'extension')
+                .map((ds) => ({
+                  id: ds.id,
+                  extension_id: ds.source_name,
+                  command: '',
+                  field: ds.field,
+                  display_name: ds.field_display_name || ds.field,
+                  data_type: (ds.data_type as ExtensionDataSourceInfo['data_type']) || 'float',
+                  unit: ds.unit,
+                  description: ds.description || ds.field_display_name,
+                  aggregatable: true,
+                  default_agg_func: 'last' as const,
+                }))
+              hasFetchedExtensionSources.current = true
+              storeRef.current.setExtensionDataSources(mapped)
+            })
+          )
         }
 
         // Unified API call for transform/ai source types. Both are served by
@@ -438,22 +469,61 @@ export function UnifiedDataSourceConfig({
     hasRestoredExtensionSelection.current = true
   }, [value, extensions])
 
-  // Build extension metrics map from store data
+  // Build extension metrics map by merging extension metadata metrics and fetched data sources
   const extensionMetricsMap = useMemo(() => {
-    const map = new Map<string, Array<{ name: string; display_name: string; data_type: string; unit?: string }>>()
-    extensionDataSources.forEach(ds => {
-      if (!map.has(ds.extension_id)) {
-        map.set(ds.extension_id, [])
+    const byExt = new Map<
+      string,
+      Map<string, { name: string; display_name: string; data_type: string; unit?: string }>
+    >()
+
+    const upsert = (
+      extId: string,
+      entry: { name: string; display_name: string; data_type: string; unit?: string }
+    ) => {
+      let extMap = byExt.get(extId)
+      if (!extMap) {
+        extMap = new Map()
+        byExt.set(extId, extMap)
       }
-      map.get(ds.extension_id)!.push({
+      const existing = extMap.get(entry.name)
+      if (!existing) {
+        extMap.set(entry.name, entry)
+      } else {
+        extMap.set(entry.name, {
+          name: entry.name,
+          display_name: existing.display_name && existing.display_name !== entry.name ? existing.display_name : entry.display_name,
+          data_type: existing.data_type || entry.data_type,
+          unit: existing.unit || entry.unit,
+        })
+      }
+    }
+
+    for (const ext of extensions) {
+      for (const m of ext.metrics ?? []) {
+        upsert(ext.id, {
+          name: m.name,
+          display_name: m.display_name || m.name,
+          data_type: m.data_type,
+          unit: m.unit || undefined,
+        })
+      }
+    }
+
+    for (const ds of extensionDataSources) {
+      upsert(ds.extension_id, {
         name: ds.field,
-        display_name: ds.display_name,
+        display_name: ds.display_name || ds.field,
         data_type: ds.data_type,
-        unit: ds.unit,
+        unit: ds.unit || undefined,
       })
+    }
+
+    const result = new Map<string, Array<{ name: string; display_name: string; data_type: string; unit?: string }>>()
+    byExt.forEach((metricsMap, extId) => {
+      result.set(extId, Array.from(metricsMap.values()))
     })
-    return map
-  }, [extensionDataSources])
+    return result
+  }, [extensions, extensionDataSources])
 
   // Check data availability when device is selected (for metrics category)
   useEffect(() => {
@@ -1037,7 +1107,7 @@ export function UnifiedDataSourceConfig({
       const metrics = extensionMetricsMap.get(selectedExtension.id) || []
 
       // Show loading spinner while data sources are being fetched
-      if (metrics.length === 0 && extensionsLoading) {
+      if (metrics.length === 0 && (extensionsLoading || unifiedSourcesLoading)) {
         return (
           <div className="flex-1 flex items-center justify-center text-muted-foreground text-sm gap-2">
             <Loader2 className="h-4 w-4 animate-spin" />
@@ -1064,7 +1134,8 @@ export function UnifiedDataSourceConfig({
           </div>
           <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
             {metrics.map(metric => {
-              const metricIsSelected = isSelected('extension', selectedExtension.id, `produce:${metric.name}`)
+              const metricField = metric.name.includes(':') ? metric.name : `produce:${metric.name}`
+              const metricIsSelected = isSelected('extension', selectedExtension.id, metricField)
 
               return (
                 <button
