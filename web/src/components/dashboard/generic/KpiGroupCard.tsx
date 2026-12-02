@@ -15,7 +15,6 @@ import { createStableKey } from '@/lib/stable-key'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { indicatorColors, indicatorFontWeight } from '@/design-system/tokens/indicator'
-import { chartColorsHex } from '@/design-system/tokens/color'
 import { getSeriesName as resolveSeriesName, getDeviceName, getPropertyDisplayName } from '@/lib/chartDisplay'
 import { formatSystemMetricValue, getSystemMetricMeta } from '@/lib/systemMetricMeta'
 import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/lib/safeValueFormat'
@@ -484,7 +483,6 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         >
           {cells.map((cell, i) => {
             const severityColor = getSeverityColor(cell.severity)
-            const iconAccent = severityColor ?? chartColorsHex[i % chartColorsHex.length]
             const IconComponent = getIconForEntity(cell.field || cell.label)
             const { cls, style } = getTileClassAndStyle(severityColor, true)
             return (
@@ -496,15 +494,21 @@ export const KpiGroupCard = memo(function KpiGroupCard({
               >
                 <div
                   data-kpi-icon="true"
+                  data-kpi-icon-tone={severityColor ? cell.severity : 'neutral'}
                   className={cn(
-                    'flex items-center justify-center shrink-0 rounded-xl',
+                    'flex items-center justify-center shrink-0 rounded-xl transition-colors',
                     size === 'sm' ? 'w-8 h-8' : size === 'lg' ? 'w-10 h-10' : 'w-9 h-9',
+                    !severityColor && (cardStyle === 'minimal' ? 'bg-muted-30 border border-border text-muted-foreground' : 'bg-background border border-border text-muted-foreground'),
                   )}
-                  style={{
-                    backgroundColor: `color-mix(in oklch, ${iconAccent} 13%, transparent)`,
-                    boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${iconAccent} 22%, transparent)`,
-                    color: iconAccent,
-                  }}
+                  style={
+                    severityColor
+                      ? {
+                          backgroundColor: `color-mix(in oklch, ${severityColor} 13%, transparent)`,
+                          boxShadow: `inset 0 0 0 1px color-mix(in oklch, ${severityColor} 24%, transparent)`,
+                          color: severityColor,
+                        }
+                      : undefined
+                  }
                 >
                   <IconComponent className={size === 'lg' ? 'h-5 w-5' : 'h-4 w-4'} />
                 </div>

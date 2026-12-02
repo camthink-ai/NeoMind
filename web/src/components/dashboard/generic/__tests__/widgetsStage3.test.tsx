@@ -828,9 +828,12 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(container.querySelector('[data-kpi-group-variant="icon"]')).not.toBeNull()
     const iconBadges = container.querySelectorAll('[data-kpi-icon="true"]')
     expect(iconBadges.length).toBe(3)
-    iconBadges.forEach((badge) => {
-      expect(badge.getAttribute('style') || '').toContain('color-mix')
-    })
+    expect(iconBadges[0].getAttribute('data-kpi-icon-tone')).toBe('error')
+    expect(iconBadges[0].getAttribute('style') || '').toContain('color-mix')
+    expect(iconBadges[1].getAttribute('data-kpi-icon-tone')).toBe('neutral')
+    expect(iconBadges[1].className).toContain('border-border')
+    expect(iconBadges[1].getAttribute('style') || '').toBe('')
+    expect(iconBadges[2].getAttribute('data-kpi-icon-tone')).toBe('neutral')
 
     rerender(<KpiGroupCard dataSource={dsList} title="Telemetry" variant="featured" items={itemCfgs} />)
     expect(container.querySelector('[data-kpi-group-variant="featured"]')).not.toBeNull()
