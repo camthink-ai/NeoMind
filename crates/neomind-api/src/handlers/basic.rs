@@ -183,7 +183,10 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
 pub async fn network_info_handler(
     headers: axum::http::HeaderMap,
 ) -> HandlerResult<serde_json::Value> {
-    let ssid = get_wifi_ssid();
+    let connectivity = tokio::task::spawn_blocking(super::connectivity::get_cached_hardware_connectivity)
+        .await
+        .unwrap_or_default();
+    let ssid = connectivity.wifi.ssid.clone();
     let ip = super::common::get_server_host();
     // Canonical server URL — what devices should use to reach the server.
     // Frontend uses this for webhook URL display in Tauri desktop mode
@@ -199,65 +202,8 @@ pub async fn network_info_handler(
         // The URL may still be the LAN address when this is false — the UI
         // teaches the rebind instead of hiding the address.
         "lan_reachable": !crate::server::http_bind_is_loopback(),
+        "connectivity": connectivity,
     }))
-}
-
-/// Get the WiFi SSID of the host machine.
-fn get_wifi_ssid() -> Option<String> {
-    if cfg!(target_os = "macos") {
-        // macOS: use networksetup to get current WiFi network
-        if let Ok(output) = std::process::Command::new("networksetup")
-            .args(["-getairportnetwork", "en0"])
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            // Output format: "Current Wi-Fi Network: <SSID>" or "You are not associated..."
-            if let Some(pos) = stdout.find(": ") {
-                let ssid = stdout[pos + 2..].trim().to_string();
-                if !ssid.is_empty() && !ssid.contains("not associated") {
-                    return Some(ssid);
-                }
-            }
-        }
-        // Fallback: try system_profiler
-        if let Ok(output) = std::process::Command::new("/System/Library/PrivateFrameworks/Apple80211.framework/Versions/Current/Resources/airport")
-            .arg("-I")
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if let Some(pos) = line.find("SSID:") {
-                    let ssid = line[pos + 5..].trim().to_string();
-                    if !ssid.is_empty() {
-                        return Some(ssid);
-                    }
-                }
-            }
-        }
-    } else if cfg!(target_os = "linux") {
-        // Linux: try iwgetid or nmcli
-        if let Ok(output) = std::process::Command::new("iwgetid").arg("-r").output() {
-            let ssid = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !ssid.is_empty() {
-                return Some(ssid);
-            }
-        }
-        if let Ok(output) = std::process::Command::new("nmcli")
-            .args(["-t", "-f", "active,ssid", "dev", "wifi"])
-            .output()
-        {
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            for line in stdout.lines() {
-                if let Some(rest) = line.strip_prefix("yes:") {
-                    let ssid = rest.trim().to_string();
-                    if !ssid.is_empty() {
-                        return Some(ssid);
-                    }
-                }
-            }
-        }
-    }
-    None
 }
 
 /// Prometheus-format process metrics (public endpoint).

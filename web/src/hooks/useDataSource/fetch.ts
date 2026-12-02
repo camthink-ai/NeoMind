@@ -392,6 +392,13 @@ async function getSystemStatsRawSingleFlight(): Promise<any | null> {
   return systemStatsRawInflight
 }
 
+interface HardwareConnectivityPayload {
+  lan?: { available?: boolean; connected?: boolean; status?: string; interface?: string | null }
+  wifi?: { available?: boolean; connected?: boolean; status?: string; interface?: string | null; ssid?: string | null }
+  bluetooth?: { available?: boolean; enabled?: boolean; connected?: boolean; status?: string; controller?: string | null }
+  cellular?: { available?: boolean; connected?: boolean; status?: string; interface?: string | null }
+}
+
 interface PlatformInventorySnapshot {
   agentsTotal: number
   agentsActive: number
@@ -406,6 +413,7 @@ interface PlatformInventorySnapshot {
   networkIp: string | null
   serverUrl: string | null
   lanReachable: boolean | null
+  connectivity: HardwareConnectivityPayload | null
   mqttReady: boolean | null
   databaseReady: boolean | null
   extensionsTotal: number
@@ -459,6 +467,13 @@ function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null)
 }
 
 function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const hw = inv?.connectivity?.lan
+  if (hw?.status === 'connected') return 'Connected'
+  if (hw?.status === 'available') return 'Available'
+  if (hw?.status === 'unavailable') {
+    if (inv?.lanReachable === false) return 'Local Only'
+    return 'Unavailable'
+  }
   if (inv?.lanReachable === true) return 'Connected'
   if (inv?.lanReachable === false) return 'Local Only'
   if (getActiveNetworkInterfaces(stats?.networks).length > 0 || Boolean(inv?.networkIp)) {
@@ -468,6 +483,16 @@ function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): st
 }
 
 function resolveWifiDisplay(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const hw = inv?.connectivity?.wifi
+  if (hw?.status) {
+    if (hw.status === 'connected' || hw.connected) {
+      const hwSsid = hw.ssid ? String(hw.ssid).trim() : ''
+      if (hwSsid && !hwSsid.toLowerCase().includes('redacted')) return hwSsid
+      return 'Connected'
+    }
+    if (hw.status === 'available' || hw.available) return 'Available'
+    return 'Unavailable'
+  }
   const raw = inv?.wifiSsid ? String(inv.wifiSsid).trim() : ''
   if (raw) {
     if (raw.toLowerCase().includes('redacted')) return 'WiFi Active'
@@ -477,14 +502,30 @@ function resolveWifiDisplay(stats: any, inv: PlatformInventorySnapshot | null): 
   return activeCount > 0 || inv?.networkIp ? 'Wired' : 'Offline'
 }
 
-function detectBluetoothStatus(): string {
+function detectBluetoothStatus(inv: PlatformInventorySnapshot | null): string {
+  const hw = inv?.connectivity?.bluetooth
+  if (hw?.status) {
+    if (hw.status === 'connected') return 'Connected'
+    if (hw.status === 'available') return 'Available'
+    if (hw.status === 'disabled') return 'Off'
+    return 'Unavailable'
+  }
   if (typeof navigator !== 'undefined' && 'bluetooth' in navigator) {
     return 'Supported'
   }
   return 'Unavailable'
 }
 
-function detectCellularStatus(networks?: Array<{ name?: string; ip?: string }>): string {
+function detectCellularStatus(
+  networks?: Array<{ name?: string; ip?: string }>,
+  inv?: PlatformInventorySnapshot | null,
+): string {
+  const hw = inv?.connectivity?.cellular
+  if (hw?.status) {
+    if (hw.status === 'connected' || hw.connected) return 'Connected'
+    if (hw.status === 'available' || hw.available) return 'Available'
+    return 'Unavailable'
+  }
   if (Array.isArray(networks)) {
     const hasModem = networks.some(
       (n) => n?.ip && /^(wwan|rmnet|ppp|pdp_ip|lte|modem|cdc)/i.test(String(n.name ?? '')),
@@ -563,6 +604,10 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
       const networkIp = netPayload?.ip ? String(netPayload.ip) : null
       const serverUrl = netPayload?.server_url ? String(netPayload.server_url) : null
       const lanReachable = typeof netPayload?.lan_reachable === 'boolean' ? netPayload.lan_reachable : null
+      const connectivity =
+        netPayload?.connectivity && typeof netPayload.connectivity === 'object'
+          ? (netPayload.connectivity as HardwareConnectivityPayload)
+          : null
 
       const readyPayload = readyRes.status === 'fulfilled' ? (readyRes.value?.data ?? readyRes.value) : null
       const deps = readyPayload?.dependencies ?? null
@@ -592,6 +637,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
         networkIp,
         serverUrl,
         lanReachable,
+        connectivity,
         mqttReady,
         databaseReady,
         extensionsTotal,
@@ -660,10 +706,11 @@ function buildServicesSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot
     lines.push(`- **Interfaces (${activeNets.length})**: ${nicBadges}`)
   }
 
+  const lanText = resolveLanStatus(stats, inv)
   const wifiText = resolveWifiDisplay(stats, inv)
-  const bleText = detectBluetoothStatus()
-  const cellText = detectCellularStatus(stats?.networks)
-  lines.push(`- **Radio & Links**: WiFi \`${wifiText}\` · BLE \`${bleText}\` · Cellular \`${cellText}\``)
+  const bleText = detectBluetoothStatus(inv)
+  const cellText = detectCellularStatus(stats?.networks, inv)
+  lines.push(`- **Radio & Links**: LAN \`${lanText}\` · WiFi \`${wifiText}\` · BLE \`${bleText}\` · Cellular \`${cellText}\``)
 
   const dbText = inv?.databaseReady === false ? 'Error' : 'OK'
   const mqttText = inv?.mqttReady ? 'Embedded' : inv?.mqttReady === false ? 'External' : 'Unknown'
@@ -769,8 +816,8 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'host_ip': value = resolvePrimaryHostIp(stats, inv); break
       case 'lan_status': value = resolveLanStatus(stats, inv); break
       case 'wifi_ssid': value = resolveWifiDisplay(stats, inv); break
-      case 'bluetooth_status': value = detectBluetoothStatus(); break
-      case 'cellular_status': value = detectCellularStatus(stats?.networks); break
+      case 'bluetooth_status': value = detectBluetoothStatus(inv); break
+      case 'cellular_status': value = detectCellularStatus(stats?.networks, inv); break
       case 'network_interfaces_count': value = getActiveNetworkInterfaces(stats?.networks).length; break
       case 'mqtt_status': value = inv?.mqttReady ? 'Running' : inv?.mqttReady === false ? 'External' : 'Unknown'; break
       case 'database_status': value = inv?.databaseReady === false ? 'Error' : 'OK'; break
