@@ -338,7 +338,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(emptyView.container.querySelector('[data-kpi-status-pill="true"]')?.textContent).toBe('defaultStates.noData')
       emptyView.unmount()
 
-      // 5) Default variant with explicit icon renders compact 2-row layout (header icon+title+trend / bottom value)
+      // 5) Default variant with explicit icon places icon beside rows (never inside title row) so title stays slim
       mockUseDataSource.mockReturnValue({
         data: [
           { timestamp: 1, value: 20 },
@@ -349,10 +349,12 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
         error: null,
       })
       const activeView = render(<ValueCard dataSource={ds} title="CPU" icon="cpu" showTrend variant="default" />)
-      const headerRow = activeView.container.firstElementChild?.firstElementChild as HTMLElement | null
-      expect(headerRow?.querySelector('[data-kpi-icon="true"]')).not.toBeNull()
-      expect(headerRow?.textContent).toContain('CPU')
-      expect(headerRow?.textContent).toContain('25%')
+      const titleRow = activeView.container.querySelector('[data-kpi-title-row="true"]') as HTMLElement | null
+      expect(titleRow).not.toBeNull()
+      expect(titleRow?.querySelector('[data-kpi-icon="true"]')).toBeNull()
+      expect(activeView.container.querySelector('[data-kpi-icon="true"]')).not.toBeNull()
+      expect(titleRow?.textContent).toContain('CPU')
+      expect(titleRow?.textContent).toContain('25%')
     })
 
     it('adapts ValueCard vertical symmetry and caps value scale by container height via ResizeObserver', () => {

@@ -157,7 +157,7 @@ export const ProgressBar = memo(function ProgressBar({
     const content = (
       <div className="flex flex-col w-full h-full min-h-0">
         {title && (
-          <div className={cn('truncate shrink-0 mb-1', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
+          <div className={cn('truncate shrink-0 mb-2.5', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
             {title}
           </div>
         )}
@@ -255,7 +255,7 @@ export const ProgressBar = memo(function ProgressBar({
     const content = (
       <div className="flex flex-col w-full h-full min-h-0">
         {title && (
-          <div className={cn('truncate shrink-0 mb-1', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
+          <div className={cn('truncate shrink-0 mb-2.5', indicatorFontWeight.title, sizeConfig.labelText)} title={title}>
             {title}
           </div>
         )}
@@ -380,7 +380,7 @@ export const ProgressBar = memo(function ProgressBar({
   const content = (
     <div className="flex flex-col w-full min-h-0">
       {/* Header: label (left) + percentage (right) */}
-      <div className="flex items-center justify-between mb-1">
+      <div className="flex items-center justify-between mb-2">
         {title && (
           <span className={cn(indicatorFontWeight.title, 'text-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
             {title}

@@ -809,7 +809,7 @@ export const ValueCard = memo(function ValueCard({
         className={cn(
           dashboardCardBase,
           'flex-col items-center justify-center text-center',
-          heightTier === 'tight' ? 'gap-0.5' : 'gap-1.5',
+          heightTier === 'tight' ? 'gap-1' : 'gap-2',
           adaptivePadding,
           className,
         )}
@@ -898,39 +898,49 @@ export const ValueCard = memo(function ValueCard({
           </svg>
         )}
 
-        <div className="relative z-10 flex flex-col gap-1.5 w-full min-w-0">
-          <div className="flex items-start justify-between gap-2 w-full min-w-0">
-            <div className="min-w-0 flex-1">
-              {title && (
-                <div className="flex items-center gap-1.5 min-w-0 leading-tight">
-                  {thresholdDot}
-                  <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
-                    {title}
-                  </span>
-                </div>
-              )}
-              {emptyHint && heightTier !== 'tight' && <div className="mt-0.5 min-w-0">{renderEmptyHintLine()}</div>}
-            </div>
-            {Boolean(icon || iconColor) && (
-              <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
+        <div className="relative z-10 flex items-start justify-between gap-2.5 w-full min-w-0">
+          <div className="min-w-0 flex-1 flex flex-col gap-2">
+            {(title || (emptyHint && heightTier !== 'tight')) && (
+              <div className="min-w-0">
+                {title && (
+                  <div data-kpi-title-row="true" className="flex items-center gap-1.5 min-w-0 leading-tight">
+                    {thresholdDot}
+                    <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                      {title}
+                    </span>
+                  </div>
+                )}
+                {emptyHint && heightTier !== 'tight' && <div className="mt-0.5 min-w-0">{renderEmptyHintLine()}</div>}
+              </div>
             )}
-          </div>
 
-          <div className="flex items-baseline justify-between gap-2 w-full min-w-0">
-            <MetricValue
-              parts={valueParts}
-              isLongText={isLongText}
-              isPlaceholder={usePlaceholder}
-              placeholderLabel={emptyHint}
-              className={cn(blockValueTextClass, 'text-foreground')}
-              color={usePlaceholder ? undefined : finalValueColor}
-            />
-            {showTrendBadge && trendDirection ? (
-              <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
-            ) : isUnbound && showTrend ? (
-              <GhostTrendBadge label={t('visualDashboard.showTrend')} />
-            ) : null}
+            <div className="flex items-baseline justify-between gap-2 w-full min-w-0">
+              <MetricValue
+                parts={valueParts}
+                isLongText={isLongText}
+                isPlaceholder={usePlaceholder}
+                placeholderLabel={emptyHint}
+                className={cn(blockValueTextClass, 'text-foreground')}
+                color={usePlaceholder ? undefined : finalValueColor}
+              />
+              {showTrendBadge && trendDirection ? (
+                <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
+              ) : isUnbound && showTrend ? (
+                <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+              ) : null}
+            </div>
           </div>
+          {Boolean(icon || iconColor) && (
+            <ValueIcon
+              icon={icon}
+              title={title}
+              iconType={iconType}
+              size={safeSize}
+              spotlight={heightTier !== 'tight'}
+              iconColor={iconColor}
+              className={heightTier === 'tight' ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-lg'}
+            />
+          )}
         </div>
       </div>
     )
@@ -949,13 +959,13 @@ export const ValueCard = memo(function ValueCard({
         className={cn(
           dashboardCardBase,
           'flex-col',
-          heightTier === 'tight' ? 'justify-center gap-1' : 'justify-between gap-2',
+          heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5',
           adaptivePadding,
           className,
         )}
         style={thresholdRingStyle}
       >
-        <div className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
+        <div data-kpi-title-row="true" className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
           {title ? (
             <div className="flex items-center gap-1.5 min-w-0 flex-1">
               {thresholdDot}
@@ -1005,7 +1015,7 @@ export const ValueCard = memo(function ValueCard({
         className={cn(
           dashboardCardBase,
           'flex-col items-center justify-center text-center',
-          heightTier === 'tight' ? 'gap-0.5' : 'gap-1.5',
+          heightTier === 'tight' ? 'gap-1' : 'gap-2',
           adaptivePadding,
           className,
         )}
@@ -1110,6 +1120,7 @@ export const ValueCard = memo(function ValueCard({
   // Default variant — symmetric height-adaptive KPI card (tight h=1 / standard h=2 / tall h=3+)
   // ============================================================================
 
+  const hasDefaultIcon = Boolean(icon || iconColor)
   const radialAccent = thresholdAccentColor || iconColor || valueColor
   const defaultCardStyle: React.CSSProperties | undefined =
     thresholdRingStyle || radialAccent
@@ -1123,6 +1134,45 @@ export const ValueCard = memo(function ValueCard({
         }
       : undefined
 
+  const defaultTitleRow = (
+    <div data-kpi-title-row="true" className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
+      {title ? (
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
+          {thresholdDot}
+          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground tracking-tight truncate', sizeConfig.labelText)}>
+            {title}
+          </span>
+        </div>
+      ) : (
+        <span />
+      )}
+
+      {showTrendBadge && trendDirection ? (
+        <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
+      ) : isUnbound && showTrend ? (
+        <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+      ) : statusPill}
+    </div>
+  )
+
+  const defaultMetricRow = (
+    <div className="flex items-baseline justify-between gap-2 min-w-0 w-full">
+      <MetricValue
+        parts={valueParts}
+        isLongText={isLongText}
+        isPlaceholder={usePlaceholder}
+        placeholderLabel={emptyHint}
+        className={cn(rowValueTextClass, 'text-foreground')}
+        color={usePlaceholder ? undefined : finalValueColor}
+      />
+      {description && (
+        <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right leading-tight">
+          {description}
+        </span>
+      )}
+    </div>
+  )
+
   return (
     <div
       ref={cardRef}
@@ -1130,50 +1180,41 @@ export const ValueCard = memo(function ValueCard({
       data-kpi-empty={effectiveEmptyAttr}
       className={cn(
         dashboardCardBase,
-        'flex-col',
-        heightTier === 'tight' ? 'justify-center gap-1' : 'justify-between gap-2',
+        hasDefaultIcon
+          ? 'flex-row items-center gap-3'
+          : cn('flex-col', heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5'),
         adaptivePadding,
         className,
       )}
       style={defaultCardStyle}
     >
-      <div className="flex items-center justify-between gap-2 w-full min-w-0 leading-tight">
-        <div className="flex items-center gap-1.5 min-w-0 flex-1">
-          {Boolean(icon || iconColor) && (
-            <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
-          )}
-          {title && (
-            <div className="flex items-center gap-1.5 min-w-0 flex-1">
-              {thresholdDot}
-              <span className={cn(indicatorFontWeight.title, 'text-muted-foreground tracking-tight truncate', sizeConfig.labelText)}>
-                {title}
-              </span>
-            </div>
-          )}
-        </div>
-
-        {showTrendBadge && trendDirection ? (
-          <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
-        ) : isUnbound && showTrend ? (
-          <GhostTrendBadge label={t('visualDashboard.showTrend')} />
-        ) : statusPill}
-      </div>
-
-      <div className="flex items-baseline justify-between gap-2 min-w-0 w-full">
-        <MetricValue
-          parts={valueParts}
-          isLongText={isLongText}
-          isPlaceholder={usePlaceholder}
-          placeholderLabel={emptyHint}
-          className={cn(rowValueTextClass, 'text-foreground')}
-          color={usePlaceholder ? undefined : finalValueColor}
-        />
-        {description && (
-          <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right leading-tight">
-            {description}
-          </span>
-        )}
-      </div>
+      {hasDefaultIcon ? (
+        <>
+          <ValueIcon
+            icon={icon}
+            title={title}
+            iconType={iconType}
+            size={safeSize}
+            spotlight={heightTier !== 'tight'}
+            iconColor={iconColor}
+            className={heightTier === 'tight' ? 'w-8 h-8 rounded-lg' : 'w-9 h-9 rounded-xl'}
+          />
+          <div
+            className={cn(
+              'flex-1 min-w-0 h-full flex flex-col',
+              heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5',
+            )}
+          >
+            {defaultTitleRow}
+            {defaultMetricRow}
+          </div>
+        </>
+      ) : (
+        <>
+          {defaultTitleRow}
+          {defaultMetricRow}
+        </>
+      )}
     </div>
   )
 })

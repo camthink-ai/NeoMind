@@ -522,7 +522,7 @@ function LayerItemComponent({
           </button>
 
           {/* Header with icon and type */}
-          <div className="flex items-center gap-2 mb-2 pb-2 border-b">
+          <div className="flex items-center gap-2 mb-3 pb-2 border-b">
             <div className={cn('p-1.5 rounded-md', typeConfig.bgColor)}>
               <Icon className={cn('h-4 w-4', typeConfig.color)} />
             </div>

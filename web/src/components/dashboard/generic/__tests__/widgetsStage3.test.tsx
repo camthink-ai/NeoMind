@@ -202,9 +202,11 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       loading: false,
       error: null,
     })
-    render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
+    const { container } = render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
     expect(screen.getByText('41.2')).toBeInTheDocument()
     expect(screen.getByText('68.4')).toBeInTheDocument()
+    const header = container.querySelector('[data-widget-header="true"]')
+    expect(header?.className).toContain('mb-3')
   })
 
   it('KpiGroupCard shows skeletons on initial empty load, preserves values during refresh, and resets when dataSource changes', () => {

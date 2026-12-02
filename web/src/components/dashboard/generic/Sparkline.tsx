@@ -344,7 +344,7 @@ const SparklineContent = memo(function SparklineContent({
     <>
       {/* Header with title and value */}
       {(title || showValue) && (
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between mb-3">
           {title && (
             <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate min-w-0', sizeConfig.labelText)} title={title}>
               {title}
@@ -532,7 +532,7 @@ function SparklineComponent({
   if (loading && hasDataSource && chartData.length === 0) {
     return (
       <div className={cn(dashboardCardBase, 'h-full flex flex-col', sizeConfig.padding, className)}>
-        <div className="flex items-center justify-between mb-2">
+        <div className="flex items-center justify-between mb-3">
           {title && <Skeleton className="h-4 w-20" />}
           {showValue && <Skeleton className="h-5 w-12" />}
         </div>

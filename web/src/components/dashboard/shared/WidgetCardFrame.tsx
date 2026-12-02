@@ -60,7 +60,13 @@ export function WidgetCardFrame({
       }
     >
       {hasHeader && (
-        <div className="mb-1.5 flex items-center justify-between gap-2 shrink-0 min-w-0">
+        <div
+          data-widget-header="true"
+          className={cn(
+            size === 'sm' ? 'mb-2' : 'mb-3',
+            'flex items-center justify-between gap-2 shrink-0 min-w-0',
+          )}
+        >
           <div className="flex items-center gap-1.5 min-w-0">
             {icon && <div className="shrink-0 flex items-center">{icon}</div>}
             <div className="min-w-0">
