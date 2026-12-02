@@ -483,7 +483,7 @@ export function ComponentConfigDialog({
       <FullScreenDialogContent className="!p-0">
         <div className="h-full w-full flex">
           {/* Left: Proportional True-Pixel Preview */}
-          <div className="flex-1 flex flex-col overflow-hidden min-w-0 border-r border-border">
+          <div className="w-[36%] min-w-[300px] max-w-[440px] shrink-0 flex flex-col overflow-hidden border-r border-border">
             <ComponentPreview
               key={previewKey}
               componentType={componentType}
@@ -500,7 +500,7 @@ export function ComponentConfigDialog({
           </div>
 
           {/* Right: Standardized Tabs */}
-          <div className="w-1/2 lg:w-[460px] xl:w-[500px] shrink-0 flex flex-col overflow-hidden min-w-0 bg-background">
+          <div className="flex-1 flex flex-col overflow-hidden min-w-0 bg-background">
             <Tabs
               value={configTabValue}
               onValueChange={(v) => setConfigTabValue(v as ConfigTabValue)}

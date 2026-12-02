@@ -169,6 +169,11 @@ describe('Standardized Component Config Schemas & Dialog', () => {
         />
       )
 
+      const previewPane = document.querySelector('.border-r.border-border.shrink-0')
+      expect(previewPane, `${type} desktop preview pane should be bounded`).not.toBeNull()
+      expect(previewPane?.className).toContain('max-w-[440px]')
+      expect(previewPane?.className).not.toContain('flex-1')
+
       const tabs = screen.getAllByRole('tab')
       const tabLabels = tabs.map((tab) => tab.textContent)
       expect(tabLabels[0], `${type} first tab`).toBe('componentConfig.config')

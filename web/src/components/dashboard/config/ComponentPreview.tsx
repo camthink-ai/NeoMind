@@ -219,7 +219,7 @@ export const ComponentPreview = memo(function ComponentPreview({
   }, [measureStage])
 
   const effectiveAvail = stageSize ?? {
-    availW: fillContainer ? 520 : 320,
+    availW: fillContainer ? 380 : 320,
     availH: fillContainer ? 420 : Math.max(100, maxContentHeight - 16),
   }
 
@@ -254,7 +254,7 @@ export const ComponentPreview = memo(function ComponentPreview({
       <div
         ref={containerRef}
         className={cn(
-          'w-full bg-muted/35 overflow-hidden relative flex items-center justify-center transition-opacity duration-normal',
+          'w-full bg-muted-30 overflow-hidden relative flex items-center justify-center transition-opacity duration-normal',
           isTransitioning && 'opacity-70',
           fillContainer ? 'flex-1 min-h-0 p-4' : 'p-2'
         )}

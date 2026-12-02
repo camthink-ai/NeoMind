@@ -141,7 +141,7 @@ export const GaugeChart = memo(function GaugeChart({
       const circumference = 2 * Math.PI * r
       const offset = circumference * (1 - ratio)
       return (
-        <svg viewBox="0 0 160 160" className="w-full h-full max-h-40 overflow-visible">
+        <svg viewBox="0 0 160 160" className="w-full h-full max-h-44">
           <circle
             cx={cx}
             cy={cy}
@@ -185,18 +185,19 @@ export const GaugeChart = memo(function GaugeChart({
     const startAngle = isSemi ? 180 : 150
     const endAngle = isSemi ? 360 : 390
     const cx = 100
-    const cy = isSemi ? (showNeedle ? 86 : 96) : 80
-    const r = isSemi ? 68 : 62
+    const cy = isSemi ? (showNeedle ? 78 : 84) : 76
+    const r = isSemi ? 64 : 60
     const strokeWidth = 10
     const activeAngle = startAngle + (endAngle - startAngle) * ratio
     const trackPath = describeArc(cx, cy, r, startAngle, endAngle)
     const valuePath = ratio > 0.002 ? describeArc(cx, cy, r, startAngle, activeAngle) : ''
     const needleTip = polarToCartesian(cx, cy, r - 14, activeAngle)
+    const labelY = isSemi ? cy + 24 : cy + 56
 
     return (
       <svg
-        viewBox={isSemi ? '0 0 200 120' : '0 0 200 132'}
-        className="w-full h-full max-h-40 overflow-visible"
+        viewBox={isSemi ? '0 0 200 120' : '0 0 200 148'}
+        className="w-full h-full max-h-44"
       >
         <path
           d={trackPath}
@@ -231,7 +232,7 @@ export const GaugeChart = memo(function GaugeChart({
         )}
         <text
           x={cx}
-          y={isSemi ? (showNeedle ? cy + 22 : cy - 8) : cy + (showNeedle ? 26 : 6)}
+          y={isSemi ? (showNeedle ? cy + 32 : cy - 6) : cy + (showNeedle ? 30 : 6)}
           textAnchor="middle"
           className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
         >
@@ -244,7 +245,7 @@ export const GaugeChart = memo(function GaugeChart({
         </text>
         <text
           x={polarToCartesian(cx, cy, r, startAngle).x}
-          y={cy + (isSemi ? 16 : 42)}
+          y={labelY}
           textAnchor="middle"
           className="text-[10px] fill-muted-foreground tabular-nums"
         >
@@ -252,7 +253,7 @@ export const GaugeChart = memo(function GaugeChart({
         </text>
         <text
           x={polarToCartesian(cx, cy, r, endAngle).x}
-          y={cy + (isSemi ? 16 : 42)}
+          y={labelY}
           textAnchor="middle"
           className="text-[10px] fill-muted-foreground tabular-nums"
         >

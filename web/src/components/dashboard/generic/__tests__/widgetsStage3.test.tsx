@@ -134,18 +134,29 @@ beforeEach(() => {
 })
 
 describe('Stage 3 Built-in Widgets & Direct Controls', () => {
-  it('GaugeChart renders arc, semi, ring variants with thresholds and optional needle', () => {
+  it('GaugeChart renders arc, semi, ring variants with thresholds and non-overlapping min/max labels', () => {
     const { container, rerender } = render(
-      <GaugeChart title="CPU" value={92} min={0} max={100} unit="%" variant="arc" showNeedle />
+      <GaugeChart title="Disk" value={92} min={0} max={100} unit="%" variant="arc" showNeedle />
     )
     expect(screen.getByText(/92/)).toBeInTheDocument()
+    const arcSvg = container.querySelector('svg')
+    expect(arcSvg?.getAttribute('viewBox')).toBe('0 0 200 148')
+    const arcMinLabel = Array.from(container.querySelectorAll('text')).find((el) => el.textContent === '0')
+    const arcMaxLabel = Array.from(container.querySelectorAll('text')).find((el) => el.textContent === '100')
+    expect(Number(arcMinLabel?.getAttribute('y'))).toBeGreaterThanOrEqual(130)
+    expect(Number(arcMaxLabel?.getAttribute('y'))).toBeGreaterThanOrEqual(130)
+
     const paths = container.querySelectorAll('path')
     expect(paths.length).toBeGreaterThanOrEqual(2)
     expect(paths[1].getAttribute('stroke')).toBe(indicatorColors.error.base)
     expect(container.querySelector('line')).toBeTruthy()
 
-    rerender(<GaugeChart title="Memory" value={45} variant="semi" />)
+    rerender(<GaugeChart title="Memory" value={45} min={0} max={100} variant="semi" />)
     expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 200 120')
+    const semiMinLabel = Array.from(container.querySelectorAll('text')).find((el) => el.textContent === '0')
+    const semiMaxLabel = Array.from(container.querySelectorAll('text')).find((el) => el.textContent === '100')
+    expect(Number(semiMinLabel?.getAttribute('y'))).toBeGreaterThanOrEqual(100)
+    expect(Number(semiMaxLabel?.getAttribute('y'))).toBeGreaterThanOrEqual(100)
 
     rerender(<GaugeChart title="Disk" value={60} variant="ring" />)
     expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 160 160')
