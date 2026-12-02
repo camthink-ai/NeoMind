@@ -79,6 +79,16 @@ describe('dashboardSnapshotUrl', () => {
     expect(url).toBe(
       'http://127.0.0.1:9375/api/share/ds_abc123/snapshot?w=1920&h=1080&fit=clip&format=png',
     )
+
+    const localizedUrl = buildFullSnapshotUrl(
+      'http://127.0.0.1:9375/',
+      { token: 'ds_abc123', snapshot_url: '/api/share/ds_abc123/snapshot' },
+      DEFAULT_SNAPSHOT_PREFS,
+      'zh-CN',
+    )
+    expect(localizedUrl).toBe(
+      'http://127.0.0.1:9375/api/share/ds_abc123/snapshot?w=1920&h=1080&fit=clip&format=png&lang=zh',
+    )
   })
 
   it('skips expired tokens and never builds an image URL from an interactive link', () => {

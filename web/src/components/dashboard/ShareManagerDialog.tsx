@@ -73,9 +73,10 @@ export function ShareManagerDialog({
   open,
   onOpenChange,
   dashboardId,
-  dashboardName,
+  dashboardName: _dashboardName,
 }: ShareManagerDialogProps) {
-  const { t } = useTranslation('dashboardComponents')
+  const { t, i18n } = useTranslation('dashboardComponents')
+  const shareLang = i18n.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   const serverUrl = useServerUrl()
   const resolvedOrigin = useMemo(
     () => (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, ''),
@@ -168,18 +169,18 @@ export function ShareManagerDialog({
 
   // Copy share link
   const handleCopy = useCallback(async (token: string) => {
-    const url = `${resolvedOrigin}/share/${token}`
+    const url = `${resolvedOrigin}/share/${token}?lang=${shareLang}`
     try {
       await copyToClipboard(url)
       notifySuccess(t('visualDashboard.share.linkCopied'))
     } catch {
       notifyError(t('visualDashboard.share.copyFailed'))
     }
-  }, [resolvedOrigin, notifySuccess, notifyError, t])
+  }, [resolvedOrigin, shareLang, notifySuccess, notifyError, t])
 
   const buildSnapshotUrl = useCallback(
-    (st: ShareToken) => buildFullSnapshotUrl(resolvedOrigin, st, snapshotPrefs),
-    [resolvedOrigin, snapshotPrefs],
+    (st: ShareToken) => buildFullSnapshotUrl(resolvedOrigin, st, snapshotPrefs, shareLang),
+    [resolvedOrigin, snapshotPrefs, shareLang],
   )
 
   const handleCopySnapshotUrl = useCallback(
@@ -373,7 +374,7 @@ export function ShareManagerDialog({
                         </span>
                       </div>
                       <div className="font-mono text-xs text-muted-foreground break-all select-all">
-                        {resolvedOrigin}/share/{st.token}
+                        {resolvedOrigin}/share/{st.token}?lang={shareLang}
                       </div>
                     </div>
                     <div className="flex items-center gap-0.5 shrink-0">

@@ -107,8 +107,17 @@ export function saveSnapshotPrefs(dashboardId: string | null, prefs: SnapshotPre
   }
 }
 
-export function buildSnapshotQueryString(prefs: SnapshotPrefs): string {
+export function normalizeSnapshotLang(lang?: string | null): 'en' | 'zh' | undefined {
+  if (!lang) return undefined
+  const lower = lang.trim().toLowerCase()
+  if (lower.startsWith('zh')) return 'zh'
+  if (lower.startsWith('en')) return 'en'
+  return undefined
+}
+
+export function buildSnapshotQueryString(prefs: SnapshotPrefs, lang?: string | null): string {
   const params = new URLSearchParams()
+  const normalizedLang = normalizeSnapshotLang(lang)
   if (prefs.snapshotFormat === 'ek410-frame') {
     params.set('fit', prefs.snapshotFit === 'full' ? 'fit' : prefs.snapshotFit)
     params.set('format', 'ek410-frame')
@@ -117,6 +126,9 @@ export function buildSnapshotQueryString(prefs: SnapshotPrefs): string {
     }
     if (prefs.snapshotRotate !== '0') {
       params.set('rotate', prefs.snapshotRotate)
+    }
+    if (normalizedLang) {
+      params.set('lang', normalizedLang)
     }
     return params.toString()
   }
@@ -138,6 +150,9 @@ export function buildSnapshotQueryString(prefs: SnapshotPrefs): string {
   if (prefs.snapshotRotate !== '0') {
     params.set('rotate', prefs.snapshotRotate)
   }
+  if (normalizedLang) {
+    params.set('lang', normalizedLang)
+  }
   return params.toString()
 }
 
@@ -145,10 +160,11 @@ export function buildFullSnapshotUrl(
   origin: string,
   share: Pick<ShareTokenSummary, 'token' | 'snapshot_url'>,
   prefs: SnapshotPrefs,
+  lang?: string | null,
 ): string {
   const cleanOrigin = origin.replace(/\/+$/, '')
   const basePath = share.snapshot_url || `/api/share/${share.token}/snapshot`
-  return `${cleanOrigin}${basePath}?${buildSnapshotQueryString(prefs)}`
+  return `${cleanOrigin}${basePath}?${buildSnapshotQueryString(prefs, lang)}`
 }
 
 /**

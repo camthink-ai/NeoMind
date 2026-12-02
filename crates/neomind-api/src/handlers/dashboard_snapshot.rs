@@ -93,7 +93,7 @@ where
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
+#[derive(Debug, Clone, Default, Deserialize)]
 pub struct SnapshotQuery {
     /// Target width in pixels (default 1920, clamped 200..=3840)
     pub w: Option<u32>,
@@ -114,6 +114,8 @@ pub struct SnapshotQuery {
     /// Show top dashboard title bar (default false)
     #[serde(default, deserialize_with = "deserialize_flexible_opt_bool")]
     pub header: Option<bool>,
+    /// UI language override: "en" or "zh" (falls back to Accept-Language when omitted)
+    pub lang: Option<String>,
     /// Bypass 15s server cache (default false)
     #[serde(default, deserialize_with = "deserialize_flexible_opt_bool")]
     pub nocache: Option<bool>,
@@ -214,6 +216,41 @@ pub struct ResolvedSnapshotOptions {
     pub theme: SnapshotTheme,
     pub rotate: u16,
     pub show_header: bool,
+    pub lang: Option<&'static str>,
+}
+
+fn normalize_snapshot_lang(raw: Option<&str>) -> Option<&'static str> {
+    let lower = raw?.trim().to_ascii_lowercase();
+    if lower.starts_with("zh") {
+        Some("zh")
+    } else if lower.starts_with("en") {
+        Some("en")
+    } else {
+        None
+    }
+}
+
+fn lang_from_accept_language(headers: &HeaderMap) -> Option<&'static str> {
+    let raw = headers.get(header::ACCEPT_LANGUAGE)?.to_str().ok()?;
+    for part in raw.split(',') {
+        let mut segments = part.split(';');
+        let tag = segments.next().unwrap_or("");
+        let zero_quality = segments.any(|param| {
+            let trimmed = param.trim();
+            trimmed
+                .strip_prefix("q=")
+                .or_else(|| trimmed.strip_prefix("Q="))
+                .and_then(|q| q.trim().parse::<f32>().ok())
+                .is_some_and(|q| q <= 0.0)
+        });
+        if zero_quality {
+            continue;
+        }
+        if let Some(lang) = normalize_snapshot_lang(Some(tag)) {
+            return Some(lang);
+        }
+    }
+    None
 }
 
 #[derive(Clone)]
@@ -364,6 +401,7 @@ pub(crate) fn lookup_ephemeral_snapshot_token(token: &str) -> Option<ShareToken>
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
         ("rotate" = Option<u16>, Query, description = "Clockwise rotation degrees: 0, 90, 180, 270"),
         ("header" = Option<bool>, Query, description = "Show top title bar (default false)"),
+        ("lang" = Option<String>, Query, description = "UI language override: en or zh (falls back to Accept-Language)"),
         ("nocache" = Option<bool>, Query, description = "Bypass 15s cache")
     ),
     responses(
@@ -435,6 +473,7 @@ pub async fn get_shared_dashboard_snapshot_handler(
         ("theme" = Option<String>, Query, description = "Theme: light (default) or dark"),
         ("rotate" = Option<u16>, Query, description = "Clockwise rotation degrees: 0, 90, 180, 270"),
         ("header" = Option<bool>, Query, description = "Show top title bar (default false)"),
+        ("lang" = Option<String>, Query, description = "UI language override: en or zh (falls back to Accept-Language)"),
         ("nocache" = Option<bool>, Query, description = "Bypass 15s cache")
     ),
     responses(
@@ -478,9 +517,11 @@ async fn render_and_serve_dashboard_snapshot(
     limiter: &RateLimiter,
     limit_key: &str,
 ) -> Response {
-    let opts = resolve_snapshot_options(query);
+    let mut opts = resolve_snapshot_options(query);
+    let effective_lang = opts.lang.or_else(|| lang_from_accept_language(req_headers));
+    opts.lang = effective_lang;
     let cache_key = format!(
-        "{}:{}:{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}",
+        "{}:{}:{}:{:?}:{}:{}:{}:{:?}:{}:{}:{}:{}",
         dashboard.id,
         dashboard.updated_at,
         opts.width,
@@ -491,7 +532,8 @@ async fn render_and_serve_dashboard_snapshot(
         opts.max_kb,
         opts.theme.as_str(),
         opts.rotate,
-        opts.show_header
+        opts.show_header,
+        effective_lang.unwrap_or("auto"),
     );
 
     let bypass_cache = query.nocache.unwrap_or(false);
@@ -543,13 +585,17 @@ async fn render_and_serve_dashboard_snapshot(
     }
 
     let base_url = resolve_snapshot_base_url(req_headers).await;
-    let target_url = format!(
+    let mut target_url = format!(
         "{}/share/{}?snapshot=1&theme={}&header={}",
         base_url,
         render_token,
         opts.theme.as_str(),
         if opts.show_header { "1" } else { "0" },
     );
+    if let Some(lang) = effective_lang {
+        target_url.push_str("&lang=");
+        target_url.push_str(lang);
+    }
 
     let raw_png = match capture_page_png_via_cdp(&browser_path, &target_url, &opts, true).await {
         Ok(png) => png,
@@ -625,6 +671,7 @@ fn build_not_modified_response(etag: &str) -> Response {
     Response::builder()
         .status(StatusCode::NOT_MODIFIED)
         .header(header::ETAG, etag)
+        .header(header::VARY, "Accept-Language")
         .header(header::CACHE_CONTROL, "public, max-age=15")
         .body(Body::empty())
         .unwrap_or_else(|_| StatusCode::NOT_MODIFIED.into_response())
@@ -644,6 +691,7 @@ fn build_image_response(
         .header("X-Snapshot-Width", width.to_string())
         .header("X-Snapshot-Height", height.to_string())
         .header(header::ETAG, etag)
+        .header(header::VARY, "Accept-Language")
         .header(header::CACHE_CONTROL, "public, max-age=15");
     if content_type == SnapshotFormat::Ek410.content_type() {
         builder = builder.header("X-EK410-Frame", "native-4bpp-960000");
@@ -692,6 +740,7 @@ pub fn resolve_snapshot_options(query: &SnapshotQuery) -> ResolvedSnapshotOption
         theme: SnapshotTheme::from_param(query.theme.as_deref()),
         rotate,
         show_header,
+        lang: normalize_snapshot_lang(query.lang.as_deref()),
     }
 }
 
@@ -1313,6 +1362,18 @@ pub async fn capture_page_png_via_cdp(
         .arg("--force-device-scale-factor=1")
         .arg(format!("--window-size={},{}", opts.width, initial_h));
 
+    if let Some(lang) = opts.lang {
+        let chrome_lang = if lang == "zh" { "zh-CN" } else { "en-US" };
+        let posix_locale = if lang == "zh" {
+            "zh_CN.UTF-8"
+        } else {
+            "en_US.UTF-8"
+        };
+        cmd.arg(format!("--lang={}", chrome_lang))
+            .env("LANG", posix_locale)
+            .env("LC_ALL", posix_locale);
+    }
+
     // Always disable /dev/shm on Linux — CI runners (and many containers) ship a
     // tiny tmpfs there and Chrome then hangs before writing DevToolsActivePort.
     #[cfg(target_os = "linux")]
@@ -1391,6 +1452,18 @@ pub async fn capture_page_png_via_cdp(
             }),
         )
         .await?;
+
+        if let Some(lang) = opts.lang {
+            let locale = if lang == "zh" { "zh-CN" } else { "en-US" };
+            let _ = cdp_call(
+                &mut ws,
+                &mut next_id,
+                &egress,
+                "Emulation.setLocaleOverride",
+                serde_json::json!({ "locale": locale }),
+            )
+            .await;
+        }
 
         cdp_call(
             &mut ws,
@@ -1604,65 +1677,145 @@ fn normalize_ek410_rgb(rgb: RgbImage) -> RgbImage {
     canvas
 }
 
+struct Ek410DitherTables {
+    prep: [u8; 256],
+    lut: Box<[u8; 32 * 32 * 32]>,
+}
+
+static EK410_TABLES: OnceLock<Ek410DitherTables> = OnceLock::new();
+
+const EK410_QUANT_RGB: [[u8; 3]; 6] = [
+    [15, 15, 15],    // 0x0 black
+    [255, 255, 255], // 0x1 white
+    [251, 213, 3],   // 0x2 yellow
+    [224, 28, 26],   // 0x3 red
+    [31, 74, 189],   // 0x5 blue
+    [26, 137, 63],   // 0x6 green
+];
+const EK410_INK_CODE: [u8; 6] = [0x0, 0x1, 0x2, 0x3, 0x5, 0x6];
+const EK410_OKLAB_CHROMA_W: f32 = 12.0;
+
+#[inline]
+fn srgb_to_lin_unit(x: f32) -> f32 {
+    if x <= 0.04045 {
+        x / 12.92
+    } else {
+        ((x + 0.055) / 1.055).powf(2.4)
+    }
+}
+
+#[inline]
+fn lin_to_oklab(rl: f32, gl: f32, bl: f32) -> [f32; 3] {
+    let (rl, gl, bl) = (rl as f64, gl as f64, bl as f64);
+    let l = (0.4122214708 * rl + 0.5363325363 * gl + 0.0514459929 * bl)
+        .max(0.0)
+        .cbrt();
+    let m = (0.2119034982 * rl + 0.6806995451 * gl + 0.1073969566 * bl)
+        .max(0.0)
+        .cbrt();
+    let s = (0.0883024619 * rl + 0.2817188376 * gl + 0.6299787005 * bl)
+        .max(0.0)
+        .cbrt();
+    [
+        (0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s) as f32,
+        (1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s) as f32,
+        (0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s) as f32,
+    ]
+}
+
+#[inline]
+fn srgb_to_oklab(r: u8, g: u8, b: u8) -> [f32; 3] {
+    lin_to_oklab(
+        srgb_to_lin_unit(r as f32 / 255.0),
+        srgb_to_lin_unit(g as f32 / 255.0),
+        srgb_to_lin_unit(b as f32 / 255.0),
+    )
+}
+
+fn ek410_dither_tables() -> &'static Ek410DitherTables {
+    EK410_TABLES.get_or_init(|| {
+        let mut prep = [0u8; 256];
+        for (c, slot) in prep.iter_mut().enumerate() {
+            let mut x = (c as f32 / 255.0).powf(0.92);
+            x = (x - 0.5) * 1.12 + 0.5;
+            *slot = (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor().min(255.0) as u8;
+        }
+
+        let ink_lab: [[f32; 3]; 6] = EK410_QUANT_RGB.map(|[r, g, b]| srgb_to_oklab(r, g, b));
+        let mut lin32 = [0.0f32; 32];
+        for (i, slot) in lin32.iter_mut().enumerate() {
+            let v = ((i << 3) + 4) as f32 / 255.0;
+            *slot = srgb_to_lin_unit(v);
+        }
+
+        let mut lut = vec![1u8; 32 * 32 * 32];
+        for (ri, &rl) in lin32.iter().enumerate() {
+            for (gi, &gl) in lin32.iter().enumerate() {
+                let row_base = (ri << 10) | (gi << 5);
+                for (bi, &bl) in lin32.iter().enumerate() {
+                    let [l, a, b_lab] = lin_to_oklab(rl, gl, bl);
+                    let mut best = 1u8;
+                    let mut best_d = f32::MAX;
+                    for (i, ilab) in ink_lab.iter().enumerate() {
+                        let dl = l - ilab[0];
+                        let da = a - ilab[1];
+                        let db = b_lab - ilab[2];
+                        let d = dl * dl + EK410_OKLAB_CHROMA_W * (da * da + db * db);
+                        if d < best_d {
+                            best_d = d;
+                            best = i as u8;
+                        }
+                    }
+                    lut[row_base | bi] = best;
+                }
+            }
+        }
+        let lut: Box<[u8; 32 * 32 * 32]> = lut
+            .into_boxed_slice()
+            .try_into()
+            .expect("32^3 OKLab LUT length");
+
+        Ek410DitherTables { prep, lut }
+    })
+}
+
+#[inline]
+fn prep_rgb_sat(prep: &[u8; 256], r: u8, g: u8, b: u8) -> (i32, i32, i32) {
+    let mut pr = prep[r as usize] as i32;
+    let mut pg = prep[g as usize] as i32;
+    let mut pb = prep[b as usize] as i32;
+    let sp = pr.max(pg).max(pb) - pr.min(pg).min(pb);
+    if sp >= 24 {
+        let boost = if sp >= 56 { 56 } else { ((sp - 24) * 56) >> 5 };
+        let y = (pr * 77 + pg * 150 + pb * 29) >> 8;
+        pr = (pr + (((pr - y) * boost) >> 8)).clamp(0, 255);
+        pg = (pg + (((pg - y) * boost) >> 8)).clamp(0, 255);
+        pb = (pb + (((pb - y) * boost) >> 8)).clamp(0, 255);
+    }
+    (pr, pg, pb)
+}
+
 /// Encode a `1600x1200` RGB8 image into EK410's native 960,000-byte dual-IC 4bpp Spectra 6 frame
-/// matching `EK410/main/img_dither.c` + `EK410/tools/frame_convert.py` (prep curve, 6-ink anchors,
-/// neutral-grey guard, serpentine Floyd-Steinberg, and CS0+CS1 native packing).
+/// matching EK410 v1.3.13 (`EK410/main/img_dither.c` + `EK410/tools/frame_convert.py`): prep curve
+/// with grey-protected chroma boost, `OnceLock`-cached chroma-weighted (`wC=12`) 5-bit OKLab LUT,
+/// calibrated `EK410_QUANT_RGB` ink targets, neutral-grey/light-paper guards, chroma-damped
+/// serpentine Floyd-Steinberg diffusion, and CS0+CS1 native packing.
 pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
-    const K_INK_RGB: [[u8; 3]; 6] = [
-        [22, 22, 22],    // 0x0 black
-        [248, 248, 242], // 0x1 white
-        [228, 198, 42],  // 0x2 yellow
-        [188, 42, 40],   // 0x3 red
-        [42, 72, 158],   // 0x5 blue
-        [42, 122, 68],   // 0x6 green
-    ];
-    const K_INK_CODE: [u8; 6] = [0x0, 0x1, 0x2, 0x3, 0x5, 0x6];
     // Matches EK410 firmware `img_dither.c`: cream / light grey-blue fills (channels up to 31 apart)
     // are greys (black/white only), and a grey at least this light is plain paper with no error.
     const NEUTRAL_SPREAD: i32 = 32;
     const GREY_WHITE_FROM: i32 = 205;
-    const SOFT_CAP: i32 = 210;
+    const SOFT_CAP: i32 = 180;
+    const BW_THRESH: i32 =
+        ((15 * 299 + 15 * 587 + 15 * 114) + (255 * 299 + 255 * 587 + 255 * 114)) / 2;
 
+    let tables = ek410_dither_tables();
     let normalized;
     let src = if rgb.width() as usize == EK410_W && rgb.height() as usize == EK410_H {
         rgb
     } else {
         normalized = normalize_ek410_rgb(rgb.clone());
         &normalized
-    };
-
-    let mut prep = [0u8; 256];
-    for (c, slot) in prep.iter_mut().enumerate() {
-        let mut x = (c as f32 / 255.0).powf(0.92);
-        x = (x - 0.5) * 1.12 + 0.5;
-        *slot = (x.clamp(0.0, 1.0) * 255.0 + 0.5).floor().min(255.0) as u8;
-    }
-
-    let mut ink_prep = [[0u8; 3]; 6];
-    for (i, anchor) in K_INK_RGB.iter().enumerate() {
-        ink_prep[i] = [
-            prep[anchor[0] as usize],
-            prep[anchor[1] as usize],
-            prep[anchor[2] as usize],
-        ];
-    }
-    let white_prep = [prep[248]; 3];
-
-    let nearest_ink = |r: i32, g: i32, b: i32, n_inks: usize| -> usize {
-        let mut best_dist = i32::MAX;
-        let mut best_idx = 1usize;
-        for (i, ref_rgb) in ink_prep.iter().enumerate().take(n_inks) {
-            let rm2 = r + ref_rgb[0] as i32;
-            let dr = r - ref_rgb[0] as i32;
-            let dg = g - ref_rgb[1] as i32;
-            let db = b - ref_rgb[2] as i32;
-            let dist = (1024 + rm2) * dr * dr + 2048 * dg * dg + (1534 - rm2) * db * db;
-            if dist < best_dist {
-                best_dist = dist;
-                best_idx = i;
-            }
-        }
-        best_idx
     };
 
     let mut err_cur = vec![[0i16; 3]; EK410_W];
@@ -1677,9 +1830,7 @@ pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
         for step in 0..EK410_W {
             let x = if ltr { step } else { EK410_W - 1 - step };
             let px = src.get_pixel(x as u32, y as u32);
-            let sr = prep[px[0] as usize] as i32;
-            let sg = prep[px[1] as usize] as i32;
-            let sb = prep[px[2] as usize] as i32;
+            let (sr, sg, sb) = prep_rgb_sat(&tables.prep, px[0], px[1], px[2]);
 
             let e = err_cur[x];
             let r = (sr + e[0] as i32).clamp(0, 255);
@@ -1688,50 +1839,72 @@ pub fn encode_ek410_native_frame(rgb: &RgbImage) -> Vec<u8> {
 
             let s_hi = sr.max(sg).max(sb);
             let s_lo = sr.min(sg).min(sb);
-            let (code, prgb) =
-                if s_hi - s_lo < NEUTRAL_SPREAD && (sr + sg + sb) / 3 >= GREY_WHITE_FROM {
-                    (0x1u8, [r, g, b].map(|v| v as u8))
-                } else if s_hi - s_lo < NEUTRAL_SPREAD {
-                    let idx = nearest_ink(r, g, b, 2);
-                    let ref_rgb = if idx == 1 { white_prep } else { ink_prep[0] };
-                    (K_INK_CODE[idx], ref_rgb)
+            let (code, er, eg, eb) = if s_hi - s_lo < NEUTRAL_SPREAD
+                && (sr + sg + sb) / 3 >= GREY_WHITE_FROM
+            {
+                (0x1u8, 0, 0, 0)
+            } else if s_hi - s_lo < NEUTRAL_SPREAD {
+                let idx = if r * 299 + g * 587 + b * 114 >= BW_THRESH {
+                    1usize
                 } else {
-                    let idx = nearest_ink(r, g, b, 6);
-                    (K_INK_CODE[idx], ink_prep[idx])
+                    0usize
                 };
+                let prgb = EK410_QUANT_RGB[idx];
+                (
+                    EK410_INK_CODE[idx],
+                    r - prgb[0] as i32,
+                    g - prgb[1] as i32,
+                    b - prgb[2] as i32,
+                )
+            } else {
+                let lut_idx =
+                    (((r as usize) >> 3) << 10) | (((g as usize) >> 3) << 5) | ((b as usize) >> 3);
+                let idx = tables.lut[lut_idx] as usize;
+                let prgb = EK410_QUANT_RGB[idx];
+                let dr = ((r - prgb[0] as i32) * 235) >> 8;
+                let dg = ((g - prgb[1] as i32) * 235) >> 8;
+                let db = ((b - prgb[2] as i32) * 235) >> 8;
+                let ey = (dr * 77 + dg * 150 + db * 29) >> 8;
+                (
+                    EK410_INK_CODE[idx],
+                    ey + (((dr - ey) * 3) >> 2),
+                    ey + (((dg - ey) * 3) >> 2),
+                    ey + (((db - ey) * 3) >> 2),
+                )
+            };
 
             codes[y * EK410_W + x] = code;
 
-            let er = (r - prgb[0] as i32).clamp(-SOFT_CAP, SOFT_CAP);
-            let eg = (g - prgb[1] as i32).clamp(-SOFT_CAP, SOFT_CAP);
-            let eb = (b - prgb[2] as i32).clamp(-SOFT_CAP, SOFT_CAP);
+            let er = er.clamp(-SOFT_CAP, SOFT_CAP);
+            let eg = eg.clamp(-SOFT_CAP, SOFT_CAP);
+            let eb = eb.clamp(-SOFT_CAP, SOFT_CAP);
 
             let nx = x as isize + dir;
             if nx >= 0 && (nx as usize) < EK410_W {
                 let q = &mut err_cur[nx as usize];
-                q[0] = q[0].saturating_add(((er * 7) / 16) as i16);
-                q[1] = q[1].saturating_add(((eg * 7) / 16) as i16);
-                q[2] = q[2].saturating_add(((eb * 7) / 16) as i16);
+                q[0] = q[0].saturating_add(((er * 7) >> 4) as i16);
+                q[1] = q[1].saturating_add(((eg * 7) >> 4) as i16);
+                q[2] = q[2].saturating_add(((eb * 7) >> 4) as i16);
             }
             if y + 1 < EK410_H {
                 let bx = x as isize - dir;
                 if bx >= 0 && (bx as usize) < EK410_W {
                     let q = &mut err_nxt[bx as usize];
-                    q[0] = q[0].saturating_add(((er * 3) / 16) as i16);
-                    q[1] = q[1].saturating_add(((eg * 3) / 16) as i16);
-                    q[2] = q[2].saturating_add(((eb * 3) / 16) as i16);
+                    q[0] = q[0].saturating_add(((er * 3) >> 4) as i16);
+                    q[1] = q[1].saturating_add(((eg * 3) >> 4) as i16);
+                    q[2] = q[2].saturating_add(((eb * 3) >> 4) as i16);
                 }
                 {
                     let q = &mut err_nxt[x];
-                    q[0] = q[0].saturating_add(((er * 5) / 16) as i16);
-                    q[1] = q[1].saturating_add(((eg * 5) / 16) as i16);
-                    q[2] = q[2].saturating_add(((eb * 5) / 16) as i16);
+                    q[0] = q[0].saturating_add(((er * 5) >> 4) as i16);
+                    q[1] = q[1].saturating_add(((eg * 5) >> 4) as i16);
+                    q[2] = q[2].saturating_add(((eb * 5) >> 4) as i16);
                 }
                 if nx >= 0 && (nx as usize) < EK410_W {
                     let q = &mut err_nxt[nx as usize];
-                    q[0] = q[0].saturating_add((er / 16) as i16);
-                    q[1] = q[1].saturating_add((eg / 16) as i16);
-                    q[2] = q[2].saturating_add((eb / 16) as i16);
+                    q[0] = q[0].saturating_add((er >> 4) as i16);
+                    q[1] = q[1].saturating_add((eg >> 4) as i16);
+                    q[2] = q[2].saturating_add((eb >> 4) as i16);
                 }
             }
         }
@@ -1912,6 +2085,7 @@ mod tests {
             theme: Some("dark".to_string()),
             rotate: Some(45),
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(opts.width, 200);
@@ -1934,6 +2108,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(default_opts.width, 1920);
@@ -1957,6 +2132,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(effective_clip_height(&qhd_opts), 1440);
@@ -1971,6 +2147,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(effective_clip_height(&uhd_opts), 2160);
@@ -2007,6 +2184,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (full_bytes, fw, fh, _) =
@@ -2028,6 +2206,7 @@ mod tests {
             theme: None,
             rotate: Some(90),
             header: None,
+            lang: None,
             nocache: None,
         });
         let (fit_bytes, rw, rh, _) =
@@ -2046,6 +2225,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (_, cw, ch, _) =
@@ -2064,6 +2244,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (_, acw, ach, _) =
@@ -2082,6 +2263,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (_, dcw, dch, _) =
@@ -2119,6 +2301,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (jpg_bytes, jw, jh, _) =
@@ -2141,6 +2324,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (png_bytes, pw, ph, _) =
@@ -2357,6 +2541,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: Some(true),
+            lang: None,
             nocache: None,
         });
 
@@ -2398,6 +2583,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(base_opts.format, SnapshotFormat::Ek410);
@@ -2424,6 +2610,7 @@ mod tests {
             theme: None,
             rotate: Some(90),
             header: None,
+            lang: None,
             nocache: None,
         });
         assert_eq!(rot_opts.width, 1200);
@@ -2474,6 +2661,27 @@ mod tests {
             .iter()
             .all(|&b| matches!(b >> 4, 0x0 | 0x1) && matches!(b & 0x0F, 0x0 | 0x1)));
 
+        // 2b. Sky-blue gradient stay blue+white with OKLab wC=12 (no green-ink cast).
+        let sky_frame = encode_ek410_native_frame(&image::RgbImage::from_pixel(
+            1600,
+            1200,
+            image::Rgb([120, 180, 235]),
+        ));
+        assert_eq!(sky_frame.len(), EK410_FRAME_BYTES);
+        let mut has_blue = false;
+        let mut has_green = false;
+        for &b in &sky_frame {
+            for nib in [b >> 4, b & 0x0F] {
+                if nib == 0x5 {
+                    has_blue = true;
+                } else if nib == 0x6 {
+                    has_green = true;
+                }
+            }
+        }
+        assert!(has_blue, "sky blue should use blue ink");
+        assert!(!has_green, "sky blue must not cast green ink");
+
         // 3. Exact dual-IC coordinate mapping (matching EK410/tools/frame_convert.py):
         // White background with 3 colored corner markers.
         let mut marker_img = image::RgbImage::from_pixel(1600, 1200, image::Rgb([255, 255, 255]));
@@ -2499,6 +2707,7 @@ mod tests {
             theme: None,
             rotate: None,
             header: None,
+            lang: None,
             nocache: None,
         });
         let (frame, out_w, out_h, _) =
@@ -2554,6 +2763,42 @@ mod tests {
                 .get("X-EK410-Frame")
                 .and_then(|v| v.to_str().ok()),
             Some("native-4bpp-960000")
+        );
+        assert_eq!(
+            resp.headers()
+                .get(header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Accept-Language")
+        );
+    }
+
+    #[test]
+    fn snapshot_lang_normalization_and_accept_language_respects_zero_q() {
+        assert_eq!(normalize_snapshot_lang(Some("zh-CN")), Some("zh"));
+        assert_eq!(normalize_snapshot_lang(Some(" EN-us ")), Some("en"));
+        assert_eq!(normalize_snapshot_lang(Some("fr-FR")), None);
+
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::ACCEPT_LANGUAGE,
+            "zh-CN,zh;q=0.9,en;q=0.8".parse().unwrap(),
+        );
+        assert_eq!(lang_from_accept_language(&headers), Some("zh"));
+
+        let mut zero_q = HeaderMap::new();
+        zero_q.insert(
+            header::ACCEPT_LANGUAGE,
+            "zh-CN;q=0, en;q=1".parse().unwrap(),
+        );
+        assert_eq!(lang_from_accept_language(&zero_q), Some("en"));
+
+        let not_mod = build_not_modified_response("\"etag-1\"");
+        assert_eq!(
+            not_mod
+                .headers()
+                .get(header::VARY)
+                .and_then(|v| v.to_str().ok()),
+            Some("Accept-Language")
         );
     }
 }

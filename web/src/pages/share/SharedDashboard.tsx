@@ -13,14 +13,21 @@ import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
 import { fetchAPI } from '@/lib/api'
-import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2 } from 'lucide-react'
+import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2, Languages, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from '@/components/ui/dropdown-menu'
 import { toast } from '@/components/ui/use-toast'
 import {
   buildScreenshotFilename,
   captureDashboardElement,
   downloadDataUrl,
 } from '@/lib/dashboardScreenshot'
+import { normalizeSnapshotLang } from '@/lib/dashboardSnapshotUrl'
 import { LoadingState } from '@/components/shared/LoadingState'
 import { EmptyStateCompact } from '@/components/shared/EmptyState'
 import { ThemeToggle } from '@/components/layout/ThemeToggle'
@@ -137,14 +144,22 @@ function installShareProxy(token: string): () => void {
 // Shared Dashboard Component
 // ============================================================================
 
+const SHARE_LANGUAGES = [
+  { code: 'en' as const, name: 'English' },
+  { code: 'zh' as const, name: '简体中文' },
+]
+
 export function SharedDashboard() {
   const { token } = useParams<{ token: string }>()
-  const [searchParams] = useSearchParams()
+  const [searchParams, setSearchParams] = useSearchParams()
   const isSnapshotMode = searchParams.get('snapshot') === '1'
   const snapshotTheme = searchParams.get('theme')
   const showSnapshotHeader = !isSnapshotMode || searchParams.get('header') === '1'
+  const requestedLang = searchParams.get('lang')
+  const normalizedRequestedLang = normalizeSnapshotLang(requestedLang) ?? null
 
-  const { t } = useTranslation('dashboardComponents')
+  const { t, i18n: i18nInstance } = useTranslation('dashboardComponents')
+  const currentLang: 'en' | 'zh' = i18nInstance.language?.toLowerCase().startsWith('zh') ? 'zh' : 'en'
   const [data, setData] = useState<SharedDashboardData | null>(null)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
@@ -153,6 +168,23 @@ export function SharedDashboard() {
   const proxyCleanupRef = useRef<(() => void) | null>(null)
   const captureRef = useRef<HTMLDivElement>(null)
   const [screenshotBusy, setScreenshotBusy] = useState(false)
+
+  // Follow `?lang=zh|en` from share link only when the URL query parameter changes
+  useEffect(() => {
+    const activeLang = normalizeSnapshotLang(i18nInstance.resolvedLanguage || i18nInstance.language)
+    if (normalizedRequestedLang && activeLang !== normalizedRequestedLang) {
+      void i18nInstance.changeLanguage(normalizedRequestedLang)
+    }
+  }, [normalizedRequestedLang, i18nInstance])
+
+  const handleLanguageChange = useCallback((code: 'en' | 'zh') => {
+    void i18nInstance.changeLanguage(code)
+    if (searchParams.has('lang')) {
+      const next = new URLSearchParams(searchParams)
+      next.set('lang', code)
+      setSearchParams(next, { replace: true })
+    }
+  }, [i18nInstance, searchParams, setSearchParams])
 
   // Force requested theme in headless Chrome snapshot mode
   useEffect(() => {
@@ -375,6 +407,35 @@ export function SharedDashboard() {
                   <Camera className="h-4 w-4" />
                 )}
               </Button>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-8 sm:h-8 gap-1 px-2 text-xs text-muted-foreground hover:text-foreground"
+                    aria-label={t('common.language')}
+                  >
+                    <Languages className="h-4 w-4" />
+                    <span className="hidden sm:inline">
+                      {SHARE_LANGUAGES.find((l) => l.code === currentLang)?.name}
+                    </span>
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="end" className="min-w-[130px]">
+                  {SHARE_LANGUAGES.map((lang) => (
+                    <DropdownMenuItem
+                      key={lang.code}
+                      onClick={() => handleLanguageChange(lang.code)}
+                      className="gap-2 cursor-pointer"
+                    >
+                      <span className="text-sm">{lang.name}</span>
+                      {currentLang === lang.code && (
+                        <Check className="ml-auto h-3.5 w-3.5 text-foreground" />
+                      )}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
               <ThemeToggle />
               <span className="text-xs text-muted-foreground">{t('sharedDashboard.poweredBy')}</span>
             </div>

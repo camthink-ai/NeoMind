@@ -6,6 +6,7 @@
  */
 
 import { useState, useRef, useEffect, useCallback, type RefObject } from 'react'
+import i18n from '@/i18n/config'
 import { fetchAPI } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
 import { copyPromiseToClipboard, copyToClipboard } from '@/lib/clipboard'
@@ -116,6 +117,7 @@ export function useDashboardScreenshot({
     setScreenshotBusy(true)
     const origin = (serverUrl || (typeof window !== 'undefined' ? window.location.origin : '')).replace(/\/+$/, '')
     const prefs = loadSnapshotPrefs(dashId)
+    const snapshotLang = i18n.resolvedLanguage || i18n.language
 
     try {
       const cached =
@@ -123,7 +125,7 @@ export function useDashboardScreenshot({
       const cachedActive = cached ? pickReadOnlyShareToken([cached]) : null
 
       if (cachedActive) {
-        const url = buildFullSnapshotUrl(origin, cachedActive, prefs)
+        const url = buildFullSnapshotUrl(origin, cachedActive, prefs, snapshotLang)
         await copyToClipboard(url)
         toast({
           title: t('visualDashboard.screenshot.copyImageUrlSuccess'),
@@ -158,7 +160,7 @@ export function useDashboardScreenshot({
           })
         }
         activeShareRef.current = { dashboardId: dashId, share: active }
-        return buildFullSnapshotUrl(origin, active, prefs)
+        return buildFullSnapshotUrl(origin, active, prefs, snapshotLang)
       })()
 
       await copyPromiseToClipboard(resolveUrlPromise)
