@@ -84,4 +84,51 @@ describe('ApiDashboardStorage sync (DTO seam)', () => {
     expect(dto.name).toBe('车间看板')
     expect(result.error).toBeNull()
   })
+
+  it('patches authored component positions via updateDashboard when createDashboard auto-layout alters h=1 rows', async () => {
+    const localWithCompactRow: Dashboard = {
+      ...localDashboard,
+      components: [
+        {
+          id: 'c_vc',
+          type: 'value-card',
+          title: 'Host IP',
+          position: { x: 0, y: 0, w: 2, h: 1 },
+        },
+      ],
+    }
+
+    const clampedDto = {
+      ...serverDto,
+      components: [
+        {
+          id: 'c_vc',
+          type: 'value-card',
+          title: 'Host IP',
+          position: { x: 0, y: 0, w: 2, h: 2 },
+        },
+      ],
+    }
+    const restoredDto = {
+      ...serverDto,
+      components: [
+        {
+          id: 'c_vc',
+          type: 'value-card',
+          title: 'Host IP',
+          position: { x: 0, y: 0, w: 2, h: 1 },
+        },
+      ],
+    }
+
+    mocks.createDashboard.mockResolvedValue(clampedDto)
+    mocks.updateDashboard.mockResolvedValue(restoredDto)
+    const storage = new ApiDashboardStorage()
+
+    const result = await storage.sync(localWithCompactRow)
+
+    expect(mocks.createDashboard).toHaveBeenCalledTimes(1)
+    expect(mocks.updateDashboard).toHaveBeenCalledTimes(1)
+    expect(result.data?.components[0].position.h).toBe(1)
+  })
 })

@@ -247,6 +247,50 @@ export class LocalStorageDashboardStorage implements DashboardStorage {
   }
 }
 
+function positionsDiffer(
+  authored: Dashboard['components'],
+  saved: Dashboard['components'],
+): boolean {
+  if (authored.length !== saved.length) return false
+  for (let i = 0; i < authored.length; i++) {
+    const a = authored[i]?.position
+    const s = saved[i]?.position
+    if (!a || !s) continue
+    if (a.x !== s.x || a.y !== s.y || a.w !== s.w || a.h !== s.h) {
+      return true
+    }
+  }
+  return false
+}
+
+async function createWithAuthoredPositions(
+  api: any,
+  dashboard: Dashboard,
+): Promise<Dashboard> {
+  const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...payload } = dashboard
+  const createDto = toCreateDashboardDTO(payload as any)
+  const result = await api.createDashboard(createDto)
+  const created = fromDashboardDTO(result)
+  if (dashboard.components.length > 0 && positionsDiffer(dashboard.components, created.components)) {
+    try {
+      const patched = await api.updateDashboard(
+        created.id,
+        toUpdateDashboardDTO({
+          ...created,
+          components: created.components.map((comp, idx) => ({
+            ...comp,
+            position: { ...dashboard.components[idx].position },
+          })),
+        }),
+      )
+      return fromDashboardDTO(patched)
+    } catch {
+      return created
+    }
+  }
+  return created
+}
+
 // ============================================================================
 // API Storage
 // ============================================================================
@@ -315,11 +359,8 @@ export class ApiDashboardStorage implements DashboardStorage {
       if (isLocalDashboard) {
         try {
           // Don't include the local ID - let server generate it
-          const { id: _id, createdAt: _createdAt, updatedAt: _updatedAt, ...dashboardForCreate } = dashboard
-          const createDto = toCreateDashboardDTO(dashboardForCreate as any)
-          const result = await api.createDashboard(createDto)
-          // Backend returns full Dashboard
-          return { data: fromDashboardDTO(result), error: null }
+          const created = await createWithAuthoredPositions(api, dashboard)
+          return { data: created, error: null }
         } catch (createError) {
           console.warn('[ApiStorage] Dashboard creation failed:', createError)
           // Return local version - do NOT fall through to avoid querying server with local UUID
@@ -343,10 +384,8 @@ export class ApiDashboardStorage implements DashboardStorage {
         // the stale id let clones pile up under the dead cache entry on
         // every retry.
         try {
-          const { id: _deadId, createdAt: _deadCreatedAt, updatedAt: _deadUpdatedAt, ...dashboardForRecreate } = dashboard
-          const createDto = toCreateDashboardDTO(dashboardForRecreate)
-          const result = await api.createDashboard(createDto)
-          return { data: fromDashboardDTO(result), error: null }
+          const created = await createWithAuthoredPositions(api, dashboard)
+          return { data: created, error: null }
         } catch (createError) {
           // Create failed - keep local version
           console.warn('[ApiStorage] Dashboard sync failed, using local version:', createError)

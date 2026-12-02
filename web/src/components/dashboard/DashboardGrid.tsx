@@ -44,6 +44,7 @@ const isTouchDevice = () => {
 export interface DashboardGridProps {
   components: Array<{
     id: string
+    type?: string
     position: { x: number; y: number; w: number; h: number; minW?: number; minH?: number; maxW?: number; maxH?: number }
     children?: ReactElement
     render?: () => ReactElement
@@ -61,6 +62,12 @@ export interface DashboardGridProps {
   selectedId?: string | null
 }
 
+const DEFAULT_BREAKPOINTS: Record<string, number> = { lg: 1200, md: 996, sm: 768, xs: 0 }
+const DEFAULT_COLS: Record<string, number> = { lg: 12, md: 10, sm: 6, xs: MOBILE_COLS }
+const DEFAULT_CONTAINER_PADDING: [number, number] = [4, 4]
+const DEFAULT_MARGIN: readonly [number, number] = [4, 4]
+const RESIZE_HANDLES = ['se', 'e', 's'] as const
+
 const DENSITY_MARGINS: Record<'compact' | 'normal' | 'spacious', [number, number]> = {
   compact: [6, 6],
   normal: [12, 12],
@@ -72,21 +79,24 @@ export function DashboardGrid({
   rowHeight = 60,
   margin,
   density,
-  containerPadding = [4, 4],
+  containerPadding = DEFAULT_CONTAINER_PADDING,
   // xs: 0 so every width below the sm (768) floor lands in xs and gets the
   // 2-column mobile layout. Without this, very narrow phones (360–480px)
   // had no matching breakpoint and RGL fell back to the largest one (lg),
   // dropping them onto the 12-col desktop layout.
-  breakpoints = { lg: 1200, md: 996, sm: 768, xs: 0 },
+  breakpoints = DEFAULT_BREAKPOINTS,
   // xs: 2 — the "双列 + 智能重排" mobile grid. lg/md/sm keep their previous
   // column counts (12/10/6) so desktop authoring is unchanged.
-  cols = { lg: 12, md: 10, sm: 6, xs: MOBILE_COLS },
+  cols = DEFAULT_COLS,
   editMode = false,
   onLayoutChange,
   className,
   selectedId = null,
 }: DashboardGridProps) {
-  const resolvedMargin = margin ?? (density ? DENSITY_MARGINS[density] : [4, 4])
+  const resolvedMargin = useMemo<readonly [number, number]>(
+    () => margin ?? (density ? DENSITY_MARGINS[density] : DEFAULT_MARGIN),
+    [margin, density],
+  )
   const containerRef = useRef<HTMLDivElement>(null)
   const [width, setWidth] = useState(0)
   const isMobile = useIsMobile()
@@ -133,22 +143,36 @@ export function DashboardGrid({
   // layouts as immutable and clones internally, so sharing the reference is
   // safe and avoids a triple allocation on every width change.
   const layouts = useMemo(() => {
-    const layout: Layout = components.map((c) => ({
-      i: c.id,
-      x: c.position.x ?? 0,
-      y: c.position.y ?? 0,
-      w: c.position.w ?? 4,
-      h: c.position.h ?? 3,
-      minW: c.position.minW ?? 1,
-      minH: c.position.minH ?? 1,
-      maxW: c.position.maxW,
-      maxH: c.position.maxH,
-      static: false,
-    }))
+    const layout: Layout = components.map((c) => {
+      const constraints = c.type
+        ? COMPONENT_SIZE_CONSTRAINTS[c.type as keyof typeof COMPONENT_SIZE_CONSTRAINTS]
+        : undefined
+      return {
+        i: c.id,
+        x: c.position.x ?? 0,
+        y: c.position.y ?? 0,
+        w: c.position.w ?? constraints?.defaultW ?? 4,
+        h: c.position.h ?? constraints?.defaultH ?? 3,
+        minW: constraints?.minW ?? c.position.minW ?? 1,
+        minH: constraints?.minH ?? c.position.minH ?? 1,
+        maxW: constraints?.maxW ?? c.position.maxW,
+        maxH: constraints?.maxH ?? c.position.maxH,
+        static: false,
+      }
+    })
     const mobile = buildMobileLayout(components)
     return { lg: layout, md: layout, sm: layout, xs: mobile }
     // width in deps: forces react-grid-layout to recalculate on container resize
   }, [componentIdKey, width, components])
+
+  const dragConfig = useMemo(
+    () => ({ enabled: editMode && !isMobile, bounded: false }),
+    [editMode, isMobile],
+  )
+  const resizeConfig = useMemo(
+    () => ({ enabled: editMode && !isMobile, handles: RESIZE_HANDLES }),
+    [editMode, isMobile],
+  )
 
   // When dashboard switches (componentIdKey changes), synchronously re-measure
   // container width to avoid the grid being hidden by the `width > 0` guard.
@@ -181,10 +205,13 @@ export function DashboardGrid({
     isInteractingRef.current = true
   }, [])
 
-  const handleResizeStop = useCallback((layout: any) => {
+  const handleResizeStop = useCallback((layout: any, _oldItem?: any, newItem?: any) => {
     isInteractingRef.current = false
     if (onLayoutChange && editMode) {
-      onLayoutChange(layout as readonly any[])
+      const mergedLayout = newItem && Array.isArray(layout)
+        ? layout.map((item: any) => (item.i === newItem.i ? { ...item, x: newItem.x, y: newItem.y, w: newItem.w, h: newItem.h } : item))
+        : layout
+      onLayoutChange(mergedLayout as readonly any[])
     }
     requestAnimationFrame(updateWidth)
   }, [onLayoutChange, editMode, updateWidth])
@@ -207,7 +234,7 @@ export function DashboardGrid({
         }
         ${touchEnabled ? `
         .react-grid-item { touch-action: none; }
-        .react-grid-item > * { touch-action: pan-y pinch-zoom; }
+        .react-grid-item > :not(.react-resizable-handle) { touch-action: pan-y pinch-zoom; }
         .react-grid-layout.edit-mode .react-grid-item { touch-action: none; }
         .react-grid-layout:not(.edit-mode) .react-grid-item { touch-action: pan-y pan-x pinch-zoom; }
         .react-grid-item button[style*="touch-action: manipulation"] {
@@ -219,7 +246,7 @@ export function DashboardGrid({
           width: 100%; height: 100%;
           display: flex; flex-direction: column; overflow: hidden;
         }
-        .dashboard-item > * {
+        .dashboard-item > :not(.react-resizable-handle) {
           height: 100%; min-height: 0;
           display: flex; flex-direction: column;
         }
@@ -242,31 +269,62 @@ export function DashboardGrid({
         .react-grid-layout.edit-mode > .react-grid-item.resizing {
           z-index: 100; transition: none;
         }
-        .react-resizable-handle {
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle {
           position: absolute;
-          width: ${isMobile ? '32px' : '14px'}; height: ${isMobile ? '32px' : '14px'};
-          bottom: 0; right: 0; background: transparent; cursor: se-resize; z-index: 10;
+          background: transparent;
+          background-image: none;
+          padding: 0;
+          z-index: 30;
+          pointer-events: auto;
+          opacity: 0.75;
         }
-        ${isMobile ? `
-        .react-resizable-handle { width: 44px; height: 44px; }
-        .react-resizable-handle::after {
-          width: 20px; height: 20px; right: 8px; bottom: 8px;
-          border-right-width: 3px; border-bottom-width: 3px;
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle.react-resizable-handle-se {
+          width: ${isMobile ? '36px' : '22px'};
+          height: ${isMobile ? '36px' : '22px'};
+          bottom: 0;
+          right: 0;
+          cursor: se-resize;
         }
-        ` : ''}
-        .react-resizable-handle::after {
-          content: ''; position: absolute; right: 2px; bottom: 2px;
-          width: 6px; height: 6px;
-          border-right: 2px solid color-mix(in oklch, var(--muted-foreground) 50%, transparent);
-          border-bottom: 2px solid color-mix(in oklch, var(--muted-foreground) 50%, transparent);
-          border-radius: 0 0 1px 0;
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle.react-resizable-handle-e {
+          width: 8px;
+          height: calc(100% - 24px);
+          top: 12px;
+          right: 0;
+          margin-top: 0;
+          transform: none;
+          cursor: ew-resize;
         }
-        .react-grid-layout.edit-mode > .react-grid-item:hover .react-resizable-handle::after {
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle.react-resizable-handle-s {
+          height: 8px;
+          width: calc(100% - 24px);
+          left: 12px;
+          bottom: 0;
+          margin-left: 0;
+          transform: none;
+          cursor: ns-resize;
+        }
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle-se::after {
+          content: '';
+          position: absolute;
+          right: 4px;
+          bottom: 4px;
+          width: 8px;
+          height: 8px;
+          border-right: 2px solid color-mix(in oklch, var(--muted-foreground) 60%, transparent);
+          border-bottom: 2px solid color-mix(in oklch, var(--muted-foreground) 60%, transparent);
+          border-radius: 0 0 2px 0;
+        }
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle-e::after,
+        .react-grid-layout.edit-mode > .react-grid-item > .react-resizable-handle-s::after {
+          display: none;
+        }
+        .react-grid-layout.edit-mode > .react-grid-item:hover > .react-resizable-handle-se::after {
           border-right-color: var(--primary);
           border-bottom-color: var(--primary);
-          width: 8px; height: 8px;
+          width: 10px;
+          height: 10px;
         }
-        .react-grid-layout:not(.edit-mode) .react-resizable-handle { display: none; }
+        .react-grid-layout:not(.edit-mode) > .react-grid-item > .react-resizable-handle { display: none; }
         .react-grid-layout:not(.edit-mode) > .react-grid-item {
           transition: none !important;
         }
@@ -283,8 +341,8 @@ export function DashboardGrid({
           margin={resolvedMargin}
           containerPadding={containerPadding}
           maxRows={Infinity}
-          dragConfig={{ enabled: editMode && !isMobile, bounded: false }}
-          resizeConfig={{ enabled: editMode && !isMobile, handles: ['se'] as const }}
+          dragConfig={dragConfig}
+          resizeConfig={resizeConfig}
           onDragStart={handleDragStart}
           onDragStop={handleDragStop}
           onResizeStart={handleResizeStart}

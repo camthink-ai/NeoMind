@@ -33,9 +33,9 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
     const backendMins: Record<string, [number, number]> = {
       'clock-banner': [2, 1],
-      'value-card': [2, 2],
-      'led-indicator': [2, 2],
-      'progress-bar': [2, 2],
+      'value-card': [2, 1],
+      'led-indicator': [1, 1],
+      'progress-bar': [2, 1],
       'gauge': [2, 2],
       'kpi-group': [3, 2],
       'line-chart': [4, 3],
@@ -47,13 +47,18 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       'alert-feed': [3, 3],
     }
 
-    // Verify 12-column bounds, backend min constraints, and zero grid cell overlaps
+    // Verify Row 1 status tiles stay compact h=1, 12-col bounds, and zero overlaps
+    const row1 = built.components.filter((c) => c.position.y === 1)
+    expect(row1).toHaveLength(6)
+    expect(row1.every((c) => c.position.w === 2 && c.position.h === 1)).toBe(true)
+
     const occupied = new Set<string>()
     for (const c of built.components) {
       const { x, y, w, h } = c.position
       expect(x).toBeGreaterThanOrEqual(0)
       expect(y).toBeGreaterThanOrEqual(0)
       expect(x + w).toBeLessThanOrEqual(12)
+      expect(y + h).toBeLessThanOrEqual(15)
       expect(h).toBeGreaterThanOrEqual(1)
       const [minW, minH] = backendMins[c.type] ?? [1, 1]
       expect(w).toBeGreaterThanOrEqual(minW)

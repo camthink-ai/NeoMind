@@ -692,9 +692,25 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'used_memory_gb':
       case 'used_memory': value = stats ? stats.used_memory / BYTES_PER_GIB : null; break
       case 'free_memory_gb':
-      case 'free_memory': value = stats ? stats.free_memory / BYTES_PER_GIB : null; break
+      case 'free_memory': {
+        const freeBytes = stats
+          ? (stats.free_memory > 0
+              ? stats.free_memory
+              : Math.max(0, (stats.total_memory ?? 0) - (stats.used_memory ?? 0)))
+          : null
+        value = freeBytes !== null ? freeBytes / BYTES_PER_GIB : null
+        break
+      }
       case 'available_memory_gb':
-      case 'available_memory': value = stats ? stats.available_memory / BYTES_PER_GIB : null; break
+      case 'available_memory': {
+        const availBytes = stats
+          ? (stats.available_memory > 0
+              ? stats.available_memory
+              : Math.max(0, (stats.total_memory ?? 0) - (stats.used_memory ?? 0)))
+          : null
+        value = availBytes !== null ? availBytes / BYTES_PER_GIB : null
+        break
+      }
       case 'memory_percent':
         value = stats ? (stats.total_memory > 0 ? (stats.used_memory / stats.total_memory) * 100 : 0) : null
         break

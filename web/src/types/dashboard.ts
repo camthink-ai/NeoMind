@@ -635,22 +635,22 @@ export interface ComponentSizeConstraints {
  * - minH should be <= 2 for mobile friendliness (120px max)
  */
 export const COMPONENT_SIZE_CONSTRAINTS: Partial<Record<ImplementedComponentType, ComponentSizeConstraints>> = {
-  // Indicators - compact for mobile
-  'value-card': { minW: 2, minH: 1, defaultW: 2, defaultH: 1, maxW: 4, maxH: 2 },
-  'led-indicator': { minW: 1, minH: 1, defaultW: 2, defaultH: 1, maxW: 3, maxH: 2, preserveAspect: true },
-  'sparkline': { minW: 2, minH: 1, defaultW: 4, defaultH: 2, maxW: 8, maxH: 3 },
-  'progress-bar': { minW: 2, minH: 1, defaultW: 4, defaultH: 1, maxW: 12, maxH: 3 },
-  'gauge': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 8, maxH: 6 },
+  // Indicators - compact by default, freely expandable
+  'value-card': { minW: 2, minH: 1, defaultW: 2, defaultH: 1, maxW: 12, maxH: 6 },
+  'led-indicator': { minW: 1, minH: 1, defaultW: 2, defaultH: 1, maxW: 12, maxH: 4 },
+  'sparkline': { minW: 2, minH: 1, defaultW: 4, defaultH: 2, maxW: 12, maxH: 6 },
+  'progress-bar': { minW: 2, minH: 1, defaultW: 4, defaultH: 1, maxW: 12, maxH: 4 },
+  'gauge': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 12, maxH: 8 },
   'kpi-group': { minW: 3, minH: 2, defaultW: 6, defaultH: 2, maxW: 12, maxH: 8 },
 
   // Charts - need enough space for axes and legend
   'line-chart': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
   'area-chart': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
   'bar-chart': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },
-  'pie-chart': { minW: 3, minH: 3, defaultW: 4, defaultH: 4, maxW: 8, maxH: 8, preserveAspect: true },
+  'pie-chart': { minW: 3, minH: 3, defaultW: 4, defaultH: 4, maxW: 12, maxH: 8, preserveAspect: true },
 
   // Controls - very compact
-  'toggle-switch': { minW: 1, minH: 1, defaultW: 2, defaultH: 1, maxW: 4, maxH: 2 },
+  'toggle-switch': { minW: 1, minH: 1, defaultW: 2, defaultH: 1, maxW: 12, maxH: 4 },
 
   // Display & Content
   'image-display': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 12, maxH: 12 },

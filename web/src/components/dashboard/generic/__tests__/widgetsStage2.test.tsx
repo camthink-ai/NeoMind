@@ -255,13 +255,23 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     it('keeps card background on minimal variant, removes top stripe on hero, and renders non-numeric values safely', () => {
       const ds = { type: 'transform', source: 'ai', id: 'agt_ocr', field: 'service', mode: 'latest' } as any
 
-      // 1) minimal variant keeps bg-card (never transparent) & renders long OCR string without breaking
+      // 1) minimal variant keeps bg-card (never transparent), stays centered, & renders long OCR string safely
       mockUseDataSource.mockReturnValue({ data: 'NEXT DAY SERVICE', sources: [ds], loading: false, error: null })
       const minView = render(<ValueCard dataSource={ds} title="Service" variant="minimal" />)
       const cardEl = minView.container.firstElementChild as HTMLElement
       expect(cardEl.className).toContain('bg-card')
+      expect(cardEl.className).toContain('justify-center')
+      expect(cardEl.className).not.toContain('justify-between')
       expect(screen.getByText('NEXT DAY SERVICE')).toBeInTheDocument()
       minView.unmount()
+
+      // default variant keeps title + value centered together (never split by justify-between)
+      mockUseDataSource.mockReturnValue({ data: '192.168.31.25', sources: [ds], loading: false, error: null })
+      const defView = render(<ValueCard dataSource={ds} title="Host IP" variant="default" />)
+      const defEl = defView.container.firstElementChild as HTMLElement
+      expect(defEl.className).toContain('justify-center')
+      expect(defEl.className).not.toContain('justify-between')
+      defView.unmount()
 
       // 2) hero variant renders leading-zero code verbatim without top color border
       mockUseDataSource.mockReturnValue({ data: '00158923', sources: [ds], loading: false, error: null })

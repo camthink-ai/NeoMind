@@ -957,6 +957,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
 
       return {
         id: component.id,
+        type: component.type,
         position: component.position,
         children: (
           <ComponentWrapper

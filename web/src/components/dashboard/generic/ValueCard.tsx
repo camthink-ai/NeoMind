@@ -1001,7 +1001,13 @@ export const ValueCard = memo(function ValueCard({
         ref={cardRef}
         data-kpi-height-tier={heightTier}
         data-kpi-empty={effectiveEmptyAttr}
-        className={cn(dashboardCardBase, 'relative flex-col justify-between overflow-hidden', adaptivePadding, className)}
+        className={cn(
+          dashboardCardBase,
+          'relative flex-col overflow-hidden',
+          heightTier === 'tight' ? 'justify-start' : 'justify-center',
+          adaptivePadding,
+          className,
+        )}
         style={thresholdRingStyle}
       >
         {sparkGeo && (
@@ -1037,7 +1043,7 @@ export const ValueCard = memo(function ValueCard({
         )}
 
         <div className="relative z-10 flex items-start justify-between gap-2.5 w-full min-w-0">
-          <div className="min-w-0 flex-1 flex flex-col gap-2">
+          <div className={cn('min-w-0 flex-1 flex flex-col', heightTier === 'tight' ? 'gap-0.5' : 'gap-2')}>
             {(title || (emptyHint && heightTier !== 'tight')) && (
               <div className="min-w-0">
                 {title && (
@@ -1068,15 +1074,15 @@ export const ValueCard = memo(function ValueCard({
               ) : null}
             </div>
           </div>
-          {Boolean(icon || iconColor) && (
+          {Boolean(icon || iconColor) && heightTier !== 'tight' && (
             <ValueIcon
               icon={icon}
               title={title}
               iconType={iconType}
               size={safeSize}
-              spotlight={heightTier !== 'tight'}
+              spotlight
               iconColor={iconColor}
-              className={heightTier === 'tight' ? 'w-7 h-7 rounded-lg' : 'w-8 h-8 rounded-lg'}
+              className="w-8 h-8 rounded-lg"
             />
           )}
         </div>
@@ -1096,8 +1102,8 @@ export const ValueCard = memo(function ValueCard({
         data-kpi-empty={effectiveEmptyAttr}
         className={cn(
           dashboardCardBase,
-          'flex-col',
-          heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5',
+          'flex-col justify-center',
+          heightTier === 'tight' ? 'gap-0.5' : heightTier === 'standard' ? 'gap-1.5' : 'gap-2',
           adaptivePadding,
           className,
         )}
@@ -1311,6 +1317,8 @@ export const ValueCard = memo(function ValueCard({
     </div>
   )
 
+  const verticalGapClass = heightTier === 'tight' ? 'gap-0.5' : heightTier === 'standard' ? 'gap-1.5' : 'gap-2'
+
   return (
     <div
       ref={cardRef}
@@ -1320,7 +1328,7 @@ export const ValueCard = memo(function ValueCard({
         dashboardCardBase,
         hasDefaultIcon
           ? 'flex-row items-center gap-3'
-          : cn('flex-col', heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5'),
+          : cn('flex-col justify-center', verticalGapClass),
         adaptivePadding,
         className,
       )}
@@ -1339,8 +1347,8 @@ export const ValueCard = memo(function ValueCard({
           />
           <div
             className={cn(
-              'flex-1 min-w-0 h-full flex flex-col',
-              heightTier === 'tight' ? 'justify-center gap-1.5' : 'justify-between gap-2.5',
+              'flex-1 min-w-0 flex flex-col justify-center',
+              verticalGapClass,
             )}
           >
             {defaultTitleRow}
