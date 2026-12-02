@@ -241,11 +241,19 @@ async fn test_apply_retention_system_metrics_independent() {
     let one_hour_ago = now - 3600;
 
     store
-        .write("system:host", "cpu_usage", DataPoint::new(ten_days_ago, 42.0))
+        .write(
+            "system:host",
+            "cpu_usage",
+            DataPoint::new(ten_days_ago, 42.0),
+        )
         .await
         .unwrap();
     store
-        .write("system:host", "cpu_usage", DataPoint::new(one_hour_ago, 55.0))
+        .write(
+            "system:host",
+            "cpu_usage",
+            DataPoint::new(one_hour_ago, 55.0),
+        )
         .await
         .unwrap();
     store
@@ -1382,7 +1390,8 @@ async fn restart_partial_flush_preserves_older_metrics_in_list_and_grouped() {
             .unwrap();
         store.flush().unwrap();
         store.write_buffer.abort();
-        if let Some(h) = store.write_buffer.flush_task.lock().take() {
+        let flush_handle = store.write_buffer.flush_task.lock().take();
+        if let Some(h) = flush_handle {
             h.abort();
             let _ = h.await;
         }

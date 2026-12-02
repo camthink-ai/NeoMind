@@ -374,9 +374,7 @@ pub async fn update_retention_config(
     if let Ok(ts_store) =
         neomind_storage::TimeSeriesStore::open(neomind_core::paths::store_path("telemetry.redb"))
     {
-        ts_store
-            .set_retention_policy(effective_policy)
-            .await;
+        ts_store.set_retention_policy(effective_policy).await;
     }
 
     tracing::info!(

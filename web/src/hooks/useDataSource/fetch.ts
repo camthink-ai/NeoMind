@@ -57,10 +57,35 @@ function createCache<T>(ttl: number, maxSize: number) {
   }
 }
 
+type SystemStatsRaw = Awaited<ReturnType<typeof import('@/lib/api').api.getSystemStats>>
+
+interface NetworkInfoPayload {
+  ssid?: string
+  ip?: string
+  server_url?: string
+  lan_reachable?: boolean
+  connectivity?: unknown
+}
+
+interface ReadyHealthPayload {
+  dependencies?: {
+    mqtt?: boolean
+    database?: boolean
+  }
+}
+
+type ExtensionsListPayload =
+  | unknown[]
+  | {
+      extensions?: unknown[]
+      data?: unknown[]
+      count?: number
+    }
+
 const telemetryCache = createCache<{ data: number[]; raw?: unknown[]; latestTimestamp?: number | null }>(30000, 100)
 const systemStatsCache = createCache<unknown>(30000, 40)
-const systemStatsRawCache = createCache<any>(2000, 2)
-let systemStatsRawInflight: Promise<any> | null = null
+const systemStatsRawCache = createCache<SystemStatsRaw>(2000, 2)
+let systemStatsRawInflight: Promise<SystemStatsRaw | null> | null = null
 const platformInventoryCache = createCache<PlatformInventorySnapshot>(15000, 2)
 let platformInventoryInflight: Promise<PlatformInventorySnapshot | null> | null = null
 export const extensionDataCache = createCache<unknown>(30000, 100)
@@ -374,7 +399,7 @@ export { telemetryCache }
 // System stats fetching (from systemFetch.ts)
 // ============================================================================
 
-async function getSystemStatsRawSingleFlight(): Promise<any | null> {
+async function getSystemStatsRawSingleFlight(): Promise<SystemStatsRaw | null> {
   const cached = systemStatsRawCache.get('raw')
   if (cached) return cached
   if (systemStatsRawInflight) return systemStatsRawInflight
@@ -458,7 +483,7 @@ function getActiveNetworkInterfaces(networks?: Array<{ name?: string; ip?: strin
     .map((n) => ({ name: String(n.name ?? ''), ip: String(n.ip ?? ''), mac: n.mac ? String(n.mac) : undefined }))
 }
 
-function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null): string {
+function resolvePrimaryHostIp(stats: SystemStatsRaw | null, inv: PlatformInventorySnapshot | null): string {
   const active = getActiveNetworkInterfaces(stats?.networks)
   if (active.length > 0 && active[0].ip) return active[0].ip
   if (inv?.networkIp) return inv.networkIp
@@ -466,7 +491,7 @@ function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null)
   return '127.0.0.1'
 }
 
-function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): string {
+function resolveLanStatus(stats: SystemStatsRaw | null, inv: PlatformInventorySnapshot | null): string {
   if (inv?.lanReachable === false) return 'Local Only'
   const hw = inv?.connectivity?.lan
   if (hw?.status === 'connected') return 'Connected'
@@ -479,7 +504,7 @@ function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): st
   return 'Offline'
 }
 
-function resolveWifiDisplay(stats: any, inv: PlatformInventorySnapshot | null): string {
+function resolveWifiDisplay(stats: SystemStatsRaw | null, inv: PlatformInventorySnapshot | null): string {
   const hw = inv?.connectivity?.wifi
   if (hw?.status) {
     if (hw.status === 'connected' || hw.connected) {
@@ -546,13 +571,17 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
       const { fetchAPI } = await import('@/lib/api/client')
       const silent = { skipErrorToast: true, skipGlobalError: true }
       const settled = await Promise.allSettled([
-        fetchAPI<any>('/agents?view=summary', silent),
-        fetchAPI<any>('/automations/transforms', silent),
-        fetchAPI<any>('/messages?limit=1', silent),
-        fetchAPI<any>('/llm-backends', silent),
-        fetchAPI<any>('/system/network-info', silent),
-        fetchAPI<any>('/health/ready', silent),
-        fetchAPI<any>('/extensions', silent),
+        fetchAPI<{ agents?: Array<{ status?: string }>; count?: number }>('/agents?view=summary', silent),
+        fetchAPI<{ transforms?: Array<{ enabled?: boolean }>; count?: number }>('/automations/transforms', silent),
+        fetchAPI<{ total?: number; messages?: unknown[] }>('/messages?limit=1', silent),
+        fetchAPI<{
+          backends?: Array<{ id?: string; name?: string; model?: string; is_active?: boolean; healthy?: boolean }>
+          active_id?: string | null
+          count?: number
+        }>('/llm-backends', silent),
+        fetchAPI<{ data?: NetworkInfoPayload } & NetworkInfoPayload>('/system/network-info', silent),
+        fetchAPI<{ data?: ReadyHealthPayload } & ReadyHealthPayload>('/health/ready', silent),
+        fetchAPI<ExtensionsListPayload>('/extensions', silent),
       ])
       if (settled.every((res) => res.status === 'rejected')) {
         return null
@@ -565,7 +594,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
       const agentsTotal = agentsRes.status === 'fulfilled'
         ? (agentsRes.value?.count ?? agentsList.length)
         : 0
-      const agentsActive = agentsList.filter((a: any) => {
+      const agentsActive = agentsList.filter((a) => {
         const st = String(a?.status ?? '').toLowerCase()
         return st === 'active' || st === 'executing'
       }).length
@@ -576,7 +605,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
       const transformsTotal = transformsRes.status === 'fulfilled'
         ? (transformsRes.value?.count ?? transformsList.length)
         : 0
-      const transformsEnabled = transformsList.filter((tr: any) => Boolean(tr?.enabled)).length
+      const transformsEnabled = transformsList.filter((tr) => Boolean(tr?.enabled)).length
 
       const messagesTotal = messagesRes.status === 'fulfilled'
         ? (messagesRes.value?.total ?? messagesRes.value?.messages?.length ?? 0)
@@ -590,7 +619,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
         : 0
       const activeId = llmRes.status === 'fulfilled' ? llmRes.value?.active_id : null
       const activeBackend = llmBackends.find(
-        (b: any) => b?.is_active || (activeId && b?.id === activeId),
+        (b) => b?.is_active || (activeId && b?.id === activeId),
       ) ?? null
 
       const llmStatus: PlatformInventorySnapshot['llmStatus'] = activeBackend
@@ -628,7 +657,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
         transformsEnabled,
         messagesTotal,
         llmBackendsTotal,
-        llmActiveBackend: activeBackend ? (activeBackend.name || activeBackend.model || activeBackend.id) : null,
+        llmActiveBackend: activeBackend ? (activeBackend.name || activeBackend.model || activeBackend.id || null) : null,
         llmActiveModel: activeBackend?.model ?? null,
         llmStatus,
         wifiSsid,
@@ -652,7 +681,7 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
   return platformInventoryInflight
 }
 
-function buildHostSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | null): string {
+function buildHostSummaryMarkdown(stats: SystemStatsRaw | null, inv: PlatformInventorySnapshot | null): string {
   const lines: string[] = []
   if (stats?.platform || stats?.arch) {
     lines.push(`- **OS / Arch**: \`${stats.platform || '-'} / ${stats.arch || '-'}\``)
@@ -686,7 +715,7 @@ function buildHostSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | n
   return lines.join('\n')
 }
 
-function buildServicesSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | null): string {
+function buildServicesSummaryMarkdown(stats: SystemStatsRaw | null, inv: PlatformInventorySnapshot | null): string {
   const lines: string[] = []
   const osArch = [stats?.platform, stats?.arch].filter(Boolean).join(' / ') || '-'
   const coresMem = typeof stats?.cpu_count === 'number'
@@ -946,7 +975,10 @@ async function flushBatch() {
               // Collect for batch apply instead of individual store.updateDeviceMetric
               fallbackResults[id] = { current_values: details.metrics }
               fallbackIds.push(id)
-              metricsCount = Object.values(details.metrics).filter((v: any) => v?.value !== null && v?.value !== undefined).length
+              metricsCount = Object.values(details.metrics).filter((v) => {
+                const val = (v as { value?: unknown } | null | undefined)?.value
+                return val !== null && val !== undefined
+              }).length
             }
             if (metricsCount > 0) fetchedDevices.add(id)
             return { id, success: metricsCount > 0, metricsCount }

@@ -56,7 +56,7 @@ export interface DashboardGridProps {
   breakpoints?: Record<string, number>
   cols?: Record<string, number>
   editMode?: boolean
-  onLayoutChange?: (layout: readonly any[]) => void
+  onLayoutChange?: (layout: readonly LayoutItem[]) => void
   className?: string
   /** Mobile edit selection — adds `.selected` on the matching grid item for the CSS outline. */
   selectedId?: string | null
@@ -192,10 +192,10 @@ export function DashboardGrid({
     isInteractingRef.current = true
   }, [])
 
-  const handleDragStop = useCallback((layout: any) => {
+  const handleDragStop = useCallback((layout: readonly LayoutItem[]) => {
     isInteractingRef.current = false
     if (onLayoutChange && editMode) {
-      onLayoutChange(layout as readonly any[])
+      onLayoutChange(layout)
     }
     // Re-measure width after drag (container may have changed)
     requestAnimationFrame(updateWidth)
@@ -205,13 +205,13 @@ export function DashboardGrid({
     isInteractingRef.current = true
   }, [])
 
-  const handleResizeStop = useCallback((layout: any, _oldItem?: any, newItem?: any) => {
+  const handleResizeStop = useCallback((layout: readonly LayoutItem[], _oldItem?: LayoutItem | null, newItem?: LayoutItem | null) => {
     isInteractingRef.current = false
     if (onLayoutChange && editMode) {
       const mergedLayout = newItem && Array.isArray(layout)
-        ? layout.map((item: any) => (item.i === newItem.i ? { ...item, x: newItem.x, y: newItem.y, w: newItem.w, h: newItem.h } : item))
+        ? layout.map((item) => (item.i === newItem.i ? { ...item, x: newItem.x, y: newItem.y, w: newItem.w, h: newItem.h } : item))
         : layout
-      onLayoutChange(mergedLayout as readonly any[])
+      onLayoutChange(mergedLayout)
     }
     requestAnimationFrame(updateWidth)
   }, [onLayoutChange, editMode, updateWidth])

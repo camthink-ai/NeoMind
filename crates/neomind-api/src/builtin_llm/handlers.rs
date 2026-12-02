@@ -4112,6 +4112,9 @@ mod tests {
 
     #[tokio::test]
     async fn deliberate_stop_persists_flag_and_restart_clears_it() {
+        let _llama_test_guard = crate::builtin_llm::server::LLAMA_SERVERS_TEST_LOCK
+            .lock()
+            .await;
         let _g = test_serial().lock().unwrap();
         use axum::routing::post;
 

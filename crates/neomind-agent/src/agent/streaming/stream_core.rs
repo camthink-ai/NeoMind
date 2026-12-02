@@ -3591,7 +3591,11 @@ pub(super) fn drive_react_stream(
                                 "plan_only",
                             )
                         } else if !behavioral_guards {
-                            let reason = if foreshadow_continues >= FORESHADOW_CONTINUE_MAX {
+                            let reason = if !shared_continue_budget_left {
+                                "shared_budget_exhausted"
+                            } else if consecutive_foreshadow_stalls > 0 {
+                                "consecutive_stall"
+                            } else if foreshadow_continues >= FORESHADOW_CONTINUE_MAX {
                                 "budget_exhausted"
                             } else if greeting_input {
                                 "greeting_input"
@@ -3639,7 +3643,7 @@ pub(super) fn drive_react_stream(
                             tracing::info!(
                                 round = tool_iteration_count + 1,
                                 chars = raw_response.chars().count(),
-                                "Foreshadow without tool — bounded continue once"
+                                "Foreshadow without tool — bounded foreshadow continue"
                             );
                         } else {
                             guard_ledger.record(

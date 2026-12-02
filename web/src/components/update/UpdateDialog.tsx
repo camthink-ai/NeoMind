@@ -123,20 +123,6 @@ export function UpdateDialog({ open, onClose }: UpdateDialogProps) {
 
   const canClose = installStatus === 'idle' || installStatus === 'error' || installStatus === 'done'
 
-  const getStatusIcon = () => {
-    switch (installStatus) {
-      case 'done':
-        return <Check className="w-5 h-5" />
-      case 'error':
-        return <AlertCircle className="w-5 h-5" />
-      case 'downloading':
-      case 'installing':
-        return <Loader2 className="w-5 h-5 animate-spin" />
-      default:
-        return <Rocket className="w-5 h-5" />
-    }
-  }
-
   const getTitle = () => {
     switch (installStatus) {
       case 'downloading':

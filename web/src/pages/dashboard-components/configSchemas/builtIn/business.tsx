@@ -18,9 +18,27 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import type { DataSourceOrList } from '@/types/dashboard'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import type { SchemaContext, Updaters } from '../types'
-export function getAgentMonitorSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+
+interface BusinessSchemaConfig {
+  dataSource?: DataSourceOrList
+  modelId?: string
+  systemPrompt?: string
+  contextWindowSize?: number
+  cardStyle?: string
+  showLastSeen?: boolean
+  showMedia?: boolean
+  severityFilter?: string
+  maxItems?: number
+  activeOnly?: boolean
+  deviceId?: string
+  [key: string]: unknown
+}
+
+export function getAgentMonitorSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as BusinessSchemaConfig
   const { t, agents, agentsLoading } = ctx
   const { updateConfig: _updateConfig, updateDataSource } = u
   return {
@@ -29,7 +47,7 @@ export function getAgentMonitorSchema(config: any, ctx: SchemaContext, u: Update
               type: 'custom' as const,
               render: () => {
                 // Read from componentConfig which is kept up-to-date by updateDataSource
-                const currentAgentId = (config.dataSource as any)?.agentId || ''
+                const currentAgentId = (config.dataSource as { agentId?: string } | undefined)?.agentId || ''
                 // Use agents directly from component state (loaded by the agents loading effect)
                 const agentsList = agents
                 
@@ -49,7 +67,7 @@ export function getAgentMonitorSchema(config: any, ctx: SchemaContext, u: Update
                           <SelectValue placeholder={agentsLoading ? t('common:loading') : t('dashboardComponents:agentMonitorWidget.selectAgent')} />
                         </SelectTrigger>
                         <SelectContent>
-                          {agentsList.map((agent: any) => (
+                          {agentsList.map((agent) => (
                             <SelectItem key={agent.id} value={agent.id}>
                               {agent.name}
                             </SelectItem>
@@ -71,7 +89,8 @@ export function getAgentMonitorSchema(config: any, ctx: SchemaContext, u: Update
 
 }
 
-export function getAIAnalystSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getAIAnalystSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as BusinessSchemaConfig
   const { t, agents: _agents, visionModels, visionModelsLoading } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -104,7 +123,7 @@ export function getAIAnalystSchema(config: any, ctx: SchemaContext, u: Updaters)
                           <SelectValue placeholder={visionModelsLoading ? t('common:loading') : t('dashboardComponents:aiAnalyst.selectModelPlaceholder')} />
                         </SelectTrigger>
                         <SelectContent>
-                          {modelsList.map((model: any) => (
+                          {modelsList.map((model) => (
                             <SelectItem key={model.id} value={model.id}>
                               <div className="flex items-center gap-2">
                                 <span>{model.name}</span>
@@ -151,10 +170,11 @@ export function getAIAnalystSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
-function extractDeviceIdFromDs(ds: any): string | undefined {
+function extractDeviceIdFromDs(ds: unknown): string | undefined {
   const primary = Array.isArray(ds) ? ds[0] : ds
   if (!primary || typeof primary !== 'object') return undefined
-  return getSourceId(primary) || primary.id || primary.sourceId
+  const source = primary as DataSourceOrList & { id?: string; sourceId?: string }
+  return getSourceId(source as Parameters<typeof getSourceId>[0]) || source.id || source.sourceId
 }
 
 interface DeviceCardFieldSelectorsProps {
@@ -277,19 +297,20 @@ function DeviceCardFieldSelectors({
   )
 }
 
-export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getDeviceCardSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as BusinessSchemaConfig
   const { t, setComponentConfig } = ctx
   const { updateConfig } = u
-  const boundDeviceId = extractDeviceIdFromDs(config.dataSource) || config.deviceId
+  const boundDeviceId = extractDeviceIdFromDs(config.dataSource) || (typeof config.deviceId === 'string' ? config.deviceId : undefined)
 
-  const handleDeviceDataSourceChange = (nextDs: any) => {
+  const handleDeviceDataSourceChange = (nextDs: DataSourceOrList | undefined) => {
     setComponentConfig((prev) => {
-      const prevDeviceId = extractDeviceIdFromDs(prev.dataSource) || prev.deviceId
+      const prevDeviceId = extractDeviceIdFromDs(prev.dataSource) || (typeof prev.deviceId === 'string' ? prev.deviceId : undefined)
       const nextDeviceId = extractDeviceIdFromDs(nextDs)
       if (prevDeviceId === nextDeviceId) {
         return { ...prev, dataSource: nextDs }
       }
-      const next: Record<string, any> = { ...prev, dataSource: nextDs }
+      const next: Record<string, unknown> = { ...prev, dataSource: nextDs }
       delete next.deviceId
       delete next.selectedMetrics
       delete next.quickCommands
@@ -361,7 +382,8 @@ export function getDeviceCardSchema(config: any, ctx: SchemaContext, u: Updaters
   }
 }
 
-export function getAlertFeedSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getAlertFeedSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as BusinessSchemaConfig
   const { t } = ctx
   const { updateConfig } = u
   return {

@@ -415,11 +415,11 @@ impl Tool for SkillTool {
                 "action": {
                     "type": "string",
                     "enum": ["search", "load", "create", "update", "delete"],
-                    "description": "Skill action (search/load/create/update/delete). Use 'load' for workflow guides (e.g. agent-management, dashboard-management). ONLY use 'create' for Markdown prompt skills — NEVER to create an AI Agent (use shell 'neomind agent create')."
+                    "description": "load=guide; create=prompt skill only (never AI agent; use shell)."
                 },
                 "id": {
                     "type": "string",
-                    "description": "Skill ID or alias (load/update/delete)."
+                    "description": "Skill id/alias."
                 },
                 "query": {
                     "type": "string",
@@ -427,15 +427,15 @@ impl Tool for SkillTool {
                 },
                 "section": {
                     "type": "string",
-                    "description": "Optional exact section title returned by load."
+                    "description": "Exact section title from load."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Search limit 1-10 (default 3)."
+                    "description": "Max results (1-10)."
                 },
                 "content": {
                     "type": "string",
-                    "description": "YAML+Markdown create/update; ASCII id (A-Za-z0-9_-); no neomind skill CLI."
+                    "description": "YAML+Markdown body (ASCII id); no CLI."
                 }
             }),
             vec!["action".to_string()],

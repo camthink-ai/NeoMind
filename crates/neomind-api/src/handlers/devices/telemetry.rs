@@ -1105,8 +1105,7 @@ pub async fn get_device_telemetry_summary_handler(
         }
     }
 
-    let mut metric_info: Vec<(String, (String, String, String, bool, bool))> =
-        metric_info_map.into_iter().collect();
+    let mut metric_info: Vec<_> = metric_info_map.into_iter().collect();
     if metric_info.len() > MAX_METRICS_PER_REQUEST {
         metric_info.sort_by(|a, b| a.0.cmp(&b.0));
         metric_info.truncate(MAX_METRICS_PER_REQUEST);

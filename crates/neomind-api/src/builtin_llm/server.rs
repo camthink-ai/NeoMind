@@ -130,6 +130,13 @@ pub struct LlamaServerProcess {
 /// Live llama-server handles spawned by this process (for graceful stop).
 static LLAMA_SERVERS: std::sync::Mutex<Vec<LlamaServerProcess>> = std::sync::Mutex::new(Vec::new());
 
+/// Serializes unit tests that mutate or assert on the process-global
+/// [`LLAMA_SERVERS`] registry concurrently (e.g. `stop_all_llama_servers` vs
+/// port-scoped liveness assertions).
+#[cfg(test)]
+pub(crate) static LLAMA_SERVERS_TEST_LOCK: tokio::sync::Mutex<()> =
+    tokio::sync::Mutex::const_new(());
+
 /// Prune already-exited child entries from the global registry so dead handles
 /// never accumulate or keep `Arc<Mutex<Child>>` alive indefinitely.
 fn prune_dead_locked(servers: &mut Vec<LlamaServerProcess>) {
@@ -804,6 +811,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn port_scoped_liveness_stop_and_pruning_work_independently() {
+        let _llama_test_guard = LLAMA_SERVERS_TEST_LOCK.lock().await;
         // Spawn two lightweight sleep children registered on distinct synthetic ports.
         let spawn_dummy = |port: u16| -> LlamaServerProcess {
             let mut cmd = tokio::process::Command::new("/bin/sleep");

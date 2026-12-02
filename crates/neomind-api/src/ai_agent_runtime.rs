@@ -15,8 +15,7 @@ use neomind_ai_agent::error::{AgentError, Result as AgentResult};
 use neomind_ai_agent::input::InputPipeline;
 use neomind_ai_agent::model::{
     AgentExecutionRecord, AgentSpec, AgentSpecDraft, AgentSpecPatch, AgentStatus, CallerInput,
-    DeviceTargetRef, EffectivePlan, ExecutionStatus, InputSourceRef, RunResponse,
-    EXECUTION_ID_KEY,
+    DeviceTargetRef, EffectivePlan, ExecutionStatus, InputSourceRef, RunResponse, EXECUTION_ID_KEY,
 };
 use neomind_ai_agent::persist::{persist_spec, DurableAgentStore};
 use neomind_ai_agent::ports::{ClockPort, NotifyPort, SourceReadPort, SystemClock};
@@ -2285,14 +2284,14 @@ mod tests {
         });
 
         let reg = Arc::new(neomind_devices::DeviceRegistry::new());
-        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(
+            reg.clone(),
+            (*bus).clone(),
+        ));
         dev_service.set_telemetry_storage(telemetry.clone()).await;
-        reg.register_template(neomind_devices::DeviceTypeTemplate::new(
-            "camera",
-            "Camera",
-        ))
-        .await
-        .unwrap();
+        reg.register_template(neomind_devices::DeviceTypeTemplate::new("camera", "Camera"))
+            .await
+            .unwrap();
         for (id, name) in [("cam-1", "Front Door"), ("cam-2", "Lobby")] {
             reg.register_device(neomind_devices::DeviceConfig {
                 device_id: id.into(),
@@ -2529,7 +2528,10 @@ mod tests {
         });
 
         let reg = Arc::new(neomind_devices::DeviceRegistry::new());
-        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(
+            reg.clone(),
+            (*bus).clone(),
+        ));
         dev_service.set_telemetry_storage(telemetry.clone()).await;
 
         let adapter = Arc::new(RecordingDeviceAdapter::new());
@@ -2678,7 +2680,10 @@ mod tests {
         // Phase 1: dry_run must dispatch 0 commands and write 0 device metrics.
         let dry = runtime.dry_run(&spec.id).await.unwrap();
         assert!(dry.dry_run);
-        assert!(adapter.recorded().is_empty(), "dry_run must send 0 commands");
+        assert!(
+            adapter.recorded().is_empty(),
+            "dry_run must send 0 commands"
+        );
         assert!(
             !dev_service
                 .get_current_metrics("hvac-01")
@@ -2780,11 +2785,15 @@ mod tests {
             .query_telemetry("hvac-01", "control_mode", None, None, None, 0)
             .await
             .unwrap();
-        assert_eq!(total2, 2, "both control_mode state transitions must be stored");
+        assert_eq!(
+            total2, 2,
+            "both control_mode state transitions must be stored"
+        );
     }
 
     #[tokio::test]
-    async fn waybill_ocr_12_fields_writeback_preserves_spaces_and_matches_data_push_without_self_trigger() {
+    async fn waybill_ocr_12_fields_writeback_preserves_spaces_and_matches_data_push_without_self_trigger(
+    ) {
         let (mut base_deps, _, telemetry) = test_deps().await;
         let bus = Arc::new(EventBus::new());
         let mut rx = bus.subscribe();
@@ -2798,7 +2807,10 @@ mod tests {
         });
 
         let reg = Arc::new(neomind_devices::DeviceRegistry::new());
-        let dev_service = Arc::new(neomind_devices::DeviceService::new(reg.clone(), (*bus).clone()));
+        let dev_service = Arc::new(neomind_devices::DeviceService::new(
+            reg.clone(),
+            (*bus).clone(),
+        ));
         dev_service.set_telemetry_storage(telemetry.clone()).await;
 
         let cam_tpl: neomind_devices::DeviceTypeTemplate =
@@ -2932,7 +2944,14 @@ mod tests {
 
         // 2. Immediate range query works for long comma/space receiver_address without manual flush().
         let (addr_pts, addr_total) = dev_service
-            .query_telemetry("20006C", "virtual.ocr.receiver_address", None, None, None, 0)
+            .query_telemetry(
+                "20006C",
+                "virtual.ocr.receiver_address",
+                None,
+                None,
+                None,
+                0,
+            )
             .await
             .unwrap();
         assert_eq!(addr_total, 1);
@@ -2961,7 +2980,11 @@ mod tests {
             } = ev
             {
                 if device_id == "device:20006C" && metric.starts_with("virtual.ocr.") {
-                    assert_eq!(is_virtual, Some(true), "feedback guard requires is_virtual=Some(true)");
+                    assert_eq!(
+                        is_virtual,
+                        Some(true),
+                        "feedback guard requires is_virtual=Some(true)"
+                    );
                     let canonical = format!("{device_id}:{metric}");
                     assert!(
                         push_filter.matches(&canonical),

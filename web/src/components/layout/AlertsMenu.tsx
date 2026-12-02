@@ -14,7 +14,6 @@ import { AlertTriangle, Bell, BellRing, Check, CheckCheck, Info } from "lucide-r
 import { cn } from "@/lib/utils"
 import { useStore } from "@/store"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
 import {
   DropdownMenu,
   DropdownMenuContent,

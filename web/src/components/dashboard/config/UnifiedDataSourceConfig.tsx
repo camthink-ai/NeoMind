@@ -11,7 +11,7 @@ import { Search, Check, Server, Zap, Info, X, ChevronRight, Loader2, Database, M
 import { Input } from '@/components/ui/input'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
-import { textMicro, textNano } from '@/design-system/tokens/typography'
+import { textNano } from '@/design-system/tokens/typography'
 import { useStore } from '@/store'
 import type { DataSource, DataSourceOrList, DataSourceMode } from '@/types/dashboard'
 import { normalizeDataSource, getUnifiedId, getUnifiedField } from '@/types/dashboard'

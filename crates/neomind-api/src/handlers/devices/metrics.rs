@@ -599,9 +599,6 @@ mod event_publish_tests {
         assert!(prov.is_virtual());
         assert!(!prov.is_ai());
         assert!(prov.source_agent_id.is_none());
-        assert_eq!(
-            super::infer_metric_data_type(&pt.value),
-            "float"
-        );
+        assert_eq!(super::infer_metric_data_type(&pt.value), "float");
     }
 }

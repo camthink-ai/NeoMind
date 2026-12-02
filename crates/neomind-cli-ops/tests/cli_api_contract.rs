@@ -244,7 +244,9 @@ async fn widget_list_reads_components_and_i18n_category() {
     assert_eq!(widgets[0]["id"], "w1");
     assert_eq!(widgets[0]["name"], "Line Chart");
     assert_eq!(widgets[0]["category"], "chart");
-    let builtin_types = data(&resp)["builtin_types"].as_array().expect("builtin_types");
+    let builtin_types = data(&resp)["builtin_types"]
+        .as_array()
+        .expect("builtin_types");
     assert_eq!(builtin_types.len(), 7);
 }
 
@@ -990,7 +992,9 @@ async fn data_query_and_system_sources_contract() {
     assert!(reqs[0].line.contains("bucketed=true"));
     assert!(reqs[0].line.contains("limit=120"));
     assert!(reqs[1].line.contains("aggregate=avg"));
-    assert!(reqs[2].line.starts_with("GET /api/data/sources?source_type=system"));
+    assert!(reqs[2]
+        .line
+        .starts_with("GET /api/data/sources?source_type=system"));
 }
 
 #[tokio::test]

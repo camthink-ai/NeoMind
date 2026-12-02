@@ -21,7 +21,7 @@ type ResourceDevice = {
 
 import { useState, useCallback, useEffect, useRef, useMemo } from "react"
 import { useDataVersion } from "@/hooks/useDataVersion"
-import type { AlertChannel, Device, DeviceType } from '@/types'
+import type { AlertChannel, DeviceType } from '@/types'
 import { useTranslation } from "react-i18next"
 import { useNavigate, useLocation } from "react-router-dom"
 import { PageLayout } from "@/components/layout/PageLayout"

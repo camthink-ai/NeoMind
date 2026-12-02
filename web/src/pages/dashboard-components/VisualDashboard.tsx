@@ -68,7 +68,7 @@ import { CreateDashboardDialog } from '@/components/dashboard/CreateDashboardDia
 import { MobileEditBar } from '@/components/dashboard/MobileEditBar'
 import { buildDashboardFromTemplate } from '@/lib/dashboardTemplates'
 import { downloadDashboardJson } from '@/lib/dashboardExportImport'
-import type { ComponentSizeConstraints, Dashboard, DashboardComponent, DataSource, DataSourceOrList, GenericComponent, GenericComponentType } from '@/types/dashboard'
+import type { ComponentSizeConstraints, Dashboard, DashboardComponent, DataSource, GenericComponent, GenericComponentType } from '@/types/dashboard'
 import type { Device } from '@/types'
 import { COMPONENT_SIZE_CONSTRAINTS } from '@/types/dashboard'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'

@@ -17,8 +17,6 @@ import {
   MessageSquare,
   Send,
   Trash2,
-  
-  Clock,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { api } from "@/lib/api"
@@ -40,7 +38,7 @@ interface AgentUserMessagesComposerProps {
 
 /** The message list. The composer that belongs to it renders separately
  *  (pinned to the detail page's bottom bar) — the list here only reads. */
-export function AgentUserMessages({ agentId, onMessageAdded, refreshToken = 0 }: AgentUserMessagesProps) {
+export function AgentUserMessages({ agentId, onMessageAdded: _onMessageAdded, refreshToken = 0 }: AgentUserMessagesProps) {
   const { t } = useTranslation(['common', 'agents'])
   const { handleError } = useErrorHandler()
   const [messages, setMessages] = useState<UserMessage[]>([])

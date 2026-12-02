@@ -1603,7 +1603,10 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
         max: None,
         required: false,
     });
-    dev_reg.register_template(tpl).await.expect("register template");
+    dev_reg
+        .register_template(tpl)
+        .await
+        .expect("register template");
 
     for (id, name) in [("dev-zone-a", "Zone A"), ("dev-zone-b", "Zone B")] {
         dev_reg
@@ -1751,7 +1754,11 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
 
     let resp = runtime.invoke(&spec.id).await.expect("invoke live agent");
     let exec = resp.execution.as_ref().expect("execution record");
-    print_exec("Live AI Agent -> Multi-Device Free Metric Write", &resp, &runtime.explain_last(&spec.id).unwrap_or_default());
+    print_exec(
+        "Live AI Agent -> Multi-Device Free Metric Write",
+        &resp,
+        &runtime.explain_last(&spec.id).unwrap_or_default(),
+    );
     println!("evidence    : {:?}", exec.evidence);
 
     assert_eq!(exec.status, ExecutionStatus::Completed);
@@ -1759,8 +1766,14 @@ async fn live_e2e_agent_writes_free_named_device_metrics_multi_device() {
         .structured_result
         .as_ref()
         .expect("real LLM must produce structured_result");
-    assert_eq!(structured["zone_a_risk"], "high", "38.6°C > 30°C must yield high");
-    assert_eq!(structured["zone_b_comfort"], "good", "21.5°C < 26°C must yield good");
+    assert_eq!(
+        structured["zone_a_risk"], "high",
+        "38.6°C > 30°C must yield high"
+    );
+    assert_eq!(
+        structured["zone_b_comfort"], "good",
+        "21.5°C < 26°C must yield good"
+    );
 
     // Flush buffered writes so list_metrics sees newly written free-named metrics immediately.
     let _ = telemetry.flush();
@@ -1870,7 +1883,10 @@ async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
         max: None,
         required: false,
     });
-    dev_reg.register_template(tpl).await.expect("register template");
+    dev_reg
+        .register_template(tpl)
+        .await
+        .expect("register template");
     dev_reg
         .register_device(DeviceConfig {
             device_id: "cam-entrance-01".into(),
@@ -1982,7 +1998,10 @@ async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
         })
         .expect("create minicpm-v vision agent");
 
-    let resp = runtime.invoke(&spec.id).await.expect("invoke minicpm-v agent");
+    let resp = runtime
+        .invoke(&spec.id)
+        .await
+        .expect("invoke minicpm-v agent");
     let exec = resp.execution.as_ref().expect("execution record");
     print_exec(
         "Live MiniCPM-V 4.7 1B -> Free-Named Device Metric Write",
@@ -1996,11 +2015,17 @@ async fn live_e2e_minicpm_v_vision_writes_free_named_device_metric() {
         .as_ref()
         .expect("minicpm-v-4.7-1b must produce structured_result");
     assert!(
-        structured.get("scene_status").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        structured
+            .get("scene_status")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty()),
         "scene_status must be populated: {structured:?}"
     );
     assert!(
-        structured.get("scene_summary").and_then(|v| v.as_str()).is_some_and(|s| !s.is_empty()),
+        structured
+            .get("scene_summary")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| !s.is_empty()),
         "scene_summary must be populated: {structured:?}"
     );
 
@@ -2190,11 +2215,36 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
     dev_reg.register_template(actuator_tpl).await.unwrap();
 
     for (id, name, dtype, adapter_type) in [
-        ("gh-sensor-north", "North Zone Sensor", "greenhouse_sensor", "mqtt"),
-        ("gh-sensor-south", "South Zone Sensor", "greenhouse_sensor", "mqtt"),
-        ("gh-cooler-01", "Greenhouse Cooler", "greenhouse_actuator", "mock-ctrl"),
-        ("gh-vent-01", "Roof Vent", "greenhouse_actuator", "mock-ctrl"),
-        ("gh-alarm-01", "Alarm Buzzer", "greenhouse_actuator", "mock-ctrl"),
+        (
+            "gh-sensor-north",
+            "North Zone Sensor",
+            "greenhouse_sensor",
+            "mqtt",
+        ),
+        (
+            "gh-sensor-south",
+            "South Zone Sensor",
+            "greenhouse_sensor",
+            "mqtt",
+        ),
+        (
+            "gh-cooler-01",
+            "Greenhouse Cooler",
+            "greenhouse_actuator",
+            "mock-ctrl",
+        ),
+        (
+            "gh-vent-01",
+            "Roof Vent",
+            "greenhouse_actuator",
+            "mock-ctrl",
+        ),
+        (
+            "gh-alarm-01",
+            "Alarm Buzzer",
+            "greenhouse_actuator",
+            "mock-ctrl",
+        ),
     ] {
         dev_reg
             .register_device(DeviceConfig {
@@ -2216,11 +2266,19 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
         let src = format!("device:{device_id}");
         async move {
             telemetry
-                .write(&src, "temperature", DataPoint::new(ts, MetricValue::Float(temp)))
+                .write(
+                    &src,
+                    "temperature",
+                    DataPoint::new(ts, MetricValue::Float(temp)),
+                )
                 .await
                 .unwrap();
             telemetry
-                .write(&src, "humidity", DataPoint::new(ts, MetricValue::Float(hum)))
+                .write(
+                    &src,
+                    "humidity",
+                    DataPoint::new(ts, MetricValue::Float(hum)),
+                )
                 .await
                 .unwrap();
             telemetry
@@ -2404,9 +2462,16 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
 
     // Phase A: dry_run must dispatch 0 device commands and write 0 device metrics.
     let dry = runtime.dry_run(&spec.id).await.expect("dry_run greenhouse");
-    print_exec("Greenhouse Phase A: Dry-Run (0 commands, 0 writes)", &dry, "");
+    print_exec(
+        "Greenhouse Phase A: Dry-Run (0 commands, 0 writes)",
+        &dry,
+        "",
+    );
     assert!(dry.dry_run);
-    assert!(adapter.recorded().is_empty(), "dry_run must not invoke adapter commands");
+    assert!(
+        adapter.recorded().is_empty(),
+        "dry_run must not invoke adapter commands"
+    );
     assert!(
         !device_service
             .get_current_metrics("gh-cooler-01")
@@ -2417,7 +2482,10 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
     );
 
     // Phase B: abnormal formal run dispatches all 3 commands and writes 6 metrics across 5 devices.
-    let resp1 = runtime.invoke(&spec.id).await.expect("invoke greenhouse abnormal");
+    let resp1 = runtime
+        .invoke(&spec.id)
+        .await
+        .expect("invoke greenhouse abnormal");
     let exec1 = resp1.execution.as_ref().unwrap();
     print_exec(
         "Greenhouse Phase B: Abnormal Fleet Analysis + 3 Controls + State Writeback",
@@ -2426,40 +2494,81 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
     );
     assert_eq!(exec1.status, ExecutionStatus::Completed);
     assert_eq!(exec1.alert_verdict, Some(AlertVerdict::CriteriaMet));
-    let s1 = exec1.structured_result.as_ref().expect("structured_result 1");
+    let s1 = exec1
+        .structured_result
+        .as_ref()
+        .expect("structured_result 1");
     assert_eq!(s1["status"], "alert");
     assert_eq!(s1["cooler_mode"], "boost");
     assert_eq!(s1["vent_state"], "open");
     assert_eq!(s1["fleet_risk"], "high");
 
     let cmds1 = adapter.recorded();
-    assert_eq!(cmds1.len(), 3, "expected 3 actuator commands, got {cmds1:?}");
-    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-cooler-01" && c == "set_cooling"));
-    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-vent-01" && c == "open_vent"));
-    assert!(cmds1.iter().any(|(d, c, _)| d == "gh-alarm-01" && c == "trigger_buzzer"));
+    assert_eq!(
+        cmds1.len(),
+        3,
+        "expected 3 actuator commands, got {cmds1:?}"
+    );
+    assert!(cmds1
+        .iter()
+        .any(|(d, c, _)| d == "gh-cooler-01" && c == "set_cooling"));
+    assert!(cmds1
+        .iter()
+        .any(|(d, c, _)| d == "gh-vent-01" && c == "open_vent"));
+    assert!(cmds1
+        .iter()
+        .any(|(d, c, _)| d == "gh-alarm-01" && c == "trigger_buzzer"));
 
     // Immediate readback without manual flush()
-    let cooler_m1 = device_service.get_current_metrics("gh-cooler-01").await.unwrap();
-    assert_eq!(cooler_m1.get("control_mode"), Some(&MetricValue::String("boost".into())));
+    let cooler_m1 = device_service
+        .get_current_metrics("gh-cooler-01")
+        .await
+        .unwrap();
+    assert_eq!(
+        cooler_m1.get("control_mode"),
+        Some(&MetricValue::String("boost".into()))
+    );
     assert!(cooler_m1.contains_key("target_temp"));
-    let p_target = telemetry.latest("device:gh-cooler-01", "target_temp").await.unwrap().unwrap();
+    let p_target = telemetry
+        .latest("device:gh-cooler-01", "target_temp")
+        .await
+        .unwrap()
+        .unwrap();
     assert_eq!(p_target.metadata.as_ref().unwrap()["source"], "ai");
     assert_eq!(p_target.metadata.as_ref().unwrap()["unit"], "°C");
 
-    let vent_m1 = device_service.get_current_metrics("gh-vent-01").await.unwrap();
-    assert_eq!(vent_m1.get("vent_state"), Some(&MetricValue::String("open".into())));
-    let alarm_m1 = device_service.get_current_metrics("gh-alarm-01").await.unwrap();
-    assert_eq!(alarm_m1.get("alarm_state"), Some(&MetricValue::String("alert".into())));
+    let vent_m1 = device_service
+        .get_current_metrics("gh-vent-01")
+        .await
+        .unwrap();
+    assert_eq!(
+        vent_m1.get("vent_state"),
+        Some(&MetricValue::String("open".into()))
+    );
+    let alarm_m1 = device_service
+        .get_current_metrics("gh-alarm-01")
+        .await
+        .unwrap();
+    assert_eq!(
+        alarm_m1.get("alarm_state"),
+        Some(&MetricValue::String("alert".into()))
+    );
     for sid in ["gh-sensor-north", "gh-sensor-south"] {
         let sm = device_service.get_current_metrics(sid).await.unwrap();
-        assert_eq!(sm.get("risk_level"), Some(&MetricValue::String("high".into())));
+        assert_eq!(
+            sm.get("risk_level"),
+            Some(&MetricValue::String("high".into()))
+        );
     }
     let (_, total1) = device_service
         .query_telemetry("gh-cooler-01", "control_mode", None, None, None, 0)
         .await
         .unwrap();
     assert_eq!(total1, 1);
-    assert!(value_provider.get_device_values("gh-cooler-01").await.contains_key("control_mode"));
+    assert!(value_provider
+        .get_device_values("gh-cooler-01")
+        .await
+        .contains_key("control_mode"));
 
     // Phase C: sensors recover -> agent skips commands, writes standby/closed/normal states.
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
@@ -2467,7 +2576,10 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
     seed_zone("gh-sensor-north", recovered_ts, 23.5, 58.0, 520.0).await;
     seed_zone("gh-sensor-south", recovered_ts, 22.8, 55.0, 490.0).await;
 
-    let resp2 = runtime.invoke(&spec.id).await.expect("invoke greenhouse recovered");
+    let resp2 = runtime
+        .invoke(&spec.id)
+        .await
+        .expect("invoke greenhouse recovered");
     let exec2 = resp2.execution.as_ref().unwrap();
     print_exec(
         "Greenhouse Phase C: Recovered Normal -> Skip Commands + State Transition Writeback",
@@ -2476,22 +2588,44 @@ async fn live_e2e_greenhouse_fleet_analysis_control_and_state_writeback() {
     );
     assert_eq!(exec2.status, ExecutionStatus::Completed);
     assert_eq!(exec2.alert_verdict, Some(AlertVerdict::CriteriaNotMet));
-    let s2 = exec2.structured_result.as_ref().expect("structured_result 2");
+    let s2 = exec2
+        .structured_result
+        .as_ref()
+        .expect("structured_result 2");
     assert_eq!(s2["status"], "normal");
     assert_eq!(s2["cooler_mode"], "standby");
     assert_eq!(s2["vent_state"], "closed");
     assert_eq!(s2["fleet_risk"], "normal");
-    assert_eq!(adapter.recorded().len(), 3, "normal run must dispatch 0 new commands");
+    assert_eq!(
+        adapter.recorded().len(),
+        3,
+        "normal run must dispatch 0 new commands"
+    );
 
-    let cooler_m2 = device_service.get_current_metrics("gh-cooler-01").await.unwrap();
-    assert_eq!(cooler_m2.get("control_mode"), Some(&MetricValue::String("standby".into())));
-    let vent_m2 = device_service.get_current_metrics("gh-vent-01").await.unwrap();
-    assert_eq!(vent_m2.get("vent_state"), Some(&MetricValue::String("closed".into())));
+    let cooler_m2 = device_service
+        .get_current_metrics("gh-cooler-01")
+        .await
+        .unwrap();
+    assert_eq!(
+        cooler_m2.get("control_mode"),
+        Some(&MetricValue::String("standby".into()))
+    );
+    let vent_m2 = device_service
+        .get_current_metrics("gh-vent-01")
+        .await
+        .unwrap();
+    assert_eq!(
+        vent_m2.get("vent_state"),
+        Some(&MetricValue::String("closed".into()))
+    );
     let (_, total2) = device_service
         .query_telemetry("gh-cooler-01", "control_mode", None, None, None, 0)
         .await
         .unwrap();
-    assert_eq!(total2, 2, "both boost -> standby transitions must be preserved");
+    assert_eq!(
+        total2, 2,
+        "both boost -> standby transitions must be preserved"
+    );
 
     for did in [
         "gh-sensor-north",
@@ -2615,19 +2749,35 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
 
     let now = chrono::Utc::now().timestamp();
     telemetry
-        .write("device:wh-cam-01", "image", DataPoint::new(now, MetricValue::String(load_camera_data_url())))
+        .write(
+            "device:wh-cam-01",
+            "image",
+            DataPoint::new(now, MetricValue::String(load_camera_data_url())),
+        )
         .await
         .unwrap();
     telemetry
-        .write("device:wh-temp-01", "temperature", DataPoint::new(now, MetricValue::Float(11.2)))
+        .write(
+            "device:wh-temp-01",
+            "temperature",
+            DataPoint::new(now, MetricValue::Float(11.2)),
+        )
         .await
         .unwrap();
     telemetry
-        .write("device:wh-temp-01", "door_open", DataPoint::new(now, MetricValue::Boolean(true)))
+        .write(
+            "device:wh-temp-01",
+            "door_open",
+            DataPoint::new(now, MetricValue::Boolean(true)),
+        )
         .await
         .unwrap();
     telemetry
-        .write("device:wh-smoke-01", "smoke_ppm", DataPoint::new(now, MetricValue::Float(185.0)))
+        .write(
+            "device:wh-smoke-01",
+            "smoke_ppm",
+            DataPoint::new(now, MetricValue::Float(185.0)),
+        )
         .await
         .unwrap();
 
@@ -2782,7 +2932,10 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
         })
         .expect("create stage1 vision+sensor agent");
 
-    let resp1 = runtime.invoke(&spec_stage1.id).await.expect("invoke stage1");
+    let resp1 = runtime
+        .invoke(&spec_stage1.id)
+        .await
+        .expect("invoke stage1");
     let exec1 = resp1.execution.as_ref().unwrap();
     print_exec(
         "Stage 1: MiniCPM-V Vision + Temp/Door/Smoke -> 2 Controls + 4-Device State Writeback",
@@ -2793,15 +2946,38 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
     assert_eq!(exec1.alert_verdict, Some(AlertVerdict::CriteriaMet));
     let cmds = adapter.recorded();
     assert_eq!(cmds.len(), 2, "expected 2 warehouse commands, got {cmds:?}");
-    assert!(cmds.iter().any(|(d, c, _)| d == "wh-hvac-01" && c == "emergency_cool"));
-    assert!(cmds.iter().any(|(d, c, _)| d == "wh-siren-01" && c == "activate_siren"));
+    assert!(cmds
+        .iter()
+        .any(|(d, c, _)| d == "wh-hvac-01" && c == "emergency_cool"));
+    assert!(cmds
+        .iter()
+        .any(|(d, c, _)| d == "wh-siren-01" && c == "activate_siren"));
 
     // Immediate check across all 4 devices without manual flush()
-    assert!(device_service.get_current_metrics("wh-temp-01").await.unwrap().contains_key("safety_status"));
-    assert!(device_service.get_current_metrics("wh-hvac-01").await.unwrap().contains_key("control_mode"));
-    assert!(device_service.get_current_metrics("wh-siren-01").await.unwrap().contains_key("alarm_state"));
-    assert!(device_service.get_current_metrics("wh-cam-01").await.unwrap().contains_key("visual_observation"));
-    assert!(value_provider.get_device_values("wh-hvac-01").await.contains_key("control_mode"));
+    assert!(device_service
+        .get_current_metrics("wh-temp-01")
+        .await
+        .unwrap()
+        .contains_key("safety_status"));
+    assert!(device_service
+        .get_current_metrics("wh-hvac-01")
+        .await
+        .unwrap()
+        .contains_key("control_mode"));
+    assert!(device_service
+        .get_current_metrics("wh-siren-01")
+        .await
+        .unwrap()
+        .contains_key("alarm_state"));
+    assert!(device_service
+        .get_current_metrics("wh-cam-01")
+        .await
+        .unwrap()
+        .contains_key("visual_observation"));
+    assert!(value_provider
+        .get_device_values("wh-hvac-01")
+        .await
+        .contains_key("control_mode"));
 
     // Stage 2: Downstream coordinator (qwen3.5:4b) reads the AI-written metrics directly via
     // InputSourceRef::DeviceMetric and writes back dispatch_status to wh-siren-01.
@@ -2902,7 +3078,10 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
         })
         .expect("create stage2 coordinator");
 
-    let resp2 = runtime.invoke(&spec_stage2.id).await.expect("invoke stage2");
+    let resp2 = runtime
+        .invoke(&spec_stage2.id)
+        .await
+        .expect("invoke stage2");
     let exec2 = resp2.execution.as_ref().unwrap();
     print_exec(
         "Stage 2: Downstream Coordinator Reads AI-Written Device Metrics -> Writes dispatch_status",
@@ -2911,14 +3090,24 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
     );
     assert_eq!(exec2.status, ExecutionStatus::Completed);
     assert!(
-        exec2.evidence.items.iter().all(|i| matches!(i.quality, EvidenceQuality::Fresh)),
+        exec2
+            .evidence
+            .items
+            .iter()
+            .all(|i| matches!(i.quality, EvidenceQuality::Fresh)),
         "all 4 AI-written device metrics must be Fresh inputs to Stage 2: {:?}",
         exec2.evidence.items
     );
-    let s2 = exec2.structured_result.as_ref().expect("stage2 structured_result");
+    let s2 = exec2
+        .structured_result
+        .as_ref()
+        .expect("stage2 structured_result");
     assert_eq!(s2["dispatch_level"], "urgent");
 
-    let siren_after = device_service.get_current_metrics("wh-siren-01").await.unwrap();
+    let siren_after = device_service
+        .get_current_metrics("wh-siren-01")
+        .await
+        .unwrap();
     assert_eq!(
         siren_after.get("dispatch_status"),
         Some(&MetricValue::String("urgent".into()))
@@ -2929,7 +3118,10 @@ async fn live_e2e_vision_plus_sensors_control_and_state_writeback() {
         .unwrap()
         .unwrap();
     assert_eq!(p_dispatch.metadata.as_ref().unwrap()["source"], "ai");
-    assert_eq!(p_dispatch.metadata.as_ref().unwrap()["agent_id"], spec_stage2.id);
+    assert_eq!(
+        p_dispatch.metadata.as_ref().unwrap()["agent_id"],
+        spec_stage2.id
+    );
 
     for did in [
         "wh-cam-01",
@@ -3124,7 +3316,9 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
                 {
                     if is_virtual.unwrap_or(false) {
                         if let Some(aid) = device_id.strip_prefix("ai:") {
-                            bridge.check_and_trigger("ai", aid, &metric, timestamp).await;
+                            bridge
+                                .check_and_trigger("ai", aid, &metric, timestamp)
+                                .await;
                         }
                         continue;
                     }
@@ -3202,10 +3396,16 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
         .get("virtual.ocr.visual_summary")
         .expect("20006C must immediately have virtual.ocr.visual_summary");
     if let MetricValue::String(s) = label_val {
-        assert!(!s.is_empty() && !s.starts_with('"'), "no shell quote leak: {s}");
+        assert!(
+            !s.is_empty() && !s.starts_with('"'),
+            "no shell quote leak: {s}"
+        );
     }
     if let MetricValue::String(s) = summary_val {
-        assert!(!s.is_empty() && !s.starts_with('"'), "no shell quote leak: {s}");
+        assert!(
+            !s.is_empty() && !s.starts_with('"'),
+            "no shell quote leak: {s}"
+        );
     }
 
     let p_label = telemetry
@@ -3240,7 +3440,10 @@ async fn live_e2e_t4_ne302_waybill_ocr_event_triggered_writeback_no_self_loop() 
             }
         }
     }
-    assert!(saw_push_label, "expected data-push-compatible virtual.ocr.scene_label event");
+    assert!(
+        saw_push_label,
+        "expected data-push-compatible virtual.ocr.scene_label event"
+    );
 
     assert_ne!(
         device_service.get_device_status("20006C").await.status,

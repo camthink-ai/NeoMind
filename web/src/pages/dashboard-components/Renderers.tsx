@@ -16,8 +16,7 @@ import {
   Trash2,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { DashboardComponent, DataSourceOrList, DataSource } from '@/types/dashboard'
-import { getSourceId } from '@/types/dashboard'
+import type { DashboardComponent, DataSourceOrList } from '@/types/dashboard'
 import ComponentRenderer, { ComponentErrorFallback } from '@/components/dashboard/registry/ComponentRenderer'
 import { ErrorBoundary } from '@/components/shared/ErrorBoundary'
 import { useDeviceBindingStatus } from '@/components/dashboard/shared/useDeviceBindingStatus'
@@ -60,7 +59,13 @@ const builtInTypes = new Set([
   'device-card', 'alert-feed',
 ])
 
-const builtInComponentMap: Record<string, React.ComponentType<any>> = {
+type RuntimeComponent = DashboardComponent & {
+  config?: Record<string, unknown>
+  dataSource?: DataSourceOrList
+  display?: Record<string, unknown>
+}
+
+const builtInComponentMap: Record<string, React.ComponentType<Record<string, unknown>>> = {
   'value-card': ValueCard,
   'counter': ValueCard,
   'metric-card': ValueCard,
@@ -101,9 +106,9 @@ const BuiltInComponent = memo(function BuiltInComponent({
   className,
 }: {
   component: DashboardComponent
-  config: Record<string, any>
-  dataSource: any
-  display: Record<string, any>
+  config: Record<string, unknown>
+  dataSource: DataSourceOrList | undefined
+  display: Record<string, unknown>
   editMode?: boolean
   className?: string
 }) {
@@ -161,10 +166,13 @@ export function clearRenderersTelemetryCache(): void {}
 
 export function scheduleDashboardIdleTask(task: () => void, timeout = 1500): () => void {
   if (typeof window === 'undefined') { task(); return () => {} }
-  const requestIdle = (window as any).requestIdleCallback as
-    | ((cb: () => void, options?: { timeout: number }) => number)
-    | undefined
-  const cancelIdle = (window as any).cancelIdleCallback as ((id: number) => void) | undefined
+  type WindowWithIdle = Window & {
+    requestIdleCallback?: (cb: () => void, options?: { timeout: number }) => number
+    cancelIdleCallback?: (id: number) => void
+  }
+  const win = window as WindowWithIdle
+  const requestIdle = win.requestIdleCallback
+  const cancelIdle = win.cancelIdleCallback
   if (requestIdle && cancelIdle) {
     const id = requestIdle(task, { timeout })
     return () => cancelIdle(id)
@@ -178,7 +186,7 @@ export function scheduleDashboardIdleTask(task: () => void, timeout = 1500): () 
 // ============================================================================
 
 export function getCommonDisplayProps(component: DashboardComponent) {
-  const config = (component as any).config || {}
+  const config = (component as RuntimeComponent).config || {}
   const w = component.position.w
   const h = component.position.h
   const area = w * h
@@ -221,14 +229,15 @@ export function getChartHeight(component: DashboardComponent): number | 'auto' {
 export function renderDashboardComponent(
   component: DashboardComponent,
   editMode?: boolean,
-  onDataSourceChange?: (dataSource: Record<string, any>) => void,
-  onConfigChange?: (config: Record<string, any>) => void,
+  onDataSourceChange?: (dataSource: Record<string, unknown>) => void,
+  onConfigChange?: (config: Record<string, unknown>) => void,
   openFullscreen?: (content: React.ReactNode) => void,
   closeFullscreen?: () => void,
 ) {
-  const config = (component as any).config || {}
-  const dataSource = (component as any).dataSource
-  const display = (component as any).display || {}
+  const runtime = component as RuntimeComponent
+  const config = runtime.config || {}
+  const dataSource = runtime.dataSource
+  const display = runtime.display || {}
 
   if (!builtInTypes.has(component.type)) {
     const normalizedComponent = {

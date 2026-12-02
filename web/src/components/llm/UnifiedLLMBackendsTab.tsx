@@ -5,7 +5,6 @@ import { confirm } from '@/hooks/use-confirm'
 import { toast } from '@/hooks/use-toast'
 import {
   Server,
-  CheckCircle2,
   Loader2,
   TestTube,
   Edit,
@@ -31,7 +30,6 @@ import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
-import { badgeSize } from '@/design-system/tokens/typography'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { RuntimeUpgradeDialog } from '@/components/llm/RuntimeUpgradeDialog'
 import { FormField } from '@/components/ui/field'

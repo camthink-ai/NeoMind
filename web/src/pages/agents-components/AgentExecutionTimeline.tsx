@@ -134,35 +134,6 @@ function extractImagesFromData(data: DataCollected[]): Array<{ source: string; i
   return images
 }
 
-function extractMetricTags(data: DataCollected[]): string[] {
-  const tags = new Set<string>()
-  for (const item of data) {
-    if (item.source) tags.add(item.source)
-    if (item.data_type && item.data_type !== 'unknown' && item.data_type !== 'object') tags.add(item.data_type)
-    const vals = item.values
-    if (!vals) continue
-    const list = Array.isArray(vals) ? vals : [vals]
-    for (const v of list) {
-      if (!v || typeof v !== 'object') continue
-      const obj = v as Record<string, unknown>
-      for (const key of ['name', 'metric', 'metric_name', 'display_name', 'key', 'field']) {
-        if (obj[key] && typeof obj[key] === 'string') tags.add(obj[key] as string)
-      }
-      const exclude = ['value', 'data', 'image', 'src', 'url', 'base64', 'timestamp', 'time', 'id', '_id',
-        'image_base64', 'image_url', 'image_mime_type', 'mime_type', 'image_mime',
-        '_is_image', '_is_event_data', 'memory', 'summary', 'total_executions',
-        'success', 'status', 'type', 'action', 'error', 'message']
-      for (const key of Object.keys(obj)) {
-        if (!exclude.includes(key.toLowerCase()) && !key.startsWith('_')) {
-          const val = obj[key]
-          if (typeof val === 'number' || (typeof val === 'string' && val.length < 30)) tags.add(key)
-        }
-      }
-    }
-  }
-  return Array.from(tags).slice(0, 8)
-}
-
 interface AgentExecutionTimelineProps {
   executions: AgentExecution[]
   loading: boolean

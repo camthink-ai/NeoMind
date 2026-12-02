@@ -1810,17 +1810,18 @@ pub async fn update_component_handler(
             let mut ignored_keys: Vec<String> = Vec::new();
             if let serde_json::Value::Object(patch) = &set {
                 let mut sanitized = patch.clone();
-                for key in ["id", "type"] {
+                for key in ["id", "type", "component_type"] {
                     if sanitized.remove(key).is_some() {
                         ignored_keys.push(key.to_string());
                     }
                 }
-                // Normalize camelCase `dataSource` and inner field aliases on component patches.
+                // Normalize camelCase `dataSource` and inner field aliases on component patches,
+                // dropping redundant alias keys even when canonical `data_source` is already set.
+                let alias_ds = sanitized
+                    .remove("dataSource")
+                    .or_else(|| sanitized.remove("datasource"));
                 if !sanitized.contains_key("data_source") {
-                    if let Some(ds) = sanitized
-                        .remove("dataSource")
-                        .or_else(|| sanitized.remove("datasource"))
-                    {
+                    if let Some(ds) = alias_ds {
                         sanitized.insert("data_source".to_string(), ds);
                     }
                 }
@@ -4200,7 +4201,7 @@ mod dto_contract_tests {
         let req_components = super::template_components_to_create(sys).expect("convert template");
         let mut staged: Vec<_> = req_components
             .iter()
-            .map(|c| super::api_to_stored_component(c))
+            .map(super::api_to_stored_component)
             .collect();
         super::auto_layout_components(&[], &mut staged, 12);
 

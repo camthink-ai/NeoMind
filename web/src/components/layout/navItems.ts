@@ -22,17 +22,6 @@ import {
 } from "lucide-react"
 import type { ExtensionPage } from "@/hooks/useExtensionPages"
 
-type PageType =
-  | "dashboard"
-  | "agents"
-  | "visual-dashboard"
-  | "devices"
-  | "automation"
-  | "data"
-  | "messages"
-  | "extensions"
-  | "settings"
-
 export interface NavItem {
   id: string
   path: string

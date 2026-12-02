@@ -1350,12 +1350,10 @@ impl ServerState {
                     .system_metrics_retention_hours
             })
             .unwrap_or(Some(336));
-        let system_metrics = Arc::new(
-            crate::server::system_metrics::SystemMetricsService::new(
-                gpu_info.clone(),
-                system_metrics_retention,
-            ),
-        );
+        let system_metrics = Arc::new(crate::server::system_metrics::SystemMetricsService::new(
+            gpu_info.clone(),
+            system_metrics_retention,
+        ));
         {
             let publisher = core.event_bus.as_ref().map(|bus| {
                 Arc::new(crate::automation::metric_publish::VirtualMetricPublisher {
@@ -1652,9 +1650,10 @@ impl ServerState {
 
         // Empty GPU info for testing
         let gpu_info = Arc::new(std::sync::OnceLock::from(vec![]));
-        let system_metrics = Arc::new(
-            crate::server::system_metrics::SystemMetricsService::new(gpu_info.clone(), Some(0)),
-        );
+        let system_metrics = Arc::new(crate::server::system_metrics::SystemMetricsService::new(
+            gpu_info.clone(),
+            Some(0),
+        ));
         let data_push_telemetry = time_series_storage.clone();
 
         Self {

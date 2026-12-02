@@ -12,6 +12,7 @@ import { MarkdownDisplay } from '../MarkdownDisplay'
 import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
 import { useStore } from '@/store'
 import { indicatorColors } from '@/design-system/tokens/indicator'
+import type { DataSource } from '@/types/dashboard'
 
 const mockUseDataSource = vi.fn()
 const mockSendCommand = vi.fn()
@@ -112,7 +113,7 @@ beforeEach(() => {
         online: true,
         last_seen: new Date().toISOString(),
         current_values: { temp: 24.5 },
-      } as any,
+      },
       {
         id: 'dev-2',
         name: 'Gateway B',
@@ -122,14 +123,14 @@ beforeEach(() => {
         online: false,
         last_seen: new Date().toISOString(),
         current_values: {},
-      } as any,
-    ],
+      },
+    ] as unknown as ReturnType<typeof useStore.getState>['devices'],
     deviceTelemetry: {
       'dev-1': { temp: 24.5 },
     },
     alerts: [
-      { id: 'a1', title: 'Warn', severity: 'warning', acknowledged: false } as any,
-    ],
+      { id: 'a1', title: 'Warn', severity: 'warning', acknowledged: false },
+    ] as unknown as ReturnType<typeof useStore.getState>['alerts'],
   })
 })
 
@@ -162,7 +163,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 160 160')
 
     // Bound empty state renders geometric SVG capsule placeholder instead of '--'
-    const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'disk' } as any
+    const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'disk' } as unknown as DataSource
     mockUseDataSource.mockReturnValue({ data: null, sources: [ds], loading: false, error: null })
     rerender(<GaugeChart dataSource={ds} title="Disk" variant="arc" />)
     expect(container.querySelector('[data-metric-placeholder="true"]')).not.toBeNull()
@@ -195,7 +196,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     const dsList = [
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
       { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
-    ] as any
+    ] as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({
       data: [41.2, 68.4],
       sources: dsList,
@@ -213,7 +214,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     const dsList = [
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
       { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
-    ] as any
+    ] as unknown as DataSource[]
 
     // 1) Initial loading with [null, null] shows skeleton instead of '--'
     mockUseDataSource.mockReturnValue({ data: [null, null], sources: dsList, loading: true, error: null })
@@ -237,7 +238,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     const otherDs = [
       { type: 'system', source: 'system', id: 'host', field: 'disk_usage_percent', metricId: 'disk_usage_percent' },
       { type: 'system', source: 'system', id: 'neomind', field: 'process_cpu_percent', metricId: 'process_cpu_percent' },
-    ] as any
+    ] as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({ data: [null, null], sources: otherDs, loading: false, error: null })
     rerender(<KpiGroupCard dataSource={otherDs} title="Host Resources" />)
     expect(screen.queryByText('12.4')).not.toBeInTheDocument()
@@ -249,7 +250,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     const dsList = [
       { type: 'device-metric', sourceId: 'd1', metricId: 'temp' },
       { type: 'device-metric', sourceId: 'd1', metricId: 'load' },
-    ] as any
+    ] as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({
       data: [
         [
@@ -330,7 +331,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
         { type: 'system', source: 'system', id: 'neomind', field: 'transforms_total', metricId: 'transforms_total' },
         { type: 'system', source: 'system', id: 'neomind', field: 'messages_total', metricId: 'messages_total' },
         { type: 'system', source: 'system', id: 'neomind', field: 'llm_backends_total', metricId: 'llm_backends_total' },
-      ] as any
+      ] as unknown as DataSource[]
       mockUseDataSource.mockReturnValue({
         data: [18, 10, 1, 3, 22, 6],
         sources: dsList,
@@ -377,7 +378,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
   })
 
   it('DeviceCard renders a clean single-line header, displays metrics, and enforces ShareMode read-only command protection', async () => {
-    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as unknown as DataSource
     const first = render(<DeviceCard dataSource={ds} quickCommands={['reboot']} />)
     expect(screen.getByText('Sensor A')).toBeInTheDocument()
     expect(screen.getByText('24.5')).toBeInTheDocument()
@@ -436,7 +437,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       commands: [],
     })
 
-    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as any
+    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as unknown as DataSource
     const { container } = render(<DeviceCard dataSource={ds} />)
 
     await waitFor(() => {
@@ -468,7 +469,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
           name: 'temp',
           display_name: 'Temp',
           unit: '°C',
-          data_type: 'float' as any,
+          data_type: 'float' as const,
           value: 24.5,
           is_virtual: false,
         },
@@ -495,7 +496,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       ],
     })
 
-    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const ds = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as unknown as DataSource
     const { container } = render(<DeviceCard dataSource={ds} />)
 
     await waitFor(() => {
@@ -549,7 +550,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       commands: [],
     })
 
-    const ds = { type: 'device', source: 'device', id: 'cam-2', sourceId: 'cam-2' } as any
+    const ds = { type: 'device', source: 'device', id: 'cam-2', sourceId: 'cam-2' } as unknown as DataSource
     const { container } = render(<DeviceCard dataSource={ds} />)
 
     await waitFor(() => {
@@ -574,7 +575,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     const sysMetrics = [
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage', mode: 'timeseries' },
       { type: 'system', source: 'system', id: 'neomind', field: 'uptime_secs', metricId: 'uptime_secs', mode: 'timeseries' },
-    ] as any
+    ] as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({
       data: [
         [
@@ -593,7 +594,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     })
     const metricsView = render(<StatusTable dataSource={sysMetrics} tableMode="metrics" title="System Telemetry" showSparkline />)
     const hookOpts = mockUseDataSource.mock.calls[mockUseDataSource.mock.calls.length - 1]?.[1] as {
-      sourceTransform?: (ds: any) => any
+      sourceTransform?: (ds: DataSource) => DataSource & { params?: Record<string, unknown> }
       preserveMultiple?: boolean
     }
     expect(hookOpts?.preserveMultiple).toBe(true)
@@ -627,11 +628,11 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
           name: 'Env Sensor',
           metrics: [{ name: 'temp', display_name: 'Room Temperature', unit: '°C', data_type: 'float' }],
           commands: [],
-        } as any,
-      ],
+        },
+      ] as unknown as ReturnType<typeof useStore.getState>['deviceTypes'],
       extensions: [
-        { id: 'ext-weather', name: 'Weather Station', metrics: [], commands: [], state: 'running', health_status: 'healthy', version: '1.0.0' } as any,
-      ],
+        { id: 'ext-weather', name: 'Weather Station', metrics: [], commands: [], state: 'running', health_status: 'healthy', version: '1.0.0' },
+      ] as unknown as ReturnType<typeof useStore.getState>['extensions'],
       extensionDataSources: [
         {
           id: 'extension:ext-weather:humidity',
@@ -639,7 +640,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
           command: 'read',
           field: 'produce:humidity',
           display_name: 'Outdoor Humidity',
-          data_type: 'float' as any,
+          data_type: 'number' as const,
           unit: '%',
           description: '',
           aggregatable: true,
@@ -653,7 +654,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       { type: 'extension', source: 'extension', extensionId: 'ext-weather', id: 'ext-weather', extensionMetric: 'produce:humidity', field: 'produce:humidity' },
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
       { type: 'system', source: 'system', id: 'neomind', field: 'uptime_secs', metricId: 'uptime_secs' },
-    ] as any
+    ] as unknown as DataSource[]
 
     mockUseDataSource.mockReturnValue({
       data: [23.4, null, 41.2, 3665],
@@ -692,7 +693,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       sourceId: 'dev-1',
       command: 'setState',
       field: 'setState',
-    } as any
+    } as unknown as DataSource
 
     const first = render(
       <CommandButton dataSource={ds} title="Relay Switch" controlMode="switch" paramName="enabled" />
@@ -787,7 +788,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       sourceId: 'dev-1',
       command: 'setTarget',
       field: 'setTarget',
-    } as any
+    } as unknown as DataSource
 
     const sliderView = render(
       <CommandButton
@@ -846,7 +847,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       sourceId: 'dev-1',
       metricId: `m${idx + 1}`,
       field: `m${idx + 1}`,
-    })) as any
+    })) as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({
       data: [10, 20, 30, 40, 50, 60, 70, 80],
       sources: dsList,
@@ -872,7 +873,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
       { type: 'system', source: 'system', id: 'host', field: 'memory_percent', metricId: 'memory_percent' },
       { type: 'device-metric', sourceId: 'd1', metricId: 'temp', field: 'temperature' },
-    ] as any
+    ] as unknown as DataSource[]
     mockUseDataSource.mockReturnValue({
       data: [92.4, 61.5, 24.8],
       sources: dsList,
@@ -940,7 +941,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
         ],
       })
 
-    const ds1 = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as any
+    const ds1 = { type: 'device', source: 'device', id: 'dev-1', sourceId: 'dev-1' } as unknown as DataSource
     const { rerender } = render(
       <DeviceCard dataSource={ds1} selectedMetrics={['old_metric']} quickCommands={['old_cmd']} />
     )
@@ -952,7 +953,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
 
     // Switching dataSource to dev-2 (even while carrying stale selectedMetrics/quickCommands)
     // immediately clears dev-1 state and filters out non-existent dev-1 fields once dev-2 loads.
-    const ds2 = { type: 'device', source: 'device', id: 'dev-2', sourceId: 'dev-2' } as any
+    const ds2 = { type: 'device', source: 'device', id: 'dev-2', sourceId: 'dev-2' } as unknown as DataSource
     rerender(
       <DeviceCard dataSource={ds2} selectedMetrics={['old_metric']} quickCommands={['old_cmd']} />
     )
@@ -983,7 +984,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       commands: [],
     })
 
-    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as any
+    const ds = { type: 'device', source: 'device', id: 'cam-1', sourceId: 'cam-1' } as unknown as DataSource
     const { container } = render(<DeviceCard dataSource={ds} />)
 
     await waitFor(() => {

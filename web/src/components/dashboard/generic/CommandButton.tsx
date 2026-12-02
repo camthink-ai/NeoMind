@@ -33,7 +33,7 @@ import { useToast } from '@/hooks/use-toast'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
 import { useShareMode } from '@/components/dashboard/ShareModeContext'
-import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
+import { dashboardCardBase } from '@/design-system/tokens/size'
 import { useStore } from '@/store'
 
 export type CommandControlMode = 'dialog' | 'switch' | 'slider' | 'segmented'
@@ -332,7 +332,6 @@ export function CommandButton({
   }
 
   const hasGroups = parameterGroups.length > 0
-  const config = dashboardComponentSize[size]
   const Icon = getIconForTitle(title)
 
   const storeDeviceName = useStore(useCallback(

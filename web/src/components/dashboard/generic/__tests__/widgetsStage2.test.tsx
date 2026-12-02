@@ -9,6 +9,7 @@ import { Sparkline } from '../Sparkline'
 import { BarChart } from '../BarChart'
 import { PieChart } from '../PieChart'
 import { ValueCard } from '../ValueCard'
+import type { DataSource } from '@/types/dashboard'
 
 const mockUseDataSource = vi.fn()
 
@@ -40,7 +41,7 @@ beforeEach(() => {
 describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
   describe('LEDIndicator', () => {
     it('matches boolean string values on true/on/1 and false/off/0', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'online' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'online' } as unknown as DataSource
       const rules = [
         { values: 'true,on,1', state: 'on' as const, label: 'Online' },
         { values: 'false,off,0', state: 'off' as const, label: 'Offline' },
@@ -57,7 +58,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('renders pill and badge-card variants cleanly', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'state' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'state' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({ data: 'active', sources: [ds], loading: false, error: null })
       const { rerender } = render(<LEDIndicator dataSource={ds} title="Status Pill" variant="pill" />)
       expect(screen.getByText('Status Pill')).toBeInTheDocument()
@@ -67,7 +68,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('supports dynamic {{value}} passthrough labels on badge-card fallback rules (e.g. Wi-Fi SSID)', () => {
-      const ds = { type: 'system', source: 'system', id: 'host', field: 'wifi_ssid' } as any
+      const ds = { type: 'system', source: 'system', id: 'host', field: 'wifi_ssid' } as unknown as DataSource
       const rules = [
         { values: 'Offline', state: 'error' as const, label: 'Offline' },
         { values: 'Wired', state: 'off' as const, label: 'Wired' },
@@ -207,7 +208,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
 
   describe('BarChart', () => {
     it('renders ErrorState when dataSource errors', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({
         data: null,
         sources: [ds],
@@ -219,7 +220,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('parses numeric string telemetry arrays instead of dropping or rendering EmptyState', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'power' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({
         data: [
           { label: 'A', value: '23.5' },
@@ -238,7 +239,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       const dsList = [
         { type: 'system', source: 'system', id: 'host', field: 'used_memory_gb', metricId: 'used_memory_gb', mode: 'latest' },
         { type: 'system', source: 'system', id: 'host', field: 'available_memory_gb', metricId: 'available_memory_gb', mode: 'latest' },
-      ] as any
+      ] as unknown as DataSource[]
       mockUseDataSource.mockReturnValue({
         data: [6.4, 9.6],
         sources: dsList,
@@ -259,7 +260,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
 
   describe('ValueCard', () => {
     it('renders description across variants and formats bytes/duration/percent/compact', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as unknown as DataSource
 
       mockUseDataSource.mockReturnValue({ data: 1536, sources: [ds], loading: false, error: null })
       const first = render(
@@ -314,7 +315,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('keeps card background on minimal variant, removes top stripe on hero, and renders non-numeric values safely', () => {
-      const ds = { type: 'transform', source: 'ai', id: 'agt_ocr', field: 'service', mode: 'latest' } as any
+      const ds = { type: 'transform', source: 'ai', id: 'agt_ocr', field: 'service', mode: 'latest' } as unknown as DataSource
 
       // 1) minimal variant keeps bg-card (never transparent), stays centered, & renders long OCR string safely
       mockUseDataSource.mockReturnValue({ data: 'NEXT DAY SERVICE', sources: [ds], loading: false, error: null })
@@ -372,7 +373,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('renders structured unit typography, OKLCH color-mix icon tinting, and smooth non-overlapping sparkline-bg curves', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'mem' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({ data: 1536, sources: [ds], loading: false, error: null })
 
       const { container, rerender } = render(
@@ -446,7 +447,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       previewSparkView.unmount()
 
       // 4) Bound empty state shows no-data attribute, geometric capsule with unit, and zero '--'
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'temp' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'temp' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({ data: null, sources: [ds], loading: false, error: null })
       const emptyView = render(<ValueCard dataSource={ds} title="Room Temp" unit="°C" variant="default" />)
       const emptyRoot = emptyView.container.firstElementChild as HTMLElement
@@ -477,7 +478,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('adapts ValueCard vertical symmetry and caps value scale by container height via ResizeObserver', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'cpu' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'cpu' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({ data: 82.5, sources: [ds], loading: false, error: null })
 
       const OriginalResizeObserver = globalThis.ResizeObserver
@@ -528,7 +529,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('renders icon-focus variant with prominent tinted squircle icon badge even without explicit icon/iconColor', () => {
-      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'humidity' } as any
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'humidity' } as unknown as DataSource
       mockUseDataSource.mockReturnValue({ data: 64.2, sources: [ds], loading: false, error: null })
 
       const { container } = render(

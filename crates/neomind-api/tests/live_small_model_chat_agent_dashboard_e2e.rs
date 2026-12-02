@@ -438,14 +438,14 @@ async fn send_production_chat_turn(
 
 fn find_overlapping_pairs(components: &[DashboardComponent]) -> Vec<(String, String)> {
     let mut overlaps = Vec::new();
-    for i in 0..components.len() {
-        for j in (i + 1)..components.len() {
-            let a = &components[i].position;
-            let b = &components[j].position;
+    for (i, ci) in components.iter().enumerate() {
+        let a = &ci.position;
+        for cj in &components[i + 1..] {
+            let b = &cj.position;
             let x_overlap = a.x < b.x + b.w && b.x < a.x + a.w;
             let y_overlap = a.y < b.y + b.h && b.y < a.y + a.h;
             if x_overlap && y_overlap {
-                overlaps.push((components[i].id.clone(), components[j].id.clone()));
+                overlaps.push((ci.id.clone(), cj.id.clone()));
             }
         }
     }

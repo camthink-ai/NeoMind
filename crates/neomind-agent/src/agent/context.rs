@@ -1182,6 +1182,11 @@ mod narration_tests {
 - humidity: 78.0%\n\
 全部指标正常。";
         assert!(!is_narration_without_action(completed_bullets));
+
+        let confirmation_question = "删除设备不可恢复：\n\
+- ID: greenhouse-01\n\
+请确认是否让我删除该设备？";
+        assert!(!is_narration_without_action(confirmation_question));
     }
 
     /// The nudge prompt must be ONE language, matching the narration being

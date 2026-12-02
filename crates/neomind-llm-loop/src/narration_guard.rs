@@ -366,7 +366,14 @@ fn tail_promises_next_tool_action(trimmed: &str) -> bool {
     let Some(last_line) = trimmed.lines().rev().find(|l| !l.trim().is_empty()) else {
         return false;
     };
-    let tail_lower = last_line.trim().to_lowercase();
+    let tail_trimmed = last_line.trim();
+    if tail_trimmed.ends_with('?') || tail_trimmed.ends_with('？') {
+        return false;
+    }
+    let tail_lower = tail_trimmed.to_lowercase();
+    if tail_lower.contains("是否") || tail_lower.contains("请确认") {
+        return false;
+    }
     const POLITE_OFFERS: &[&str] = &[
         "随时",
         "如果有",
