@@ -92,7 +92,7 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
     })
 
     it('renders segmented variant and target marker', () => {
-      render(
+      const segView = render(
         <ProgressBar
           value={55}
           max={100}
@@ -100,7 +100,23 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
           variant="segmented"
         />
       )
-      expect(screen.getByText(/55\/100 \(55%\)/)).toBeInTheDocument()
+      expect(screen.getByText('55%')).toBeInTheDocument()
+      const segTrack = segView.container.querySelector('[data-progress-segmented="true"]')
+      expect(segTrack).toBeTruthy()
+      expect(segTrack?.querySelectorAll('[data-segment-state]').length).toBe(20)
+      segView.unmount()
+
+      const customMaxView = render(
+        <ProgressBar
+          value={32}
+          max={64}
+          title="Memory"
+          variant="segmented"
+        />
+      )
+      expect(screen.getByText(/32\/64/)).toBeInTheDocument()
+      expect(screen.getByText(/\(50%\)/)).toBeInTheDocument()
+      customMaxView.unmount()
 
       const { container } = render(
         <ProgressBar

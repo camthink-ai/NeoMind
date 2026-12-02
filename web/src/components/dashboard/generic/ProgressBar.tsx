@@ -324,44 +324,93 @@ export const ProgressBar = memo(function ProgressBar({
     return <div className={cn('w-full', sizeConfig.padding, className)}>{content}</div>
   }
 
+  const targetPercent = target !== undefined && max > 0 ? Math.min(100, Math.max(0, (target / max) * 100)) : null
+
   // ============================================================================
-  // Segmented variant - 10-block stepped progress bar
+  // Segmented variant - crisp 20-segment precision micro-bar meter
   // ============================================================================
 
   if (variant === 'segmented') {
-    const segments = 10
-    const activeSegments = Math.round((percentage / 100) * segments)
+    const segments = 20
+    const exactActive = (percentage / 100) * segments
+    const roundedVal = Math.round(value * 10) / 10
+    const segBarHeight = size === 'sm' ? 'h-2' : size === 'md' ? 'h-2.5' : 'h-3'
+    const emptyTrackColor = 'color-mix(in oklch, var(--foreground) 8%, transparent)'
+
     const segContent = (
-      <div className="flex flex-col w-full min-h-0 gap-1.5">
-        <div className="flex items-center justify-between gap-2">
-          {title && (
-            <span className={cn(indicatorFontWeight.title, 'text-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
+      <div className="flex flex-col w-full min-h-0 gap-2">
+        <div className="flex items-baseline justify-between gap-2">
+          {title ? (
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
               {title}
             </span>
+          ) : (
+            <span />
           )}
           {showLoading ? (
-            <Skeleton className="h-3 w-12 shrink-0 rounded" />
+            <Skeleton className="h-3.5 w-12 shrink-0 rounded" />
+          ) : max === 100 ? (
+            <span className={cn('text-sm font-semibold tabular-nums shrink-0 leading-none', textColor)}>
+              {Number.isInteger(roundedVal) ? `${roundedVal}%` : `${roundedVal.toFixed(1)}%`}
+            </span>
           ) : (
-            <span className={cn(indicatorFontWeight.value, 'tabular-nums text-xs shrink-0', textColor)}>
-              {Math.round(value * 10) / 10}/{max} ({Math.round(percentage)}%)
+            <span className={cn('text-sm font-semibold tabular-nums shrink-0 leading-none', textColor)}>
+              {roundedVal}/{max}{' '}
+              <span className="text-[11px] font-medium text-muted-foreground">
+                ({Math.round(percentage)}%)
+              </span>
             </span>
           )}
         </div>
-        <div className="flex items-center gap-1 w-full">
+        <div
+          data-progress-segmented="true"
+          className="relative flex items-center gap-[2px] w-full"
+        >
           {Array.from({ length: segments }, (_, i) => {
-            const filled = i < activeSegments
+            const full = i + 1 <= exactActive
+            const partial = !full && i < exactActive
+            const partialPct = partial ? Math.max(8, Math.round((exactActive - i) * 100)) : 0
+            const dimOpacity = 0.78 + 0.22 * (i / Math.max(1, segments - 1))
+
+            if (partial) {
+              return (
+                <div
+                  key={i}
+                  data-segment-state="partial"
+                  className={cn('flex-1 rounded-[2px] overflow-hidden', segBarHeight)}
+                  style={{ backgroundColor: emptyTrackColor }}
+                >
+                  <div
+                    className="h-full transition-all duration-300"
+                    style={{
+                      width: `${partialPct}%`,
+                      backgroundColor: progressColor,
+                      opacity: dimOpacity,
+                    }}
+                  />
+                </div>
+              )
+            }
+
             return (
               <div
                 key={i}
-                className={cn('flex-1 rounded-sm transition-colors duration-300', barHeight)}
+                data-segment-state={full ? 'filled' : 'empty'}
+                className={cn('flex-1 rounded-[2px] transition-colors duration-300', segBarHeight)}
                 style={{
-                  backgroundColor: filled
-                    ? progressColor
-                    : 'color-mix(in oklch, var(--muted) 75%, transparent)',
+                  backgroundColor: full ? progressColor : emptyTrackColor,
+                  opacity: full ? dimOpacity : 1,
                 }}
               />
             )
           })}
+          {targetPercent !== null && (
+            <div
+              className="absolute -top-0.5 -bottom-0.5 w-[1.5px] bg-foreground opacity-55 rounded-full pointer-events-none"
+              style={{ left: `${targetPercent}%` }}
+              title={String(target)}
+            />
+          )}
         </div>
       </div>
     )
@@ -375,14 +424,12 @@ export const ProgressBar = memo(function ProgressBar({
   // Default variant - Sparkline-style card layout with gradient
   // ============================================================================
 
-  const targetPercent = target !== undefined && max > 0 ? Math.min(100, Math.max(0, (target / max) * 100)) : null
-
   const content = (
     <div className="flex flex-col w-full min-h-0">
       {/* Header: label (left) + percentage (right) */}
       <div className="flex items-center justify-between mb-2">
         {title && (
-          <span className={cn(indicatorFontWeight.title, 'text-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
+          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
             {title}
           </span>
         )}
