@@ -136,6 +136,23 @@ function extractValue(data: unknown): ExtractedMatchValue | null {
   return { numeric: null, candidates: [str] }
 }
 
+function extractDisplayScalarLabel(data: unknown): string | undefined {
+  if (data === null || data === undefined) return undefined
+  if (typeof data === 'string' || typeof data === 'number' || typeof data === 'boolean') {
+    const text = String(data).trim()
+    return text && text !== '-' ? text : undefined
+  }
+  if (Array.isArray(data)) {
+    return data.length > 0 ? extractDisplayScalarLabel(data[data.length - 1]) : undefined
+  }
+  if (typeof data === 'object') {
+    const obj = data as Record<string, unknown>
+    const inner = obj.value ?? obj.v ?? obj.val ?? obj.result ?? obj.data ?? obj.state
+    return inner !== undefined ? extractDisplayScalarLabel(inner) : undefined
+  }
+  return undefined
+}
+
 // Match a single rule against the data
 function matchRule(rule: StateRule, data: unknown): boolean {
   const extracted = extractValue(data)
@@ -259,11 +276,17 @@ export const LEDIndicator = memo(function LEDIndicator({
     return { state: defaultState }
   }, [data, rules, defaultState, error, hasDataSource, hasData])
 
+  const rawValueLabel = useMemo(
+    () => (hasData ? extractDisplayScalarLabel(data) : undefined),
+    [hasData, data],
+  )
+  const resolvedRuleLabel = ruleLabel === '{{value}}' ? (rawValueLabel || undefined) : ruleLabel
+
   const stateCfg = stateConfig[ledState] || stateConfig.unknown
   const isActive = ledState === 'on' || ledState === 'error' || ledState === 'warning'
 
-  // Label priority: rule.label > default state label
-  const displayLabel = ruleLabel || stateCfg.label
+  // Label priority: rule.label (or {{value}} passthrough) > default state label
+  const displayLabel = resolvedRuleLabel || stateCfg.label
 
   // Color priority: rule.color > default state color
   const displayColor = ruleColor || stateCfg.color.base
@@ -399,7 +422,10 @@ export const LEDIndicator = memo(function LEDIndicator({
           </span>
         )}
         <span
-          className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 max-w-full overflow-hidden"
+          className={cn(
+            'inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-xs font-medium shrink-0 max-w-full overflow-hidden',
+            title && 'max-w-[65%]',
+          )}
           style={{
             backgroundColor: colorWithAlpha(displayColor, 0.14),
             borderColor: colorWithAlpha(displayColor, 0.35),

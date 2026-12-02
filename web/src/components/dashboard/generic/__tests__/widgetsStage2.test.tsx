@@ -65,6 +65,30 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       rerender(<LEDIndicator dataSource={ds} title="Status Card" variant="badge-card" />)
       expect(screen.getByText('Status Card')).toBeInTheDocument()
     })
+
+    it('supports dynamic {{value}} passthrough labels on badge-card fallback rules (e.g. Wi-Fi SSID)', () => {
+      const ds = { type: 'system', source: 'system', id: 'host', field: 'wifi_ssid' } as any
+      const rules = [
+        { values: 'Offline', state: 'error' as const, label: 'Offline' },
+        { values: 'Wired', state: 'off' as const, label: 'Wired' },
+        { values: 'WiFi Active', state: 'on' as const, label: 'Connected' },
+        { state: 'on' as const, label: '{{value}}' },
+      ]
+
+      mockUseDataSource.mockReturnValue({ data: 'Wired', sources: [ds], loading: false, error: null })
+      const view = render(<LEDIndicator dataSource={ds} rules={rules} title="Wi-Fi" variant="badge-card" />)
+      expect(screen.getByText('Wired')).toBeInTheDocument()
+      view.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: 'Offline', sources: [ds], loading: false, error: null })
+      const errView = render(<LEDIndicator dataSource={ds} rules={rules} title="Wi-Fi" variant="badge-card" />)
+      expect(screen.getByText('Offline')).toBeInTheDocument()
+      errView.unmount()
+
+      mockUseDataSource.mockReturnValue({ data: 'CamThink-5G', sources: [ds], loading: false, error: null })
+      render(<LEDIndicator dataSource={ds} rules={rules} title="Wi-Fi" variant="badge-card" />)
+      expect(screen.getByText('CamThink-5G')).toBeInTheDocument()
+    })
   })
 
   describe('ProgressBar', () => {

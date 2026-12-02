@@ -188,11 +188,21 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         },
       },
       {
-        type: 'value-card',
+        type: 'led-indicator',
         title: 'Wi-Fi',
         position: { x: 3, y: 5, w: 3, h: 1 },
         dataSource: sysLatest('host', 'wifi_ssid', 30),
-        config: { variant: 'default', size: 'sm', icon: 'wifi' },
+        config: {
+          variant: 'badge-card',
+          defaultState: 'off',
+          showGlow: true,
+          rules: [
+            { values: 'Offline', state: 'error', label: 'Offline' },
+            { values: 'Wired', state: 'off', label: 'Wired' },
+            { values: 'WiFi Active', state: 'on', label: 'Connected' },
+            { state: 'on', label: '{{value}}' },
+          ],
+        },
       },
       {
         type: 'led-indicator',

@@ -54,8 +54,8 @@ describe('CreateDashboardDialog', () => {
     const textarea = screen.getByLabelText('visualDashboard.createDialog.orPasteJson')
     fireEvent.change(textarea, { target: { value: json } })
 
-    expect(screen.getByText('6× led-indicator')).toBeInTheDocument()
-    expect(screen.getByText('5× value-card')).toBeInTheDocument()
+    expect(screen.getByText('7× led-indicator')).toBeInTheDocument()
+    expect(screen.getByText('4× value-card')).toBeInTheDocument()
     expect(screen.getByText('2× gauge')).toBeInTheDocument()
 
     const overrideInput = screen.getByLabelText('visualDashboard.createDialog.nameOverrideLabel')

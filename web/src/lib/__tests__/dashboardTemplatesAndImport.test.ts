@@ -63,7 +63,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
     const row5 = built.components.filter((c) => c.position.y === 5)
     expect(row5).toHaveLength(4)
-    expect(row5.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
+    expect(row5.every((c) => c.type === 'led-indicator' && c.position.w === 3 && c.position.h === 1)).toBe(true)
 
     const kpiGroup = built.components.find((c) => c.type === 'kpi-group') as GenericComponent
     expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 3, h: 3 })
