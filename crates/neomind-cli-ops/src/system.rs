@@ -211,6 +211,8 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
             "available_memory_gb": avail_mem.map(bytes_to_gb_rounded),
             "memory_usage_percent": mem_pct,
             "gpus": s.get("gpus").cloned().unwrap_or(Value::Null),
+            "gpu_usage": s.get("gpu_usage").cloned().unwrap_or(Value::Null),
+            "gpu_memory_percent": s.get("gpu_memory_percent").cloned().unwrap_or(Value::Null),
             "disks": enriched_disks,
         })
     });
@@ -346,6 +348,7 @@ pub async fn system_info(client: &ApiClient) -> Result<CliResponse> {
         "server_url_source": net_data.as_ref().and_then(|d| d.get("server_url_source")).cloned().unwrap_or(Value::Null),
         "lan_reachable": net_data.as_ref().and_then(|d| d.get("lan_reachable")).cloned().unwrap_or(Value::Null),
         "wifi_ssid": net_data.as_ref().and_then(|d| d.get("ssid")).cloned().unwrap_or(Value::Null),
+        "connectivity": net_data.as_ref().and_then(|d| d.get("connectivity")).cloned().unwrap_or(Value::Null),
         "cli_api_base": client.base_url(),
     });
 

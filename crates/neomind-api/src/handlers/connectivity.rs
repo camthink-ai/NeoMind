@@ -79,11 +79,24 @@ pub struct HardwareConnectivity {
     pub cellular: ChannelConnectivity,
 }
 
-static CONNECTIVITY_CACHE: OnceLock<Mutex<Option<(Instant, HardwareConnectivity)>>> = OnceLock::new();
+static CONNECTIVITY_CACHE: OnceLock<Mutex<Option<(Instant, HardwareConnectivity)>>> =
+    OnceLock::new();
+static CONNECTIVITY_PROBE_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Probe host LAN, Wi-Fi, Bluetooth, and Cellular hardware availability/state with a 15s TTL cache.
 pub fn get_cached_hardware_connectivity() -> HardwareConnectivity {
     let cache = CONNECTIVITY_CACHE.get_or_init(|| Mutex::new(None));
+    if let Ok(guard) = cache.lock() {
+        if let Some((cached_at, snapshot)) = guard.as_ref() {
+            if cached_at.elapsed() < CONNECTIVITY_CACHE_TTL {
+                return snapshot.clone();
+            }
+        }
+    }
+
+    // Serialize cold/expired probes across concurrent requests to avoid spawning duplicate OS subprocesses.
+    let probe_lock = CONNECTIVITY_PROBE_LOCK.get_or_init(|| Mutex::new(()));
+    let _probe_guard = probe_lock.lock().ok();
     if let Ok(guard) = cache.lock() {
         if let Some((cached_at, snapshot)) = guard.as_ref() {
             if cached_at.elapsed() < CONNECTIVITY_CACHE_TTL {
@@ -220,9 +233,10 @@ pub(crate) fn parse_macos_bluetooth_json(output: &str) -> BluetoothConnectivity 
 
 #[cfg(any(target_os = "windows", test))]
 pub(crate) fn parse_windows_wlan_output(output: &str) -> WifiConnectivity {
-    let mut iface: Option<String> = None;
-    let mut connected = false;
-    let mut ssid: Option<String> = None;
+    let mut first_iface: Option<String> = None;
+    let mut curr_iface: Option<String> = None;
+    let mut curr_connected = false;
+    let mut curr_ssid: Option<String> = None;
 
     for raw_line in output.lines() {
         let line = raw_line.trim();
@@ -232,27 +246,58 @@ pub(crate) fn parse_windows_wlan_output(output: &str) -> WifiConnectivity {
         let key_lower = key.trim().to_ascii_lowercase();
         let val_trimmed = val.trim();
 
-        if iface.is_none() && (key_lower == "name" || key_lower == "名称") && !val_trimmed.is_empty() {
-            iface = Some(val_trimmed.to_string());
+        if (key_lower == "name" || key_lower == "名称") && !val_trimmed.is_empty() {
+            // Evaluate the previous interface block before switching to the next interface.
+            if curr_iface.is_some() && curr_connected {
+                return WifiConnectivity {
+                    available: true,
+                    connected: true,
+                    status: "connected",
+                    interface: curr_iface.or(first_iface),
+                    ssid: curr_ssid,
+                };
+            }
+            if first_iface.is_none() {
+                first_iface = Some(val_trimmed.to_string());
+            }
+            curr_iface = Some(val_trimmed.to_string());
+            curr_connected = false;
+            curr_ssid = None;
         } else if key_lower == "state" || key_lower == "状态" {
             let v_lower = val_trimmed.to_ascii_lowercase();
-            if (v_lower.contains("connected") && !v_lower.contains("disconnected"))
-                || val_trimmed.contains("已连接")
-            {
-                connected = true;
+            let is_conn = (v_lower.contains("connected")
+                && !v_lower.contains("disconnected")
+                && !v_lower.contains("not connected"))
+                || (val_trimmed.contains("已连接")
+                    && !val_trimmed.contains("未连接")
+                    && !val_trimmed.contains("已断开"));
+            if is_conn {
+                curr_connected = true;
             }
-        } else if key_lower == "ssid" && ssid.is_none() {
-            ssid = sanitize_ssid(val_trimmed);
+        } else if key_lower == "ssid" && curr_ssid.is_none() {
+            curr_ssid = sanitize_ssid(val_trimmed);
         }
     }
 
-    let available = iface.is_some() || connected || ssid.is_some();
+    if curr_connected {
+        let iface = curr_iface.or(first_iface);
+        return WifiConnectivity {
+            available: true,
+            connected: true,
+            status: "connected",
+            interface: iface,
+            ssid: curr_ssid,
+        };
+    }
+
+    let iface = curr_iface.or(first_iface);
+    let available = iface.is_some();
     WifiConnectivity {
         available,
-        connected,
-        status: channel_status(available, connected),
+        connected: false,
+        status: channel_status(available, false),
         interface: iface,
-        ssid: if connected { ssid } else { None },
+        ssid: None,
     }
 }
 
@@ -265,7 +310,11 @@ pub(crate) fn parse_windows_lan_output(output: &str) -> ChannelConnectivity {
 
     for raw_line in output.lines() {
         let line = raw_line.trim();
-        if line.is_empty() || line.starts_with("Admin State") || line.starts_with("---") || line.starts_with("管理状态") {
+        if line.is_empty()
+            || line.starts_with("Admin State")
+            || line.starts_with("---")
+            || line.starts_with("管理状态")
+        {
             continue;
         }
         let cols: Vec<&str> = line.split_whitespace().collect();
@@ -281,6 +330,16 @@ pub(crate) fn parse_windows_lan_output(output: &str) -> ChannelConnectivity {
             || name_lower.contains("bluetooth")
             || name_lower.contains("cellular")
             || name_lower.contains("wwan")
+            || name_lower.contains("vethernet")
+            || name_lower.contains("hyper-v")
+            || name_lower.contains("wsl")
+            || name_lower.contains("vmware")
+            || name_lower.contains("virtualbox")
+            || name_lower.contains("vpn")
+            || name_lower.contains("docker")
+            || name_lower.contains("tailscale")
+            || name_lower.contains("wireguard")
+            || name_lower.contains("zerotier")
             || name.contains("无线")
         {
             continue;
@@ -301,6 +360,53 @@ pub(crate) fn parse_windows_lan_output(output: &str) -> ChannelConnectivity {
         connected,
         status: channel_status(available, connected),
         interface: active_iface.or(first_iface),
+    }
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn parse_windows_mbn_output(stdout: &str) -> ChannelConnectivity {
+    let lower = stdout.to_ascii_lowercase();
+    let available = lower.contains("interface name") || stdout.contains("接口名称");
+    if !available {
+        return ChannelConnectivity::default();
+    }
+
+    let mut connected = false;
+    let mut iface: Option<String> = None;
+    for raw_line in stdout.lines() {
+        let Some((key, val)) = raw_line.trim().split_once(':') else {
+            continue;
+        };
+        let key_lower = key.trim().to_ascii_lowercase();
+        let val_trimmed = val.trim();
+        if (key_lower == "name"
+            || key_lower == "interface name"
+            || key.trim() == "接口名称"
+            || key.trim() == "名称")
+            && iface.is_none()
+            && !val_trimmed.is_empty()
+        {
+            iface = Some(val_trimmed.to_string());
+        } else if key_lower == "state" || key_lower == "状态" {
+            let v_lower = val_trimmed.to_ascii_lowercase();
+            let is_conn = (v_lower.contains("connected")
+                && !v_lower.contains("disconnected")
+                && !v_lower.contains("not connected"))
+                || (val_trimmed.contains("已连接")
+                    && !val_trimmed.contains("未连接")
+                    && !val_trimmed.contains("已断开"));
+            if is_conn {
+                connected = true;
+                break;
+            }
+        }
+    }
+
+    ChannelConnectivity {
+        available,
+        connected,
+        status: channel_status(available, connected),
+        interface: iface,
     }
 }
 
@@ -341,11 +447,13 @@ fn probe_macos_wifi_summary(dev: &str) -> (bool, Option<String>) {
         .args(["-getairportnetwork", dev])
         .output()
     {
-        let stdout = String::from_utf8_lossy(&out.stdout);
-        if let Some(pos) = stdout.find(": ") {
-            if let Some(clean) = sanitize_ssid(&stdout[pos + 2..]) {
-                ssid = Some(clean);
-                link_active = true;
+        if out.status.success() {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            if let Some(pos) = stdout.find(": ") {
+                if let Some(clean) = sanitize_ssid(&stdout[pos + 2..]) {
+                    ssid = Some(clean);
+                    link_active = true;
+                }
             }
         }
     }
@@ -357,7 +465,9 @@ fn probe_macos_wifi_summary(dev: &str) -> (bool, Option<String>) {
         let stdout = String::from_utf8_lossy(&out.stdout);
         for line in stdout.lines() {
             let trimmed = line.trim();
-            if trimmed.starts_with("LinkStatusActive") && trimmed.to_ascii_uppercase().contains("TRUE") {
+            if trimmed.starts_with("LinkStatusActive")
+                && trimmed.to_ascii_uppercase().contains("TRUE")
+            {
                 link_active = true;
             } else if ssid.is_none() {
                 if let Some((k, v)) = trimmed.split_once(':') {
@@ -420,7 +530,14 @@ fn probe_macos_connectivity() -> HardwareConnectivity {
             if active {
                 cellular.connected = true;
             }
-        } else if (lower.contains("ethernet") || lower.contains("lan")) && !lower.contains("bridge") {
+        } else if (lower.contains("ethernet")
+            || lower.contains("thunderbolt")
+            || lower.contains("usb 10/100")
+            || lower.contains("ax88")
+            || lower.contains("r815")
+            || (lower.contains("lan") && !lower.contains("wlan") && !lower.contains("vlan")))
+            && !lower.contains("bridge")
+        {
             lan.available = true;
             let active = probe_macos_ifconfig(dev);
             if active && !lan.connected {
@@ -435,7 +552,7 @@ fn probe_macos_connectivity() -> HardwareConnectivity {
     // Fallback: if Wi-Fi already holds the primary LAN IP on this host, LAN reachability is connected too.
     if !lan.connected && wifi.connected {
         lan.connected = true;
-        if lan.interface.is_none() {
+        if wifi.interface.is_some() {
             lan.interface = wifi.interface.clone();
         }
         lan.available = true;
@@ -493,7 +610,16 @@ fn probe_linux_wifi_ssid() -> Option<String> {
         }
     }
     if let Ok(out) = std::process::Command::new("nmcli")
-        .args(["-t", "-f", "active,ssid", "dev", "wifi"])
+        .args([
+            "-t",
+            "-f",
+            "active,ssid",
+            "dev",
+            "wifi",
+            "list",
+            "--rescan",
+            "no",
+        ])
         .output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
@@ -580,7 +706,7 @@ fn probe_linux_connectivity() -> HardwareConnectivity {
     if !lan.connected && wifi.connected {
         lan.available = true;
         lan.connected = true;
-        if lan.interface.is_none() {
+        if wifi.interface.is_some() {
             lan.interface = wifi.interface.clone();
         }
     }
@@ -612,7 +738,7 @@ fn probe_linux_connectivity() -> HardwareConnectivity {
                 let kind = std::fs::read_to_string(p.join("type")).unwrap_or_default();
                 if kind.trim() == "bluetooth" {
                     let state = std::fs::read_to_string(p.join("state")).unwrap_or_default();
-                    if state.trim() == "0" {
+                    if state.trim() != "1" {
                         blocked = true;
                     }
                 }
@@ -631,51 +757,45 @@ fn probe_linux_connectivity() -> HardwareConnectivity {
 }
 
 #[cfg(target_os = "windows")]
-fn probe_windows_connectivity() -> HardwareConnectivity {
-    let wifi_out = std::process::Command::new("netsh")
-        .args(["wlan", "show", "interfaces"])
+fn run_windows_hidden(program: &str, args: &[&str]) -> String {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x08000000;
+    std::process::Command::new(program)
+        .args(args)
+        .creation_flags(CREATE_NO_WINDOW)
         .output()
         .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
+        .unwrap_or_default()
+}
+
+#[cfg(target_os = "windows")]
+fn probe_windows_connectivity() -> HardwareConnectivity {
+    let wifi_out = run_windows_hidden("netsh", &["wlan", "show", "interfaces"]);
     let wifi = parse_windows_wlan_output(&wifi_out);
 
-    let lan_out = std::process::Command::new("netsh")
-        .args(["interface", "show", "interface"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
+    let lan_out = run_windows_hidden("netsh", &["interface", "show", "interface"]);
     let mut lan = parse_windows_lan_output(&lan_out);
     if !lan.connected && wifi.connected {
         lan.available = true;
         lan.connected = true;
         lan.status = "connected";
+        if wifi.interface.is_some() {
+            lan.interface = wifi.interface.clone();
+        }
     }
 
-    let mbn_out = std::process::Command::new("netsh")
-        .args(["mbn", "show", "interfaces"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-    let mbn_lower = mbn_out.to_ascii_lowercase();
-    let cell_available = mbn_lower.contains("interface name") || mbn_out.contains("接口名称");
-    let cell_connected = cell_available && (mbn_lower.contains("connected") || mbn_out.contains("已连接"));
-    let cellular = ChannelConnectivity {
-        available: cell_available,
-        connected: cell_connected,
-        status: channel_status(cell_available, cell_connected),
-        interface: None,
-    };
+    let mbn_out = run_windows_hidden("netsh", &["mbn", "show", "interfaces"]);
+    let cellular = parse_windows_mbn_output(&mbn_out);
 
-    let bt_count: usize = std::process::Command::new("powershell")
-        .args([
+    let bt_out = run_windows_hidden(
+        "powershell",
+        &[
             "-NoProfile",
             "-Command",
             "(Get-PnpDevice -Class Bluetooth -Status OK -ErrorAction SilentlyContinue | Measure-Object).Count",
-        ])
-        .output()
-        .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
-        .unwrap_or(0);
+        ],
+    );
+    let bt_count: usize = bt_out.trim().parse().unwrap_or(0);
     let bt_available = bt_count > 0;
     let bluetooth = BluetoothConnectivity {
         available: bt_available,
@@ -714,9 +834,15 @@ Ethernet Address: 36:09:43:4a:62:80
 "#;
         let ports = parse_macos_hardware_ports(sample);
         assert_eq!(ports.len(), 3);
-        assert_eq!(ports[0], ("Ethernet Adapter (en4)".to_string(), "en4".to_string()));
+        assert_eq!(
+            ports[0],
+            ("Ethernet Adapter (en4)".to_string(), "en4".to_string())
+        );
         assert_eq!(ports[1], ("Wi-Fi".to_string(), "en0".to_string()));
-        assert_eq!(ports[2], ("Thunderbolt Bridge".to_string(), "bridge0".to_string()));
+        assert_eq!(
+            ports[2],
+            ("Thunderbolt Bridge".to_string(), "bridge0".to_string())
+        );
     }
 
     #[test]
@@ -766,11 +892,19 @@ Ethernet Address: 36:09:43:4a:62:80
 
     #[test]
     fn test_parse_ifconfig_active_and_sanitize_ssid() {
-        assert!(parse_ifconfig_active("\tmedia: autoselect\n\tstatus: active\n"));
+        assert!(parse_ifconfig_active(
+            "\tmedia: autoselect\n\tstatus: active\n"
+        ));
         assert!(!parse_ifconfig_active("\tstatus: inactive\n"));
         assert_eq!(sanitize_ssid(" <redacted> "), None);
-        assert_eq!(sanitize_ssid("You are not associated with an AirPort network."), None);
-        assert_eq!(sanitize_ssid("  CamThink-Lab  "), Some("CamThink-Lab".to_string()));
+        assert_eq!(
+            sanitize_ssid("You are not associated with an AirPort network."),
+            None
+        );
+        assert_eq!(
+            sanitize_ssid("  CamThink-Lab  "),
+            Some("CamThink-Lab".to_string())
+        );
     }
 
     #[test]
@@ -791,12 +925,78 @@ Admin State    State          Type             Interface Name
 -------------------------------------------------------------------------
 Enabled        Connected      Dedicated        Ethernet
 Enabled        Disconnected   Dedicated        Wi-Fi
+Enabled        Connected      Dedicated        vEthernet (WSL)
 "#;
         let lan = parse_windows_lan_output(lan_raw);
         assert!(lan.available);
         assert!(lan.connected);
         assert_eq!(lan.status, "connected");
         assert_eq!(lan.interface.as_deref(), Some("Ethernet"));
+
+        // Ensure a virtual adapter alone does not count as physical LAN connectivity
+        let lan_virtual_only = r#"
+Admin State    State          Type             Interface Name
+-------------------------------------------------------------------------
+Enabled        Connected      Dedicated        vEthernet (Default Switch)
+Enabled        Connected      Dedicated        Tailscale
+"#;
+        let lan_virt = parse_windows_lan_output(lan_virtual_only);
+        assert!(!lan_virt.available);
+        assert!(!lan_virt.connected);
+        assert_eq!(lan_virt.status, "unavailable");
+
+        // Ensure multi-adapter WLAN parsing does not mix State/SSID across blocks
+        let wlan_multi = r#"
+    Name                   : Wi-Fi 1
+    State                  : disconnected
+
+    Name                   : Wi-Fi 2
+    State                  : connected
+    SSID                   : Lab-Mesh
+"#;
+        let wifi2 = parse_windows_wlan_output(wlan_multi);
+        assert!(wifi2.connected);
+        assert_eq!(wifi2.interface.as_deref(), Some("Wi-Fi 2"));
+        assert_eq!(wifi2.ssid.as_deref(), Some("Lab-Mesh"));
+    }
+
+    #[test]
+    fn test_parse_windows_mbn_output_excludes_disconnected_substring() {
+        let mbn_disconnected = r#"
+There is 1 interface on the system:
+    Name               : Cellular
+    Interface name     : Mobile Broadband
+    State              : Disconnected
+"#;
+        let cell_off = parse_windows_mbn_output(mbn_disconnected);
+        assert!(cell_off.available);
+        assert!(!cell_off.connected);
+        assert_eq!(cell_off.status, "available");
+
+        let mbn_not_connected = r#"
+    Name               : Cellular
+    Interface name     : Mobile Broadband
+    State              : Not connected
+"#;
+        let cell_nc = parse_windows_mbn_output(mbn_not_connected);
+        assert!(cell_nc.available);
+        assert!(!cell_nc.connected);
+        assert_eq!(cell_nc.status, "available");
+
+        let mbn_connected = r#"
+    Name               : Cellular
+    Interface name     : Mobile Broadband
+    State              : Connected
+"#;
+        let cell_on = parse_windows_mbn_output(mbn_connected);
+        assert!(cell_on.available);
+        assert!(cell_on.connected);
+        assert_eq!(cell_on.status, "connected");
+
+        let mbn_none = "There is no Mobile Broadband interface";
+        let cell_none = parse_windows_mbn_output(mbn_none);
+        assert!(!cell_none.available);
+        assert_eq!(cell_none.status, "unavailable");
     }
 
     #[test]
@@ -804,7 +1004,9 @@ Enabled        Disconnected   Dedicated        Wi-Fi
         let info = get_cached_hardware_connectivity();
         assert!(["connected", "available", "unavailable"].contains(&info.lan.status));
         assert!(["connected", "available", "unavailable"].contains(&info.wifi.status));
-        assert!(["connected", "available", "disabled", "unavailable"].contains(&info.bluetooth.status));
+        assert!(
+            ["connected", "available", "disabled", "unavailable"].contains(&info.bluetooth.status)
+        );
         assert!(["connected", "available", "unavailable"].contains(&info.cellular.status));
     }
 }

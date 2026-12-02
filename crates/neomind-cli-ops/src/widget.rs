@@ -641,14 +641,8 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
                 "timeWindow": { "type": "last_24hours" }
             });
         }
-        "map-display"
-        | "custom-layer"
-        | "video-display"
-        | "web-display"
-        | "markdown-display"
-        | "section-header"
-        | "clock-banner"
-        | "alert-feed" => {
+        "map-display" | "custom-layer" | "video-display" | "web-display" | "markdown-display"
+        | "section-header" | "clock-banner" | "alert-feed" => {
             // Configured primarily via `config` (bindings / src / content / options)
         }
         _ if source == "extension" && has_data_source => {
@@ -715,14 +709,36 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
     // Fill concrete examples for complex built-in widgets so AI sees exact nested shapes
     match id {
         "led-indicator" => {
+            config_obj
+                .entry("variant".to_string())
+                .or_insert_with(|| json!("badge-card"));
             config_obj.entry("rules".to_string()).or_insert_with(|| {
                 json!([
                     { "threshold": { "operator": ">", "value": 80 }, "state": "error", "label": "High" },
                     { "threshold": { "operator": ">=", "value": 0 }, "state": "on", "label": "Normal" }
                 ])
             });
+            notes.push(
+                "Use `config.variant`: `badge-card` for compact h=1 status strips, and `\"label\": \"{{value}}\"` in a rule to render dynamic values like Wi-Fi SSID.".to_string(),
+            );
+        }
+        "progress-bar" => {
+            notes.push(
+                "Supports `config.variant`: `bar` (default), `segmented` (with `segments`, e.g. 20), `slim`, `striped`, or `gradient`.".to_string(),
+            );
+        }
+        "markdown-display" => {
+            config_obj
+                .entry("variant".to_string())
+                .or_insert_with(|| json!("callout"));
+            notes.push(
+                "Supports static `config.content` OR optional live `data_source` (`source: \"system\"`, `id: \"neomind\"`, `metricId: \"services_summary_md\"` or `\"host_summary_md\"`). Variants: `default`, `callout`, `minimal`.".to_string(),
+            );
         }
         "map-display" => {
+            config_obj
+                .entry("autoRegionMarker".to_string())
+                .or_insert_with(|| json!(true));
             config_obj.insert(
                 "bindings".to_string(),
                 json!([{
@@ -738,11 +754,11 @@ fn build_usage_example(id: &str, component: &serde_json::Value, source: &str) ->
                         "sourceId": "<device-id>",
                         "metricId": "<metric-name>"
                     },
-                    "position": { "lat": 39.9042, "lng": 116.4074 }
+                    "position": "auto"
                 }]),
             );
             notes.push(
-                "Add map markers inside `config.bindings` with `{lat, lng}` coordinates and a `dataSource` object.".to_string(),
+                "Add map markers in `config.bindings` (`position`: `{lat, lng}` or `\"auto\"`). Leave `config.center` omitted with `autoRegionMarker: true` to auto-center on the client region offline.".to_string(),
             );
         }
         "custom-layer" => {
@@ -1636,7 +1652,10 @@ mod tests {
             "builtin",
         );
         assert_eq!(dev_ex["params"][0]["data_source"]["type"], "device");
-        assert!(dev_ex["params"][0].get("config").and_then(|c| c.get("deviceBinding")).is_none());
+        assert!(dev_ex["params"][0]
+            .get("config")
+            .and_then(|c| c.get("deviceBinding"))
+            .is_none());
 
         let header_ex = build_usage_example(
             "section-header",

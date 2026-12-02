@@ -206,7 +206,8 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           showGlow: true,
           rules: [
             { values: 'Unavailable,Offline', state: 'off', label: 'Unavailable' },
-            { values: 'Available,Wired', state: 'off', label: 'Available' },
+            { values: 'Wired', state: 'off', label: 'Wired' },
+            { values: 'Available', state: 'off', label: 'Available' },
             { values: 'Connected,WiFi Active', state: 'on', label: 'Connected' },
             { state: 'on', label: '{{value}}' },
           ],

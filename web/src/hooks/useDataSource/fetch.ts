@@ -467,15 +467,12 @@ function resolvePrimaryHostIp(stats: any, inv: PlatformInventorySnapshot | null)
 }
 
 function resolveLanStatus(stats: any, inv: PlatformInventorySnapshot | null): string {
+  if (inv?.lanReachable === false) return 'Local Only'
   const hw = inv?.connectivity?.lan
   if (hw?.status === 'connected') return 'Connected'
   if (hw?.status === 'available') return 'Available'
-  if (hw?.status === 'unavailable') {
-    if (inv?.lanReachable === false) return 'Local Only'
-    return 'Unavailable'
-  }
+  if (hw?.status === 'unavailable') return 'Unavailable'
   if (inv?.lanReachable === true) return 'Connected'
-  if (inv?.lanReachable === false) return 'Local Only'
   if (getActiveNetworkInterfaces(stats?.networks).length > 0 || Boolean(inv?.networkIp)) {
     return 'Connected'
   }
@@ -546,20 +543,21 @@ async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnap
 
   platformInventoryInflight = (async () => {
     try {
-      const [{ api }, { fetchAPI }] = await Promise.all([
-        import('@/lib/api'),
-        import('@/lib/api/client'),
-      ])
+      const { fetchAPI } = await import('@/lib/api/client')
       const silent = { skipErrorToast: true, skipGlobalError: true }
-      const [agentsRes, transformsRes, messagesRes, llmRes, netRes, readyRes, extRes] = await Promise.allSettled([
-        api.listAgentSummaries(),
-        api.listTransforms(),
-        api.getMessages({ limit: '1' }),
-        api.listLlmBackends(),
+      const settled = await Promise.allSettled([
+        fetchAPI<any>('/agents?view=summary', silent),
+        fetchAPI<any>('/automations/transforms', silent),
+        fetchAPI<any>('/messages?limit=1', silent),
+        fetchAPI<any>('/llm-backends', silent),
         fetchAPI<any>('/system/network-info', silent),
         fetchAPI<any>('/health/ready', silent),
         fetchAPI<any>('/extensions', silent),
       ])
+      if (settled.every((res) => res.status === 'rejected')) {
+        return null
+      }
+      const [agentsRes, transformsRes, messagesRes, llmRes, netRes, readyRes, extRes] = settled
 
       const agentsList = agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value?.agents)
         ? agentsRes.value.agents
@@ -715,7 +713,7 @@ function buildServicesSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot
   const cellText = detectCellularStatus(stats?.networks, inv)
   lines.push(`- **Radio & Links**: LAN \`${lanText}\` · WiFi \`${wifiText}\` · BLE \`${bleText}\` · Cellular \`${cellText}\``)
 
-  const dbText = inv?.databaseReady === false ? 'Error' : 'OK'
+  const dbText = inv?.databaseReady === true ? 'OK' : inv?.databaseReady === false ? 'Error' : 'Unknown'
   const mqttText = inv?.mqttReady ? 'Embedded' : inv?.mqttReady === false ? 'External' : 'Unknown'
   const llmText = inv?.llmActiveBackend ? `\`${inv.llmActiveBackend}\` (${inv.llmBackendsTotal})` : 'None'
   const extCount = inv?.extensionsTotal ?? 0
@@ -823,7 +821,7 @@ export async function fetchSystemStats(metric: string): Promise<{ data: unknown;
       case 'cellular_status': value = detectCellularStatus(stats?.networks, inv); break
       case 'network_interfaces_count': value = getActiveNetworkInterfaces(stats?.networks).length; break
       case 'mqtt_status': value = inv?.mqttReady ? 'Running' : inv?.mqttReady === false ? 'External' : 'Unknown'; break
-      case 'database_status': value = inv?.databaseReady === false ? 'Error' : 'OK'; break
+      case 'database_status': value = inv?.databaseReady === true ? 'OK' : inv?.databaseReady === false ? 'Error' : 'Unknown'; break
       case 'extensions_total': value = inv?.extensionsTotal ?? 0; break
       case 'host_summary_md': value = buildHostSummaryMarkdown(stats, inv); break
       case 'services_summary_md': value = buildServicesSummaryMarkdown(stats, inv); break

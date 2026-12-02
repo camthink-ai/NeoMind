@@ -509,19 +509,22 @@ fn convert_layout(layout: &StoredLayout) -> DashboardLayout {
 fn widget_grid_defaults(component_type: &str) -> (u32, u32, u32, u32) {
     match component_type {
         "clock-banner" | "section-header" => (12, 1, 2, 1),
-        "value-card" | "metric-card" | "counter" | "led-indicator" | "progress-bar"
-        | "toggle-switch" => (3, 2, 2, 2),
+        "value-card" | "metric-card" | "counter" => (2, 1, 2, 1),
+        "led-indicator" | "toggle-switch" => (2, 1, 1, 1),
+        "progress-bar" => (4, 1, 2, 1),
+        "sparkline" => (4, 2, 2, 1),
         "gauge" => (4, 3, 2, 2),
-        "kpi-group" => (6, 2, 3, 2),
-        "sparkline" => (4, 2, 3, 2),
+        "kpi-group" => (6, 2, 2, 2),
         "device-card" => (4, 3, 3, 2),
         "status-table" => (6, 4, 3, 2),
         "alert-feed" => (6, 4, 3, 3),
         "line-chart" | "area-chart" | "bar-chart" => (6, 4, 4, 3),
         "pie-chart" => (4, 3, 2, 3),
-        "image-display" | "video-display" | "image-history" => (6, 4, 4, 3),
-        "markdown-display" | "web-display" => (6, 3, 3, 2),
-        "map-display" | "custom-layer" => (12, 5, 6, 4),
+        "image-display" | "markdown-display" | "custom-layer" => (4, 3, 2, 2),
+        "video-display" => (6, 4, 3, 2),
+        "web-display" => (6, 4, 3, 3),
+        "image-history" => (6, 5, 4, 3),
+        "map-display" => (6, 4, 4, 3),
         _ => (6, 4, 3, 2),
     }
 }
@@ -634,13 +637,34 @@ fn normalize_single_data_source(
                 mapped_metric.as_str(),
                 "process_cpu_percent"
                     | "process_memory_mb"
+                    | "process_threads"
                     | "data_dir_mb"
                     | "uptime_secs"
+                    | "uptime"
                     | "devices_total"
+                    | "device_count"
                     | "devices_online"
+                    | "online_devices"
                     | "devices_offline"
+                    | "offline_devices"
                     | "active_alerts"
+                    | "alerts_today"
+                    | "rules_total"
+                    | "rules_enabled"
                     | "rules_triggered_today"
+                    | "agents_total"
+                    | "agents_active"
+                    | "transforms_total"
+                    | "transforms_enabled"
+                    | "messages_total"
+                    | "llm_backends_total"
+                    | "llm_active_backend"
+                    | "llm_status"
+                    | "mqtt_status"
+                    | "database_status"
+                    | "extensions_total"
+                    | "host_summary_md"
+                    | "services_summary_md"
                     | "version"
             ) {
                 "neomind".to_string()
@@ -1227,7 +1251,11 @@ pub async fn list_dashboards_handler(
 }
 
 fn resolve_builtin_template(id: &str) -> Option<&'static StoredTemplate> {
-    let target = if id == "overview" { "system-health" } else { id };
+    let target = if id == "overview" {
+        "system-health"
+    } else {
+        id
+    };
     default_templates().iter().find(|t| t.id == target)
 }
 
@@ -2614,9 +2642,7 @@ fn redact_share_proxy_payload(
             {
                 strip_sensitive_execution_fields(exec_obj);
             }
-            if let Some(details_map) =
-                data_obj.get_mut("details").and_then(|d| d.as_object_mut())
-            {
+            if let Some(details_map) = data_obj.get_mut("details").and_then(|d| d.as_object_mut()) {
                 for entry in details_map.values_mut() {
                     if let Some(eo) = entry.as_object_mut() {
                         strip_sensitive_execution_fields(eo);
@@ -3931,8 +3957,8 @@ mod dto_contract_tests {
                 false,
             )
         };
-        // Mix charts before KPIs — auto-layout should put 3 KPIs balanced (4+4+4) on row 0,
-        // then 1 full-width chart (w=12) on row 2.
+        // Mix charts before KPIs — auto-layout should put 3 compact KPIs balanced (4+4+4, h=1) on row 0,
+        // then 1 full-width chart (w=12, h=4) on row 1.
         let mut batch = vec![
             mk("chart1", "line-chart"),
             mk("kpi1", "value-card"),
@@ -3940,17 +3966,18 @@ mod dto_contract_tests {
             mk("kpi3", "led-indicator"),
         ];
         auto_layout_components(&[], &mut batch, 12);
-        // First 3 items are KPIs at y=0, widths 4+4+4 = 12
+        // First 3 items are KPIs at y=0, widths 4+4+4 = 12, compact height h=1
         assert_eq!(batch[0].0.position.y, 0);
         assert_eq!(batch[0].0.position.x, 0);
         assert_eq!(batch[0].0.position.w, 4);
+        assert_eq!(batch[0].0.position.h, 1);
         assert_eq!(batch[1].0.position.x, 4);
         assert_eq!(batch[1].0.position.w, 4);
         assert_eq!(batch[2].0.position.x, 8);
         assert_eq!(batch[2].0.position.w, 4);
-        // Chart sits cleanly below at y=2, full width 12
+        // Chart sits cleanly below at y=1, full width 12
         assert_eq!(batch[3].0.id, "chart1");
-        assert_eq!(batch[3].0.position.y, 2);
+        assert_eq!(batch[3].0.position.y, 1);
         assert_eq!(batch[3].0.position.x, 0);
         assert_eq!(batch[3].0.position.w, 12);
         assert_eq!(batch[3].0.position.h, 4);
@@ -3980,7 +4007,7 @@ mod dto_contract_tests {
             true,
         )];
         auto_layout_components(&existing, &mut colliding, 12);
-        assert_eq!(colliding[0].0.position.y, 6);
+        assert_eq!(colliding[0].0.position.y, 5);
     }
 
     #[test]
@@ -4096,14 +4123,14 @@ mod dto_contract_tests {
     #[test]
     fn resolve_builtin_template_supports_system_health_and_overview_alias() {
         let sys = super::resolve_builtin_template("system-health").expect("system-health template");
-        assert_eq!(sys.components.len(), 9);
+        assert_eq!(sys.components.len(), 25);
         let overview = super::resolve_builtin_template("overview").expect("overview alias");
         assert_eq!(overview.id, "system-health");
         assert!(super::resolve_builtin_template("iot-overview").is_none());
         assert!(super::resolve_builtin_template("blank").is_some());
 
-        // Regression check: auto_layout_components preserves clock-banner (h=1), 3 gauges + KPI grid (y=1),
-        // two area charts (y=4), and bottom status-table + process trend chart (y=7).
+        // Regression check: auto_layout_components preserves the exact 25-component 12x17 mosaic
+        // including compact h=1 rows (row 0, row 1, row 5), w=2 GPU/Memory donut, and w=3 KPI/Table column.
         let req_components = super::template_components_to_create(sys).expect("convert template");
         let mut staged: Vec<_> = req_components
             .iter()
@@ -4121,13 +4148,87 @@ mod dto_contract_tests {
             ),
             (0, 0, 12, 1)
         );
-        assert_eq!(staged[1].0.id, "sys-cpu-gauge");
-        assert_eq!(staged[1].0.position.y, 1);
-        assert_eq!(staged[4].0.id, "sys-runtime-kpis");
-        assert_eq!(staged[4].0.position.y, 1);
-        assert_eq!(staged[5].0.position.y, 4);
-        assert_eq!(staged[6].0.position.y, 4);
-        assert_eq!(staged[7].0.position.y, 7);
-        assert_eq!(staged[8].0.position.y, 7);
+        // Row 1 compact h=1 tiles preserved
+        assert_eq!(staged[1].0.id, "sys-llm-status");
+        assert_eq!((staged[1].0.position.y, staged[1].0.position.h), (1, 1));
+        assert_eq!(staged[6].0.id, "sys-disk-bar");
+        assert_eq!(
+            (
+                staged[6].0.position.x,
+                staged[6].0.position.y,
+                staged[6].0.position.w,
+                staged[6].0.position.h
+            ),
+            (10, 1, 2, 1)
+        );
+        // Row 2 gauges + donut (w=2)
+        assert_eq!(staged[7].0.id, "sys-cpu-gauge");
+        assert_eq!(staged[7].0.position.y, 2);
+        assert_eq!(staged[11].0.id, "sys-mem-donut");
+        assert_eq!(
+            (
+                staged[11].0.position.x,
+                staged[11].0.position.y,
+                staged[11].0.position.w,
+                staged[11].0.position.h
+            ),
+            (10, 2, 2, 3)
+        );
+        // Row 5 connectivity strip (h=1)
+        assert_eq!(staged[12].0.id, "sys-lan-status");
+        assert_eq!((staged[12].0.position.y, staged[12].0.position.h), (5, 1));
+        // Row 6..16 mosaic
+        assert_eq!(staged[16].0.id, "sys-runtime-kpis");
+        assert_eq!(
+            (
+                staged[16].0.position.x,
+                staged[16].0.position.y,
+                staged[16].0.position.w
+            ),
+            (0, 6, 3)
+        );
+        assert_eq!(staged[24].0.id, "sys-net-trend");
+        assert_eq!(
+            (
+                staged[24].0.position.x,
+                staged[24].0.position.y,
+                staged[24].0.position.w,
+                staged[24].0.position.h
+            ),
+            (0, 13, 8, 4)
+        );
+    }
+
+    #[test]
+    fn widget_grid_defaults_and_neomind_scope_match_frontend_parity() {
+        assert_eq!(super::widget_grid_defaults("value-card"), (2, 1, 2, 1));
+        assert_eq!(super::widget_grid_defaults("led-indicator"), (2, 1, 1, 1));
+        assert_eq!(super::widget_grid_defaults("progress-bar"), (4, 1, 2, 1));
+        assert_eq!(super::widget_grid_defaults("kpi-group"), (6, 2, 2, 2));
+        assert_eq!(super::widget_grid_defaults("image-display"), (4, 3, 2, 2));
+        assert_eq!(
+            super::widget_grid_defaults("markdown-display"),
+            (4, 3, 2, 2)
+        );
+        assert_eq!(super::widget_grid_defaults("map-display"), (6, 4, 4, 3));
+
+        for metric in [
+            "llm_status",
+            "llm_active_backend",
+            "mqtt_status",
+            "database_status",
+            "agents_total",
+            "services_summary_md",
+            "host_summary_md",
+            "process_threads",
+        ] {
+            let mut ds = serde_json::json!({ "source": "system", "field": metric });
+            super::normalize_single_data_source(ds.as_object_mut().unwrap(), "value-card");
+            assert_eq!(
+                ds["id"], "neomind",
+                "metric {} should default to neomind scope",
+                metric
+            );
+        }
     }
 }

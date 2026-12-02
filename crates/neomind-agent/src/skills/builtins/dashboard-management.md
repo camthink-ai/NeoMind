@@ -386,8 +386,8 @@ When zero IoT devices are connected, use `system` sources or the built-in system
   - For **any** device, extension, or business dashboard — or whenever the user names specific metrics, devices, or widgets — create an empty dashboard (`neomind dashboard create --name "<NAME>"`) or pass `--template blank` and tailor components via `neomind dashboard add-components`.
   - **NEVER** combine `--template` with `--components` (the API rejects it with `400`). Template IDs are not mutable dashboard IDs — always use the UUID returned by `create` for `get` / `add-components` / `update`.
 - **Built-in system sources (`source: "system"`)**:
-  - `id: "host"` (`source: "system"`, `type: "system"`): `cpu_usage`, `memory_percent`, `used_memory_gb`, `available_memory_gb`, `free_memory_gb`, `disk_usage_percent`, `disk_used_gb`, `disk_free_gb`, `net_rx_kbps`, `net_tx_kbps`, `cpu_temp_c`, `gpu_usage`, `gpu_memory_percent`
-  - `id: "neomind"` (`source: "system"`, `type: "system"`): `process_cpu_percent`, `process_memory_mb`, `data_dir_mb`, `uptime_secs`, `devices_total`, `devices_online`, `devices_offline`, `active_alerts`, `rules_triggered_today`
+  - `id: "host"` (`source: "system"`, `type: "system"`): `cpu_usage`, `memory_percent`, `used_memory_gb`, `available_memory_gb`, `free_memory_gb`, `disk_usage_percent`, `disk_used_gb`, `disk_free_gb`, `net_rx_kbps`, `net_tx_kbps`, `cpu_temp_c`, `gpu_usage`, `gpu_memory_percent`, `host_ip`, `lan_status`, `wifi_ssid`, `bluetooth_status`, `cellular_status`, `network_interfaces_count`
+  - `id: "neomind"` (`source: "system"`, `type: "system"`): `process_cpu_percent`, `process_memory_mb`, `process_threads`, `data_dir_mb`, `uptime_secs`, `devices_total`, `devices_online`, `devices_offline`, `active_alerts`, `alerts_today`, `rules_total`, `rules_enabled`, `rules_triggered_today`, `agents_total`, `agents_active`, `transforms_total`, `transforms_enabled`, `messages_total`, `llm_backends_total`, `llm_active_backend`, `llm_status`, `mqtt_status`, `database_status`, `extensions_total`, `host_summary_md`, `services_summary_md`, `version`
 
 ### Common DataSource Errors
 
@@ -406,31 +406,31 @@ When zero IoT devices are connected, use `system` sources or the built-in system
 
 | Category | Types | Min Size | Recommended |
 |----------|-------|----------|-------------|
-| Indicators | `value-card` | 3x2 | 3x2 or 4x2 |
-| Indicators | `led-indicator` | 2x2 | 2x2 |
-| Indicators | `sparkline` | 3x2 | 4x2 |
-| Indicators | `progress-bar` | 3x1 | 4x1 |
-| Indicators | `gauge` | 2x2 | 3x3 |
-| Indicators | `kpi-group` | 4x2 | 6x3 |
-| Charts | `line-chart` | 6x3 | 12x4 |
-| Charts | `area-chart` | 6x3 | 12x4 |
-| Charts | `bar-chart` | 6x3 | 12x4 |
-| Charts | `pie-chart` | 4x4 | 4x4 |
-| Controls | `toggle-switch` (`config.controlMode`: `dialog` / `switch` / `slider` / `segmented`) | 2x2 | 2x2 |
-| Display | `clock-banner` | 6x1 | 12x1 |
-| Display | `section-header` | 4x1 | 12x1 |
-| Display | `status-table` (`config.tableMode`: `metrics` / `devices`) | 4x3 | 12x4 |
-| Display | `markdown-display` | 12x2 | 12x4 |
-| Display | `image-display` | 4x3 | 6x4 |
-| Display | `image-history` | 6x4 | 12x4 |
-| Display | `web-display` | 6x4 | 12x4 |
-| Spatial | `map-display` | 6x4 | 12x6 |
-| Spatial | `video-display` | 6x4 | 12x6 |
-| Layout | `custom-layer` | 6x4 | 12x6 |
-| Business | `device-card` | 4x3 | 6x3 |
-| Business | `alert-feed` | 4x3 | 5x4 |
-| Business | `agent-monitor-widget` | 6x4 | 12x6 |
-| Business | `ai-analyst` | 12x4 | 12x6 |
+| Indicators | `value-card` (`config.variant`: `default`/`minimal`/`accent`/`sparkline-bg`/`compact`) | 2x1 | 2x1 or 3x1 |
+| Indicators | `led-indicator` (`config.variant`: `default`/`badge-card`/`pill`/`dot`) | 1x1 | 2x1 or 3x1 |
+| Indicators | `sparkline` | 2x1 | 4x2 or 5x2 |
+| Indicators | `progress-bar` (`config.variant`: `bar`/`segmented`/`slim`/`striped`/`gradient`) | 2x1 | 2x1 or 4x1 |
+| Indicators | `gauge` (`config.variant`: `arc`/`semi`/`ring`) | 2x2 | 2x3 or 3x3 |
+| Indicators | `kpi-group` (`config.variant`: `grid`/`strip`/`icon`/`bordered`) | 2x2 | 3x3 or 6x2 |
+| Charts | `line-chart` | 4x3 | 6x4 or 8x4 |
+| Charts | `area-chart` | 4x3 | 4x3 or 6x3 |
+| Charts | `bar-chart` | 4x3 | 6x4 or 12x4 |
+| Charts | `pie-chart` (`config.variant`: `pie`/`donut`) | 2x3 | 2x3 or 4x3 |
+| Controls | `toggle-switch` (`config.controlMode`: `dialog` / `switch` / `slider` / `segmented`) | 1x1 | 2x1 |
+| Display | `clock-banner` (`config.variant`: `default`/`split`/`minimal`/`hero`) | 2x1 | 12x1 |
+| Display | `section-header` (use sparingly; prefer card grouping) | 2x1 | 12x1 |
+| Display | `status-table` (`config.tableMode`: `metrics` / `devices`) | 3x2 | 3x4 or 6x4 |
+| Display | `markdown-display` (`config.variant`: `default`/`callout`/`minimal`; supports static `config.content` OR live `data_source`) | 2x2 | 4x3 or 4x5 |
+| Display | `image-display` | 2x2 | 4x3 or 4x5 |
+| Display | `image-history` | 4x3 | 6x5 |
+| Display | `web-display` | 3x3 | 6x4 |
+| Spatial | `map-display` (`autoRegionMarker: true`, omit `center` to auto-center offline) | 4x3 | 5x5 or 6x4 |
+| Spatial | `video-display` | 3x2 | 6x4 |
+| Layout | `custom-layer` | 2x2 | 6x4 |
+| Business | `device-card` | 3x2 | 4x3 |
+| Business | `alert-feed` | 3x3 | 6x4 |
+| Business | `agent-monitor-widget` | 4x4 | 6x5 |
+| Business | `ai-analyst` | 3x3 | 4x5 |
 
 ## Layout Design Guide
 
@@ -452,10 +452,11 @@ When zero IoT devices are connected, use `system` sources or the built-in system
 | Full width | 0, w=12 | Single chart spanning all columns |
 
 ### Layout Principles
-1. **Same-type indicators on the same row** (value-cards at y=0)
-2. **Charts get a full row** (w=12)
-3. **New components start after existing ones** — y = max(existing y + h)
-4. **No overlap** — each component needs unique x,y coordinates
+1. **Compact top header & h=1 KPI/status strips** — Put `clock-banner` (`variant: "split"`, `12x1`) at y=0, and pack compact `value-card` (`h=1`), `led-indicator` (`variant: "badge-card"`, `h=1`), or `progress-bar` (`variant: "segmented"`, `h=1`) tiles cleanly into 12-column rows (`6x2` or `4x3`). Use `"label": "{{value}}"` on `led-indicator` rules when you want the live string value (e.g., SSID or host IP) displayed inside the badge.
+2. **Use expressive variants & mosaic balance** — Pair `gauge` (`variant: "arc"`, `2x3` or `3x3`) with `area-chart` / `line-chart` (`4x3` or `6x3`) and `pie-chart` (`variant: "donut"`, `2x3`) on the same row. `kpi-group` (`variant: "icon"`) automatically adapts into a compact vertical rail when placed in narrow `w=2..3` side columns alongside charts/maps.
+3. **Avoid unnecessary `section-header` dividers** — Prefer visual grouping, card titles, and clean row transitions over extra `section-header` spacer rows.
+4. **Region-aware `map-display` & live `markdown-display`** — For `map-display`, set `config.autoRegionMarker: true` and omit `config.center` unless the user specifies exact coordinates (it automatically resolves the client region offline). For `markdown-display`, use `config.variant: "callout"` with either static `config.content` or live system `data_source` (`services_summary_md` / `host_summary_md`).
+5. **New components start after existing ones** — y = max(existing y + h), and never overlap coordinates (`x`, `y`).
 
 ### Layout Templates
 
@@ -525,9 +526,9 @@ neomind dashboard add-components <ID> --components '[
 ]'
 ```
 
-## Static Content (no data binding)
+## Static Content or Live Summaries (`markdown-display`)
 
-**Only** `markdown-display` + `config.content` is for static text. Never put `"data"` / `"label"` on value-card.
+For static notes or headers without a telemetry binding, use `markdown-display` + `config.content` (or attach `source: "system", id: "neomind", metricId: "services_summary_md"` for live runtime Markdown). Never put `"data"` / `"label"` on value-card.
 
 ```json
 {

@@ -1017,7 +1017,7 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         category: "indicators".into(),
         version: "1.0.0".into(),
         author: Some("NeoMind".into()),
-        size_constraints: sc(2, 1, 2, 2, 6, 4),
+        size_constraints: sc(2, 1, 2, 1, 6, 4),
         has_data_source: true,
         max_data_sources: Some(1),
         has_display_config: true,
@@ -1037,7 +1037,11 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "description": "Card variant style"}
+                    "variant": {"type": "string", "enum": ["default", "minimal", "accent", "sparkline-bg", "compact"], "default": "default", "description": "Card variant style"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
+                    "valueFormat": {"type": "string", "description": "Value formatter (e.g. number, duration)"},
+                    "icon": {"type": "string", "description": "Lucide icon name"},
+                    "label": {"type": "string", "description": "Optional subtitle/label override"}
                 }
             }
         })),
@@ -1107,13 +1111,15 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                                 "values": {"type": "string", "description": "Comma-separated string values to match (e.g. 'on,true,1')"},
                                 "pattern": {"type": "string", "description": "Regex pattern to match string values"},
                                 "state": {"type": "string", "enum": ["on", "off", "error", "warning", "unknown"]},
-                                "label": {"type": "string", "description": "Optional status label"},
+                                "label": {"type": "string", "description": "Optional status label (supports {{value}} placeholder for dynamic values such as SSID)"},
                                 "color": {"type": "string", "description": "Optional custom hex/CSS color"}
                             },
                             "required": ["state"]
                         }
                     },
+                    "variant": {"type": "string", "enum": ["default", "badge-card", "pill", "dot"], "default": "default", "description": "Visual presentation style"},
                     "defaultState": {"type": "string", "enum": ["on", "off", "error", "warning", "unknown"], "default": "unknown"},
+                    "icon": {"type": "string", "description": "Optional Lucide icon name"},
                     "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"},
                     "showCard": {"type": "boolean", "default": true},
                     "showGlow": {"type": "boolean", "default": true},
@@ -1205,7 +1211,14 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "variant": {"type": "string", "description": "Bar variant style"}
+                    "variant": {"type": "string", "enum": ["bar", "segmented", "slim", "striped", "gradient"], "default": "bar", "description": "Bar variant style"},
+                    "segments": {"type": "integer", "default": 20, "description": "Number of discrete blocks when variant='segmented'"},
+                    "size": {"type": "string", "enum": ["sm", "md"], "default": "md"},
+                    "max": {"type": "number", "default": 100},
+                    "target": {"type": "number", "description": "Optional target threshold marker"},
+                    "warningThreshold": {"type": "number"},
+                    "dangerThreshold": {"type": "number"},
+                    "showPercentage": {"type": "boolean", "default": true}
                 }
             }
         })),
@@ -1361,7 +1374,7 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         category: "charts".into(),
         version: "1.0.0".into(),
         author: Some("NeoMind".into()),
-        size_constraints: sc(2, 2, 4, 4, 8, 8),
+        size_constraints: sc(2, 3, 4, 3, 12, 8),
         has_data_source: true,
         max_data_sources: Some(5),
         has_display_config: true,
@@ -1461,14 +1474,14 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let markdown_display = ComponentManifest {
         id: "markdown-display".into(),
         name: json!("Markdown Display"),
-        description: json!("Render markdown content in dashboard"),
+        description: json!("Render static markdown text or live system/device markdown summaries"),
         icon: "box".into(),
         category: "display".into(),
         version: "1.0.0".into(),
         author: Some("NeoMind".into()),
-        size_constraints: sc(2, 2, 4, 3, 12, 8),
-        has_data_source: false,
-        max_data_sources: Some(0),
+        size_constraints: sc(2, 2, 4, 3, 12, 12),
+        has_data_source: true,
+        max_data_sources: Some(1),
         has_display_config: true,
         has_actions: false,
         has_device_binding: false,
@@ -1478,10 +1491,10 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
-                    "content": {"type": "string", "description": "Markdown content to render"},
-                    "variant": {"type": "string", "enum": ["default", "compact", "card"], "default": "default"}
-                },
-                "required": ["content"]
+                    "content": {"type": "string", "description": "Static markdown content (used when data_source is omitted)"},
+                    "variant": {"type": "string", "enum": ["default", "callout", "minimal"], "default": "default"},
+                    "size": {"type": "string", "enum": ["sm", "md", "lg"], "default": "md"}
+                }
             }
         })),
         default_config: Some(json!({"config": {"content": "# Title\n\nContent here"}})),
@@ -1629,7 +1642,7 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         category: "spatial".into(),
         version: "1.0.0".into(),
         author: Some("NeoMind".into()),
-        size_constraints: sc(3, 3, 6, 4, 12, 8),
+        size_constraints: sc(4, 3, 6, 4, 12, 12),
         has_data_source: false,
         max_data_sources: Some(10),
         has_display_config: true,
@@ -1648,19 +1661,21 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
                 "properties": {
                     "center": {
                         "type": "object",
-                        "description": "Map center coordinates",
+                        "description": "Optional map center coordinates (omit to auto-center to client timezone/locale region offline)",
                         "properties": {
                             "lat": {"type": "number"},
                             "lng": {"type": "number"}
                         },
                         "required": ["lat", "lng"]
                     },
-                    "zoom": {"type": "number", "default": 12, "description": "Initial zoom level (1-18)"},
-                    "minZoom": {"type": "number", "default": 3},
+                    "autoRegionMarker": {"type": "boolean", "default": true, "description": "Show default region marker automatically when no explicit bindings/center are provided"},
+                    "zoom": {"type": "number", "default": 10, "description": "Initial zoom level (1-18)"},
+                    "minZoom": {"type": "number", "default": 2},
                     "maxZoom": {"type": "number", "default": 18},
                     "tileLayer": {"type": "string", "enum": ["osm", "satellite", "dark"], "default": "osm"},
                     "markerColor": {"type": "string", "description": "Default marker color"},
                     "showControls": {"type": "boolean", "default": true},
+                    "showLayers": {"type": "boolean", "default": true},
                     "showFullscreen": {"type": "boolean", "default": true},
                     "interactive": {"type": "boolean", "default": true},
                     "bindings": {
@@ -1691,12 +1706,12 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
         })),
         default_config: Some(json!({
             "config": {
-                "center": {"lat": 39.9042, "lng": 116.4074},
-                "zoom": 12,
+                "zoom": 10,
                 "tileLayer": "osm",
                 "showControls": true,
                 "showFullscreen": true,
                 "interactive": true,
+                "autoRegionMarker": true,
                 "bindings": []
             }
         })),
@@ -1964,12 +1979,14 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let kpi_group = ComponentManifest {
         id: "kpi-group".into(),
         name: json!("KPI Group"),
-        description: json!("Multi-metric KPI summary grid displaying 2 to 6 metrics in one aligned card"),
+        description: json!(
+            "Multi-metric KPI summary grid displaying 2 to 6 metrics in one aligned card"
+        ),
         icon: "layout-grid".into(),
         category: "indicators".into(),
         version: "1.0.0".into(),
         author: Some("NeoMind".into()),
-        size_constraints: sc(3, 2, 6, 2, 12, 4),
+        size_constraints: sc(2, 2, 6, 2, 12, 8),
         has_data_source: true,
         max_data_sources: Some(6),
         has_display_config: true,
@@ -1986,6 +2003,8 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
+                    "variant": {"type": "string", "enum": ["grid", "strip", "icon", "bordered"], "default": "grid"},
+                    "size": {"type": "string", "enum": ["sm", "md"], "default": "md"},
                     "columns": {"type": "string", "enum": ["auto", "2", "3", "4"], "default": "auto"},
                     "cardStyle": {"type": "string", "enum": ["default", "minimal", "accent"], "default": "default"}
                 }
@@ -2043,7 +2062,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let status_table = ComponentManifest {
         id: "status-table".into(),
         name: json!("Status Table"),
-        description: json!("Dense status table for multi-metric monitoring or device fleet overview"),
+        description: json!(
+            "Dense status table for multi-metric monitoring or device fleet overview"
+        ),
         icon: "table".into(),
         category: "display".into(),
         version: "1.0.0".into(),
@@ -2081,7 +2102,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let clock_banner = ComponentManifest {
         id: "clock-banner".into(),
         name: json!("Clock Banner"),
-        description: json!("Live digital clock and date banner with optional system/device summary pills"),
+        description: json!(
+            "Live digital clock and date banner with optional system/device summary pills"
+        ),
         icon: "clock".into(),
         category: "display".into(),
         version: "1.0.0".into(),
@@ -2098,6 +2121,7 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
             "config": {
                 "type": "object",
                 "properties": {
+                    "variant": {"type": "string", "enum": ["default", "split", "minimal", "hero"], "default": "default"},
                     "hourFormat": {"type": "string", "enum": ["24h", "12h"], "default": "24h"},
                     "showSeconds": {"type": "boolean", "default": true},
                     "showDate": {"type": "boolean", "default": true},
@@ -2120,7 +2144,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let device_card = ComponentManifest {
         id: "device-card".into(),
         name: json!("Device Card"),
-        description: json!("All-in-one device card showing online status, key metrics, and quick commands"),
+        description: json!(
+            "All-in-one device card showing online status, key metrics, and quick commands"
+        ),
         icon: "cpu".into(),
         category: "business".into(),
         version: "1.0.0".into(),
@@ -2167,7 +2193,9 @@ fn builtin_component_list() -> Vec<ComponentManifest> {
     let alert_feed = ComponentManifest {
         id: "alert-feed".into(),
         name: json!("Alert Feed"),
-        description: json!("Live operations feed of system alerts and rule notifications with acknowledge action"),
+        description: json!(
+            "Live operations feed of system alerts and rule notifications with acknowledge action"
+        ),
         icon: "bell".into(),
         category: "business".into(),
         version: "1.0.0".into(),

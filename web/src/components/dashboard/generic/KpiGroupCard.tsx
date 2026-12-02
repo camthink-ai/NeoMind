@@ -301,28 +301,27 @@ export const KpiGroupCard = memo(function KpiGroupCard({
     })
   }, [sources, sourcesKey, data, items, showTrend, t, i18n.language])
 
-  const bodyRef = useRef<HTMLDivElement | null>(null)
+  const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null)
   const [containerWidth, setContainerWidth] = useState(0)
 
   useEffect(() => {
-    const el = bodyRef.current
-    if (!el) return
+    if (!bodyEl) return
     const updateWidth = (raw: number) => {
       const next = Math.round(raw)
       if (next > 0) {
         setContainerWidth((prev) => (prev === next ? prev : next))
       }
     }
-    updateWidth(el.getBoundingClientRect().width)
+    updateWidth(bodyEl.getBoundingClientRect().width)
     if (typeof ResizeObserver === 'undefined') return
     const observer = new ResizeObserver((entries) => {
       for (const entry of entries) {
         updateWidth(entry.contentRect.width)
       }
     })
-    observer.observe(el)
+    observer.observe(bodyEl)
     return () => observer.disconnect()
-  }, [])
+  }, [bodyEl])
 
   const colCount = useMemo(() => {
     if (columns !== 'auto') return Math.max(1, Math.min(4, Number(columns) || 1))
@@ -355,7 +354,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
-        <div ref={bodyRef} className="flex flex-col flex-1 min-h-0 min-w-0">
+        <div ref={setBodyEl} className="flex flex-col flex-1 min-h-0 min-w-0">
           {variant === 'list' ? (
             <div className="flex flex-col gap-2 flex-1 min-h-0">
               {Array.from({ length: Math.min(sources.length || 3, 8) }).map((_, i) => (
@@ -767,7 +766,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
       accentColor={indicatorColors.primary.base}
       className={className}
     >
-      <div ref={bodyRef} className="flex flex-col flex-1 min-h-0 min-w-0">
+      <div ref={setBodyEl} className="flex flex-col flex-1 min-h-0 min-w-0">
         {renderCellBody()}
       </div>
     </WidgetCardFrame>

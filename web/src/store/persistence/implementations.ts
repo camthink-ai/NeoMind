@@ -247,13 +247,26 @@ export class LocalStorageDashboardStorage implements DashboardStorage {
   }
 }
 
+function findAuthoredComponent(
+  authored: Dashboard['components'],
+  savedComp: Dashboard['components'][number],
+  idx: number,
+) {
+  if (savedComp.id) {
+    const byId = authored.find((c) => c.id === savedComp.id)
+    if (byId) return byId
+  }
+  return authored[idx]
+}
+
 function positionsDiffer(
   authored: Dashboard['components'],
   saved: Dashboard['components'],
 ): boolean {
   if (authored.length !== saved.length) return false
-  for (let i = 0; i < authored.length; i++) {
-    const a = authored[i]?.position
+  for (let i = 0; i < saved.length; i++) {
+    const match = findAuthoredComponent(authored, saved[i], i)
+    const a = match?.position
     const s = saved[i]?.position
     if (!a || !s) continue
     if (a.x !== s.x || a.y !== s.y || a.w !== s.w || a.h !== s.h) {
@@ -277,10 +290,13 @@ async function createWithAuthoredPositions(
         created.id,
         toUpdateDashboardDTO({
           ...created,
-          components: created.components.map((comp, idx) => ({
-            ...comp,
-            position: { ...dashboard.components[idx].position },
-          })),
+          components: created.components.map((comp, idx) => {
+            const match = findAuthoredComponent(dashboard.components, comp, idx)
+            return {
+              ...comp,
+              position: match ? { ...match.position } : comp.position,
+            }
+          }),
         }),
       )
       return fromDashboardDTO(patched)

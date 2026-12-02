@@ -240,7 +240,7 @@ static TEMPLATES_CACHE: OnceLock<Vec<DashboardTemplate>> = OnceLock::new();
 /// Templates are created only once on first access and cached for lifetime of process.
 pub fn default_templates() -> &'static Vec<DashboardTemplate> {
     TEMPLATES_CACHE.get_or_init(|| {
-        let sys_latest = |id: &str, metric: &str| {
+        let sys_latest_r = |id: &str, metric: &str, refresh: u64| {
             serde_json::json!({
                 "type": "system",
                 "source": "system",
@@ -251,9 +251,10 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                 "metricId": metric,
                 "systemMetric": metric,
                 "mode": "latest",
-                "refresh": 5
+                "refresh": refresh
             })
         };
+        let sys_latest = |id: &str, metric: &str| sys_latest_r(id, metric, 5);
         let sys_series = |id: &str, metric: &str| {
             serde_json::json!({
                 "type": "system",
@@ -275,23 +276,97 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
             DashboardTemplate {
                 id: "system-health".to_string(),
                 name: "Host & System Monitor".to_string(),
-                description: "Zero-device edge host CPU, memory, disk, network, and NeoMind runtime monitor".to_string(),
+                description: "High-density live view of host CPU, memory, disk, network, connectivity, services, and LLM runtime — zero devices required".to_string(),
                 category: "overview".to_string(),
                 icon: Some("Activity".to_string()),
                 layout: DashboardLayout::default_layout(),
                 components: vec![
+                    // Row 0: Split live header strip (12 cols)
                     serde_json::json!({
                         "id": "sys-clock",
                         "type": "clock-banner",
                         "title": "Host & System Monitor",
                         "position": { "x": 0, "y": 0, "w": 12, "h": 1 },
-                        "config": { "hourFormat": "24h", "showSeconds": true, "showDate": true, "showSystemSummary": true }
+                        "config": {
+                            "variant": "split",
+                            "hourFormat": "24h",
+                            "showSeconds": true,
+                            "showDate": true,
+                            "showSystemSummary": true
+                        }
                     }),
+                    // Row 1 (y=1, h=1): 6 compact h=1 status tiles across 12 cols
+                    serde_json::json!({
+                        "id": "sys-llm-status",
+                        "type": "led-indicator",
+                        "title": "LLM Service",
+                        "position": { "x": 0, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("neomind", "llm_status", 15),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "unknown",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "online", "state": "on", "label": "Ready" },
+                                { "values": "error", "state": "error", "label": "Error" },
+                                { "values": "unconfigured", "state": "warning", "label": "Unconfigured" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-llm-backend",
+                        "type": "value-card",
+                        "title": "Active LLM",
+                        "position": { "x": 2, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("neomind", "llm_active_backend", 15),
+                        "config": { "variant": "default", "size": "sm", "icon": "sparkles" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-host-ip",
+                        "type": "value-card",
+                        "title": "Host IP",
+                        "position": { "x": 4, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("host", "host_ip", 30),
+                        "config": { "variant": "default", "size": "sm", "icon": "globe" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-uptime",
+                        "type": "value-card",
+                        "title": "Server Uptime",
+                        "position": { "x": 6, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("neomind", "uptime_secs", 10),
+                        "config": { "variant": "default", "size": "sm", "valueFormat": "duration", "icon": "clock" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-neomind-ram",
+                        "type": "value-card",
+                        "title": "NeoMind RAM",
+                        "position": { "x": 8, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_series("neomind", "process_memory_mb"),
+                        "config": { "variant": "sparkline-bg", "size": "sm", "unit": "MB", "showTrend": true, "icon": "cpu" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-disk-bar",
+                        "type": "progress-bar",
+                        "title": "Disk Usage",
+                        "position": { "x": 10, "y": 1, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("host", "disk_usage_percent", 15),
+                        "config": {
+                            "variant": "segmented",
+                            "size": "sm",
+                            "max": 100,
+                            "target": 80,
+                            "warningThreshold": 80,
+                            "dangerThreshold": 95,
+                            "showPercentage": true
+                        }
+                    }),
+                    // Row 2..4 (y=2, h=3): Compute & Memory — CPU/Memory/GPU Arc Gauges (2+2+2) + Area Trend (4) + Memory Donut (2)
                     serde_json::json!({
                         "id": "sys-cpu-gauge",
                         "type": "gauge",
                         "title": "CPU",
-                        "position": { "x": 0, "y": 1, "w": 2, "h": 3 },
+                        "position": { "x": 0, "y": 2, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "cpu_usage"),
                         "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 70, "dangerThreshold": 90 }
                     }),
@@ -299,38 +374,23 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                         "id": "sys-mem-gauge",
                         "type": "gauge",
                         "title": "Memory",
-                        "position": { "x": 2, "y": 1, "w": 2, "h": 3 },
+                        "position": { "x": 2, "y": 2, "w": 2, "h": 3 },
                         "data_source": sys_latest("host", "memory_percent"),
                         "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 75, "dangerThreshold": 90 }
                     }),
                     serde_json::json!({
-                        "id": "sys-disk-gauge",
+                        "id": "sys-gpu-gauge",
                         "type": "gauge",
-                        "title": "Disk",
-                        "position": { "x": 4, "y": 1, "w": 2, "h": 3 },
-                        "data_source": sys_latest("host", "disk_usage_percent"),
+                        "title": "GPU",
+                        "position": { "x": 4, "y": 2, "w": 2, "h": 3 },
+                        "data_source": sys_latest("host", "gpu_usage"),
                         "config": { "variant": "arc", "min": 0, "max": 100, "unit": "%", "warningThreshold": 80, "dangerThreshold": 95 }
-                    }),
-                    serde_json::json!({
-                        "id": "sys-runtime-kpis",
-                        "type": "kpi-group",
-                        "title": "Host & Runtime Overview",
-                        "position": { "x": 6, "y": 1, "w": 6, "h": 3 },
-                        "data_source": [
-                            sys_latest("host", "used_memory_gb"),
-                            sys_latest("host", "disk_free_gb"),
-                            sys_latest("neomind", "data_dir_mb"),
-                            sys_latest("neomind", "process_cpu_percent"),
-                            sys_latest("neomind", "process_memory_mb"),
-                            sys_latest("neomind", "uptime_secs")
-                        ],
-                        "config": { "columns": 3, "showTrend": true }
                     }),
                     serde_json::json!({
                         "id": "sys-cpu-mem-trend",
                         "type": "area-chart",
                         "title": "CPU & Memory Trend",
-                        "position": { "x": 0, "y": 4, "w": 6, "h": 3 },
+                        "position": { "x": 6, "y": 2, "w": 4, "h": 3 },
                         "data_source": [
                             sys_series("host", "cpu_usage"),
                             sys_series("host", "memory_percent")
@@ -338,42 +398,211 @@ pub fn default_templates() -> &'static Vec<DashboardTemplate> {
                         "config": { "unit": "%", "showLegend": true, "showSummary": true, "showGrid": true }
                     }),
                     serde_json::json!({
-                        "id": "sys-net-trend",
-                        "type": "area-chart",
-                        "title": "Network I/O",
-                        "position": { "x": 6, "y": 4, "w": 6, "h": 3 },
+                        "id": "sys-mem-donut",
+                        "type": "pie-chart",
+                        "title": "Memory Allocation",
+                        "position": { "x": 10, "y": 2, "w": 2, "h": 3 },
                         "data_source": [
-                            sys_series("host", "net_rx_kbps"),
-                            sys_series("host", "net_tx_kbps")
+                            sys_latest("host", "used_memory_gb"),
+                            sys_latest("host", "available_memory_gb")
                         ],
-                        "config": { "unit": "KB/s", "showLegend": true, "showSummary": true, "showGrid": true }
+                        "config": { "variant": "donut", "innerRadius": "58%", "outerRadius": "82%", "showLegend": true, "unit": "GB" }
+                    }),
+                    // Row 5 (y=5, h=1): Dedicated 4-Channel Connectivity Status Strip (3+3+3+3 = 12)
+                    serde_json::json!({
+                        "id": "sys-lan-status",
+                        "type": "led-indicator",
+                        "title": "LAN",
+                        "position": { "x": 0, "y": 5, "w": 3, "h": 1 },
+                        "data_source": sys_latest_r("host", "lan_status", 30),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "unknown",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "Connected", "state": "on", "label": "Connected" },
+                                { "values": "Available", "state": "off", "label": "Available" },
+                                { "values": "Local Only", "state": "warning", "label": "Local Only" },
+                                { "values": "Offline,Unavailable", "state": "off", "label": "Unavailable" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-wifi-status",
+                        "type": "led-indicator",
+                        "title": "Wi-Fi",
+                        "position": { "x": 3, "y": 5, "w": 3, "h": 1 },
+                        "data_source": sys_latest_r("host", "wifi_ssid", 30),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "off",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "Unavailable,Offline", "state": "off", "label": "Unavailable" },
+                                { "values": "Wired", "state": "off", "label": "Wired" },
+                                { "values": "Available", "state": "off", "label": "Available" },
+                                { "values": "Connected,WiFi Active", "state": "on", "label": "Connected" },
+                                { "state": "on", "label": "{{value}}" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-bt-status",
+                        "type": "led-indicator",
+                        "title": "Bluetooth",
+                        "position": { "x": 6, "y": 5, "w": 3, "h": 1 },
+                        "data_source": sys_latest_r("host", "bluetooth_status", 60),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "off",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "Connected", "state": "on", "label": "Connected" },
+                                { "values": "Available,Supported", "state": "on", "label": "Available" },
+                                { "values": "Off", "state": "warning", "label": "Off" },
+                                { "values": "Unavailable", "state": "off", "label": "Unavailable" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-cell-status",
+                        "type": "led-indicator",
+                        "title": "Cellular",
+                        "position": { "x": 9, "y": 5, "w": 3, "h": 1 },
+                        "data_source": sys_latest_r("host", "cellular_status", 60),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "off",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "Connected", "state": "on", "label": "Connected" },
+                                { "values": "Available", "state": "warning", "label": "Available" },
+                                { "values": "Unavailable,None", "state": "off", "label": "Unavailable" }
+                            ]
+                        }
+                    }),
+                    // Row 6..16 (y=6..16): 3-Column Asymmetric Mosaic
+                    serde_json::json!({
+                        "id": "sys-runtime-kpis",
+                        "type": "kpi-group",
+                        "title": "Platform Overview",
+                        "position": { "x": 0, "y": 6, "w": 3, "h": 3 },
+                        "data_source": [
+                            sys_latest_r("neomind", "devices_total", 15),
+                            sys_latest_r("neomind", "agents_total", 15),
+                            sys_latest_r("neomind", "rules_total", 15),
+                            sys_latest_r("neomind", "transforms_total", 15),
+                            sys_latest_r("neomind", "messages_total", 15),
+                            sys_latest_r("neomind", "llm_backends_total", 15)
+                        ],
+                        "config": { "variant": "icon", "columns": 3, "showTrend": false, "size": "sm" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-process-cpu",
+                        "type": "sparkline",
+                        "title": "NeoMind CPU (%)",
+                        "position": { "x": 3, "y": 6, "w": 5, "h": 2 },
+                        "data_source": sys_series("neomind", "process_cpu_percent"),
+                        "config": { "colorMode": "fixed", "color": "#a170eb", "fill": true, "curved": true, "showValue": true, "showCard": true, "size": "sm" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-mqtt-status",
+                        "type": "led-indicator",
+                        "title": "MQTT Broker",
+                        "position": { "x": 8, "y": 6, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("neomind", "mqtt_status", 30),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "unknown",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "Running", "state": "on", "label": "Running" },
+                                { "values": "External", "state": "warning", "label": "External" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-db-status",
+                        "type": "led-indicator",
+                        "title": "Database",
+                        "position": { "x": 10, "y": 6, "w": 2, "h": 1 },
+                        "data_source": sys_latest_r("neomind", "database_status", 30),
+                        "config": {
+                            "variant": "badge-card",
+                            "defaultState": "unknown",
+                            "showGlow": true,
+                            "rules": [
+                                { "values": "OK", "state": "on", "label": "OK" },
+                                { "values": "Error", "state": "error", "label": "Error" }
+                            ]
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-brand-vision",
+                        "type": "image-display",
+                        "title": "CamThink · NeoMind",
+                        "position": { "x": 8, "y": 7, "w": 4, "h": 5 },
+                        "config": {
+                            "src": "/demo-edge-vision.jpg",
+                            "fit": "cover",
+                            "rounded": true,
+                            "showTitle": true,
+                            "zoomable": true,
+                            "caption": "CamThink Edge AI Hardware · Powered by NeoMind"
+                        }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-map-display",
+                        "type": "map-display",
+                        "title": "Map Display",
+                        "position": { "x": 3, "y": 8, "w": 5, "h": 5 },
+                        "config": {
+                            "zoom": 10,
+                            "minZoom": 2,
+                            "maxZoom": 18,
+                            "showControls": true,
+                            "showLayers": true,
+                            "showFullscreen": true,
+                            "interactive": true,
+                            "tileLayer": "osm",
+                            "autoRegionMarker": true
+                        }
                     }),
                     serde_json::json!({
                         "id": "sys-metrics-table",
                         "type": "status-table",
                         "title": "System Telemetry",
-                        "position": { "x": 0, "y": 7, "w": 7, "h": 3 },
+                        "position": { "x": 0, "y": 9, "w": 3, "h": 4 },
                         "data_source": [
                             sys_series("host", "cpu_usage"),
                             sys_series("host", "memory_percent"),
-                            sys_series("host", "used_memory_gb"),
                             sys_series("host", "disk_usage_percent"),
                             sys_series("host", "net_rx_kbps"),
+                            sys_series("host", "net_tx_kbps"),
                             sys_series("neomind", "process_cpu_percent"),
                             sys_series("neomind", "process_memory_mb"),
-                            sys_series("neomind", "uptime_secs")
+                            sys_series("neomind", "data_dir_mb")
                         ],
                         "config": { "tableMode": "metrics", "showSparkline": true }
                     }),
                     serde_json::json!({
-                        "id": "sys-process-trend",
-                        "type": "area-chart",
-                        "title": "NeoMind Memory Trend",
-                        "position": { "x": 7, "y": 7, "w": 5, "h": 3 },
+                        "id": "sys-services-md",
+                        "type": "markdown-display",
+                        "title": "Host, Network & Services",
+                        "position": { "x": 8, "y": 12, "w": 4, "h": 5 },
+                        "data_source": sys_latest_r("neomind", "services_summary_md", 30),
+                        "config": { "variant": "callout", "size": "sm" }
+                    }),
+                    serde_json::json!({
+                        "id": "sys-net-trend",
+                        "type": "line-chart",
+                        "title": "Network I/O",
+                        "position": { "x": 0, "y": 13, "w": 8, "h": 4 },
                         "data_source": [
-                            sys_series("neomind", "process_memory_mb")
+                            sys_series("host", "net_rx_kbps"),
+                            sys_series("host", "net_tx_kbps")
                         ],
-                        "config": { "unit": "MB", "showSummary": true, "showGrid": true }
+                        "config": { "unit": "KB/s", "showLegend": true, "showSummary": true, "showGrid": true }
                     }),
                 ],
                 required_resources: Some(RequiredResources {
@@ -1080,7 +1309,10 @@ mod tests {
         assert_eq!(deserialized.layout.columns, 12);
         assert_eq!(deserialized.is_default, Some(true));
         assert_eq!(
-            deserialized.settings.as_ref().and_then(|s| s.density.as_deref()),
+            deserialized
+                .settings
+                .as_ref()
+                .and_then(|s| s.density.as_deref()),
             Some("compact")
         );
 
@@ -1169,7 +1401,7 @@ mod tests {
         assert_eq!(ids, vec!["system-health", "blank"]);
 
         let sys = &templates[0];
-        assert_eq!(sys.components.len(), 9);
+        assert_eq!(sys.components.len(), 25);
         for comp in &sys.components {
             if let Some(ds) = comp.get("data_source") {
                 if let Some(arr) = ds.as_array() {

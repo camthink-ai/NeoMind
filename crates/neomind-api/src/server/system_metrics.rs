@@ -576,12 +576,12 @@ impl SystemMetricsService {
             )
             .await;
 
-        let mut host_points: Vec<(&'static str, CoreMetricValue)> = vec![
-            ("cpu_usage", CoreMetricValue::Float(round2(host_snap.cpu_usage as f64))),
-        ];
+        let mut host_points: Vec<(&'static str, CoreMetricValue)> = vec![(
+            "cpu_usage",
+            CoreMetricValue::Float(round2(host_snap.cpu_usage as f64)),
+        )];
         if host_snap.total_memory > 0 {
-            let mem_pct =
-                (host_snap.used_memory as f64 / host_snap.total_memory as f64) * 100.0;
+            let mem_pct = (host_snap.used_memory as f64 / host_snap.total_memory as f64) * 100.0;
             host_points.push(("memory_percent", CoreMetricValue::Float(round2(mem_pct))));
         }
         host_points.push((
@@ -774,7 +774,10 @@ pub(crate) fn compute_net_rates_kbps(
 }
 
 /// Select the primary disk matching `data_dir` by longest mount prefix, falling back to `"/"` or first disk.
-pub(crate) fn select_primary_disk<'a>(disks: &'a [DiskInfo], data_dir: &Path) -> Option<&'a DiskInfo> {
+pub(crate) fn select_primary_disk<'a>(
+    disks: &'a [DiskInfo],
+    data_dir: &Path,
+) -> Option<&'a DiskInfo> {
     disks
         .iter()
         .filter(|d| !d.mount.is_empty() && data_dir.starts_with(Path::new(&d.mount)))
@@ -803,12 +806,13 @@ fn extract_cpu_temperature(components: &sysinfo::Components) -> Option<f32> {
             cpu_temps.push(temp);
         }
     }
-    cpu_temps
-        .into_iter()
-        .reduce(f32::max)
+    cpu_temps.into_iter().reduce(f32::max)
 }
 
-fn query_gpu_utilization(gpus: &[crate::handlers::stats::GpuInfo], total_memory: u64) -> (Option<f64>, Option<f64>) {
+fn query_gpu_utilization(
+    gpus: &[crate::handlers::stats::GpuInfo],
+    total_memory: u64,
+) -> (Option<f64>, Option<f64>) {
     if gpus.iter().any(|g| g.vendor == "nvidia") {
         let nvidia = query_nvidia_gpu_utilization();
         if nvidia.0.is_some() || nvidia.1.is_some() {
@@ -845,6 +849,9 @@ fn query_gpu_utilization(gpus: &[crate::handlers::stats::GpuInfo], total_memory:
 #[cfg(any(target_os = "linux", test))]
 fn parse_jetson_gpu_load(raw: &str) -> Option<f64> {
     let parsed = raw.trim().parse::<f64>().ok()?;
+    if !parsed.is_finite() {
+        return None;
+    }
     Some(round2((parsed / 10.0).clamp(0.0, 100.0)))
 }
 
@@ -878,13 +885,18 @@ fn query_amd_gpu_utilization() -> (Option<f64>, Option<f64>) {
         let busy_path = dev.join("gpu_busy_percent");
         if let Ok(busy_raw) = std::fs::read_to_string(&busy_path) {
             if let Ok(pct) = busy_raw.trim().parse::<f64>() {
+                if !pct.is_finite() {
+                    continue;
+                }
                 let mem_pct = match (
                     std::fs::read_to_string(dev.join("mem_info_vram_used"))
                         .ok()
-                        .and_then(|s| s.trim().parse::<f64>().ok()),
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|v| v.is_finite()),
                     std::fs::read_to_string(dev.join("mem_info_vram_total"))
                         .ok()
-                        .and_then(|s| s.trim().parse::<f64>().ok()),
+                        .and_then(|s| s.trim().parse::<f64>().ok())
+                        .filter(|v| v.is_finite()),
                 ) {
                     (Some(used), Some(total)) if total > 0.0 => {
                         Some(round2(((used / total) * 100.0).clamp(0.0, 100.0)))
@@ -898,6 +910,7 @@ fn query_amd_gpu_utilization() -> (Option<f64>, Option<f64>) {
     (None, None)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn extract_ioreg_number(line: &str, key: &str) -> Option<u64> {
     let needle = format!("\"{key}\"=");
     let pos = line.find(&needle)?;
@@ -909,6 +922,7 @@ fn extract_ioreg_number(line: &str, key: &str) -> Option<u64> {
     digits.parse::<u64>().ok()
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn parse_macos_ioreg_gpu_stats(output: &str, total_memory: u64) -> (Option<f64>, Option<f64>) {
     let mut gpu_usage: Option<f64> = None;
     let mut in_use_bytes: Option<u64> = None;
@@ -927,7 +941,9 @@ fn parse_macos_ioreg_gpu_stats(output: &str, total_memory: u64) -> (Option<f64>,
     }
 
     let gpu_mem_pct = match (in_use_bytes, total_memory > 0) {
-        (Some(used), true) => Some(round2(((used as f64 / total_memory as f64) * 100.0).clamp(0.0, 100.0))),
+        (Some(used), true) => Some(round2(
+            ((used as f64 / total_memory as f64) * 100.0).clamp(0.0, 100.0),
+        )),
         _ => None,
     };
 
@@ -1092,15 +1108,18 @@ mod tests {
             .expect("should match /var/lib/neomind");
         assert_eq!(matched.name, "data");
 
-        let root_fallback = select_primary_disk(&disks, Path::new("/tmp/other"))
-            .expect("should match / fallback");
+        let root_fallback =
+            select_primary_disk(&disks, Path::new("/tmp/other")).expect("should match / fallback");
         assert_eq!(root_fallback.name, "root");
     }
 
     #[test]
     fn test_system_metric_specs_count_and_uniqueness() {
         assert_eq!(SYSTEM_METRIC_SPECS.len(), 22);
-        let keys: HashSet<String> = SYSTEM_METRIC_SPECS.iter().map(|s| s.storage_key()).collect();
+        let keys: HashSet<String> = SYSTEM_METRIC_SPECS
+            .iter()
+            .map(|s| s.storage_key())
+            .collect();
         assert_eq!(keys.len(), 22);
     }
 
@@ -1117,6 +1136,7 @@ mod tests {
 
         assert_eq!(parse_jetson_gpu_load("435\n"), Some(43.5));
         assert_eq!(parse_jetson_gpu_load("1000"), Some(100.0));
+        assert_eq!(parse_jetson_gpu_load("NaN"), None);
         assert_eq!(parse_jetson_gpu_load("invalid"), None);
     }
 }

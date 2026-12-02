@@ -169,13 +169,34 @@ fn normalize_data_source(ds: &mut serde_json::Value) {
                     mapped.as_str(),
                     "process_cpu_percent"
                         | "process_memory_mb"
+                        | "process_threads"
                         | "data_dir_mb"
                         | "uptime_secs"
+                        | "uptime"
                         | "devices_total"
+                        | "device_count"
                         | "devices_online"
+                        | "online_devices"
                         | "devices_offline"
+                        | "offline_devices"
                         | "active_alerts"
+                        | "alerts_today"
+                        | "rules_total"
+                        | "rules_enabled"
                         | "rules_triggered_today"
+                        | "agents_total"
+                        | "agents_active"
+                        | "transforms_total"
+                        | "transforms_enabled"
+                        | "messages_total"
+                        | "llm_backends_total"
+                        | "llm_active_backend"
+                        | "llm_status"
+                        | "mqtt_status"
+                        | "database_status"
+                        | "extensions_total"
+                        | "host_summary_md"
+                        | "services_summary_md"
                         | "version"
                 ) {
                     "neomind".to_string()
@@ -1161,10 +1182,7 @@ mod tests {
         let out_multi = normalize_components_array(multi);
         assert_eq!(out_multi[0]["data_source"][0]["sourceId"], "d1");
         assert_eq!(out_multi[0]["data_source"][0]["metricId"], "temp");
-        assert_eq!(
-            out_multi[0]["data_source"][1]["metricId"],
-            "used_memory_gb"
-        );
+        assert_eq!(out_multi[0]["data_source"][1]["metricId"], "used_memory_gb");
     }
 
     #[test]

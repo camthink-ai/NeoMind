@@ -183,9 +183,10 @@ pub async fn readiness_handler(State(state): State<ServerState>) -> Json<Readine
 pub async fn network_info_handler(
     headers: axum::http::HeaderMap,
 ) -> HandlerResult<serde_json::Value> {
-    let connectivity = tokio::task::spawn_blocking(super::connectivity::get_cached_hardware_connectivity)
-        .await
-        .unwrap_or_default();
+    let connectivity =
+        tokio::task::spawn_blocking(super::connectivity::get_cached_hardware_connectivity)
+            .await
+            .unwrap_or_default();
     let ssid = connectivity.wifi.ssid.clone();
     let ip = super::common::get_server_host();
     // Canonical server URL — what devices should use to reach the server.

@@ -194,6 +194,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
 
   // Memoize component library with refreshVersion dependency to trigger re-renders
   const componentLibrary = useMemo(() => getComponentLibrary(t), [t, refreshVersion, installedComponents.length])
+  const defaultMapCenter = useMemo(() => resolveDefaultMapRegion().center, [])
 
   // Component library search
   const [librarySearch, setLibrarySearch] = useState('')
@@ -1391,7 +1392,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         open={mapEditorOpen}
         onOpenChange={setMapEditorOpen}
         bindings={mapEditorBindings}
-        center={(componentConfig.center as { lat: number; lng: number }) || resolveDefaultMapRegion().center}
+        center={(componentConfig.center as { lat: number; lng: number }) || defaultMapCenter}
         zoom={componentConfig.zoom as number || 10}
         tileLayer={componentConfig.tileLayer as string || 'osm'}
         onSave={handleMapEditorSave}
@@ -1401,7 +1402,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       <CenterPickerDialog
         open={centerPickerOpen}
         onOpenChange={setCenterPickerOpen}
-        center={(componentConfig.center as { lat: number; lng: number }) || resolveDefaultMapRegion().center}
+        center={(componentConfig.center as { lat: number; lng: number }) || defaultMapCenter}
         zoom={componentConfig.zoom as number || 10}
         tileLayer={componentConfig.tileLayer as string || 'osm'}
         onSave={handleCenterPickerSave}
