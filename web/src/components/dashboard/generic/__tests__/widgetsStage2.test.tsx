@@ -303,5 +303,49 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(paths.length).toBeGreaterThanOrEqual(2)
       expect(paths[1].getAttribute('d')).toContain(' C ')
     })
+
+    it('renders refined unbound/empty fallback states and clean default layout without uninvited icon chrome', () => {
+      // 1) Unbound default variant omits uninvited icon box and shows muted '--' + bindSource hint
+      mockUseDataSource.mockReturnValue({ data: null, sources: [], loading: false, error: null })
+      const unboundView = render(<ValueCard title="Temperature" variant="default" showTrend />)
+      const unboundRoot = unboundView.container.firstElementChild as HTMLElement
+      expect(unboundRoot.getAttribute('data-kpi-empty')).toBe('unbound')
+      expect(unboundView.container.querySelector('[data-kpi-icon="true"]')).toBeNull()
+      expect(screen.getByText('--')).toBeInTheDocument()
+      expect(screen.getByText('dualMode.bindSource')).toBeInTheDocument()
+      expect(unboundView.container.querySelector('[data-kpi-trend-preview="true"]')).not.toBeNull()
+      unboundView.unmount()
+
+      // 2) Unbound sparkline-bg previews subtle sparkline curve
+      const previewSparkView = render(<ValueCard title="Traffic" variant="sparkline-bg" />)
+      expect(previewSparkView.container.querySelector('[data-sparkline-preview="true"]')).not.toBeNull()
+      previewSparkView.unmount()
+
+      // 3) Bound empty state shows no-data attribute, muted '--' with unit, and noData hint
+      const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'temp' } as any
+      mockUseDataSource.mockReturnValue({ data: null, sources: [ds], loading: false, error: null })
+      const emptyView = render(<ValueCard dataSource={ds} title="Room Temp" unit="°C" variant="default" />)
+      const emptyRoot = emptyView.container.firstElementChild as HTMLElement
+      expect(emptyRoot.getAttribute('data-kpi-empty')).toBe('no-data')
+      expect(screen.getByText('-- °C')).toBeInTheDocument()
+      expect(screen.getByText('defaultStates.noData')).toBeInTheDocument()
+      emptyView.unmount()
+
+      // 4) Default variant with explicit icon renders icon + title + trend in top header row
+      mockUseDataSource.mockReturnValue({
+        data: [
+          { timestamp: 1, value: 20 },
+          { timestamp: 2, value: 25 },
+        ],
+        sources: [ds],
+        loading: false,
+        error: null,
+      })
+      const activeView = render(<ValueCard dataSource={ds} title="CPU" icon="cpu" showTrend variant="default" />)
+      const headerRow = activeView.container.firstElementChild?.firstElementChild as HTMLElement | null
+      expect(headerRow?.querySelector('[data-kpi-icon="true"]')).not.toBeNull()
+      expect(headerRow?.textContent).toContain('CPU')
+      expect(headerRow?.textContent).toContain('25%')
+    })
   })
 })
