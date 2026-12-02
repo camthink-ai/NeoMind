@@ -1,8 +1,10 @@
 //! Live Small-Model Production Chat E2E Verification:
-//! 1. Small-model Chat (`qwen3.5:4b` via Ollama, production `SessionManager` + real built-in Skills + `ShellTool`/`SkillTool`)
-//!    creating, invoking, updating, and controlling an AI Agent that writes computed metrics back to a target device.
-//! 2. Small-model Chat (`qwen3.5:4b`) building a custom Dashboard from scratch (widget selection, parameter editing,
-//!    data_source binding, compact `h=1` layout optimization, overlap/bounds checks).
+//! 1. Small-model Chat (`qwen3.5:4b` via Ollama and `Spark-X2.6-1.7B` via llama-server, production
+//!    `SessionManager` + real built-in Skills + `ShellTool`/`SkillTool`) creating, invoking, updating,
+//!    and controlling an AI Agent that writes computed metrics back to a target device.
+//! 2. Small-model Chat (`qwen3.5:4b` and `Spark-X2.6-1.7B`) building a custom Dashboard from scratch
+//!    (widget selection, parameter editing, data_source binding, compact `h=1` layout optimization,
+//!    overlap/bounds checks).
 //! 3. Ultra-small model (`lfm2.5-2.6b:latest`) spot-check comparing Chat Agent writeback + Dashboard creation capability.
 //!
 //! Run manually with:
@@ -62,6 +64,35 @@ fn make_ollama_instance(
     }
 }
 
+fn make_sparkx26_instance(active: bool) -> LlmBackendInstance {
+    LlmBackendInstance {
+        id: "llamacpp-sparkx26".into(),
+        name: "Spark-X2.6-1.7B".into(),
+        backend_type: LlmBackendType::LlamaCpp,
+        endpoint: Some("http://127.0.0.1:29375".into()),
+        model: "sparkx2.6-1.7b".into(),
+        api_key: None,
+        is_active: active,
+        is_builtin: true,
+        thinking_is_integral: false,
+        temperature: 1.0,
+        top_p: 0.95,
+        max_tokens: 4096,
+        top_k: 0,
+        thinking_enabled: true,
+        thinking_effort: None,
+        capabilities: BackendCapabilities {
+            supports_streaming: true,
+            supports_multimodal: false,
+            supports_thinking: true,
+            supports_tools: true,
+            max_context: 65_536,
+            ..Default::default()
+        },
+        updated_at: chrono::Utc::now().timestamp(),
+    }
+}
+
 struct LiveHarness {
     _tempdir: tempfile::TempDir,
     state: ServerState,
@@ -74,11 +105,11 @@ impl Drop for LiveHarness {
     }
 }
 
-async fn setup_live_harness() -> LiveHarness {
+async fn setup_live_harness(active_backend_id: &str) -> LiveHarness {
     let dir = tempfile::tempdir().expect("tempdir");
     let state = ServerState::new_for_testing().await;
 
-    // Register local small-model Ollama instances AFTER ServerState::new_for_testing().
+    // Register local small-model instances AFTER ServerState::new_for_testing().
     let mgr = match get_instance_manager() {
         Ok(existing) => existing,
         Err(_) => {
@@ -90,11 +121,15 @@ async fn setup_live_harness() -> LiveHarness {
         }
     };
 
-    let qwen = make_ollama_instance("ollama-qwen35", "qwen3.5:4b", true, true, 262_144, true);
+    let qwen = make_ollama_instance(
+        "ollama-qwen35",
+        "qwen3.5:4b",
+        true,
+        true,
+        262_144,
+        active_backend_id == "ollama-qwen35",
+    );
     mgr.upsert_instance(qwen).await.expect("upsert qwen");
-    mgr.set_active("ollama-qwen35")
-        .await
-        .expect("activate qwen");
 
     let lfm = make_ollama_instance(
         "ollama-lfm25",
@@ -102,9 +137,16 @@ async fn setup_live_harness() -> LiveHarness {
         false,
         true,
         131_072,
-        false,
+        active_backend_id == "ollama-lfm25",
     );
     mgr.upsert_instance(lfm).await.expect("upsert lfm25");
+
+    let spark = make_sparkx26_instance(active_backend_id == "llamacpp-sparkx26");
+    mgr.upsert_instance(spark).await.expect("upsert sparkx26");
+
+    mgr.set_active(active_backend_id)
+        .await
+        .expect("activate backend");
 
     // Seed realistic devices with full type templates so `neomind device list` and `device get` succeed.
     let env_tpl: DeviceTypeTemplate = serde_json::from_value(serde_json::json!({
@@ -327,10 +369,8 @@ fn inspect_datasource_entries(ds: &serde_json::Value) -> Vec<&serde_json::Value>
     }
 }
 
-#[tokio::test]
-#[ignore = "requires local Ollama (11434 qwen3.5:4b) and built target/debug/neomind binary"]
-async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
-    let h = setup_live_harness().await;
+async fn run_agent_metric_writeback_lifecycle(label: &str, backend_id: &str) {
+    let h = setup_live_harness(backend_id).await;
     let session_id = h
         .state
         .agents
@@ -350,12 +390,12 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
     };
 
     // ── Turn 1: Ask small-model Chat to build a structured AI Agent with metric writeback ──
-    println!("\n=== [Agent/Qwen3.5-4B] Turn 1: Create Agent with Device Metric Writeback ===");
+    println!("\n=== [Agent/{label}] Turn 1: Create Agent with Device Metric Writeback ===");
     let t1 = send_production_chat_turn(
         &h.state,
         &session_id,
         "请先用设备命令查看温室设备 greenhouse-01 的真实指标，然后创建一个 AI Agent：名字叫「温室热风险评估员」，每 10 分钟定时执行一次，使用 structured 结构化输出模式并关闭工具（--no-tools），绑定 greenhouse-01 的 temperature 和 humidity 指标。要求输出两个字段：risk_score（0 到 100 的高温风险评分数字）和 comfort_status（例如 舒适/偏热/高危）。最关键的是：把 risk_score 自动回写到设备 greenhouse-01 的新指标 heat_risk_index（单位 pts）。请直接创建并返回 Agent ID。",
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 1:\n{}", t1.reply);
@@ -374,7 +414,7 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
         Some(pair) => pair.clone(),
         None => {
             panic!(
-                "Agent was not created by qwen3.5:4b; tool_calls={:?}, failures={failures:?}",
+                "Agent was not created by {label}; tool_calls={:?}, failures={failures:?}",
                 t1.tool_calls
             );
         }
@@ -427,7 +467,7 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
     );
 
     // ── Turn 2: Execute agent via Chat and confirm device metric writeback lands in telemetry ──
-    println!("\n=== [Agent/Qwen3.5-4B] Turn 2: Invoke Agent & Verify Metric Writeback ===");
+    println!("\n=== [Agent/{label}] Turn 2: Invoke Agent & Verify Metric Writeback ===");
     let t2 = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -435,7 +475,7 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
             "请立即执行一次刚刚创建的 Agent（ID: {}），查看它的最新执行结论，并确认 heat_risk_index 是否已经写入设备 greenhouse-01。",
             spec.id
         ),
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 2:\n{}", t2.reply);
@@ -495,7 +535,7 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
     );
 
     // ── Turn 3: Update schedule & pause via Chat — verify write_targets remain intact ──
-    println!("\n=== [Agent/Qwen3.5-4B] Turn 3: Update Schedule & Pause (No Regression Check) ===");
+    println!("\n=== [Agent/{label}] Turn 3: Update Schedule & Pause (No Regression Check) ===");
     let t3 = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -503,7 +543,7 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
             "把这个 Agent（{}）改成每 15 分钟执行一次，并且先暂停它。",
             spec.id
         ),
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 3:\n{}", t3.reply);
@@ -544,10 +584,8 @@ async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
     );
 }
 
-#[tokio::test]
-#[ignore = "requires local Ollama (11434 qwen3.5:4b) and built target/debug/neomind binary"]
-async fn live_small_model_chat_dashboard_full_lifecycle() {
-    let h = setup_live_harness().await;
+async fn run_dashboard_full_lifecycle(label: &str, backend_id: &str) {
+    let h = setup_live_harness(backend_id).await;
     let session_id = h
         .state
         .agents
@@ -567,7 +605,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
     };
 
     // ── Turn 1: Build Custom Dashboard with mixed device + system metrics ──
-    println!("\n=== [Dashboard/Qwen3.5-4B] Turn 1: Create Custom Multi-Source Dashboard ===");
+    println!("\n=== [Dashboard/{label}] Turn 1: Create Custom Multi-Source Dashboard ===");
     let t1 = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -576,7 +614,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
          2. 顶部放紧凑的指示/状态卡片（展示 greenhouse-01 的 temperature、humidity，以及 host 的 cpu_usage、memory_percent）；\n\
          3. 下方放一个温湿度历史趋势折线图（line-chart，展示 temperature 和 humidity）和一个电表功率仪表盘或柱状图（meter-main-01 的 power_kw）；\n\
          4. 选取合适的组件类型、正确绑定数据源，合理设计 12 列网格布局，确保组件之间不重叠且美观。",
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 1:\n{}", t1.reply);
@@ -700,7 +738,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
     );
 
     // ── Turn 2: Modify component parameters (title, thresholds, variant) via Chat ──
-    println!("\n=== [Dashboard/Qwen3.5-4B] Turn 2: Edit Existing Component Parameters ===");
+    println!("\n=== [Dashboard/{label}] Turn 2: Edit Existing Component Parameters ===");
     let t2 = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -710,7 +748,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
              2. 把功率展示组件或仪表盘样式调得更清晰（例如设置合适单位 kW 或 arc 样式），保留其他所有组件不要丢失。",
             dash.name, dash.id
         ),
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 2:\n{}", t2.reply);
@@ -747,7 +785,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
     );
 
     // ── Turn 3: Add live markdown/compact h=1 card + optimize layout cleanly ──
-    println!("\n=== [Dashboard/Qwen3.5-4B] Turn 3: Add Widget & Compact Layout Optimization ===");
+    println!("\n=== [Dashboard/{label}] Turn 3: Add Widget & Compact Layout Optimization ===");
     let t3 = send_production_chat_turn(
         &h.state,
         &session_id,
@@ -757,7 +795,7 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
              2. 把顶部状态卡片高度优化为紧凑 1 行（h=1），确保全部组件无重叠、整齐排布在 12 列网格内。",
             dash.name, dash.id
         ),
-        Some("ollama-qwen35"),
+        Some(backend_id),
     )
     .await;
     println!("  Chat reply 3:\n{}", t3.reply);
@@ -852,9 +890,33 @@ async fn live_small_model_chat_dashboard_full_lifecycle() {
 }
 
 #[tokio::test]
+#[ignore = "requires local Ollama (11434 qwen3.5:4b) and built target/debug/neomind binary"]
+async fn live_small_model_chat_agent_metric_writeback_lifecycle() {
+    run_agent_metric_writeback_lifecycle("Qwen3.5-4B", "ollama-qwen35").await;
+}
+
+#[tokio::test]
+#[ignore = "requires local Ollama (11434 qwen3.5:4b) and built target/debug/neomind binary"]
+async fn live_small_model_chat_dashboard_full_lifecycle() {
+    run_dashboard_full_lifecycle("Qwen3.5-4B", "ollama-qwen35").await;
+}
+
+#[tokio::test]
+#[ignore = "requires local llama-server (29375 sparkx2.6-1.7b) and built target/debug/neomind binary"]
+async fn live_sparkx26_1_7b_chat_agent_metric_writeback_lifecycle() {
+    run_agent_metric_writeback_lifecycle("Spark-X2.6-1.7B", "llamacpp-sparkx26").await;
+}
+
+#[tokio::test]
+#[ignore = "requires local llama-server (29375 sparkx2.6-1.7b) and built target/debug/neomind binary"]
+async fn live_sparkx26_1_7b_chat_dashboard_full_lifecycle() {
+    run_dashboard_full_lifecycle("Spark-X2.6-1.7B", "llamacpp-sparkx26").await;
+}
+
+#[tokio::test]
 #[ignore = "requires local Ollama (11434 lfm2.5-2.6b:latest) and built target/debug/neomind binary"]
 async fn live_ultrasmall_2b_model_spot_check() {
-    let h = setup_live_harness().await;
+    let h = setup_live_harness("ollama-lfm25").await;
 
     // Task A: 2.6B Chat creates structured metric-writeback Agent
     println!("\n=== [2.6B lfm2.5 Spot-Check] Task A: Create Metric-Writeback Agent ===");

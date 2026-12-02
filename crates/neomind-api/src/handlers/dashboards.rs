@@ -1716,6 +1716,40 @@ fn deep_merge_json(target: &mut serde_json::Value, patch: &serde_json::Value) {
     }
 }
 
+/// Fold flat widget configuration keys (e.g. `warningThreshold`, `dangerThreshold`,
+/// `unit`, `variant`) into `config` so flattened `update-component` patches persist
+/// instead of being dropped at serde deserialization; explicit `config.<key>` wins.
+fn fold_flat_component_config_keys(sanitized: &mut serde_json::Map<String, serde_json::Value>) {
+    const TOP_LEVEL_KEYS: &[&str] = &[
+        "position",
+        "title",
+        "data_source",
+        "display",
+        "config",
+        "actions",
+    ];
+    let flat_keys: Vec<String> = sanitized
+        .keys()
+        .filter(|k| !TOP_LEVEL_KEYS.contains(&k.as_str()))
+        .cloned()
+        .collect();
+    if flat_keys.is_empty() {
+        return;
+    }
+    let mut cfg_obj = match sanitized.remove("config") {
+        Some(serde_json::Value::Object(m)) => m,
+        _ => serde_json::Map::new(),
+    };
+    for key in flat_keys {
+        if let Some(val) = sanitized.remove(&key) {
+            cfg_obj.entry(key).or_insert(val);
+        }
+    }
+    if !cfg_obj.is_empty() {
+        sanitized.insert("config".to_string(), serde_json::Value::Object(cfg_obj));
+    }
+}
+
 /// Patch ONE component of a dashboard (deep merge) — the cheap way to tweak a
 /// single field (e.g. a data_source timeWindow) without round-tripping the
 /// whole component array through `dashboard update --components`.
@@ -1793,6 +1827,7 @@ pub async fn update_component_handler(
                 if let Some(ds) = sanitized.get_mut("data_source") {
                     normalize_data_source_value(ds, &component.component_type);
                 }
+                fold_flat_component_config_keys(&mut sanitized);
                 deep_merge_json(&mut value, &serde_json::Value::Object(sanitized));
             }
             let patched: StoredComponent = serde_json::from_value(value).map_err(|e| {
@@ -3226,8 +3261,8 @@ fn share_message_limit_exceeded(token: &str) -> Result<(), RateLimitExceeded> {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_duplicate_dashboard, deep_merge_json, is_allowed_share_method, new_output_prefix,
-        rewrite_component_transform_refs,
+        build_duplicate_dashboard, deep_merge_json, fold_flat_component_config_keys,
+        is_allowed_share_method, new_output_prefix, rewrite_component_transform_refs,
     };
     use axum::http::Method;
     use neomind_storage::dashboards::{
@@ -3638,6 +3673,37 @@ mod tests {
         assert_eq!(target["data_source"]["field"], "temperature");
         assert_eq!(target["data_source"]["timeWindow"]["type"], "last_6hours");
         assert_eq!(target["tags"], serde_json::json!(["z"]));
+    }
+
+    #[test]
+    fn flat_component_config_keys_fold_into_config_with_nested_precedence() {
+        let mut sanitized = serde_json::from_value::<serde_json::Map<String, serde_json::Value>>(
+            serde_json::json!({
+                "title": "温室实时温度",
+                "warningThreshold": 25,
+                "dangerThreshold": 35,
+                "unit": "°C",
+                "config": { "warningThreshold": 30, "variant": "compact" }
+            }),
+        )
+        .unwrap();
+        fold_flat_component_config_keys(&mut sanitized);
+        assert_eq!(
+            sanitized.get("title"),
+            Some(&serde_json::json!("温室实时温度"))
+        );
+        assert!(sanitized.get("warningThreshold").is_none());
+        assert!(sanitized.get("dangerThreshold").is_none());
+        assert!(sanitized.get("unit").is_none());
+        assert_eq!(
+            sanitized.get("config"),
+            Some(&serde_json::json!({
+                "warningThreshold": 30,
+                "variant": "compact",
+                "dangerThreshold": 35,
+                "unit": "°C"
+            }))
+        );
     }
 }
 

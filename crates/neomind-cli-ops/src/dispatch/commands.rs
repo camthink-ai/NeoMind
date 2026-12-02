@@ -1280,6 +1280,8 @@ pub enum DashboardCommand {
     ///   `dashboard update-component <ID> --component-id c3 --set '{"data_source":{"timeWindow":{"type":"last_6hours"}}}'`
     ///   retitle + resize:
     ///   `dashboard update-component <ID> --component-id c3 --set '{"title":"温度","position":{"w":6}}'`
+    ///   tweak config/thresholds:
+    ///   `dashboard update-component <ID> --component-id c3 --set '{"title":"温度","config":{"warningThreshold":30,"dangerThreshold":35,"unit":"°C"}}'`
     /// Chat/shell tool preferred: keep JSON out of the command string and pass
     /// the object via structured `params` (maps to `--set`).
     UpdateComponent {
@@ -1885,7 +1887,9 @@ pub enum AgentCommand {
         /// Output contract (JSON array) — fields published as ai:{id}:{field}
         /// data sources. Required for structured mode; optional ride-along for
         /// free/focused (published in a post-run step).
-        /// Example: --output-schema '[{"name":"status","field_type":{"type":"enum","values":["正常","异常"]}}]'
+        /// To write an output field back onto a device as a virtual AI metric
+        /// (`source: "ai"`), add `"write_targets"` on that field:
+        /// Example: --output-schema '[{"name":"risk_score","description":"0-100","write_targets":[{"target":{"kind":"device","device_id":"sensor-001"},"metric":"heat_risk_index","unit":"pts"}]},{"name":"status","field_type":{"type":"enum","values":["正常","异常"]}}]'
         #[arg(long)]
         output_schema: Option<String>,
         /// Memory axis: "tool" (judged fresh each run) | "assistant" (carries
@@ -1985,6 +1989,7 @@ pub enum AgentCommand {
         #[arg(long)]
         execution_mode: Option<String>,
         /// New output contract (JSON array); replaces the existing one.
+        /// Fields support `write_targets` (same format as `agent create --output-schema`).
         #[arg(long)]
         output_schema: Option<String>,
         /// New memory axis: "tool" | "assistant".
