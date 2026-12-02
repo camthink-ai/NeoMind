@@ -645,6 +645,25 @@ pub fn detect_gpus() -> Vec<GpuInfo> {
         }
     }
 
+    // Check NVIDIA Jetson integrated GPU sysfs node on Linux before lspci fallback
+    if std::env::consts::OS == "linux"
+        && [
+            "/sys/devices/gpu.0/load",
+            "/sys/devices/platform/17000000.ga10b/load",
+            "/sys/devices/platform/gpu.0/load",
+        ]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists())
+    {
+        gpus.push(GpuInfo {
+            name: "NVIDIA Jetson GPU".to_string(),
+            vendor: "nvidia".to_string(),
+            total_memory_mb: None,
+            driver_version: None,
+        });
+        return gpus;
+    }
+
     // Fallback: try lspci for basic GPU detection (Linux)
     if std::env::consts::OS == "linux" {
         if let Ok(output) = std::process::Command::new("lspci").arg("-nn").output() {

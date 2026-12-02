@@ -16,10 +16,11 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(ids).toEqual(['system-health', 'blank'])
 
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
-    expect(sysHealth.components).toHaveLength(24)
+    expect(sysHealth.components).toHaveLength(25)
     expect(sysHealth.requiredResources?.devices).toBe(0)
     expect(sysHealth.components.some((c) => c.type === 'section-header')).toBe(false)
     expect(sysHealth.components.filter((c) => c.type === 'kpi-group')).toHaveLength(1)
+    expect(sysHealth.components.filter((c) => c.type === 'gauge')).toHaveLength(3)
     expect(sysHealth.components.filter((c) => c.type === 'bar-chart')).toHaveLength(0)
     expect(sysHealth.components.filter((c) => c.type === 'alert-feed')).toHaveLength(0)
     expect(sysHealth.components.filter((c) => c.type === 'image-display')).toHaveLength(1)
@@ -32,10 +33,10 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
   it('builds system-health dashboard with fresh unique component IDs, zero overlaps, backend min sizes, and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
-    expect(built.components).toHaveLength(24)
+    expect(built.components).toHaveLength(25)
 
     const ids = new Set(built.components.map((c) => c.id))
-    expect(ids.size).toBe(24)
+    expect(ids.size).toBe(25)
 
     const backendMins: Record<string, [number, number]> = {
       'clock-banner': [2, 1],
@@ -47,7 +48,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       'kpi-group': [3, 2],
       'line-chart': [4, 3],
       'area-chart': [4, 3],
-      'pie-chart': [4, 3],
+      'pie-chart': [2, 3],
       'markdown-display': [3, 2],
       'status-table': [3, 2],
       'image-display': [2, 2],
@@ -64,6 +65,13 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     const row5 = built.components.filter((c) => c.position.y === 5)
     expect(row5).toHaveLength(4)
     expect(row5.every((c) => c.type === 'led-indicator' && c.position.w === 3 && c.position.h === 1)).toBe(true)
+
+    const gauges = built.components.filter((c) => c.type === 'gauge') as GenericComponent[]
+    expect(gauges).toHaveLength(3)
+    expect(gauges.every((g) => g.config?.variant === 'arc')).toBe(true)
+
+    const memAlloc = built.components.find((c) => c.type === 'pie-chart') as GenericComponent
+    expect(memAlloc.position).toMatchObject({ x: 10, y: 2, w: 2, h: 3 })
 
     const kpiGroup = built.components.find((c) => c.type === 'kpi-group') as GenericComponent
     expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 3, h: 3 })
@@ -131,6 +139,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       }
     }
     expect(boundFields.has('host_ip')).toBe(true)
+    expect(boundFields.has('gpu_usage')).toBe(true)
     expect(boundFields.has('lan_status')).toBe(true)
     expect(boundFields.has('wifi_ssid')).toBe(true)
     expect(boundFields.has('bluetooth_status')).toBe(true)
@@ -143,7 +152,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
   it('aliases legacy "overview" template id to "system-health"', () => {
     const overviewBuilt = buildDashboardFromTemplate('overview', 'Legacy Overview')
-    expect(overviewBuilt.components).toHaveLength(24)
+    expect(overviewBuilt.components).toHaveLength(25)
     expect(overviewBuilt.components.some((c) => c.type === 'gauge')).toBe(true)
     expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 17)).toBe(true)
   })
@@ -186,7 +195,7 @@ describe('Dashboard JSON Export & Import', () => {
 
     expect(imported.warnings).toEqual([])
     expect(imported.dashboard.name).toBe('Exportable Monitor')
-    expect(imported.dashboard.components).toHaveLength(24)
+    expect(imported.dashboard.components).toHaveLength(25)
     expect(imported.dashboard.settings?.density).toBe('compact')
 
     const originalIds = new Set(dashboard.components.map((c) => c.id))

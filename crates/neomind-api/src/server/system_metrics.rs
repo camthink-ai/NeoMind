@@ -432,11 +432,7 @@ impl HostSampler {
             }
         };
 
-        let (gpu_usage, gpu_memory_percent) = if gpus.iter().any(|g| g.vendor == "nvidia") {
-            query_nvidia_gpu_utilization()
-        } else {
-            (None, None)
-        };
+        let (gpu_usage, gpu_memory_percent) = query_gpu_utilization(&gpus, total_memory);
 
         let process = self.sys.process(self.me).map(|p| ProcessInfo {
             pid: self.me.as_u32(),
@@ -812,6 +808,146 @@ fn extract_cpu_temperature(components: &sysinfo::Components) -> Option<f32> {
         .reduce(f32::max)
 }
 
+fn query_gpu_utilization(gpus: &[crate::handlers::stats::GpuInfo], total_memory: u64) -> (Option<f64>, Option<f64>) {
+    if gpus.iter().any(|g| g.vendor == "nvidia") {
+        let nvidia = query_nvidia_gpu_utilization();
+        if nvidia.0.is_some() || nvidia.1.is_some() {
+            return nvidia;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if let Some(load) = query_jetson_gpu_load() {
+                return (Some(load), None);
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if gpus.iter().any(|g| g.vendor == "apple") {
+        let apple = query_macos_apple_gpu_utilization(total_memory);
+        if apple.0.is_some() || apple.1.is_some() {
+            return apple;
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    if gpus.iter().any(|g| g.vendor == "amd") {
+        let amd = query_amd_gpu_utilization();
+        if amd.0.is_some() || amd.1.is_some() {
+            return amd;
+        }
+    }
+
+    let _ = total_memory;
+    (None, None)
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn parse_jetson_gpu_load(raw: &str) -> Option<f64> {
+    let parsed = raw.trim().parse::<f64>().ok()?;
+    Some(round2((parsed / 10.0).clamp(0.0, 100.0)))
+}
+
+#[cfg(target_os = "linux")]
+fn query_jetson_gpu_load() -> Option<f64> {
+    for path in [
+        "/sys/devices/gpu.0/load",
+        "/sys/devices/platform/17000000.ga10b/load",
+        "/sys/devices/platform/gpu.0/load",
+    ] {
+        if let Ok(content) = std::fs::read_to_string(path) {
+            if let Some(pct) = parse_jetson_gpu_load(&content) {
+                return Some(pct);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn query_amd_gpu_utilization() -> (Option<f64>, Option<f64>) {
+    let Ok(entries) = std::fs::read_dir("/sys/class/drm") else {
+        return (None, None);
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with("card") || name.contains('-') {
+            continue;
+        }
+        let dev = entry.path().join("device");
+        let busy_path = dev.join("gpu_busy_percent");
+        if let Ok(busy_raw) = std::fs::read_to_string(&busy_path) {
+            if let Ok(pct) = busy_raw.trim().parse::<f64>() {
+                let mem_pct = match (
+                    std::fs::read_to_string(dev.join("mem_info_vram_used"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<f64>().ok()),
+                    std::fs::read_to_string(dev.join("mem_info_vram_total"))
+                        .ok()
+                        .and_then(|s| s.trim().parse::<f64>().ok()),
+                ) {
+                    (Some(used), Some(total)) if total > 0.0 => {
+                        Some(round2(((used / total) * 100.0).clamp(0.0, 100.0)))
+                    }
+                    _ => None,
+                };
+                return (Some(round2(pct.clamp(0.0, 100.0))), mem_pct);
+            }
+        }
+    }
+    (None, None)
+}
+
+fn extract_ioreg_number(line: &str, key: &str) -> Option<u64> {
+    let needle = format!("\"{key}\"=");
+    let pos = line.find(&needle)?;
+    let rest = &line[pos + needle.len()..];
+    let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+    if digits.is_empty() {
+        return None;
+    }
+    digits.parse::<u64>().ok()
+}
+
+fn parse_macos_ioreg_gpu_stats(output: &str, total_memory: u64) -> (Option<f64>, Option<f64>) {
+    let mut gpu_usage: Option<f64> = None;
+    let mut in_use_bytes: Option<u64> = None;
+
+    for line in output.lines() {
+        if gpu_usage.is_none() {
+            if let Some(pct) = extract_ioreg_number(line, "Device Utilization %") {
+                gpu_usage = Some((pct as f64).clamp(0.0, 100.0));
+            }
+        }
+        if in_use_bytes.is_none() {
+            if let Some(bytes) = extract_ioreg_number(line, "In use system memory") {
+                in_use_bytes = Some(bytes);
+            }
+        }
+    }
+
+    let gpu_mem_pct = match (in_use_bytes, total_memory > 0) {
+        (Some(used), true) => Some(round2(((used as f64 / total_memory as f64) * 100.0).clamp(0.0, 100.0))),
+        _ => None,
+    };
+
+    (gpu_usage, gpu_mem_pct)
+}
+
+#[cfg(target_os = "macos")]
+fn query_macos_apple_gpu_utilization(total_memory: u64) -> (Option<f64>, Option<f64>) {
+    let Ok(output) = std::process::Command::new("ioreg")
+        .args(["-r", "-d", "1", "-w", "0", "-c", "IOAccelerator"])
+        .output()
+    else {
+        return (None, None);
+    };
+    if !output.status.success() {
+        return (None, None);
+    }
+    parse_macos_ioreg_gpu_stats(&String::from_utf8_lossy(&output.stdout), total_memory)
+}
+
 fn query_nvidia_gpu_utilization() -> (Option<f64>, Option<f64>) {
     let Ok(output) = std::process::Command::new("nvidia-smi")
         .arg("--query-gpu=utilization.gpu,memory.used,memory.total")
@@ -966,5 +1102,21 @@ mod tests {
         assert_eq!(SYSTEM_METRIC_SPECS.len(), 22);
         let keys: HashSet<String> = SYSTEM_METRIC_SPECS.iter().map(|s| s.storage_key()).collect();
         assert_eq!(keys.len(), 22);
+    }
+
+    #[test]
+    fn test_parse_macos_ioreg_gpu_stats_and_jetson_load() {
+        let sample = r#"
+      "PerformanceStatistics" = {"Alloc system memory"=9600000000,"Device Utilization %"=54,"In use system memory"=6442450944}
+"#;
+        let total_mem = 48u64 * 1024 * 1024 * 1024;
+        let (usage, mem_pct) = parse_macos_ioreg_gpu_stats(sample, total_mem);
+        assert_eq!(usage, Some(54.0));
+        let expected_mem = round2((6442450944.0 / total_mem as f64) * 100.0);
+        assert_eq!(mem_pct, Some(expected_mem));
+
+        assert_eq!(parse_jetson_gpu_load("435\n"), Some(43.5));
+        assert_eq!(parse_jetson_gpu_load("1000"), Some(100.0));
+        assert_eq!(parse_jetson_gpu_load("invalid"), None);
     }
 }

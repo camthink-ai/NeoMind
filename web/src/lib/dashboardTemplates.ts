@@ -135,7 +135,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           showPercentage: true,
         },
       },
-      // Row 2..4 (y=2, h=3): Compute & Memory — Gauges (2+2) + Area Trend (4) + Memory Donut (4)
+      // Row 2..4 (y=2, h=3): Compute & Memory — CPU/Memory/GPU Arc Gauges (2+2+2) + Area Trend (4) + Memory Donut (2)
       {
         type: 'gauge',
         title: 'CPU',
@@ -148,12 +148,19 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         title: 'Memory',
         position: { x: 2, y: 2, w: 2, h: 3 },
         dataSource: sysLatest('host', 'memory_percent'),
-        config: { variant: 'ring', min: 0, max: 100, unit: '%', warningThreshold: 75, dangerThreshold: 90 },
+        config: { variant: 'arc', min: 0, max: 100, unit: '%', warningThreshold: 75, dangerThreshold: 90 },
+      },
+      {
+        type: 'gauge',
+        title: 'GPU',
+        position: { x: 4, y: 2, w: 2, h: 3 },
+        dataSource: sysLatest('host', 'gpu_usage'),
+        config: { variant: 'arc', min: 0, max: 100, unit: '%', warningThreshold: 80, dangerThreshold: 95 },
       },
       {
         type: 'area-chart',
         title: 'CPU & Memory Trend',
-        position: { x: 4, y: 2, w: 4, h: 3 },
+        position: { x: 6, y: 2, w: 4, h: 3 },
         dataSource: [
           sysSeries('host', 'cpu_usage'),
           sysSeries('host', 'memory_percent'),
@@ -163,7 +170,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'pie-chart',
         title: 'Memory Allocation',
-        position: { x: 8, y: 2, w: 4, h: 3 },
+        position: { x: 10, y: 2, w: 2, h: 3 },
         dataSource: [
           sysLatest('host', 'used_memory_gb'),
           sysLatest('host', 'available_memory_gb'),

@@ -78,7 +78,7 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
             <span className="h-1 w-3/4 rounded-full bg-primary opacity-60" />
           </div>
         </div>
-        {/* Row 2: 2 gauges + Area trend (4) + Donut pie (4) */}
+        {/* Row 2: 3 arc gauges (CPU/Memory/GPU) + Area trend (4) + compact Donut pie (2) */}
         <div className="grid grid-cols-12 gap-1 flex-1 min-h-0">
           <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
             <div className="h-3.5 w-3.5 rounded-full border-2 border-primary border-b-transparent" />
@@ -86,14 +86,17 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
           <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
             <div className="h-3.5 w-3.5 rounded-full border-2 border-success border-b-transparent" />
           </div>
+          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
+            <div className="h-3.5 w-3.5 rounded-full border-2 border-warning border-b-transparent" />
+          </div>
           <div className={cn('col-span-4 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
             <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-35" />
             <span className="h-3 flex-1 rounded-t-[1px] bg-primary opacity-50" />
             <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary opacity-30" />
             <span className="h-4 flex-1 rounded-t-[1px] bg-primary opacity-55" />
           </div>
-          <div className={cn('col-span-4 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-4 w-4 rounded-full border-[3px] border-primary border-r-muted" />
+          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
+            <div className="h-3.5 w-3.5 rounded-full border-[3px] border-primary border-r-muted" />
           </div>
         </div>
         {/* Row 3: 4-channel connectivity strip — LAN / Wi-Fi / Bluetooth / Cellular */}

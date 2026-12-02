@@ -695,7 +695,10 @@ function buildServicesSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot
     ? ` · ${stats.cpu_count}c${typeof stats.total_memory === 'number' ? ` / ${(stats.total_memory / (1024 ** 3)).toFixed(0)}GB` : ''}`
     : ''
   const ver = stats?.version ? ` · \`v${String(stats.version).replace(/^v/i, '')}\`` : ''
-  lines.push(`- **Host**: \`${osArch}\`${coresMem}${ver}`)
+  const gpuLabel = Array.isArray(stats?.gpus) && stats.gpus.length > 0 && stats.gpus[0]?.name
+    ? ` · \`${stats.gpus[0].name}\``
+    : ''
+  lines.push(`- **Host**: \`${osArch}\`${coresMem}${gpuLabel}${ver}`)
 
   const activeNets = getActiveNetworkInterfaces(stats?.networks)
   const primaryIp = resolvePrimaryHostIp(stats, inv)
