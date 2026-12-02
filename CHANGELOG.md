@@ -7,6 +7,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.4] - 2026-12-02 — Telemetry skip-scan performance fix & Host & System Monitor share/snapshot completeness
+
+Targeted patch release following `v1.4.3` resolving multi-GB telemetry cold-start scan stalls and restoring full Host & System Monitor rendering on public share links and EK410 snapshots. Product version **1.4.4** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Fixed
+- **O(K log N) B-Tree skip-scan & single-flight index rebuild (`neomind-storage/src/timeseries/mod.rs`, `query.rs`)**:
+  - Replaced full-table linear iteration in `TimeSeriesStore::list_metrics` and `list_all_metrics_grouped` during cold-start index rebuild with a redb B-Tree skip-scan over distinct `(source_id, metric)` keys plus `Bound::Excluded` jumps and O(log N) `next_back()` latest-timestamp lookups, guarded by `index_rebuild_lock: tokio::sync::Mutex<()>` so concurrent callers on multi-GB `telemetry.redb` stores never trigger parallel scan storms or `/api/stats/system` timeouts.
+- **Metadata-only device metrics count & aggregate runtime summary in `/api/stats/system` (`neomind-api/src/handlers/stats.rs`)**:
+  - Updated `get_system_stats_handler` to compute `devices_with_metrics` from `list_all_metrics_grouped` instead of reading current metric values across every registered device, and added non-sensitive aggregate `agents` (`total`, `active`) and `transforms` (`total`, `enabled`) summary counts to `SystemStats`.
+- **Share proxy allowlist & frontend inventory fallback (`dashboards.rs`, `system.ts`, `fetch.ts`)**:
+  - Permitted exact read-only `system/network-info` and `health/ready` paths through `/api/share/:token/proxy/*` (matching existing public routes) and added `/api/stats/system` aggregate fallback for `agents_*` and `transforms_*` metrics in `getPlatformInventorySingleFlight` when `/agents?view=summary` or `/automations/transforms` are forbidden in shared/snapshot contexts.
+
+### Verification
+- `python3 scripts/extract_changelog.py --version 1.4.4 --check` gates this section.
+
+---
+
 ## [1.4.3] - 2026-12-01 — Dashboard overhaul, host system telemetry, AI agent device metric writeback & realtime AI/virtual data sources
 
 Dashboard 2.0 platform iteration, host telemetry sampling, declarative AI agent multi-device free-named metric writeback, and realtime WebSocket/store alignment following `v1.4.2`. Product version **1.4.3** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
