@@ -268,8 +268,13 @@ export function ComponentConfigDialog({
   const livePreviewConfig = useMemo(() => ({ ...previewConfig, title }), [previewConfig, title])
   const livePreviewDataSource = useMemo(() => previewDataSource, [previewDataSource])
   const recommendedSize = useMemo(
-    () => getRecommendedWidgetSize(componentType, livePreviewConfig, meta?.sizeConstraints),
-    [componentType, livePreviewConfig, meta]
+    () =>
+      getRecommendedWidgetSize(
+        componentType,
+        { ...livePreviewConfig, dataSource: livePreviewDataSource ?? (livePreviewConfig as Record<string, unknown>).dataSource },
+        meta?.sizeConstraints
+      ),
+    [componentType, livePreviewConfig, livePreviewDataSource, meta]
   )
 
   // Render unified Config tab body (Title + Style + Display / Legacy)

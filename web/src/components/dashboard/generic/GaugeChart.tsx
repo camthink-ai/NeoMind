@@ -101,11 +101,13 @@ export const GaugeChart = memo(function GaugeChart({
     return indicatorColors.success.base
   }, [color, rawNumeric, dataSource, warningThreshold, dangerThreshold, numericValue, pct])
 
+  const isEmptyMetric = rawNumeric === null && Boolean(dataSource)
+
   const formattedValue = useMemo(() => {
-    if (rawNumeric === null && dataSource) return '--'
+    if (isEmptyMetric) return ''
     if (decimals !== undefined) return numericValue.toFixed(decimals)
     return Number.isInteger(numericValue) ? String(numericValue) : numericValue.toFixed(1)
-  }, [rawNumeric, dataSource, decimals, numericValue])
+  }, [isEmptyMetric, decimals, numericValue])
 
   const hasData = rawNumeric !== null || !dataSource
   if (loading && !hasData) {
@@ -163,20 +165,34 @@ export const GaugeChart = memo(function GaugeChart({
             transform={`rotate(-90 ${cx} ${cy})`}
             className="transition-all duration-500 ease-out"
           />
-          <text
-            x={cx}
-            y={cy + 5}
-            textAnchor="middle"
-            fill="currentColor"
-            className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
-          >
-            {formattedValue}
-            {unit && (
-              <tspan className="text-xs fill-muted-foreground font-normal" dx="2">
-                {unit}
-              </tspan>
-            )}
-          </text>
+          {isEmptyMetric ? (
+            <rect
+              data-metric-placeholder="true"
+              x={cx - 18}
+              y={cy - 5}
+              width={36}
+              height={10}
+              rx={5}
+              fill="currentColor"
+              className="text-muted-foreground"
+              opacity={0.2}
+            />
+          ) : (
+            <text
+              x={cx}
+              y={cy + 5}
+              textAnchor="middle"
+              fill="currentColor"
+              className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
+            >
+              {formattedValue}
+              {unit && (
+                <tspan className="text-xs fill-muted-foreground font-normal" dx="2">
+                  {unit}
+                </tspan>
+              )}
+            </text>
+          )}
         </svg>
       )
     }
@@ -230,19 +246,39 @@ export const GaugeChart = memo(function GaugeChart({
             <circle cx={cx} cy={cy} r={4} fill={activeColor} stroke="var(--background)" strokeWidth={1.5} />
           </g>
         )}
-        <text
-          x={cx}
-          y={isSemi ? (showNeedle ? cy + 32 : cy - 6) : cy + (showNeedle ? 30 : 6)}
-          textAnchor="middle"
-          className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
-        >
-          {formattedValue}
-          {unit && (
-            <tspan className="text-xs fill-muted-foreground font-normal" dx="2">
-              {unit}
-            </tspan>
-          )}
-        </text>
+        {(() => {
+          const textY = isSemi ? (showNeedle ? cy + 32 : cy - 6) : cy + (showNeedle ? 30 : 6)
+          if (isEmptyMetric) {
+            return (
+              <rect
+                data-metric-placeholder="true"
+                x={cx - 18}
+                y={textY - 9}
+                width={36}
+                height={10}
+                rx={5}
+                fill="currentColor"
+                className="text-muted-foreground"
+                opacity={0.2}
+              />
+            )
+          }
+          return (
+            <text
+              x={cx}
+              y={textY}
+              textAnchor="middle"
+              className={cn(indicatorFontWeight.value, 'tabular-nums fill-foreground', valueTextSize)}
+            >
+              {formattedValue}
+              {unit && (
+                <tspan className="text-xs fill-muted-foreground font-normal" dx="2">
+                  {unit}
+                </tspan>
+              )}
+            </text>
+          )
+        })()}
         <text
           x={polarToCartesian(cx, cy, r, startAngle).x}
           y={labelY}

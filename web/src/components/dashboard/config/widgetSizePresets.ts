@@ -38,7 +38,8 @@ export function getRecommendedWidgetSize(
     case 'value-card':
       if (variant === 'compact' || variant === 'minimal') target = { w: 2, h: 1 }
       else if (variant === 'vertical' || variant === 'hero') target = { w: 2, h: 2 }
-      else target = { w: 3, h: 2 }
+      else if (variant === 'sparkline-bg') target = { w: 3, h: 2 }
+      else target = { w: 3, h: 1 }
       break
 
     case 'progress-bar':
@@ -69,9 +70,30 @@ export function getRecommendedWidgetSize(
       target = showMedia ? { w: 4, h: 4 } : { w: 3, h: 3 }
       break
 
-    case 'kpi-group':
-      target = config.columns === 4 || config.columns === '4' ? { w: 6, h: 2 } : { w: 6, h: 3 }
+    case 'kpi-group': {
+      const dsCount = Array.isArray(config.dataSource)
+        ? config.dataSource.length
+        : config.dataSource
+          ? 1
+          : 3
+      const cols =
+        config.columns === 2 || config.columns === '2'
+          ? 2
+          : config.columns === 3 || config.columns === '3'
+            ? 3
+            : config.columns === 4 || config.columns === '4'
+              ? 4
+              : dsCount <= 2
+                ? 2
+                : dsCount === 3 || dsCount === 5 || dsCount === 6
+                  ? 3
+                  : 4
+      const rows = Math.max(1, Math.ceil(dsCount / cols))
+      const w = cols === 2 ? 4 : cols === 3 ? 6 : 8
+      const h = rows <= 1 ? 2 : Math.min(8, rows + 1)
+      target = { w, h }
       break
+    }
 
     case 'sparkline':
       target = { w: 3, h: 2 }

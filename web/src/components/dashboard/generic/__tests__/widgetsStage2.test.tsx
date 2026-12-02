@@ -304,34 +304,41 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(paths[1].getAttribute('d')).toContain(' C ')
     })
 
-    it('renders refined unbound/empty fallback states and clean default layout without uninvited icon chrome', () => {
-      // 1) Unbound default variant omits uninvited icon box and shows muted '--' + bindSource hint
+    it('renders geometric placeholder capsules instead of -- in unbound/empty states and supports compact h=1 default layout', () => {
+      // 1) Unbound default variant omits uninvited icon box and shows geometric capsule placeholder + bindSource pill
       mockUseDataSource.mockReturnValue({ data: null, sources: [], loading: false, error: null })
       const unboundView = render(<ValueCard title="Temperature" variant="default" showTrend />)
       const unboundRoot = unboundView.container.firstElementChild as HTMLElement
       expect(unboundRoot.getAttribute('data-kpi-empty')).toBe('unbound')
       expect(unboundView.container.querySelector('[data-kpi-icon="true"]')).toBeNull()
-      expect(screen.getByText('--')).toBeInTheDocument()
-      expect(screen.getByText('dualMode.bindSource')).toBeInTheDocument()
+      expect(unboundView.container.querySelector('[data-metric-placeholder="true"]')).not.toBeNull()
+      expect(screen.queryByText('--')).not.toBeInTheDocument()
       expect(unboundView.container.querySelector('[data-kpi-trend-preview="true"]')).not.toBeNull()
       unboundView.unmount()
 
-      // 2) Unbound sparkline-bg previews subtle sparkline curve
+      // 2) Unbound default without showTrend displays quiet bindSource status pill in header
+      const unboundQuietView = render(<ValueCard title="Temperature" variant="default" />)
+      expect(unboundQuietView.container.querySelector('[data-kpi-status-pill="true"]')?.textContent).toBe('dualMode.bindSource')
+      unboundQuietView.unmount()
+
+      // 3) Unbound sparkline-bg previews subtle sparkline curve
       const previewSparkView = render(<ValueCard title="Traffic" variant="sparkline-bg" />)
       expect(previewSparkView.container.querySelector('[data-sparkline-preview="true"]')).not.toBeNull()
       previewSparkView.unmount()
 
-      // 3) Bound empty state shows no-data attribute, muted '--' with unit, and noData hint
+      // 4) Bound empty state shows no-data attribute, geometric capsule with unit, and zero '--'
       const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'temp' } as any
       mockUseDataSource.mockReturnValue({ data: null, sources: [ds], loading: false, error: null })
       const emptyView = render(<ValueCard dataSource={ds} title="Room Temp" unit="°C" variant="default" />)
       const emptyRoot = emptyView.container.firstElementChild as HTMLElement
       expect(emptyRoot.getAttribute('data-kpi-empty')).toBe('no-data')
-      expect(screen.getByText('-- °C')).toBeInTheDocument()
-      expect(screen.getByText('defaultStates.noData')).toBeInTheDocument()
+      expect(emptyView.container.querySelector('[data-metric-placeholder="true"]')).not.toBeNull()
+      expect(emptyView.container.querySelector('[data-kpi-unit="true"]')?.textContent).toBe('°C')
+      expect(screen.queryByText('--')).not.toBeInTheDocument()
+      expect(emptyView.container.querySelector('[data-kpi-status-pill="true"]')?.textContent).toBe('defaultStates.noData')
       emptyView.unmount()
 
-      // 4) Default variant with explicit icon renders icon + title + trend in top header row
+      // 5) Default variant with explicit icon renders compact 2-row layout (header icon+title+trend / bottom value)
       mockUseDataSource.mockReturnValue({
         data: [
           { timestamp: 1, value: 20 },

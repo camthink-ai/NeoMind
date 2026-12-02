@@ -105,7 +105,7 @@ function ValueIcon({
 
   const iconPx = spotlight
     ? size === 'sm' ? 16 : size === 'lg' ? 22 : 18
-    : size === 'sm' ? 13 : size === 'lg' ? 16 : 14
+    : size === 'sm' ? 12 : size === 'lg' ? 15 : 13
 
   const containerSizeClass = spotlight
     ? size === 'sm' ? 'w-9 h-9 rounded-xl' : size === 'lg' ? 'w-11 h-11 rounded-xl' : 'w-10 h-10 rounded-xl'
@@ -216,18 +216,52 @@ interface MetricValueProps {
   parts: FormattedValueParts
   isLongText: boolean
   isPlaceholder?: boolean
+  placeholderLabel?: string
   className?: string
   color?: string
 }
 
-function MetricValue({ parts, isLongText, isPlaceholder = false, className, color }: MetricValueProps) {
-  const placeholderClass = isPlaceholder ? 'text-muted-foreground opacity-50 tracking-normal' : undefined
+function MetricValue({
+  parts,
+  isLongText,
+  isPlaceholder = false,
+  placeholderLabel,
+  className,
+  color,
+}: MetricValueProps) {
+  if (isPlaceholder) {
+    return (
+      <span
+        data-metric-placeholder="true"
+        aria-label={placeholderLabel}
+        className={cn(className, 'inline-flex items-baseline gap-1.5 max-w-full')}
+      >
+        {parts.prefix && (
+          <span className="text-[0.65em] font-medium text-muted-foreground opacity-60 shrink-0">
+            {parts.prefix}
+          </span>
+        )}
+        <span
+          className="inline-block h-[0.62em] w-14 rounded-md bg-muted-50 shrink-0 align-middle"
+          aria-hidden="true"
+        />
+        {parts.unit && (
+          <span
+            data-kpi-unit="true"
+            className="text-[0.52em] font-medium text-muted-foreground opacity-65 shrink-0"
+          >
+            {parts.unit}
+          </span>
+        )}
+      </span>
+    )
+  }
 
   if (isLongText || (!parts.prefix && !parts.unit)) {
     return (
       <span
-        className={cn(className, placeholderClass)}
-        style={isPlaceholder ? undefined : { color }}
+        className={className}
+        style={{ color }}
         title={parts.full}
       >
         {parts.full}
@@ -237,8 +271,8 @@ function MetricValue({ parts, isLongText, isPlaceholder = false, className, colo
 
   return (
     <span
-      className={cn(className, placeholderClass, 'relative inline-flex items-baseline max-w-full')}
-      style={isPlaceholder ? undefined : { color }}
+      className={cn(className, 'relative inline-flex items-baseline max-w-full')}
+      style={{ color }}
       title={parts.full}
     >
       <span className="sr-only">{parts.full}</span>
@@ -306,17 +340,18 @@ function TrendBadge({ direction, value, styleVariant, className }: TrendBadgePro
   )
 }
 
-function GhostTrendBadge({ className }: { className?: string }) {
+function GhostTrendBadge({ label, className }: { label?: string; className?: string }) {
   return (
     <span
       data-kpi-trend-preview="true"
+      aria-label={label}
       className={cn(
-        'inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full text-[11px] font-medium tabular-nums bg-muted-50 text-muted-foreground opacity-70 shrink-0',
+        'inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[11px] font-medium bg-muted-50 text-muted-foreground opacity-70 shrink-0',
         className,
       )}
     >
       <Minus className="h-3 w-3" />
-      <span>— %</span>
+      <span className="inline-block h-1.5 w-4 rounded-full bg-muted-foreground opacity-35" aria-hidden="true" />
     </span>
   )
 }
@@ -485,37 +520,39 @@ export const ValueCard = memo(function ValueCard({
     return { trendDirection: null, trendValue: 0, hasValidTrend: false }
   }, [showTrend, data, dataSource, trendCache])
 
-  const { valueParts, isNumericValue, isLongText } = useMemo(() => {
+  const { valueParts, isNumericValue, isLongText, hasMissingScalar } = useMemo(() => {
     if (isPlaceholderValue) {
       const pref = prefix || ''
       const effectiveUnit = unit || ''
-      const full = effectiveUnit ? `${pref}-- ${effectiveUnit}` : `${pref}--`
       return {
         valueParts: {
-          full,
+          full: effectiveUnit ? `${pref}${effectiveUnit}` : pref,
           prefix: pref,
-          main: '--',
+          main: '',
           unit: effectiveUnit,
         },
         isNumericValue: false,
         isLongText: false,
+        hasMissingScalar: true,
       }
     }
 
     if (error || data === null || data === undefined || (Array.isArray(data) && data.length === 0)) {
       return {
-        valueParts: { full: '--', prefix: '', main: '--', unit: '' },
+        valueParts: { full: '', prefix: prefix || '', main: '', unit: unit || '' },
         isNumericValue: false,
         isLongText: false,
+        hasMissingScalar: true,
       }
     }
 
     const rawValue = unwrapTelemetryValue(data)
     if (rawValue === null || rawValue === undefined) {
       return {
-        valueParts: { full: '--', prefix: '', main: '--', unit: '' },
+        valueParts: { full: '', prefix: prefix || '', main: '', unit: unit || '' },
         isNumericValue: false,
         isLongText: false,
+        hasMissingScalar: true,
       }
     }
 
@@ -526,15 +563,17 @@ export const ValueCard = memo(function ValueCard({
         valueParts: parts,
         isNumericValue: true,
         isLongText: parts.full.length > 14,
+        hasMissingScalar: false,
       }
     }
 
     const scalar = formatDisplayScalar(rawValue)
     if (scalar.text === '-') {
       return {
-        valueParts: { full: '--', prefix: '', main: '--', unit: '' },
+        valueParts: { full: '', prefix: prefix || '', main: '', unit: unit || '' },
         isNumericValue: false,
         isLongText: false,
+        hasMissingScalar: true,
       }
     }
 
@@ -553,6 +592,7 @@ export const ValueCard = memo(function ValueCard({
       },
       isNumericValue: false,
       isLongText: scalar.isLongText || out.length > 10,
+      hasMissingScalar: false,
     }
   }, [isPlaceholderValue, data, error, prefix, unit, valueFormat, decimals])
 
@@ -612,8 +652,23 @@ export const ValueCard = memo(function ValueCard({
     : cn(indicatorFontWeight.value, 'tracking-tight tabular-nums max-w-full', sizeConfig.valueText)
 
   const showTrendBadge = Boolean(showTrend && hasValidTrend && trendDirection && isNumericValue)
+  const usePlaceholder = isPlaceholderValue || hasMissingScalar
+  const effectiveEmptyAttr = dataEmptyAttr ?? (hasMissingScalar ? 'no-data' : undefined)
 
-  const emptyHint = description || (isUnbound ? t('dualMode.bindSource') : isEmptyData ? t('defaultStates.noData') : undefined)
+  const emptyStatusText = isUnbound
+    ? t('dualMode.bindSource')
+    : (isEmptyData || hasMissingScalar)
+      ? t('defaultStates.noData')
+      : undefined
+  const emptyHint = description || emptyStatusText
+  const statusPill = emptyStatusText ? (
+    <span
+      data-kpi-status-pill="true"
+      className="px-1.5 py-0.5 rounded-md bg-muted-30 text-[10px] font-medium text-muted-foreground shrink-0 truncate max-w-[104px]"
+    >
+      {emptyStatusText}
+    </span>
+  ) : null
 
   if (error && hasDataSource) {
     return <ErrorState size={safeSize} className={className} />
@@ -666,7 +721,7 @@ export const ValueCard = memo(function ValueCard({
         )
     return (
       <div
-        data-kpi-empty={dataEmptyAttr}
+        data-kpi-empty={effectiveEmptyAttr}
         className={cn(
           dashboardCardBase,
           'flex-col items-center justify-center text-center gap-1.5',
@@ -689,15 +744,16 @@ export const ValueCard = memo(function ValueCard({
         <MetricValue
           parts={valueParts}
           isLongText={isLongText}
-          isPlaceholder={isPlaceholderValue}
+          isPlaceholder={usePlaceholder}
+          placeholderLabel={emptyHint}
           className={heroValueClass}
-          color={isPlaceholderValue ? undefined : finalValueColor}
+          color={usePlaceholder ? undefined : finalValueColor}
         />
         {renderEmptyHintLine(true)}
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
         ) : isUnbound && showTrend ? (
-          <GhostTrendBadge className="mt-0.5" />
+          <GhostTrendBadge label={t('visualDashboard.showTrend')} className="mt-0.5" />
         ) : null}
       </div>
     )
@@ -719,7 +775,7 @@ export const ValueCard = memo(function ValueCard({
 
     return (
       <div
-        data-kpi-empty={dataEmptyAttr}
+        data-kpi-empty={effectiveEmptyAttr}
         className={cn(dashboardCardBase, 'relative flex-col justify-between overflow-hidden', sizeConfig.padding, className)}
         style={thresholdRingStyle}
       >
@@ -777,14 +833,15 @@ export const ValueCard = memo(function ValueCard({
             <MetricValue
               parts={valueParts}
               isLongText={isLongText}
-              isPlaceholder={isPlaceholderValue}
+              isPlaceholder={usePlaceholder}
+              placeholderLabel={emptyHint}
               className={cn(blockValueTextClass, 'text-foreground')}
-              color={isPlaceholderValue ? undefined : finalValueColor}
+              color={usePlaceholder ? undefined : finalValueColor}
             />
             {showTrendBadge && trendDirection ? (
               <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
             ) : isUnbound && showTrend ? (
-              <GhostTrendBadge />
+              <GhostTrendBadge label={t('visualDashboard.showTrend')} />
             ) : null}
           </div>
         </div>
@@ -793,46 +850,49 @@ export const ValueCard = memo(function ValueCard({
   }
 
   // ============================================================================
-  // Minimal variant — pure typographic card surface without icon chrome
+  // Minimal variant — compact 2-row pure typographic card (works cleanly at h=1)
   // ============================================================================
 
   if (variant === 'minimal') {
-    const hasFooter = Boolean(emptyHint || showTrendBadge || (isUnbound && showTrend))
     return (
       <div
-        data-kpi-empty={dataEmptyAttr}
-        className={cn(dashboardCardBase, 'flex-col justify-between', sizeConfig.padding, className)}
+        data-kpi-empty={effectiveEmptyAttr}
+        className={cn(dashboardCardBase, 'flex-col justify-between gap-1', sizeConfig.padding, className)}
         style={thresholdRingStyle}
       >
-        {title && (
-          <div className="flex items-center gap-1.5 min-w-0 w-full">
-            {thresholdDot}
-            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
-              {title}
-            </span>
-          </div>
-        )}
+        <div className="flex items-center justify-between gap-2 w-full min-w-0">
+          {title ? (
+            <div className="flex items-center gap-1.5 min-w-0 flex-1">
+              {thresholdDot}
+              <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate', sizeConfig.labelText)}>
+                {title}
+              </span>
+            </div>
+          ) : (
+            <span />
+          )}
+          {showTrendBadge && trendDirection ? (
+            <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="inline" />
+          ) : isUnbound && showTrend ? (
+            <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+          ) : statusPill}
+        </div>
 
-        <div className="my-auto py-0.5 min-w-0 w-full">
+        <div className="flex items-baseline justify-between gap-2 min-w-0 w-full">
           <MetricValue
             parts={valueParts}
             isLongText={isLongText}
-            isPlaceholder={isPlaceholderValue}
+            isPlaceholder={usePlaceholder}
+            placeholderLabel={emptyHint}
             className={cn(blockValueTextClass, 'text-foreground')}
-            color={isPlaceholderValue ? undefined : finalValueColor}
+            color={usePlaceholder ? undefined : finalValueColor}
           />
+          {description && (
+            <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right">
+              {description}
+            </span>
+          )}
         </div>
-
-        {hasFooter && (
-          <div className="flex items-center justify-between gap-2 w-full min-w-0">
-            {emptyHint ? renderEmptyHintLine() : <span />}
-            {showTrendBadge && trendDirection ? (
-              <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="inline" />
-            ) : isUnbound && showTrend ? (
-              <GhostTrendBadge />
-            ) : null}
-          </div>
-        )}
       </div>
     )
   }
@@ -844,7 +904,7 @@ export const ValueCard = memo(function ValueCard({
   if (variant === 'vertical') {
     return (
       <div
-        data-kpi-empty={dataEmptyAttr}
+        data-kpi-empty={effectiveEmptyAttr}
         className={cn(
           dashboardCardBase,
           'flex-col items-center justify-center text-center gap-1.5',
@@ -867,9 +927,10 @@ export const ValueCard = memo(function ValueCard({
         <MetricValue
           parts={valueParts}
           isLongText={isLongText}
-          isPlaceholder={isPlaceholderValue}
+          isPlaceholder={usePlaceholder}
+          placeholderLabel={emptyHint}
           className={cn(blockValueTextClass, 'text-foreground justify-center text-center')}
-          color={isPlaceholderValue ? undefined : finalValueColor}
+          color={usePlaceholder ? undefined : finalValueColor}
         />
 
         {title && (
@@ -886,7 +947,7 @@ export const ValueCard = memo(function ValueCard({
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" className="mt-0.5" />
         ) : isUnbound && showTrend ? (
-          <GhostTrendBadge className="mt-0.5" />
+          <GhostTrendBadge label={t('visualDashboard.showTrend')} className="mt-0.5" />
         ) : null}
       </div>
     )
@@ -899,8 +960,8 @@ export const ValueCard = memo(function ValueCard({
   if (variant === 'compact') {
     return (
       <div
-        data-kpi-empty={dataEmptyAttr}
-        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2.5 px-3 py-2', className)}
+        data-kpi-empty={effectiveEmptyAttr}
+        className={cn(dashboardCardBase, 'flex-row items-center justify-between gap-2.5 px-3 py-1.5', className)}
         style={thresholdRingStyle}
       >
         <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -920,9 +981,10 @@ export const ValueCard = memo(function ValueCard({
             <MetricValue
               parts={valueParts}
               isLongText={isLongText}
-              isPlaceholder={isPlaceholderValue}
+              isPlaceholder={usePlaceholder}
+              placeholderLabel={emptyHint}
               className={cn(rowValueTextClass, 'text-foreground')}
-              color={isPlaceholderValue ? undefined : finalValueColor}
+              color={usePlaceholder ? undefined : finalValueColor}
             />
             {description && (
               <span className="text-[11px] text-muted-foreground truncate">{description}</span>
@@ -933,18 +995,14 @@ export const ValueCard = memo(function ValueCard({
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
         ) : isUnbound && showTrend ? (
-          <GhostTrendBadge />
-        ) : isUnbound ? (
-          <span className="px-2 py-0.5 rounded-full bg-muted-50 text-[11px] font-medium text-muted-foreground opacity-75 shrink-0">
-            {t('dualMode.bindSource')}
-          </span>
-        ) : null}
+          <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+        ) : statusPill}
       </div>
     )
   }
 
   // ============================================================================
-  // Default variant — inline header (optional icon + title + trend) + bottom-anchored metric
+  // Default variant — compact 2-row KPI card supporting h=1 (60px) and h=2+
   // ============================================================================
 
   const radialAccent = thresholdAccentColor || iconColor || valueColor
@@ -962,12 +1020,12 @@ export const ValueCard = memo(function ValueCard({
 
   return (
     <div
-      data-kpi-empty={dataEmptyAttr}
-      className={cn(dashboardCardBase, 'flex-col justify-between gap-2', sizeConfig.padding, className)}
+      data-kpi-empty={effectiveEmptyAttr}
+      className={cn(dashboardCardBase, 'flex-col justify-between gap-1', sizeConfig.padding, className)}
       style={defaultCardStyle}
     >
       <div className="flex items-center justify-between gap-2 w-full min-w-0">
-        <div className="flex items-center gap-2 min-w-0 flex-1">
+        <div className="flex items-center gap-1.5 min-w-0 flex-1">
           {Boolean(icon || iconColor) && (
             <ValueIcon icon={icon} title={title} iconType={iconType} size={safeSize} iconColor={iconColor} />
           )}
@@ -984,19 +1042,24 @@ export const ValueCard = memo(function ValueCard({
         {showTrendBadge && trendDirection ? (
           <TrendBadge direction={trendDirection} value={trendValue ?? 0} styleVariant="pill" />
         ) : isUnbound && showTrend ? (
-          <GhostTrendBadge />
-        ) : null}
+          <GhostTrendBadge label={t('visualDashboard.showTrend')} />
+        ) : statusPill}
       </div>
 
-      <div className="mt-auto flex flex-col gap-1 min-w-0 w-full">
+      <div className="flex items-baseline justify-between gap-2 min-w-0 w-full">
         <MetricValue
           parts={valueParts}
           isLongText={isLongText}
-          isPlaceholder={isPlaceholderValue}
+          isPlaceholder={usePlaceholder}
+          placeholderLabel={emptyHint}
           className={cn(rowValueTextClass, 'text-foreground')}
-          color={isPlaceholderValue ? undefined : finalValueColor}
+          color={usePlaceholder ? undefined : finalValueColor}
         />
-        {renderEmptyHintLine()}
+        {description && (
+          <span className="text-[11px] text-muted-foreground truncate shrink min-w-0 text-right">
+            {description}
+          </span>
+        )}
       </div>
     </div>
   )

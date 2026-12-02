@@ -160,6 +160,13 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
 
     rerender(<GaugeChart title="Disk" value={60} variant="ring" />)
     expect(container.querySelector('svg')?.getAttribute('viewBox')).toBe('0 0 160 160')
+
+    // Bound empty state renders geometric SVG capsule placeholder instead of '--'
+    const ds = { type: 'device-metric', sourceId: 'd1', metricId: 'disk' } as any
+    mockUseDataSource.mockReturnValue({ data: null, sources: [ds], loading: false, error: null })
+    rerender(<GaugeChart dataSource={ds} title="Disk" variant="arc" />)
+    expect(container.querySelector('[data-metric-placeholder="true"]')).not.toBeNull()
+    expect(screen.queryByText('--')).not.toBeInTheDocument()
   })
 
   it('SectionHeader renders bar, divider, and banner variants cleanly without left vertical stripe', () => {
@@ -208,7 +215,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
 
     // 1) Initial loading with [null, null] shows skeleton instead of '--'
     mockUseDataSource.mockReturnValue({ data: [null, null], sources: dsList, loading: true, error: null })
-    const { rerender } = render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
+    const { container, rerender } = render(<KpiGroupCard dataSource={dsList} title="Host Resources" />)
     expect(screen.queryByText('--')).not.toBeInTheDocument()
 
     // 2) Live values arrive (shallow new array ref keeps sourcesKey stable across memo)
@@ -224,7 +231,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     expect(screen.getByText('88')).toBeInTheDocument()
     expect(screen.queryByText('--')).not.toBeInTheDocument()
 
-    // 4) Changing dataSource resets stale cache cleanly
+    // 4) Changing dataSource resets stale cache cleanly and renders placeholder capsules instead of '--'
     const otherDs = [
       { type: 'system', source: 'system', id: 'host', field: 'disk_usage_percent', metricId: 'disk_usage_percent' },
       { type: 'system', source: 'system', id: 'neomind', field: 'process_cpu_percent', metricId: 'process_cpu_percent' },
@@ -232,7 +239,8 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
     mockUseDataSource.mockReturnValue({ data: [null, null], sources: otherDs, loading: false, error: null })
     rerender(<KpiGroupCard dataSource={otherDs} title="Host Resources" />)
     expect(screen.queryByText('12.4')).not.toBeInTheDocument()
-    expect(screen.getAllByText('--').length).toBe(2)
+    expect(screen.queryByText('--')).not.toBeInTheDocument()
+    expect(container.querySelectorAll('[data-metric-placeholder="true"]').length).toBe(2)
   })
 
   it('KpiGroupCard renders borderless default tiles, minimal hairline cells, severity dots, and trend pills', () => {

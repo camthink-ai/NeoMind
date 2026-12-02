@@ -624,7 +624,7 @@ export const COMPONENT_SIZE_CONSTRAINTS: Partial<Record<ImplementedComponentType
   'sparkline': { minW: 2, minH: 1, defaultW: 4, defaultH: 2, maxW: 8, maxH: 3 },
   'progress-bar': { minW: 2, minH: 1, defaultW: 4, defaultH: 1, maxW: 12, maxH: 3 },
   'gauge': { minW: 2, minH: 2, defaultW: 4, defaultH: 3, maxW: 8, maxH: 6 },
-  'kpi-group': { minW: 3, minH: 2, defaultW: 6, defaultH: 2, maxW: 12, maxH: 4 },
+  'kpi-group': { minW: 3, minH: 2, defaultW: 6, defaultH: 2, maxW: 12, maxH: 8 },
 
   // Charts - need enough space for axes and legend
   'line-chart': { minW: 4, minH: 3, defaultW: 6, defaultH: 4, maxW: 12, maxH: 8 },

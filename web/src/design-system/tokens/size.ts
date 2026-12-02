@@ -46,7 +46,7 @@ export const gridColumns = 12
 // Updated with minW: 1 for mobile support
 export const defaultComponentSizes = {
   // Indicators
-  'value-card': { w: 2, h: 2, minW: 1, minH: 1 },
+  'value-card': { w: 3, h: 1, minW: 1, minH: 1 },
   'led-indicator': { w: 2, h: 2, minW: 1, minH: 1 },
   'sparkline': { w: 4, h: 2, minW: 2, minH: 1 },
   'progress-bar': { w: 4, h: 2, minW: 2, minH: 1 },
@@ -102,40 +102,40 @@ export const responsiveCols = {
 export const valueCardSize = {
   sm: {
     // Compact KPI card for dense 2x1 / 1x1 grids
-    padding: 'px-3 py-2.5',
-    headerPadding: 'pb-1.5',
+    padding: 'px-2.5 py-1.5',
+    headerPadding: 'pb-1',
     titleText: 'text-xs',
     labelText: 'text-[11px]',
-    valueText: 'text-xl font-semibold tracking-tight tabular-nums leading-none',
+    valueText: 'text-base sm:text-lg font-semibold tracking-tight tabular-nums leading-none',
+    iconSize: 'w-3 h-3',
+    iconContainer: 'w-5 h-5',
+    contentGap: 'gap-1.5',
+    itemGap: 'gap-1',
+    radius: 'rounded-md',
+  },
+  md: {
+    // Standard balanced KPI card — fits cleanly in h=1 (60px) and expands cleanly in h=2+
+    padding: 'px-3.5 py-2',
+    headerPadding: 'pb-1.5',
+    titleText: 'text-xs font-medium',
+    labelText: 'text-xs',
+    valueText: 'text-xl sm:text-2xl font-semibold tracking-tight tabular-nums leading-none',
     iconSize: 'w-3.5 h-3.5',
     iconContainer: 'w-6 h-6',
     contentGap: 'gap-2',
     itemGap: 'gap-1.5',
-    radius: 'rounded-md',
-  },
-  md: {
-    // Standard balanced KPI card
-    padding: 'p-3.5',
-    headerPadding: 'pb-2',
-    titleText: 'text-xs font-medium',
-    labelText: 'text-xs',
-    valueText: 'text-2xl sm:text-[28px] font-semibold tracking-tight tabular-nums leading-none',
-    iconSize: 'w-4 h-4',
-    iconContainer: 'w-7 h-7',
-    contentGap: 'gap-2.5',
-    itemGap: 'gap-2',
     radius: 'rounded-lg',
   },
   lg: {
     // Prominent KPI card for hero/expanded grids
-    padding: 'p-4',
-    headerPadding: 'pb-2.5',
+    padding: 'px-4 py-2.5',
+    headerPadding: 'pb-2',
     titleText: 'text-[13px] font-medium',
     labelText: 'text-[13px]',
-    valueText: 'text-3xl sm:text-4xl font-bold tracking-tight tabular-nums leading-none',
-    iconSize: 'w-5 h-5',
-    iconContainer: 'w-8 h-8',
-    contentGap: 'gap-3',
+    valueText: 'text-2xl sm:text-3xl font-bold tracking-tight tabular-nums leading-none',
+    iconSize: 'w-4 h-4',
+    iconContainer: 'w-7 h-7',
+    contentGap: 'gap-2.5',
     itemGap: 'gap-2',
     radius: 'rounded-lg',
   },

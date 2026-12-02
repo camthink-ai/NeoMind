@@ -51,6 +51,7 @@ interface KpiCellData {
   deltaText?: string
   deltaPositive?: boolean
   isLongText?: boolean
+  isEmpty?: boolean
 }
 
 const PREVIEW_ITEMS: KpiCellData[] = [
@@ -98,7 +99,10 @@ function extractLatestAndPrev(raw: unknown): { current: unknown; prev: number | 
   return { current: unwrapTelemetryValue(raw), prev: null }
 }
 
-function formatKpiScalar(val: unknown, decimals?: number): { text: string; num: number | null; isLongText: boolean } {
+function formatKpiScalar(
+  val: unknown,
+  decimals?: number,
+): { text: string; num: number | null; isLongText: boolean; isEmpty: boolean } {
   const num = parseStrictNumber(val)
   if (num !== null) {
     const formatted =
@@ -107,13 +111,15 @@ function formatKpiScalar(val: unknown, decimals?: number): { text: string; num: 
         : Number.isInteger(num)
           ? String(num)
           : num.toFixed(1)
-    return { text: formatted, num, isLongText: formatted.length > 10 }
+    return { text: formatted, num, isLongText: formatted.length > 10, isEmpty: false }
   }
   const scalar = formatDisplayScalar(val)
+  const isEmpty = scalar.text === '-'
   return {
-    text: scalar.text === '-' ? '--' : scalar.text,
+    text: isEmpty ? '' : scalar.text,
     num: null,
     isLongText: scalar.isLongText,
+    isEmpty,
   }
 }
 
@@ -166,9 +172,14 @@ export const KpiGroupCard = memo(function KpiGroupCard({
 
       const sysFormatted = sysMeta ? formatSystemMetricValue(field, current, itemCfg.decimals) : null
       const formatted = sysFormatted
-        ? { text: sysFormatted.text, num: sysFormatted.num, isLongText: sysFormatted.text.length > 10 }
+        ? {
+            text: sysFormatted.text,
+            num: sysFormatted.num,
+            isLongText: sysFormatted.text.length > 10,
+            isEmpty: sysFormatted.text === '--',
+          }
         : formatKpiScalar(current, itemCfg.decimals)
-      const text = formatted.text
+      const text = formatted.isEmpty ? '' : formatted.text
       const num = formatted.num
       const effectiveUnit: string | undefined =
         itemCfg.unit ?? (sysFormatted ? sysFormatted.unit : undefined)
@@ -207,9 +218,10 @@ export const KpiGroupCard = memo(function KpiGroupCard({
         deltaText,
         deltaPositive,
         isLongText: formatted.isLongText,
+        isEmpty: formatted.isEmpty,
       }
 
-      if (text !== '--') {
+      if (!nextCell.isEmpty) {
         lastValidRef.current.cells[idx] = nextCell
         return nextCell
       }
@@ -234,7 +246,7 @@ export const KpiGroupCard = memo(function KpiGroupCard({
   const gridColsClass =
     colCount === 2 ? 'grid-cols-2' : colCount === 4 ? 'grid-cols-2 sm:grid-cols-4' : 'grid-cols-2 sm:grid-cols-3'
 
-  const hasAnyValue = cells.some((c) => c.valueText !== '--')
+  const hasAnyValue = cells.some((c) => !c.isEmpty)
   if (loading && !hasAnyValue && sources.length > 0) {
     return (
       <WidgetCardFrame cardStyle={cardStyle} size={size} title={title} className={className}>
@@ -338,17 +350,25 @@ export const KpiGroupCard = memo(function KpiGroupCard({
               </div>
 
               <div className="mt-2 flex items-baseline gap-1 min-w-0">
-                <span
-                  className={cn(
-                    cell.isLongText
-                      ? 'text-xs sm:text-sm font-medium leading-tight truncate'
-                      : cn(indicatorFontWeight.value, 'tabular-nums tracking-tight truncate', valueScaleClass),
-                    cell.colorClass,
-                  )}
-                  title={cell.valueText}
-                >
-                  {cell.valueText}
-                </span>
+                {cell.isEmpty ? (
+                  <span
+                    data-metric-placeholder="true"
+                    aria-label={t('defaultStates.noData')}
+                    className="inline-block h-5 w-12 rounded-md bg-muted-50 shrink-0"
+                  />
+                ) : (
+                  <span
+                    className={cn(
+                      cell.isLongText
+                        ? 'text-xs sm:text-sm font-medium leading-tight truncate'
+                        : cn(indicatorFontWeight.value, 'tabular-nums tracking-tight truncate', valueScaleClass),
+                      cell.colorClass,
+                    )}
+                    title={cell.valueText}
+                  >
+                    {cell.valueText}
+                  </span>
+                )}
                 {cell.unit && (
                   <span className="text-xs font-medium text-muted-foreground shrink-0 leading-none">
                     {cell.unit}

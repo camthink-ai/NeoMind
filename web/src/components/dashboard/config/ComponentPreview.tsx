@@ -310,42 +310,19 @@ export const ComponentPreview = memo(function ComponentPreview({
       <div className="px-4 py-3 border-t border-border shrink-0 bg-card">
         {onSizeChange ? (
           <div>
-            <div className="flex items-center justify-between gap-2 mb-2.5 flex-wrap">
+            <div className="flex items-center justify-between gap-2 mb-2">
               <div className="flex items-center gap-1.5 min-w-0">
                 <LayoutGrid className="h-3.5 w-3.5 text-primary shrink-0" />
                 <span className="text-xs font-semibold text-foreground">
                   {t('visualDashboard.cardSize')}
                 </span>
-                <span className="text-[11px] text-muted-foreground tabular-nums">
-                  {defaultW} × {defaultH}
-                </span>
               </div>
-
-              {recommendedSize && (
-                recommendedSize.w !== defaultW || recommendedSize.h !== defaultH ? (
-                  <button
-                    type="button"
-                    data-apply-recommended-size
-                    onClick={() => onSizeChange(recommendedSize.w, recommendedSize.h)}
-                    className="inline-flex items-center gap-1.5 h-7 px-2.5 rounded-lg border border-primary bg-primary-light text-primary text-xs font-medium hover:bg-primary hover:text-primary-foreground transition-colors shrink-0"
-                  >
-                    <Sparkles className="h-3 w-3 shrink-0" />
-                    <span>
-                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
-                    </span>
-                  </button>
-                ) : (
-                  <span className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-muted-30 text-muted-foreground text-xs font-medium shrink-0">
-                    <Check className="h-3 w-3 text-success shrink-0" />
-                    <span>
-                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
-                    </span>
-                  </span>
-                )
-              )}
+              <span className="text-[11px] font-medium text-muted-foreground tabular-nums">
+                {defaultW} × {defaultH}
+              </span>
             </div>
 
-            <div data-preview-size-controls className="flex items-center gap-3 flex-wrap">
+            <div data-preview-size-controls className="flex items-center gap-2.5 flex-wrap">
               <div className="inline-flex items-center rounded-lg border border-border bg-background shadow-xs overflow-hidden h-9">
                 <span className="px-2.5 h-full inline-flex items-center text-xs font-medium text-muted-foreground bg-muted-30 border-r border-border select-none">
                   {t('visualDashboard.gridWidth')}
@@ -361,7 +338,7 @@ export const ComponentPreview = memo(function ComponentPreview({
                 </button>
                 <span
                   data-preview-grid-w
-                  className="min-w-[38px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
+                  className="min-w-[36px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
                 >
                   {defaultW}
                 </span>
@@ -393,7 +370,7 @@ export const ComponentPreview = memo(function ComponentPreview({
                 </button>
                 <span
                   data-preview-grid-h
-                  className="min-w-[38px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
+                  className="min-w-[36px] px-2 h-full inline-flex items-center justify-center border-x border-border bg-card text-sm font-semibold text-foreground tabular-nums select-none"
                 >
                   {defaultH}
                 </span>
@@ -407,6 +384,29 @@ export const ComponentPreview = memo(function ComponentPreview({
                   <Plus className="h-4 w-4" />
                 </button>
               </div>
+
+              {recommendedSize && (
+                recommendedSize.w !== defaultW || recommendedSize.h !== defaultH ? (
+                  <button
+                    type="button"
+                    data-apply-recommended-size
+                    onClick={() => onSizeChange(recommendedSize.w, recommendedSize.h)}
+                    className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-background hover:bg-muted-50 text-foreground text-xs font-medium shadow-xs transition-colors shrink-0 ml-auto"
+                  >
+                    <Sparkles className="h-3.5 w-3.5 text-primary shrink-0" />
+                    <span className="tabular-nums">
+                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
+                    </span>
+                  </button>
+                ) : (
+                  <span className="inline-flex items-center gap-1.5 h-9 px-3 rounded-lg border border-border bg-muted-20 text-muted-foreground text-xs font-medium shrink-0 ml-auto">
+                    <Check className="h-3.5 w-3.5 text-success shrink-0" />
+                    <span className="tabular-nums">
+                      {t('visualDashboard.recommendedSize')} {recommendedSize.w}×{recommendedSize.h}
+                    </span>
+                  </span>
+                )
+              )}
             </div>
           </div>
         ) : (

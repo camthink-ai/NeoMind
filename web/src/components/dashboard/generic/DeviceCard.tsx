@@ -87,6 +87,7 @@ interface MetricRow {
   value: string
   isBoolean?: boolean
   boolVal?: boolean
+  isEmpty?: boolean
 }
 
 interface ResolvedDeviceCommand {
@@ -153,9 +154,12 @@ function isRenderableScalarValue(key: string, val: unknown, dataType?: string): 
   return true
 }
 
-function formatMetricVal(val: unknown, unit?: string): { text: string; isBoolean?: boolean; boolVal?: boolean } {
+function formatMetricVal(
+  val: unknown,
+  unit?: string,
+): { text: string; isBoolean?: boolean; boolVal?: boolean; isEmpty?: boolean } {
   const unwrapped = unwrapTelemetryValue(val)
-  if (unwrapped === null || unwrapped === undefined) return { text: '--' }
+  if (unwrapped === null || unwrapped === undefined) return { text: '', isEmpty: true }
   if (typeof unwrapped === 'boolean') {
     return { text: unwrapped ? 'ON' : 'OFF', isBoolean: true, boolVal: unwrapped }
   }
@@ -165,7 +169,7 @@ function formatMetricVal(val: unknown, unit?: string): { text: string; isBoolean
     return { text: unit ? `${text} ${unit}` : text }
   }
   const scalar = formatDisplayScalar(unwrapped)
-  if (scalar.text === '-') return { text: '--' }
+  if (scalar.text === '-') return { text: '', isEmpty: true }
   return { text: typeof unwrapped === 'string' && unit ? `${scalar.text} ${unit}` : scalar.text }
 }
 
@@ -329,6 +333,7 @@ export const DeviceCard = memo(function DeviceCard({
         value: formatted.text,
         isBoolean: formatted.isBoolean,
         boolVal: formatted.boolVal,
+        isEmpty: formatted.isEmpty,
       })
     }
 
@@ -341,6 +346,7 @@ export const DeviceCard = memo(function DeviceCard({
         value: formatted.text,
         isBoolean: formatted.isBoolean,
         boolVal: formatted.boolVal,
+        isEmpty: formatted.isEmpty,
       })
     }
 
@@ -373,6 +379,7 @@ export const DeviceCard = memo(function DeviceCard({
           value: formatted.text,
           isBoolean: formatted.isBoolean,
           boolVal: formatted.boolVal,
+          isEmpty: formatted.isEmpty,
         })
       }
       if (pinned.length > 0) return pinned
@@ -618,7 +625,13 @@ export const DeviceCard = memo(function DeviceCard({
                   <div className="truncate text-[11px] text-muted-foreground leading-tight" title={m.label}>
                     {m.label}
                   </div>
-                  {m.isBoolean ? (
+                  {m.isEmpty ? (
+                    <span
+                      data-metric-placeholder="true"
+                      className="mt-1 inline-block h-3.5 w-10 rounded bg-muted-50"
+                      aria-label={t('defaultStates.noData')}
+                    />
+                  ) : m.isBoolean ? (
                     <span
                       className={cn(
                         'mt-0.5 inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
@@ -830,7 +843,13 @@ export const DeviceCard = memo(function DeviceCard({
                                   </div>
                                 )}
                               </div>
-                              {m.isBoolean ? (
+                              {m.isEmpty ? (
+                                <span
+                                  data-metric-placeholder="true"
+                                  className="inline-block h-3.5 w-10 rounded bg-muted-50 shrink-0"
+                                  aria-label={t('defaultStates.noData')}
+                                />
+                              ) : m.isBoolean ? (
                                 <span
                                   className={cn(
                                     'shrink-0 rounded-md px-1.5 py-0.5 text-[11px] font-semibold',
