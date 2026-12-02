@@ -224,11 +224,11 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           ],
         },
       },
-      // Row 6..11 (y=6..11, h=6): Narrow Vertical Platform KPI Column (3) + Runtime Services & Network I/O (9)
+      // Row 6..11 (y=6..11, h=6): Compact 2-Column Platform KPI Block (4) + Runtime Services & Network I/O (8)
       {
         type: 'kpi-group',
         title: 'Platform Overview',
-        position: { x: 0, y: 6, w: 3, h: 6 },
+        position: { x: 0, y: 6, w: 4, h: 6 },
         dataSource: [
           sysLatest('neomind', 'devices_total', 15),
           sysLatest('neomind', 'agents_total', 15),
@@ -237,12 +237,12 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           sysLatest('neomind', 'messages_total', 15),
           sysLatest('neomind', 'llm_backends_total', 15),
         ],
-        config: { variant: 'icon', columns: 1, showTrend: false },
+        config: { variant: 'icon', columns: 2, showTrend: false },
       },
       {
         type: 'markdown-display',
         title: 'Host, Network & Services',
-        position: { x: 3, y: 6, w: 5, h: 3 },
+        position: { x: 4, y: 6, w: 4, h: 3 },
         dataSource: sysLatest('neomind', 'services_summary_md', 30),
         config: { variant: 'callout', size: 'sm' },
       },
@@ -286,7 +286,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'line-chart',
         title: 'Network I/O',
-        position: { x: 3, y: 9, w: 9, h: 3 },
+        position: { x: 4, y: 9, w: 8, h: 3 },
         dataSource: [
           sysSeries('host', 'net_rx_kbps'),
           sysSeries('host', 'net_tx_kbps'),

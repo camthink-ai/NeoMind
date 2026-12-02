@@ -103,16 +103,19 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
           <div className={cn('col-span-3 rounded-sm border', tone)} />
           <div className={cn('col-span-3 rounded-sm border', tone)} />
         </div>
-        {/* Row 4: Vertical left KPI column (3) + Runtime Callout / Network I/O (9) */}
+        {/* Row 4: Vertical 2-col Platform KPI block (4) + Runtime Callout / Network I/O (8) */}
         <div className="grid grid-cols-12 gap-1 h-5">
-          <div className={cn('col-span-3 rounded-sm border p-0.5 flex flex-col gap-0.5', tone)}>
-            <span className="flex-1 rounded-[1px] bg-muted-50" />
-            <span className="flex-1 rounded-[1px] bg-muted-50" />
-            <span className="flex-1 rounded-[1px] bg-muted-50" />
+          <div className={cn('col-span-4 rounded-sm border p-0.5 grid grid-cols-2 gap-0.5', tone)}>
+            <span className="rounded-[1px] bg-muted-50" />
+            <span className="rounded-[1px] bg-muted-50" />
+            <span className="rounded-[1px] bg-muted-50" />
+            <span className="rounded-[1px] bg-muted-50" />
+            <span className="rounded-[1px] bg-muted-50" />
+            <span className="rounded-[1px] bg-muted-50" />
           </div>
-          <div className="col-span-9 flex flex-col gap-1">
-            <div className="grid grid-cols-9 gap-1 flex-1">
-              <div className="col-span-5 rounded-sm border bg-primary-light border-primary" />
+          <div className="col-span-8 flex flex-col gap-1">
+            <div className="grid grid-cols-8 gap-1 flex-1">
+              <div className="col-span-4 rounded-sm border bg-primary-light border-primary" />
               <div className={cn('col-span-4 rounded-sm border', tone)} />
             </div>
             <div className={cn('h-2 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>

@@ -54,7 +54,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     }
 
     // Verify Row 1 status tiles stay compact h=1, Row 5 shows LAN/Wi-Fi/Bluetooth/Cellular connectivity,
-    // KPI Group is vertical narrow (w=3, h=6, columns=1), Edge AI image demo is configured, 12-col bounds, and zero overlaps
+    // KPI Group is compact 2-column vertical block (w=4, h=6, columns=2), Edge AI image demo is configured, 12-col bounds, and zero overlaps
     const row1 = built.components.filter((c) => c.position.y === 1)
     expect(row1).toHaveLength(6)
     expect(row1.every((c) => c.position.w === 2 && c.position.h === 1)).toBe(true)
@@ -64,8 +64,8 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(row5.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
 
     const kpiGroup = built.components.find((c) => c.type === 'kpi-group') as GenericComponent
-    expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 3, h: 6 })
-    expect(kpiGroup.config?.columns).toBe(1)
+    expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 4, h: 6 })
+    expect(kpiGroup.config?.columns).toBe(2)
 
     const imageDemo = built.components.find((c) => c.type === 'image-display') as GenericComponent
     expect(imageDemo).toBeDefined()
