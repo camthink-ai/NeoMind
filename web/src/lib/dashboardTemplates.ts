@@ -127,6 +127,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         dataSource: sysLatest('host', 'disk_usage_percent', 15),
         config: {
           variant: 'segmented',
+          size: 'sm',
           max: 100,
           target: 80,
           warningThreshold: 80,
@@ -169,33 +170,11 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         ],
         config: { variant: 'donut', innerRadius: '58%', outerRadius: '82%', showLegend: true, unit: 'GB' },
       },
-      // Row 5..7 (y=5, h=3): Single Platform KPI Group (6) + Full Host/Network/Services Summary (6)
-      {
-        type: 'kpi-group',
-        title: 'Platform Overview',
-        position: { x: 0, y: 5, w: 6, h: 3 },
-        dataSource: [
-          sysLatest('neomind', 'devices_total', 15),
-          sysLatest('neomind', 'agents_total', 15),
-          sysLatest('neomind', 'rules_total', 15),
-          sysLatest('neomind', 'transforms_total', 15),
-          sysLatest('neomind', 'messages_total', 15),
-          sysLatest('neomind', 'llm_backends_total', 15),
-        ],
-        config: { variant: 'icon', columns: 3, showTrend: false },
-      },
-      {
-        type: 'markdown-display',
-        title: 'Host, Network & Services',
-        position: { x: 6, y: 5, w: 6, h: 3 },
-        dataSource: sysLatest('neomind', 'services_summary_md', 30),
-        config: { variant: 'callout', size: 'sm' },
-      },
-      // Row 8 (y=8, h=1): Dedicated 4-Channel Connectivity Status Strip (3+3+3+3 = 12)
+      // Row 5 (y=5, h=1): Dedicated 4-Channel Connectivity Status Strip (3+3+3+3 = 12)
       {
         type: 'led-indicator',
         title: 'LAN',
-        position: { x: 0, y: 8, w: 3, h: 1 },
+        position: { x: 0, y: 5, w: 3, h: 1 },
         dataSource: sysLatest('host', 'lan_status', 30),
         config: {
           variant: 'badge-card',
@@ -211,14 +190,14 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'value-card',
         title: 'Wi-Fi',
-        position: { x: 3, y: 8, w: 3, h: 1 },
+        position: { x: 3, y: 5, w: 3, h: 1 },
         dataSource: sysLatest('host', 'wifi_ssid', 30),
         config: { variant: 'default', size: 'sm', icon: 'wifi' },
       },
       {
         type: 'led-indicator',
         title: 'Bluetooth',
-        position: { x: 6, y: 8, w: 3, h: 1 },
+        position: { x: 6, y: 5, w: 3, h: 1 },
         dataSource: sysLatest('host', 'bluetooth_status', 60),
         config: {
           variant: 'badge-card',
@@ -233,7 +212,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'led-indicator',
         title: 'Cellular',
-        position: { x: 9, y: 8, w: 3, h: 1 },
+        position: { x: 9, y: 5, w: 3, h: 1 },
         dataSource: sysLatest('host', 'cellular_status', 60),
         config: {
           variant: 'badge-card',
@@ -245,21 +224,32 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
           ],
         },
       },
-      // Row 9..11 (y=9, h=3): Network I/O (6) + MQTT Broker & Database (3+3, y=9, h=1) + NeoMind CPU Sparkline (6, y=10, h=2)
+      // Row 6..11 (y=6..11, h=6): Narrow Vertical Platform KPI Column (3) + Runtime Services & Network I/O (9)
       {
-        type: 'line-chart',
-        title: 'Network I/O',
-        position: { x: 0, y: 9, w: 6, h: 3 },
+        type: 'kpi-group',
+        title: 'Platform Overview',
+        position: { x: 0, y: 6, w: 3, h: 6 },
         dataSource: [
-          sysSeries('host', 'net_rx_kbps'),
-          sysSeries('host', 'net_tx_kbps'),
+          sysLatest('neomind', 'devices_total', 15),
+          sysLatest('neomind', 'agents_total', 15),
+          sysLatest('neomind', 'rules_total', 15),
+          sysLatest('neomind', 'transforms_total', 15),
+          sysLatest('neomind', 'messages_total', 15),
+          sysLatest('neomind', 'llm_backends_total', 15),
         ],
-        config: { unit: 'KB/s', showLegend: true, showSummary: true, showGrid: true },
+        config: { variant: 'icon', columns: 1, showTrend: false },
+      },
+      {
+        type: 'markdown-display',
+        title: 'Host, Network & Services',
+        position: { x: 3, y: 6, w: 5, h: 3 },
+        dataSource: sysLatest('neomind', 'services_summary_md', 30),
+        config: { variant: 'callout', size: 'sm' },
       },
       {
         type: 'led-indicator',
         title: 'MQTT Broker',
-        position: { x: 6, y: 9, w: 3, h: 1 },
+        position: { x: 8, y: 6, w: 2, h: 1 },
         dataSource: sysLatest('neomind', 'mqtt_status', 30),
         config: {
           variant: 'badge-card',
@@ -274,7 +264,7 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'led-indicator',
         title: 'Database',
-        position: { x: 9, y: 9, w: 3, h: 1 },
+        position: { x: 10, y: 6, w: 2, h: 1 },
         dataSource: sysLatest('neomind', 'database_status', 30),
         config: {
           variant: 'badge-card',
@@ -289,11 +279,21 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
       {
         type: 'sparkline',
         title: 'NeoMind CPU (%)',
-        position: { x: 6, y: 10, w: 6, h: 2 },
+        position: { x: 8, y: 7, w: 4, h: 2 },
         dataSource: sysSeries('neomind', 'process_cpu_percent'),
         config: { colorMode: 'fixed', color: '#a170eb', fill: true, curved: true, showValue: true, showCard: true, size: 'sm' },
       },
-      // Row 12..15 (y=12, h=4): Live System Telemetry table (7) + System Alerts & Messages feed (5)
+      {
+        type: 'line-chart',
+        title: 'Network I/O',
+        position: { x: 3, y: 9, w: 9, h: 3 },
+        dataSource: [
+          sysSeries('host', 'net_rx_kbps'),
+          sysSeries('host', 'net_tx_kbps'),
+        ],
+        config: { unit: 'KB/s', showLegend: true, showSummary: true, showGrid: true },
+      },
+      // Row 12..15 (y=12, h=4): Live System Telemetry table (7) + Edge AI Vision Demo feed (5)
       {
         type: 'status-table',
         title: 'System Telemetry',
@@ -311,10 +311,17 @@ export const BUILTIN_DASHBOARD_TEMPLATES: DashboardTemplate[] = [
         config: { tableMode: 'metrics', showSparkline: true },
       },
       {
-        type: 'alert-feed',
-        title: 'System Alerts & Messages',
+        type: 'image-display',
+        title: 'Edge AI Vision',
         position: { x: 7, y: 12, w: 5, h: 4 },
-        config: { maxItems: 10, severityFilter: 'all', activeOnly: false },
+        config: {
+          src: '/demo-edge-vision.jpg',
+          fit: 'cover',
+          rounded: true,
+          showTitle: true,
+          zoomable: true,
+          caption: 'Edge AI Demo · Connect a camera stream to go live',
+        },
       },
     ] as Omit<DashboardComponent, 'id'>[],
   },

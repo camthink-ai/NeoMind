@@ -96,36 +96,30 @@ function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) 
             <div className="h-4 w-4 rounded-full border-[3px] border-primary border-r-muted" />
           </div>
         </div>
-        {/* Row 3: Single 6-tile Platform KPI Group (6) + Host, Network & Services Callout (6) */}
-        <div className="grid grid-cols-12 gap-1 h-4">
-          <div className={cn('col-span-6 rounded-sm border p-0.5 grid grid-cols-3 gap-0.5', tone)}>
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-            <span className="rounded-[2px] bg-muted-50" />
-          </div>
-          <div className="col-span-6 rounded-sm border bg-primary-light border-primary" />
-        </div>
-        {/* Row 4: 4-channel connectivity strip — LAN / Wi-Fi / Bluetooth / Cellular */}
-        <div className="grid grid-cols-12 gap-1 h-2">
+        {/* Row 3: 4-channel connectivity strip — LAN / Wi-Fi / Bluetooth / Cellular */}
+        <div className="grid grid-cols-12 gap-1 h-1.5">
           <div className={cn('col-span-3 rounded-sm border', tone)} />
           <div className={cn('col-span-3 rounded-sm border', tone)} />
           <div className={cn('col-span-3 rounded-sm border', tone)} />
           <div className={cn('col-span-3 rounded-sm border', tone)} />
         </div>
-        {/* Row 5: Network I/O (6) + MQTT/Database & NeoMind CPU Sparkline (6) */}
-        <div className="grid grid-cols-12 gap-1 h-2.5">
-          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-1 flex-1 rounded-t-[1px] bg-success opacity-45" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-success opacity-60" />
-            <span className="h-1.5 flex-1 rounded-t-[1px] bg-success opacity-45" />
+        {/* Row 4: Vertical left KPI column (3) + Runtime Callout / Network I/O (9) */}
+        <div className="grid grid-cols-12 gap-1 h-5">
+          <div className={cn('col-span-3 rounded-sm border p-0.5 flex flex-col gap-0.5', tone)}>
+            <span className="flex-1 rounded-[1px] bg-muted-50" />
+            <span className="flex-1 rounded-[1px] bg-muted-50" />
+            <span className="flex-1 rounded-[1px] bg-muted-50" />
           </div>
-          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-45" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-60" />
-            <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-50" />
+          <div className="col-span-9 flex flex-col gap-1">
+            <div className="grid grid-cols-9 gap-1 flex-1">
+              <div className="col-span-5 rounded-sm border bg-primary-light border-primary" />
+              <div className={cn('col-span-4 rounded-sm border', tone)} />
+            </div>
+            <div className={cn('h-2 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
+              <span className="h-1 flex-1 rounded-t-[1px] bg-success opacity-50" />
+              <span className="h-1.5 flex-1 rounded-t-[1px] bg-primary opacity-55" />
+              <span className="h-1 flex-1 rounded-t-[1px] bg-success opacity-45" />
+            </div>
           </div>
         </div>
       </div>

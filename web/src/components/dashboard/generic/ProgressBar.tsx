@@ -325,6 +325,8 @@ export const ProgressBar = memo(function ProgressBar({
   }
 
   const targetPercent = target !== undefined && max > 0 ? Math.min(100, Math.max(0, (target / max) * 100)) : null
+  const barCardPadding =
+    size === 'sm' ? 'px-3 py-1.5' : size === 'lg' ? 'px-4 py-2.5' : 'px-3.5 py-2'
 
   // ============================================================================
   // Segmented variant - crisp 20-segment precision micro-bar meter
@@ -339,9 +341,9 @@ export const ProgressBar = memo(function ProgressBar({
 
     const segContent = (
       <div className="flex flex-col w-full min-h-0 gap-2">
-        <div className="flex items-baseline justify-between gap-2">
+        <div className="flex items-center justify-between gap-2">
           {title ? (
-            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
+            <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs leading-none', sizeConfig.labelText)} title={title}>
               {title}
             </span>
           ) : (
@@ -415,9 +417,9 @@ export const ProgressBar = memo(function ProgressBar({
       </div>
     )
     if (showCard) {
-      return <div className={cn(dashboardCardBase, 'flex items-center justify-center', sizeConfig.padding, className)}>{segContent}</div>
+      return <div className={cn(dashboardCardBase, 'flex flex-col items-stretch justify-center', barCardPadding, className)}>{segContent}</div>
     }
-    return <div className={cn('w-full flex items-center justify-center', sizeConfig.padding, className)}>{segContent}</div>
+    return <div className={cn('w-full h-full flex flex-col items-stretch justify-center', barCardPadding, className)}>{segContent}</div>
   }
 
   // ============================================================================
@@ -425,11 +427,11 @@ export const ProgressBar = memo(function ProgressBar({
   // ============================================================================
 
   const content = (
-    <div className="flex flex-col w-full min-h-0">
+    <div className="flex flex-col w-full min-h-0 gap-2">
       {/* Header: label (left) + percentage (right) */}
-      <div className="flex items-center justify-between mb-2">
+      <div className="flex items-center justify-between gap-2">
         {title && (
-          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs', sizeConfig.labelText)} title={title}>
+          <span className={cn(indicatorFontWeight.title, 'text-muted-foreground truncate text-xs leading-none', sizeConfig.labelText)} title={title}>
             {title}
           </span>
         )}
@@ -438,7 +440,7 @@ export const ProgressBar = memo(function ProgressBar({
         ) : (
           <span className={cn(
             indicatorFontWeight.value,
-            'tabular-nums text-xs shrink-0',
+            'tabular-nums text-xs leading-none shrink-0',
             textColor
           )}>
             {Math.round(percentage)}%
@@ -447,7 +449,7 @@ export const ProgressBar = memo(function ProgressBar({
       </div>
 
       {/* Progress bar with gradient fill */}
-      <div className="flex-1 min-h-0 flex items-center">
+      <div className="flex items-center">
         {showLoading ? (
           <div className={cn('w-full rounded-full bg-muted-30 overflow-hidden', barHeight)}>
             <Skeleton className={cn('h-full w-full rounded-full', barHeight)} />
@@ -479,11 +481,11 @@ export const ProgressBar = memo(function ProgressBar({
 
   if (showCard) {
     return (
-      <div className={cn(dashboardCardBase, 'flex items-center justify-center', sizeConfig.padding, className)}>
+      <div className={cn(dashboardCardBase, 'flex flex-col items-stretch justify-center', barCardPadding, className)}>
         {content}
       </div>
     )
   }
 
-  return <div className={cn('w-full flex items-center justify-center', sizeConfig.padding, className)}>{content}</div>
+  return <div className={cn('w-full h-full flex flex-col items-stretch justify-center', barCardPadding, className)}>{content}</div>
 })

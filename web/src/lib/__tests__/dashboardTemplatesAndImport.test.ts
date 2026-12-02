@@ -21,6 +21,8 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(sysHealth.components.some((c) => c.type === 'section-header')).toBe(false)
     expect(sysHealth.components.filter((c) => c.type === 'kpi-group')).toHaveLength(1)
     expect(sysHealth.components.filter((c) => c.type === 'bar-chart')).toHaveLength(0)
+    expect(sysHealth.components.filter((c) => c.type === 'alert-feed')).toHaveLength(0)
+    expect(sysHealth.components.filter((c) => c.type === 'image-display')).toHaveLength(1)
     expect(sysHealth.components.filter((c) => c.type === 'sparkline').length).toBeGreaterThanOrEqual(1)
     const distinctTypes = new Set(sysHealth.components.map((c) => c.type))
     expect(distinctTypes.size).toBeGreaterThanOrEqual(13)
@@ -47,17 +49,27 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       'pie-chart': [4, 3],
       'markdown-display': [3, 2],
       'status-table': [3, 2],
+      'image-display': [2, 2],
       'alert-feed': [3, 3],
     }
 
-    // Verify Row 1 status tiles stay compact h=1, Row 8 shows LAN/Wi-Fi/Bluetooth/Cellular connectivity, 12-col bounds, and zero overlaps
+    // Verify Row 1 status tiles stay compact h=1, Row 5 shows LAN/Wi-Fi/Bluetooth/Cellular connectivity,
+    // KPI Group is vertical narrow (w=3, h=6, columns=1), Edge AI image demo is configured, 12-col bounds, and zero overlaps
     const row1 = built.components.filter((c) => c.position.y === 1)
     expect(row1).toHaveLength(6)
     expect(row1.every((c) => c.position.w === 2 && c.position.h === 1)).toBe(true)
 
-    const row8 = built.components.filter((c) => c.position.y === 8)
-    expect(row8).toHaveLength(4)
-    expect(row8.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
+    const row5 = built.components.filter((c) => c.position.y === 5)
+    expect(row5).toHaveLength(4)
+    expect(row5.every((c) => c.position.w === 3 && c.position.h === 1)).toBe(true)
+
+    const kpiGroup = built.components.find((c) => c.type === 'kpi-group') as GenericComponent
+    expect(kpiGroup.position).toMatchObject({ x: 0, y: 6, w: 3, h: 6 })
+    expect(kpiGroup.config?.columns).toBe(1)
+
+    const imageDemo = built.components.find((c) => c.type === 'image-display') as GenericComponent
+    expect(imageDemo).toBeDefined()
+    expect(imageDemo.config?.src).toBe('/demo-edge-vision.jpg')
 
     const occupied = new Set<string>()
     for (const c of built.components) {

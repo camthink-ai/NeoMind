@@ -135,6 +135,27 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       expect(parseFloat(fillBar!.style.width)).toBeCloseTo(55)
       expect(fillBar!.getAttribute('style') || '').not.toContain('linear-gradient')
     })
+
+    it('keeps symmetric top/bottom vertical centering padding for default and segmented cards', () => {
+      const { container: segWrap } = render(
+        <ProgressBar value={85.7} max={100} title="Disk Usage" variant="segmented" size="md" />
+      )
+      const segRoot = segWrap.firstElementChild as HTMLElement
+      expect(segRoot.className).toContain('justify-center')
+      expect(segRoot.className).toContain('py-2')
+      expect(segRoot.className).not.toContain('p-4')
+      const segHeader = segRoot.querySelector('.flex.items-center.justify-between')
+      expect(segHeader).toBeTruthy()
+
+      const { container: defSmWrap } = render(
+        <ProgressBar value={40} max={100} title="CPU Load" variant="default" size="sm" />
+      )
+      const defRoot = defSmWrap.firstElementChild as HTMLElement
+      expect(defRoot.className).toContain('justify-center')
+      expect(defRoot.className).toContain('py-1.5')
+      expect(defRoot.className).not.toContain('p-3')
+      expect(defRoot.querySelector('.flex-1.min-h-0.flex.items-center')).toBeNull()
+    })
   })
 
   describe('Sparkline', () => {
