@@ -16,17 +16,36 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
     expect(ids).toEqual(['system-health', 'blank'])
 
     const sysHealth = BUILTIN_DASHBOARD_TEMPLATES.find((t) => t.id === 'system-health')!
-    expect(sysHealth.components).toHaveLength(9)
+    expect(sysHealth.components).toHaveLength(18)
     expect(sysHealth.requiredResources?.devices).toBe(0)
+    const distinctTypes = new Set(sysHealth.components.map((c) => c.type))
+    expect(distinctTypes.size).toBeGreaterThanOrEqual(14)
   })
 
-  it('builds system-health dashboard with fresh unique component IDs and system sources', () => {
+  it('builds system-health dashboard with fresh unique component IDs, zero overlaps, and system sources', () => {
     const built = buildDashboardFromTemplate('system-health', 'My System Monitor')
     expect(built.name).toBe('My System Monitor')
-    expect(built.components).toHaveLength(9)
+    expect(built.components).toHaveLength(18)
 
     const ids = new Set(built.components.map((c) => c.id))
-    expect(ids.size).toBe(9)
+    expect(ids.size).toBe(18)
+
+    // Verify 12-column bounds and zero grid cell overlaps across all 16 components
+    const occupied = new Set<string>()
+    for (const c of built.components) {
+      const { x, y, w, h } = c.position
+      expect(x).toBeGreaterThanOrEqual(0)
+      expect(y).toBeGreaterThanOrEqual(0)
+      expect(x + w).toBeLessThanOrEqual(12)
+      expect(h).toBeGreaterThanOrEqual(1)
+      for (let gx = x; gx < x + w; gx++) {
+        for (let gy = y; gy < y + h; gy++) {
+          const cell = `${gx},${gy}`
+          expect(occupied.has(cell)).toBe(false)
+          occupied.add(cell)
+        }
+      }
+    }
 
     const cpuGauge = built.components.find((c) => c.type === 'gauge') as GenericComponent
     expect(cpuGauge).toBeDefined()
@@ -41,6 +60,7 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
       const ds = (c as GenericComponent).dataSource
       const list = Array.isArray(ds) ? ds : ds ? [ds] : []
       for (const item of list) {
+        expect(item.source).toBe('system')
         if (typeof item.refresh === 'number') {
           expect(item.refresh).toBeGreaterThan(0)
           expect(item.refresh).toBeLessThanOrEqual(60)
@@ -51,9 +71,9 @@ describe('Built-in Dashboard Templates (Zero-Device-First)', () => {
 
   it('aliases legacy "overview" template id to "system-health"', () => {
     const overviewBuilt = buildDashboardFromTemplate('overview', 'Legacy Overview')
-    expect(overviewBuilt.components).toHaveLength(9)
+    expect(overviewBuilt.components).toHaveLength(18)
     expect(overviewBuilt.components.some((c) => c.type === 'gauge')).toBe(true)
-    expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 10)).toBe(true)
+    expect(overviewBuilt.components.every((c) => c.position.y + c.position.h <= 16)).toBe(true)
   })
 
   it('falls back to blank canvas for unknown template ids', () => {
@@ -94,7 +114,7 @@ describe('Dashboard JSON Export & Import', () => {
 
     expect(imported.warnings).toEqual([])
     expect(imported.dashboard.name).toBe('Exportable Monitor')
-    expect(imported.dashboard.components).toHaveLength(9)
+    expect(imported.dashboard.components).toHaveLength(18)
     expect(imported.dashboard.settings?.density).toBe('compact')
 
     const originalIds = new Set(dashboard.components.map((c) => c.id))

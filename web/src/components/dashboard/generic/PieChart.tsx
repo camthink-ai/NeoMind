@@ -29,7 +29,7 @@ import { chartColors as designChartColors, chartColorsHex } from '@/design-syste
 import type { DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
-import { isNameValueData, isNumberArray, isMultiSourceData } from '../shared'
+import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   aggregateData,
 } from '@/lib/telemetryTransform'
@@ -220,6 +220,16 @@ export const PieChart = memo(function PieChart({
   // Normalize data to PieData[] format
   const chartData: PieData[] = useMemo(() => {
     const chartColors = colors || fallbackColors
+
+    // Multi-source scalar data - pair each scalar directly with its source label
+    if (isMultiSourceScalarData(data, sources.length)) {
+      const scalarList = data as unknown[]
+      return sources.map((ds, i) => ({
+        name: getSeriesName(ds, i),
+        value: parseStrictNumber(scalarList[i]) ?? 0,
+        color: chartColors[i % chartColors.length],
+      }))
+    }
 
     // Multi-source data - combine into single pie chart
     if (isMultiSourceData(data, sources.length)) {

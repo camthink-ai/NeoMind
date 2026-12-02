@@ -32,7 +32,7 @@ import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
-import { isNameValueData, isNumberArray, isMultiSourceData } from '../shared'
+import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   createChartTimeFormatter,
   aggregateData,
@@ -236,6 +236,13 @@ export const BarChart = memo(function BarChart({
 
   // Multi-source chart data: one bar per source with aggregated value (like PieChart)
   const multiSourceChartData = useMemo(() => {
+    if (isMultiSourceScalarData(data, sources.length)) {
+      const scalarList = data as unknown[]
+      return sources.map((ds, i) => ({
+        name: getSeriesName(ds, i),
+        value: toFiniteNumber(scalarList[i]) ?? 0,
+      }))
+    }
     if (!isMultiSourceData(data, sources.length)) return null
 
     const sourceArrays = data as unknown[][]

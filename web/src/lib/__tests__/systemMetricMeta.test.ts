@@ -18,7 +18,11 @@ describe('systemMetricMeta helpers', () => {
     expect(getSystemMetricLabel('cpu_usage', 'en-US')).toBe('CPU Usage')
     expect(getSystemMetricLabel('cpu_usage', 'zh-CN')).toBe('CPU 使用率')
     expect(getSystemMetricLabel('uptime_secs', 'zh')).toBe('运行时长')
+    expect(getSystemMetricLabel('agents_total', 'en-US')).toBe('AI Agents')
+    expect(getSystemMetricLabel('agents_total', 'zh-CN')).toBe('智能体总数')
+    expect(getSystemMetricLabel('llm_active_backend', 'zh-CN')).toBe('当前 LLM 后端')
     expect(getSystemMetricMeta('disk_usage_percent')?.warningThreshold).toBe(80)
+    expect(getSystemMetricMeta('host_summary_md')?.scope).toBe('neomind')
   })
 
   it('auto-scales network kbps and memory mb while preserving small units', () => {

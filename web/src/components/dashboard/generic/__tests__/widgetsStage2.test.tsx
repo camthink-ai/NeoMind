@@ -4,6 +4,7 @@ import { LEDIndicator } from '../LEDIndicator'
 import { ProgressBar } from '../ProgressBar'
 import { Sparkline } from '../Sparkline'
 import { BarChart } from '../BarChart'
+import { PieChart } from '../PieChart'
 import { ValueCard } from '../ValueCard'
 
 const mockUseDataSource = vi.fn()
@@ -167,6 +168,28 @@ describe('Stage 2 Built-in Widget Fixes & Upgrades', () => {
       render(<BarChart dataSource={ds} title="Power" />)
       expect(screen.queryByText(/noData/i)).not.toBeInTheDocument()
       expect(screen.getByText('Power')).toBeInTheDocument()
+    })
+
+    it('renders multi-source scalar arrays cleanly in BarChart and PieChart with resolved labels', () => {
+      const dsList = [
+        { type: 'system', source: 'system', id: 'host', field: 'used_memory_gb', metricId: 'used_memory_gb', mode: 'latest' },
+        { type: 'system', source: 'system', id: 'host', field: 'available_memory_gb', metricId: 'available_memory_gb', mode: 'latest' },
+      ] as any
+      mockUseDataSource.mockReturnValue({
+        data: [6.4, 9.6],
+        sources: dsList,
+        loading: false,
+        error: null,
+      })
+
+      const barView = render(<BarChart dataSource={dsList} title="Resource Distribution" />)
+      expect(screen.queryByText(/noData/i)).not.toBeInTheDocument()
+      expect(screen.getByText('Resource Distribution')).toBeInTheDocument()
+      barView.unmount()
+
+      render(<PieChart dataSource={dsList} title="Memory Allocation" showLegend={false} />)
+      expect(screen.queryByText(/noData/i)).not.toBeInTheDocument()
+      expect(screen.getByText('Memory Allocation')).toBeInTheDocument()
     })
   })
 

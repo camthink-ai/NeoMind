@@ -56,63 +56,65 @@ export interface CreateDashboardDialogProps {
 
 function TemplateThumbnail({ id, selected }: { id: string; selected: boolean }) {
   if (id === 'system-health') {
-    const tone = selected ? 'bg-primary/15 border-primary/35' : 'bg-card border-border/80'
+    const tone = selected ? 'bg-primary-light border-primary' : 'bg-card border-border'
     return (
       <div
         aria-hidden="true"
-        className="h-32 w-full rounded-lg border border-border/80 bg-muted/40 p-2.5 flex flex-col gap-1.5 overflow-hidden"
+        className="h-32 w-full rounded-lg border border-border bg-muted-30 p-2 flex flex-col gap-1 overflow-hidden"
       >
-        {/* Top live banner (clean — no green status dot) */}
-        <div className={cn('h-3 w-full rounded-sm border flex items-center justify-between px-1.5', tone)}>
-          <span className="h-1 w-10 rounded-full bg-foreground/25" />
-          <span className="h-1 w-6 rounded-full bg-foreground/15" />
+        {/* Top split clock banner */}
+        <div className={cn('h-2.5 w-full rounded-sm border flex items-center justify-between px-1.5', tone)}>
+          <span className="h-1 w-10 rounded-full bg-muted-foreground opacity-40" />
+          <span className="h-1 w-6 rounded-full bg-muted-foreground opacity-25" />
         </div>
-        {/* Row 1: 3 gauges + 6-tile KPI grid */}
-        <div className="grid grid-cols-12 gap-1.5 flex-1 min-h-0">
-          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-4 w-4 rounded-full border-2 border-primary/50 border-b-transparent" />
-          </div>
-          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-4 w-4 rounded-full border-2 border-success/60 border-b-transparent" />
-          </div>
-          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
-            <div className="h-4 w-4 rounded-full border-2 border-warning/60 border-b-transparent" />
-          </div>
-          <div className={cn('col-span-6 rounded-sm border p-1 grid grid-cols-3 gap-0.5', tone)}>
-            <span className="rounded-[2px] bg-muted/80" />
-            <span className="rounded-[2px] bg-muted/80" />
-            <span className="rounded-[2px] bg-muted/80" />
-            <span className="rounded-[2px] bg-muted/80" />
-            <span className="rounded-[2px] bg-muted/80" />
-            <span className="rounded-[2px] bg-muted/80" />
+        {/* Row 1: LED + Active LLM + Uptime + Disk Progress */}
+        <div className="grid grid-cols-12 gap-1 h-2.5">
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border', tone)} />
+          <div className={cn('col-span-3 rounded-sm border px-1 flex items-center', tone)}>
+            <span className="h-1 w-3/4 rounded-full bg-primary opacity-60" />
           </div>
         </div>
-        {/* Row 2: 2 trend charts */}
-        <div className="grid grid-cols-12 gap-1.5 h-5">
-          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-2 flex-1 rounded-t-[1px] bg-primary/35" />
-            <span className="h-3.5 flex-1 rounded-t-[1px] bg-primary/45" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/30" />
-            <span className="h-4 flex-1 rounded-t-[1px] bg-primary/50" />
+        {/* Row 2: 2 gauges + Area trend + Donut pie */}
+        <div className="grid grid-cols-12 gap-1 flex-1 min-h-0">
+          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
+            <div className="h-3.5 w-3.5 rounded-full border-2 border-primary border-b-transparent" />
           </div>
-          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success/35" />
-            <span className="h-2 flex-1 rounded-t-[1px] bg-success/45" />
-            <span className="h-3.5 flex-1 rounded-t-[1px] bg-success/40" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success/30" />
-          </div>
-        </div>
-        {/* Row 3: telemetry matrix + process trend */}
-        <div className="grid grid-cols-12 gap-1.5 h-5">
-          <div className={cn('col-span-7 rounded-sm border p-1 flex flex-col justify-between', tone)}>
-            <span className="h-0.5 w-full rounded-full bg-foreground/15" />
-            <span className="h-0.5 w-4/5 rounded-full bg-foreground/15" />
+          <div className={cn('col-span-2 rounded-sm border flex items-center justify-center', tone)}>
+            <div className="h-3.5 w-3.5 rounded-full border-2 border-success border-b-transparent" />
           </div>
           <div className={cn('col-span-5 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/30" />
-            <span className="h-3.5 flex-1 rounded-t-[1px] bg-primary/40" />
-            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary/35" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-primary opacity-35" />
+            <span className="h-3 flex-1 rounded-t-[1px] bg-primary opacity-50" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-primary opacity-30" />
+            <span className="h-4 flex-1 rounded-t-[1px] bg-primary opacity-55" />
           </div>
+          <div className={cn('col-span-3 rounded-sm border flex items-center justify-center', tone)}>
+            <div className="h-4 w-4 rounded-full border-[3px] border-primary border-r-muted" />
+          </div>
+        </div>
+        {/* Row 3: 6-tile Icon KPI Group + Network Line chart */}
+        <div className="grid grid-cols-12 gap-1 h-4">
+          <div className={cn('col-span-6 rounded-sm border p-0.5 grid grid-cols-3 gap-0.5', tone)}>
+            <span className="rounded-[2px] bg-muted-50" />
+            <span className="rounded-[2px] bg-muted-50" />
+            <span className="rounded-[2px] bg-muted-50" />
+            <span className="rounded-[2px] bg-muted-50" />
+            <span className="rounded-[2px] bg-muted-50" />
+            <span className="rounded-[2px] bg-muted-50" />
+          </div>
+          <div className={cn('col-span-6 rounded-sm border flex items-end gap-0.5 px-1 pb-0.5', tone)}>
+            <span className="h-1.5 flex-1 rounded-t-[1px] bg-success opacity-40" />
+            <span className="h-2.5 flex-1 rounded-t-[1px] bg-success opacity-55" />
+            <span className="h-2 flex-1 rounded-t-[1px] bg-success opacity-45" />
+          </div>
+        </div>
+        {/* Row 4: Bar + Sparkline + Markdown Callout + Table/Alerts */}
+        <div className="grid grid-cols-12 gap-1 h-3">
+          <div className={cn('col-span-4 rounded-sm border', tone)} />
+          <div className={cn('col-span-4 rounded-sm border', tone)} />
+          <div className={cn('col-span-4 rounded-sm border bg-primary-light border-primary')} />
         </div>
       </div>
     )

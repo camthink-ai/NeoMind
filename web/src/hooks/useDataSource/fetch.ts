@@ -61,6 +61,8 @@ const telemetryCache = createCache<{ data: number[]; raw?: unknown[]; latestTime
 const systemStatsCache = createCache<unknown>(30000, 40)
 const systemStatsRawCache = createCache<any>(2000, 2)
 let systemStatsRawInflight: Promise<any> | null = null
+const platformInventoryCache = createCache<PlatformInventorySnapshot>(15000, 2)
+let platformInventoryInflight: Promise<PlatformInventorySnapshot | null> | null = null
 export const extensionDataCache = createCache<unknown>(30000, 100)
 
 let cacheCleanupInterval: ReturnType<typeof setInterval> | null = null
@@ -84,6 +86,7 @@ export function clearTelemetryCache() {
   telemetryCache.deleteWhere(() => true)
   systemStatsCache.deleteWhere(() => true)
   systemStatsRawCache.deleteWhere(() => true)
+  platformInventoryCache.deleteWhere(() => true)
 }
 
 // ============================================================================
@@ -389,60 +392,217 @@ async function getSystemStatsRawSingleFlight(): Promise<any | null> {
   return systemStatsRawInflight
 }
 
+interface PlatformInventorySnapshot {
+  agentsTotal: number
+  agentsActive: number
+  transformsTotal: number
+  transformsEnabled: number
+  messagesTotal: number
+  llmBackendsTotal: number
+  llmActiveBackend: string | null
+  llmActiveModel: string | null
+  llmStatus: 'online' | 'error' | 'unconfigured'
+}
+
+const INVENTORY_SYSTEM_METRICS = new Set<string>([
+  'agents_total',
+  'agents_active',
+  'transforms_total',
+  'transforms_enabled',
+  'messages_total',
+  'llm_backends_total',
+  'llm_active_backend',
+  'llm_status',
+  'host_summary_md',
+])
+
+async function getPlatformInventorySingleFlight(): Promise<PlatformInventorySnapshot | null> {
+  const cached = platformInventoryCache.get('raw')
+  if (cached) return cached
+  if (platformInventoryInflight) return platformInventoryInflight
+
+  platformInventoryInflight = (async () => {
+    try {
+      const api = (await import('@/lib/api')).api
+      const [agentsRes, transformsRes, messagesRes, llmRes] = await Promise.allSettled([
+        api.listAgentSummaries(),
+        api.listTransforms(),
+        api.getMessages({ limit: '1' }),
+        api.listLlmBackends(),
+      ])
+
+      const agentsList = agentsRes.status === 'fulfilled' && Array.isArray(agentsRes.value?.agents)
+        ? agentsRes.value.agents
+        : []
+      const agentsTotal = agentsRes.status === 'fulfilled'
+        ? (agentsRes.value?.count ?? agentsList.length)
+        : 0
+      const agentsActive = agentsList.filter((a: any) => {
+        const st = String(a?.status ?? '').toLowerCase()
+        return st === 'active' || st === 'executing'
+      }).length
+
+      const transformsList = transformsRes.status === 'fulfilled' && Array.isArray(transformsRes.value?.transforms)
+        ? transformsRes.value.transforms
+        : []
+      const transformsTotal = transformsRes.status === 'fulfilled'
+        ? (transformsRes.value?.count ?? transformsList.length)
+        : 0
+      const transformsEnabled = transformsList.filter((tr: any) => Boolean(tr?.enabled)).length
+
+      const messagesTotal = messagesRes.status === 'fulfilled'
+        ? (messagesRes.value?.total ?? messagesRes.value?.messages?.length ?? 0)
+        : 0
+
+      const llmBackends = llmRes.status === 'fulfilled' && Array.isArray(llmRes.value?.backends)
+        ? llmRes.value.backends
+        : []
+      const llmBackendsTotal = llmRes.status === 'fulfilled'
+        ? (llmRes.value?.count ?? llmBackends.length)
+        : 0
+      const activeId = llmRes.status === 'fulfilled' ? llmRes.value?.active_id : null
+      const activeBackend = llmBackends.find(
+        (b: any) => b?.is_active || (activeId && b?.id === activeId),
+      ) ?? null
+
+      const llmStatus: PlatformInventorySnapshot['llmStatus'] = activeBackend
+        ? (activeBackend.healthy === false ? 'error' : 'online')
+        : 'unconfigured'
+
+      const snapshot: PlatformInventorySnapshot = {
+        agentsTotal,
+        agentsActive,
+        transformsTotal,
+        transformsEnabled,
+        messagesTotal,
+        llmBackendsTotal,
+        llmActiveBackend: activeBackend ? (activeBackend.name || activeBackend.model || activeBackend.id) : null,
+        llmActiveModel: activeBackend?.model ?? null,
+        llmStatus,
+      }
+      platformInventoryCache.set('raw', snapshot)
+      return snapshot
+    } catch {
+      return null
+    } finally {
+      platformInventoryInflight = null
+    }
+  })()
+
+  return platformInventoryInflight
+}
+
+function buildHostSummaryMarkdown(stats: any, inv: PlatformInventorySnapshot | null): string {
+  const lines: string[] = []
+  if (stats?.platform || stats?.arch) {
+    lines.push(`- **OS / Arch**: \`${stats.platform || '-'} / ${stats.arch || '-'}\``)
+  }
+  if (typeof stats?.cpu_count === 'number') {
+    const totalMemGb = typeof stats.total_memory === 'number'
+      ? ` · ${(stats.total_memory / (1024 ** 3)).toFixed(1)} GB RAM`
+      : ''
+    lines.push(`- **Compute**: ${stats.cpu_count} cores${totalMemGb}`)
+  }
+  if (Array.isArray(stats?.networks) && stats.networks.length > 0) {
+    const primaryNet = stats.networks.find(
+      (n: any) => n?.ip && n.ip !== '127.0.0.1' && !String(n.ip).startsWith('127.'),
+    ) ?? stats.networks[0]
+    if (primaryNet?.ip) {
+      lines.push(`- **Network**: \`${primaryNet.ip}\`${primaryNet.name ? ` (${primaryNet.name})` : ''}`)
+    }
+  }
+  if (Array.isArray(stats?.gpus) && stats.gpus.length > 0 && stats.gpus[0]?.name) {
+    lines.push(`- **GPU**: ${stats.gpus[0].name}`)
+  }
+  if (stats?.version) {
+    lines.push(`- **NeoMind**: \`v${String(stats.version).replace(/^v/i, '')}\``)
+  }
+  if (inv) {
+    const llmText = inv.llmActiveBackend
+      ? `\`${inv.llmActiveBackend}\`${inv.llmActiveModel && inv.llmActiveModel !== inv.llmActiveBackend ? ` (${inv.llmActiveModel})` : ''} · ${inv.llmBackendsTotal} configured`
+      : 'Not configured'
+    lines.push(`- **LLM Backend**: ${llmText}`)
+    lines.push(`- **Automation**: ${inv.agentsActive}/${inv.agentsTotal} agents · ${inv.transformsEnabled}/${inv.transformsTotal} transforms`)
+  }
+  if (stats?.data_dir?.path) {
+    lines.push(`- **Data Dir**: \`${stats.data_dir.path}\``)
+  }
+  return lines.join('\n')
+}
+
 export async function fetchSystemStats(metric: string): Promise<{ data: unknown; success: boolean }> {
   const cacheKey = `system|${metric}`
   const cached = systemStatsCache.get(cacheKey)
   if (cached !== undefined) return { data: cached, success: true }
 
   try {
-    const stats = await getSystemStatsRawSingleFlight()
-    if (!stats) return { data: null, success: false }
+    const needsInventory = INVENTORY_SYSTEM_METRICS.has(metric)
+    const [stats, inv] = await Promise.all([
+      getSystemStatsRawSingleFlight(),
+      needsInventory ? getPlatformInventorySingleFlight() : Promise.resolve(null),
+    ])
+    if (!stats && !inv) return { data: null, success: false }
 
     const BYTES_PER_GIB = 1024 * 1024 * 1024
     const BYTES_PER_MIB = 1024 * 1024
     let value: unknown = null
     switch (metric) {
-      case 'cpu_usage': value = stats.cpu_usage; break
-      case 'cpu_count': value = stats.cpu_count; break
+      case 'cpu_usage': value = stats?.cpu_usage ?? null; break
+      case 'cpu_count': value = stats?.cpu_count ?? null; break
       case 'total_memory_gb':
-      case 'total_memory': value = stats.total_memory / BYTES_PER_GIB; break
+      case 'total_memory': value = stats ? stats.total_memory / BYTES_PER_GIB : null; break
       case 'used_memory_gb':
-      case 'used_memory': value = stats.used_memory / BYTES_PER_GIB; break
+      case 'used_memory': value = stats ? stats.used_memory / BYTES_PER_GIB : null; break
       case 'free_memory_gb':
-      case 'free_memory': value = stats.free_memory / BYTES_PER_GIB; break
+      case 'free_memory': value = stats ? stats.free_memory / BYTES_PER_GIB : null; break
       case 'available_memory_gb':
-      case 'available_memory': value = stats.available_memory / BYTES_PER_GIB; break
+      case 'available_memory': value = stats ? stats.available_memory / BYTES_PER_GIB : null; break
       case 'memory_percent':
-        value = stats.total_memory > 0 ? (stats.used_memory / stats.total_memory) * 100 : 0
+        value = stats ? (stats.total_memory > 0 ? (stats.used_memory / stats.total_memory) * 100 : 0) : null
         break
-      case 'disk_usage_percent': value = stats.disk_usage_percent ?? null; break
-      case 'disk_used_gb': value = stats.disk_used_gb ?? null; break
-      case 'disk_free_gb': value = stats.disk_free_gb ?? null; break
-      case 'net_rx_kbps': value = stats.net_rx_kbps ?? null; break
-      case 'net_tx_kbps': value = stats.net_tx_kbps ?? null; break
-      case 'cpu_temp_c': value = stats.cpu_temp_c ?? null; break
-      case 'gpu_usage': value = stats.gpu_usage ?? null; break
-      case 'gpu_memory_percent': value = stats.gpu_memory_percent ?? null; break
-      case 'process_cpu_percent': value = stats.process?.cpu_usage ?? null; break
+      case 'disk_usage_percent': value = stats?.disk_usage_percent ?? null; break
+      case 'disk_used_gb': value = stats?.disk_used_gb ?? null; break
+      case 'disk_free_gb': value = stats?.disk_free_gb ?? null; break
+      case 'net_rx_kbps': value = stats?.net_rx_kbps ?? null; break
+      case 'net_tx_kbps': value = stats?.net_tx_kbps ?? null; break
+      case 'cpu_temp_c': value = stats?.cpu_temp_c ?? null; break
+      case 'gpu_usage': value = stats?.gpu_usage ?? null; break
+      case 'gpu_memory_percent': value = stats?.gpu_memory_percent ?? null; break
+      case 'process_cpu_percent': value = stats?.process?.cpu_usage ?? null; break
       case 'process_memory_mb':
-        value = stats.process ? stats.process.memory_bytes / BYTES_PER_MIB : null
+        value = stats?.process ? stats.process.memory_bytes / BYTES_PER_MIB : null
+        break
+      case 'process_threads':
+        value = stats?.process?.threads ?? null
         break
       case 'data_dir_mb':
-        value = stats.data_dir ? stats.data_dir.bytes / BYTES_PER_MIB : null
+        value = stats?.data_dir ? stats.data_dir.bytes / BYTES_PER_MIB : null
         break
       case 'uptime_secs':
-      case 'uptime': value = stats.uptime; break
+      case 'uptime': value = stats?.uptime ?? null; break
       case 'devices_total':
-      case 'device_count': value = stats.stats?.devices?.total_devices ?? null; break
+      case 'device_count': value = stats?.stats?.devices?.total_devices ?? null; break
       case 'devices_online':
-      case 'online_devices': value = stats.stats?.devices?.online_devices ?? null; break
+      case 'online_devices': value = stats?.stats?.devices?.online_devices ?? null; break
       case 'devices_offline':
-      case 'offline_devices': value = stats.stats?.devices?.offline_devices ?? null; break
-      case 'active_alerts': value = stats.stats?.alerts?.active_alerts ?? null; break
-      case 'rules_triggered_today': value = stats.stats?.rules?.triggered_today ?? null; break
-      case 'platform': value = stats.platform; break
-      case 'arch': value = stats.arch; break
-      case 'version': value = stats.version; break
+      case 'offline_devices': value = stats?.stats?.devices?.offline_devices ?? null; break
+      case 'active_alerts': value = stats?.stats?.alerts?.active_alerts ?? null; break
+      case 'alerts_today': value = stats?.stats?.alerts?.alerts_today ?? null; break
+      case 'rules_total': value = stats?.stats?.rules?.total_rules ?? null; break
+      case 'rules_enabled': value = stats?.stats?.rules?.enabled_rules ?? null; break
+      case 'rules_triggered_today': value = stats?.stats?.rules?.triggered_today ?? null; break
+      case 'platform': value = stats?.platform ?? null; break
+      case 'arch': value = stats?.arch ?? null; break
+      case 'version': value = stats?.version ?? null; break
+      case 'agents_total': value = inv?.agentsTotal ?? 0; break
+      case 'agents_active': value = inv?.agentsActive ?? 0; break
+      case 'transforms_total': value = inv?.transformsTotal ?? 0; break
+      case 'transforms_enabled': value = inv?.transformsEnabled ?? 0; break
+      case 'messages_total': value = inv?.messagesTotal ?? 0; break
+      case 'llm_backends_total': value = inv?.llmBackendsTotal ?? 0; break
+      case 'llm_active_backend': value = inv?.llmActiveBackend || 'Unconfigured'; break
+      case 'llm_status': value = inv?.llmStatus ?? 'unconfigured'; break
+      case 'host_summary_md': value = buildHostSummaryMarkdown(stats, inv); break
     }
 
     if (value !== null && value !== undefined) systemStatsCache.set(cacheKey, value)

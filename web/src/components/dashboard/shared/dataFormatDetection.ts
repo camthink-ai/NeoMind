@@ -59,6 +59,17 @@ export function isMultiSourceData(data: unknown, sourceCount: number): data is u
   )
 }
 
+// Array of scalar values corresponding 1-to-1 with multiple DataSources (e.g. [4.2, 11.8])
+export function isMultiSourceScalarData(data: unknown, sourceCount: number): boolean {
+  return (
+    Array.isArray(data) &&
+    data.length >= sourceCount &&
+    sourceCount > 1 &&
+    !Array.isArray(data[0]) &&
+    (data[0] === null || typeof data[0] !== 'object')
+  )
+}
+
 // Extract numeric value from various point formats
 export function extractNumericValue(item: unknown): number {
   if (typeof item === 'number') return item
