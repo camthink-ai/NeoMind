@@ -415,7 +415,7 @@ impl Tool for SkillTool {
                 "action": {
                     "type": "string",
                     "enum": ["search", "load", "create", "update", "delete"],
-                    "description": "Skill action (search/load/create/update/delete)."
+                    "description": "Skill action (search/load/create/update/delete). Use 'load' for workflow guides (e.g. agent-management, dashboard-management). ONLY use 'create' for Markdown prompt skills — NEVER to create an AI Agent (use shell 'neomind agent create')."
                 },
                 "id": {
                     "type": "string",
@@ -731,7 +731,10 @@ impl Tool for SkillTool {
                             "hint": "Manage skills via this tool or Web UI (no neomind skill CLI).",
                         })))
                     }
-                    Err(e) => Ok(ToolOutput::error(format!("Failed to create skill. Check YAML frontmatter format and try again. Error: {}", e))),
+                    Err(e) => Ok(ToolOutput::error(format!(
+                        "Failed to create skill. Note: the `skill` tool is ONLY for Markdown prompt guides — to create a scheduled/event AI Agent, load `agent-management` and run `neomind agent create` via `shell`. Otherwise check YAML frontmatter format (---) and try again. Error: {}",
+                        e
+                    ))),
                 }
             }
             "update" => {

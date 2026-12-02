@@ -128,15 +128,13 @@ fn notify_on_is_judgment(notify: Option<&str>) -> bool {
     let Some(notify_json) = notify else {
         return false;
     };
-    parse_notify_arg(notify_json)
-        .ok()
-        .is_some_and(|parsed| {
-            parsed
-                .get("on")
-                .and_then(|v| v.as_str())
-                .is_some_and(|s| s.eq_ignore_ascii_case("judgment"))
-                || parsed.get("on_alert").and_then(|v| v.as_bool()) == Some(true)
-        })
+    parse_notify_arg(notify_json).ok().is_some_and(|parsed| {
+        parsed
+            .get("on")
+            .and_then(|v| v.as_str())
+            .is_some_and(|s| s.eq_ignore_ascii_case("judgment"))
+            || parsed.get("on_alert").and_then(|v| v.as_bool()) == Some(true)
+    })
 }
 
 /// Parse `--notify` JSON in either v1 (`on`) or v2 (`on_complete`/`on_alert`/`on_failure`) shape.
@@ -752,9 +750,10 @@ pub async fn create_agent(
         }
     } else {
         let mut requirements = Vec::new();
+        let mut parsed_device_ids: Vec<String> = Vec::new();
         if let Some(ids) = device_ids {
             let trimmed = ids.trim();
-            let parsed_ids: Vec<String> = if trimmed.starts_with('[') {
+            parsed_device_ids = if trimmed.starts_with('[') {
                 serde_json::from_str::<Vec<String>>(trimmed).unwrap_or_else(|_| {
                     trimmed
                         .trim_matches(|c| c == '[' || c == ']')
@@ -770,7 +769,7 @@ pub async fn create_agent(
                     .filter(|s| !s.is_empty())
                     .collect()
             };
-            for id in parsed_ids {
+            for id in &parsed_device_ids {
                 requirements.push(json!({
                     "key": id,
                     "source": { "kind": "whole_device", "device_id": id },
@@ -782,6 +781,11 @@ pub async fn create_agent(
                 }));
             }
         }
+        let single_device_id = if parsed_device_ids.len() == 1 {
+            Some(parsed_device_ids[0].as_str())
+        } else {
+            None
+        };
         if let Some(metrics_str) = metrics {
             let trimmed = metrics_str.trim();
             if trimmed.starts_with('[') || trimmed.starts_with('{') {
@@ -806,6 +810,7 @@ pub async fn create_agent(
                     let device_id = m
                         .get("device_id")
                         .and_then(|v| v.as_str())
+                        .or(single_device_id)
                         .unwrap_or("unknown");
                     let field = m
                         .get("metric_name")
@@ -828,13 +833,19 @@ pub async fn create_agent(
                     }));
                 }
             } else {
-                // Shorthand: "sensor_temp:temperature,sensor_hum:humidity", "sensor_temp.temperature", or "sensor_temp/temperature"
+                // Shorthand: "sensor_temp:temperature,sensor_hum:humidity" OR bare metric names when a single --device-ids is provided.
                 for item in trimmed.split(',').map(str::trim).filter(|s| !s.is_empty()) {
-                    let (device_id, field) = item
+                    let (device_id, field) = match item
                         .split_once(':')
                         .or_else(|| item.split_once('/'))
                         .or_else(|| item.split_once('.'))
-                        .unwrap_or((item, "*"));
+                    {
+                        Some((d, f)) => (d, f),
+                        None => match single_device_id {
+                            Some(dev) if item != dev => (dev, item),
+                            _ => (item, "*"),
+                        },
+                    };
                     let source = if field == "*" {
                         json!({ "kind": "whole_device", "device_id": device_id })
                     } else {
@@ -1003,9 +1014,7 @@ pub async fn create_agent(
     ))
 }
 
-fn parse_output_schema_arg(
-    schema_json: &str,
-) -> Result<(Vec<serde_json::Value>, Option<bool>)> {
+fn parse_output_schema_arg(schema_json: &str) -> Result<(Vec<serde_json::Value>, Option<bool>)> {
     let trimmed = schema_json.trim();
     if trimmed.starts_with('[') || trimmed.starts_with('{') {
         let parsed: serde_json::Value = crate::json_arg::parse_json_arg(trimmed).map_err(|e| {
@@ -2528,5 +2537,35 @@ mod invoke_outcome_tests {
         );
         assert!(msg.contains("structured_result"), "{msg}");
         assert!(msg.contains("21.5"), "{msg}");
+    }
+
+    #[test]
+    fn shorthand_metrics_pair_with_single_device_id() {
+        let single_device_id = Some("greenhouse-01");
+        let parsed: Vec<(&str, &str)> = "temperature,humidity"
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(|item| {
+                match item
+                    .split_once(':')
+                    .or_else(|| item.split_once('/'))
+                    .or_else(|| item.split_once('.'))
+                {
+                    Some((d, f)) => (d, f),
+                    None => match single_device_id {
+                        Some(dev) if item != dev => (dev, item),
+                        _ => (item, "*"),
+                    },
+                }
+            })
+            .collect();
+        assert_eq!(
+            parsed,
+            vec![
+                ("greenhouse-01", "temperature"),
+                ("greenhouse-01", "humidity")
+            ]
+        );
     }
 }

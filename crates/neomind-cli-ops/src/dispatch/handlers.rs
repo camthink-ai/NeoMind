@@ -988,6 +988,7 @@ pub async fn run_agent_cmd_with_context(
             system_prompt,
             schedule_type,
             schedule_config,
+            every,
             no_tools,
             allowed_tools,
             tool_policy,
@@ -1006,6 +1007,16 @@ pub async fn run_agent_cmd_with_context(
             priority,
             context_window_size,
         } => {
+            let explicit_non_interval = schedule_type.as_deref().is_some_and(|st| {
+                st.eq_ignore_ascii_case("manual") || st.eq_ignore_ascii_case("event")
+            });
+            let (resolved_st, resolved_sc) =
+                if let (Some(dur), false) = (&every, explicit_non_interval) {
+                    let secs = parse_duration(dur);
+                    (Some("interval".to_string()), Some(secs.to_string()))
+                } else {
+                    (schedule_type.clone(), schedule_config.clone())
+                };
             update_agent(
                 &client,
                 &id,
@@ -1014,8 +1025,8 @@ pub async fn run_agent_cmd_with_context(
                 llm_backend.as_deref(),
                 system_prompt.as_deref(),
                 prompt.as_deref(),
-                schedule_type.as_deref(),
-                schedule_config.as_deref(),
+                resolved_st.as_deref(),
+                resolved_sc.as_deref(),
                 event_filter.as_deref(),
                 timezone.as_deref(),
                 execution_mode.as_deref(),
@@ -1510,10 +1521,7 @@ pub async fn run_data_cmd_with_context(
                     .map(|v| v.to_string())
                     .unwrap_or_else(|| "null".to_string());
                 let count = data.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
-                format!(
-                    "{}:{} {} = {} ({} points)",
-                    source, metric, agg, val, count
-                )
+                format!("{}:{} {} = {} ({} points)", source, metric, agg, val, count)
             } else {
                 let count = data.get("count").and_then(|c| c.as_u64()).unwrap_or(0);
                 let total = data

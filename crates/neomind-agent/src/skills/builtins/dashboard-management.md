@@ -33,6 +33,8 @@ Inspect available dashboards and data sources. Discover component types/schema b
 Create or update the requested dashboard and widgets, then read them back. A saved dashboard does not prove every data binding has live values.
 Preserve existing layout and unrelated widgets during edits. Use resource IDs, not display labels or guessed metric paths.
 For transform outputs use transform ID and plain field. For extension sources use the format returned by component/data-source discovery.
+Built-in system sources work with zero devices (`source: "system"`, `type: "system"`): `id: "host"` (`cpu_usage`, `memory_percent`, `gpu_usage`, `disk_usage_percent`, `net_rx_kbps`, `net_tx_kbps`, `host_ip`, `lan_status`, `wifi_ssid`) and `id: "neomind"` (`services_summary_md`, `host_summary_md`, `process_cpu_percent`, `process_memory_mb`, `llm_status`, `mqtt_status`, `database_status`).
+When calling `shell` with structured `params: [...]` or `params: {...}`, do NOT also pass `--components`, `--set`, `--ids`, or `--json` inside `command` (passing both causes a conflict error).
 Load widget/layout/binding reference sections before constructing complex configuration.
 
 ## Commands
@@ -51,6 +53,14 @@ Load widget/layout/binding reference sections before constructing complex config
 | `neomind widget list` | List all ready-to-use widgets (built-in, custom/market, extension) |
 | `neomind widget get <type-or-id>` | Inspect `config_schema` & copy-ready `usage_example` for any widget |
 | `neomind widget market-list` | Browse installable marketplace widgets |
+
+## Quick Create & Edit Flow (copy-ready)
+1. Create dashboard: `neomind dashboard create --name "<NAME>"` → get `<DASH_ID>`.
+2. Add 2–4 components per `shell` call via structured `params` array (use `params` only, never duplicate string JSON flags in `command`; compact KPI cards `value-card`/`led-indicator` use `h: 1`, `w: 3` or `4`; charts `line-chart`/`bar-chart`/`gauge` use `h: 3` or `4` below row 0):
+   - Device KPI: `{"id":"temp","type":"value-card","title":"Temperature","position":{"x":0,"y":0,"w":3,"h":1},"data_source":{"type":"telemetry","source":"device","id":"<dev_id>","field":"temperature","mode":"latest","sourceId":"<dev_id>","metricId":"temperature"}}`
+   - System KPI: `{"id":"cpu","type":"value-card","title":"CPU","position":{"x":6,"y":0,"w":3,"h":1},"data_source":{"type":"system","source":"system","id":"host","field":"cpu_usage","mode":"latest","sourceId":"host","metricId":"cpu_usage"}}`
+   - Timeseries chart (`line-chart`/`bar-chart`): `{"id":"trend","type":"line-chart","title":"Trend","position":{"x":0,"y":1,"w":6,"h":3},"data_source":[{"type":"telemetry","source":"device","id":"<dev_id>","field":"temperature","mode":"timeseries","sourceId":"<dev_id>","metricId":"temperature","timeWindow":{"type":"last_24hours"}}],"display":{"showLegend":true}}`
+3. Tweak ONE widget in place: `shell` `command="neomind dashboard update-component <DASH_ID> --component-id <cid>"` with `params={"title":"...","position":{"w":3,"h":1},"data_source":{"field":"..."}}`.
 
 ## Detailed reference
 Use skill(action="load", id="dashboard-management", section="<exact returned title>") only for the needed detail. Section titles are returned with this overview.
@@ -311,7 +321,7 @@ All data sources use **unified fields** (`source`/`mode`/`id`/`field`) plus lega
 | `device` | `info` | device ID | property name | map-display |
 | `extension` | `timeseries` | extension ID | `COMMAND:FIELD` | charts with extension data |
 | `extension` | `command` | extension ID | command name | extension control buttons |
-| `system` | `latest` | `neomind` | system metric | system stats display |
+| `system` | `latest` | `host` / `neomind` | system metric | system stats display |
 
 ### Device Metrics
 
@@ -486,15 +496,24 @@ When adding new widgets to an existing dashboard, ALWAYS `dashboard get <ID>` fi
 ```bash
 # Step 1: Check current layout to determine y position for new components
 neomind dashboard get <ID>
-# Note: find max(existing y + h) for the new y position
+```
 
-# Step 2: Add new components (they are appended, not replaced)
-# Prefer shell params:[…] — string form is Human CLI fallback only
-neomind dashboard add-components <ID> --components '[
-  {"id":"new_chart","type":"line-chart","title":"New Chart",
-   "position":{"x":0,"y":4,"w":12,"h":4},
-   "data_source":{"type":"telemetry","source":"device","id":"sensor-001","field":"temperature","mode":"timeseries","sourceId":"sensor-001","metricId":"temperature","timeRange":1,"limit":50,"timeWindow":{"type":"last_24hours"}}}
-]'
+Step 2: Add new components via shell structured `params` (appends, NEVER pass `--components` alongside `params`):
+```json
+{
+  "command": "neomind dashboard add-components <ID>",
+  "params": [{
+    "id": "new_chart",
+    "type": "line-chart",
+    "title": "New Chart",
+    "position": {"x": 0, "y": 4, "w": 12, "h": 4},
+    "data_source": {
+      "type": "telemetry", "source": "device", "id": "sensor-001", "field": "temperature",
+      "mode": "timeseries", "sourceId": "sensor-001", "metricId": "temperature",
+      "timeRange": 1, "limit": 50, "timeWindow": {"type": "last_24hours"}
+    }
+  }]
+}
 ```
 
 ## Mixed Data Source Example (Device + Extension)
@@ -506,24 +525,30 @@ neomind extension get weather-forecast
 
 # Create dashboard with mixed sources
 neomind dashboard create --name 'Weather Comparison'
-# Prefer shell params:[…] — string form is Human CLI fallback only
-neomind dashboard add-components <ID> --components '[
-  {"id":"indoor","type":"value-card","title":"Indoor Temp",
-   "position":{"x":0,"y":0,"w":4,"h":2},
-   "data_source":{"type":"telemetry","source":"device","id":"sensor-001","field":"temperature","mode":"latest","sourceId":"sensor-001","metricId":"temperature","timeRange":1,"limit":50},
-   "display":{"unit":"°C"}},
-  {"id":"outdoor","type":"value-card","title":"Outdoor Temp",
-   "position":{"x":4,"y":0,"w":4,"h":2},
-   "data_source":{"type":"extension-metric","source":"extension","id":"weather-forecast","field":"get_weather:temperature_c","mode":"timeseries","extensionId":"weather-forecast","extensionMetric":"get_weather:temperature_c"},
-   "display":{"unit":"°C"}},
-  {"id":"compare","type":"line-chart","title":"Temperature Comparison",
-   "position":{"x":0,"y":2,"w":12,"h":4},
-   "data_source":[
-     {"type":"telemetry","source":"device","id":"sensor-001","field":"temperature","mode":"timeseries","sourceId":"sensor-001","metricId":"temperature","timeRange":1,"limit":50,"timeWindow":{"type":"last_24hours"}},
-     {"type":"extension-metric","source":"extension","id":"weather-forecast","field":"get_weather:temperature_c","mode":"timeseries","extensionId":"weather-forecast","extensionMetric":"get_weather:temperature_c","timeWindow":{"type":"last_24hours"}}
-   ],
-   "display":{"showLegend":true}}
-]'
+```
+
+Add mixed-source components via shell structured `params`:
+```json
+{
+  "command": "neomind dashboard add-components <ID>",
+  "params": [
+    {"id":"indoor","type":"value-card","title":"Indoor Temp",
+     "position":{"x":0,"y":0,"w":4,"h":1},
+     "data_source":{"type":"telemetry","source":"device","id":"sensor-001","field":"temperature","mode":"latest","sourceId":"sensor-001","metricId":"temperature","timeRange":1,"limit":50},
+     "display":{"unit":"°C"}},
+    {"id":"outdoor","type":"value-card","title":"Outdoor Temp",
+     "position":{"x":4,"y":0,"w":4,"h":1},
+     "data_source":{"type":"extension-metric","source":"extension","id":"weather-forecast","field":"get_weather:temperature_c","mode":"timeseries","extensionId":"weather-forecast","extensionMetric":"get_weather:temperature_c"},
+     "display":{"unit":"°C"}},
+    {"id":"compare","type":"line-chart","title":"Temperature Comparison",
+     "position":{"x":0,"y":1,"w":12,"h":4},
+     "data_source":[
+       {"type":"telemetry","source":"device","id":"sensor-001","field":"temperature","mode":"timeseries","sourceId":"sensor-001","metricId":"temperature","timeRange":1,"limit":50,"timeWindow":{"type":"last_24hours"}},
+       {"type":"extension-metric","source":"extension","id":"weather-forecast","field":"get_weather:temperature_c","mode":"timeseries","extensionId":"weather-forecast","extensionMetric":"get_weather:temperature_c","timeWindow":{"type":"last_24hours"}}
+     ],
+     "display":{"showLegend":true}}
+  ]
+}
 ```
 
 ## Static Content or Live Summaries (`markdown-display`)

@@ -1162,6 +1162,28 @@ mod narration_tests {
         ));
     }
 
+    #[test]
+    fn tail_action_promise_after_bullet_recap_triggers_continue() {
+        let agent_recap = "我已经获取了温室设备 greenhouse-01 的真实指标：\n\
+- temperature: 31.5°C\n\
+- humidity: 78.0%\n\n\
+根据系统提示，我应该使用 neomind agent create 命令来创建 AI Agent。让我直接通过 shell 执行这个命令。";
+        assert!(is_narration_without_action(agent_recap));
+
+        let dashboard_recap = "我已经收集了所有需要的信息：\n\
+1. 设备指标：\n\
+   - greenhouse-01: temperature=31.5°C\n\
+2. 系统指标：cpu_usage=24.2%\n\n\
+现在我需要查看 widget 的详细配置 schema，以便正确创建组件。让我先查看 value-card 和 line-chart/gauge 的配置。";
+        assert!(is_narration_without_action(dashboard_recap));
+
+        let completed_bullets = "已完成查询，设备当前状态如下：\n\
+- temperature: 31.5°C\n\
+- humidity: 78.0%\n\
+全部指标正常。";
+        assert!(!is_narration_without_action(completed_bullets));
+    }
+
     /// The nudge prompt must be ONE language, matching the narration being
     /// corrected. A bilingual instruction made small models drift into the
     /// language they read last (English replies to Chinese questions).

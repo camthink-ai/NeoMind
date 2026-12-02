@@ -1978,6 +1978,9 @@ pub enum AgentCommand {
         /// New schedule config (seconds for interval, cron expression for cron).
         #[arg(long)]
         schedule_config: Option<String>,
+        /// Shortcut: --every "15m" = interval/900 (overrides --schedule-type and --schedule-config).
+        #[arg(long)]
+        every: Option<String>,
         /// New execution mode: "focused" | "free" | "structured".
         #[arg(long)]
         execution_mode: Option<String>,

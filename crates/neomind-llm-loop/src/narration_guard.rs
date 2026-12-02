@@ -321,8 +321,78 @@ fn english_promise_pattern_hits(lower: &str, pattern: &str) -> bool {
     })
 }
 
+const TAIL_ACTION_PROMISE_PATTERNS: &[&str] = &[
+    "让我直接",
+    "让我先",
+    "让我使用",
+    "让我调用",
+    "让我执行",
+    "让我创建",
+    "让我添加",
+    "让我查看",
+    "让我检查",
+    "让我查询",
+    "让我修改",
+    "让我更新",
+    "让我删除",
+    "我将使用",
+    "我将调用",
+    "我将执行",
+    "我将通过",
+    "我将创建",
+    "我将添加",
+    "现在我将",
+    "接下来我将",
+    "let me run",
+    "let me call",
+    "let me check",
+    "let me inspect",
+    "let me create",
+    "let me add",
+    "i'll run",
+    "i will run",
+    "i'll call",
+    "i will call",
+    "i'll create",
+    "i will create",
+    "i'll add",
+    "i will add",
+];
+
+fn tail_promises_next_tool_action(trimmed: &str) -> bool {
+    if trimmed.chars().count() > 900 {
+        return false;
+    }
+    let Some(last_line) = trimmed.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    let tail_lower = last_line.trim().to_lowercase();
+    const POLITE_OFFERS: &[&str] = &[
+        "随时",
+        "如果有",
+        "如需",
+        "if you",
+        "feel free",
+        "let me know",
+        "whenever you",
+    ];
+    if POLITE_OFFERS.iter().any(|p| tail_lower.contains(p)) {
+        return false;
+    }
+    TAIL_ACTION_PROMISE_PATTERNS.iter().any(|p| {
+        if p.is_ascii() {
+            english_promise_pattern_hits(&tail_lower, p)
+        } else {
+            tail_lower.contains(*p)
+        }
+    })
+}
+
 pub fn is_narration_without_action(text: &str) -> bool {
     let trimmed = text.trim();
+    if tail_promises_next_tool_action(trimmed) {
+        return true;
+    }
     if trimmed.chars().count() > NARRATION_MAX_CHARS {
         return false;
     }
@@ -476,12 +546,12 @@ pub fn user_requested_no_execution(msg: &str) -> bool {
 /// ONE language per call, chosen from the narration being corrected (see
 /// [`narration_nudge_prompt`]) — never both at once.
 const NARRATION_NUDGE_PROMPT_ZH: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
-1. 如果确实需要工具才能完成用户的需求，现在立即只输出工具调用 JSON 数组：[{\"name\":\"工具名\",\"arguments\":{...}}]，不要输出其他文字。\n\
-2. 如果不需要任何工具，就不要输出 JSON 数组（绝对不要输出空数组 []），直接用文字给用户完整的最终答复。";
+1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即调用所需工具（直接发起工具调用，或仅输出工具调用数组：[{\"name\":\"工具名\",\"arguments\":{...}}]），不要输出其他解释文字。\n\
+2. 如果不需要任何工具，就不要输出空数组 []，直接用文字给用户完整的最终答复。";
 
 const NARRATION_NUDGE_PROMPT_EN: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
-1. If a tool is genuinely required, output ONLY the tool-call JSON array now: [{\"name\":\"...\",\"arguments\":{...}}] — no other text.\n\
-2. If no tool is needed, do NOT output a JSON array (never an empty array \"[]\") — give the user the complete final answer as plain text.";
+1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool now (via a direct tool call or ONLY the JSON array [{\"name\":\"...\",\"arguments\":{...}}]) with no extra prose.\n\
+2. If no tool is needed, do NOT output an empty array \"[]\" — give the user the complete final answer as plain text.";
 
 /// Pick the nudge prompt in the same language as `language_hint` (the
 /// narration that triggered the guard), so the model continues in the

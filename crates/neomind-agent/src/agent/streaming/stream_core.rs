@@ -709,11 +709,12 @@ pub(super) fn drive_react_stream(
             const NARRATION_NUDGE_MAX: usize = 1;
             let mut narration_nudges = 0usize;
             let mut narration_nudge_pending: Option<String> = None;
-            // NM-250: one foreshadow continue under default chat policy
-            // (`behavioral_guards` off). Independent of narration_nudges so
-            // opt-in behavioural path accounting stays unchanged.
+            // NM-250: bounded foreshadow continues under default chat policy
+            // (`behavioral_guards` off). Allows recovery after real tool progress
+            // (up to 3 total per turn), while never retrying consecutive stalls.
             let mut foreshadow_continues = 0usize;
-            const FORESHADOW_CONTINUE_MAX: usize = 1;
+            let mut consecutive_foreshadow_stalls = 0usize;
+            const FORESHADOW_CONTINUE_MAX: usize = 3;
             // Agent status question answered without `latest-execution` —
             // one bounded redirect (same policy class as foreshadow).
             let mut agent_conclusion_redirect_sent = false;
@@ -727,7 +728,7 @@ pub(super) fn drive_react_stream(
             const DEVICE_ONBOARDING_REDIRECT_MAX: usize = 1;
             let mut device_onboarding_redirect_pending: Option<String> = None;
             // Shared budget across redirect + foreshadow + narration nudge.
-            const FORCED_CONTINUE_MAX: usize = 2;
+            const FORCED_CONTINUE_MAX: usize = 4;
             // Cleaned narration from the round that triggered the nudge —
             // the restore source when the nudged round degenerates (see the
             // post-nudge degenerate guard near the final save). Always the
@@ -1732,6 +1733,8 @@ pub(super) fn drive_react_stream(
 
                 // === Handle tool calls if detected ===
                 if tool_calls_detected {
+                    // Real tool progress resets consecutive foreshadow stall tracking.
+                    consecutive_foreshadow_stalls = 0;
                     // Nudge effectiveness: the retried round actually acted.
                     if round_is_nudge {
                         guard_ledger.record(
@@ -3460,7 +3463,8 @@ pub(super) fn drive_react_stream(
                         && shared_continue_budget_left
                         && super::guard::should_foreshadow_continue(
                             is_narration_reply,
-                            foreshadow_continues < FORESHADOW_CONTINUE_MAX,
+                            foreshadow_continues < FORESHADOW_CONTINUE_MAX
+                                && consecutive_foreshadow_stalls == 0,
                             no_execution_requested,
                             greeting_input,
                             iteration_budget_left,
@@ -3631,6 +3635,7 @@ pub(super) fn drive_react_stream(
                                 "foreshadow_without_tool",
                             );
                             foreshadow_continues += 1;
+                            consecutive_foreshadow_stalls += 1;
                             tracing::info!(
                                 round = tool_iteration_count + 1,
                                 chars = raw_response.chars().count(),
