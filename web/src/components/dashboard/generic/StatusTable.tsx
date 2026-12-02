@@ -10,6 +10,7 @@ import { useState, useMemo, useCallback, memo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Search } from 'lucide-react'
 import { cn } from '@/lib/utils'
+import { findDevice } from '@/lib/deviceUtils'
 import { formatRelativeTime } from '@/lib/utils/format'
 import { useStore } from '@/store'
 import { useDataSource } from '@/hooks/useDataSource'
@@ -20,7 +21,7 @@ import { parseStrictNumber, unwrapTelemetryValue, formatDisplayScalar } from '@/
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
 import { Skeleton } from '@/components/ui/skeleton'
 import { Input } from '@/components/ui/input'
-import { getUnifiedField, type DataSource, type DataSourceOrList, normalizeDataSource } from '@/types/dashboard'
+import { getSourceId, getUnifiedField, type DataSource, type DataSourceOrList, normalizeDataSource } from '@/types/dashboard'
 import { EmptyState, ErrorState, WidgetCardFrame, type WidgetCardStyle } from '../shared'
 
 export interface StatusTableProps {
@@ -39,34 +40,43 @@ interface MetricRow {
   id: string
   name: string
   sourceLabel: string
+  sourceTooltip: string
   valueText: string
   unit?: string
   numeric: number | null
   sparkPoints: number[]
   warnThreshold?: number
   dangerThreshold?: number
+  isEmpty?: boolean
 }
 
 function extractSeriesPoints(
   raw: unknown,
   metricField?: string,
   isSystem?: boolean,
-): { valueText: string; unit?: string; numeric: number | null; sparkPoints: number[] } {
+): { valueText: string; unit?: string; numeric: number | null; sparkPoints: number[]; isEmpty: boolean } {
   const formatVal = (val: unknown) => {
     const unwrapped = unwrapTelemetryValue(val)
     if (isSystem && metricField && getSystemMetricMeta(metricField)) {
-      return formatSystemMetricValue(metricField, unwrapped)
+      const res = formatSystemMetricValue(metricField, unwrapped)
+      return {
+        text: res.text === '--' ? '' : res.text,
+        unit: res.unit,
+        num: res.num,
+        isEmpty: res.text === '--',
+      }
     }
     const num = parseStrictNumber(unwrapped)
     if (num !== null) {
-      return { text: Number.isInteger(num) ? String(num) : num.toFixed(1), unit: undefined, num }
+      return { text: Number.isInteger(num) ? String(num) : num.toFixed(1), unit: undefined, num, isEmpty: false }
     }
     const scalar = formatDisplayScalar(unwrapped)
-    return { text: scalar.text === '-' ? '--' : scalar.text, unit: undefined, num: null }
+    const isEmpty = scalar.text === '-' || scalar.text === '--'
+    return { text: isEmpty ? '' : scalar.text, unit: undefined, num: null, isEmpty }
   }
 
   if (raw === null || raw === undefined || raw === '-') {
-    return { valueText: '--', unit: undefined, numeric: null, sparkPoints: [] }
+    return { valueText: '', unit: undefined, numeric: null, sparkPoints: [], isEmpty: true }
   }
   if (Array.isArray(raw) && raw.length > 0) {
     const latestFormatted = formatVal(raw[raw.length - 1])
@@ -81,6 +91,7 @@ function extractSeriesPoints(
         unit: latestFormatted.unit,
         numeric: latestFormatted.num,
         sparkPoints: nums.slice(-18),
+        isEmpty: latestFormatted.isEmpty,
       }
     }
     return {
@@ -88,10 +99,17 @@ function extractSeriesPoints(
       unit: latestFormatted.unit,
       numeric: null,
       sparkPoints: [],
+      isEmpty: latestFormatted.isEmpty,
     }
   }
   const formatted = formatVal(raw)
-  return { valueText: formatted.text, unit: formatted.unit, numeric: formatted.num, sparkPoints: [] }
+  return {
+    valueText: formatted.text,
+    unit: formatted.unit,
+    numeric: formatted.num,
+    sparkPoints: [],
+    isEmpty: formatted.isEmpty,
+  }
 }
 
 function MiniSparklineSvg({ points, stroke }: { points: number[]; stroke: string }) {
@@ -155,31 +173,123 @@ export const StatusTable = memo(function StatusTable({
     { preserveMultiple: true, sourceTransform: telemetrySourceTransform },
   )
 
-  const devices = useStore((s) => s.devices)
+  const rawDevices = useStore((s) => s.devices)
+  const rawDeviceTypes = useStore((s) => s.deviceTypes)
+  const rawExtensions = useStore((s) => s.extensions)
+  const rawExtensionDataSources = useStore((s) => s.extensionDataSources)
+
+  const devices = useMemo(() => rawDevices ?? [], [rawDevices])
+  const deviceTypes = useMemo(() => rawDeviceTypes ?? [], [rawDeviceTypes])
+  const extensions = useMemo(() => rawExtensions ?? [], [rawExtensions])
+  const extensionDataSources = useMemo(() => rawExtensionDataSources ?? [], [rawExtensionDataSources])
 
   const metricRows: MetricRow[] = useMemo(() => {
     if (effectiveMode !== 'metrics' || sources.length === 0) return []
     const rawList = sources.length > 1 && Array.isArray(data) ? data : [data]
+    const isZh = i18n.language?.toLowerCase().startsWith('zh')
     return sources.map((ds, idx) => {
       const isSystem = ds.source === 'system' || ds.type === 'system'
+      const isExtension =
+        ds.source === 'extension' || ds.type === 'extension' || ds.type === 'extension-metric'
+      const isDevice =
+        ds.source === 'device' ||
+        ds.type === 'telemetry' ||
+        ds.type === 'metric' ||
+        ds.type === 'device' ||
+        ds.type === 'device-info'
+
       const field = getUnifiedField(ds)
       const sysMeta = isSystem ? getSystemMetricMeta(field) : undefined
       const parsed = extractSeriesPoints(rawList[idx], field, isSystem)
-      return {
-        id: `${ds.source ?? ds.type}:${ds.id ?? ds.sourceId ?? idx}:${field ?? idx}`,
-        name: resolveSeriesName(ds, idx, {
+
+      const resolveFallbackName = () =>
+        resolveSeriesName(ds, idx, {
           getDeviceName: (id) => getDeviceName(id, t),
           getPropertyDisplayName: (prop) => getPropertyDisplayName(prop, t),
           t,
           language: i18n.language,
-        }),
-        sourceLabel: isSystem ? (ds.id || 'host') : ds.id || ds.sourceId || '-',
+        })
+
+      let name: string
+      let sourceLabel: string
+      let sourceTooltip: string
+      let resolvedUnit = parsed.unit
+
+      if (isSystem) {
+        const scope = ds.id || ds.sourceId || sysMeta?.scope || 'host'
+        sourceLabel =
+          scope === 'neomind' ? 'NeoMind' : scope === 'host' ? (isZh ? '宿主机' : 'Host') : scope
+        sourceTooltip = sourceLabel
+        name = resolveFallbackName()
+      } else if (isExtension) {
+        const extId = ds.extensionId || ds.id || ds.sourceId || ''
+        const ext = extId ? extensions.find((e) => e.id === extId) : undefined
+        const extMetricKey = ds.extensionMetric || field || ''
+        const shortMetric = extMetricKey.includes(':') ? extMetricKey.split(':').pop()! : extMetricKey
+        const extDsMatch = extensionDataSources.find(
+          (ed) =>
+            ed.extension_id === extId &&
+            (ed.field === extMetricKey || ed.id === extMetricKey || ed.field === shortMetric),
+        )
+        sourceLabel = ds.extensionDisplayName || ext?.name || extId || '-'
+        sourceTooltip = extId && sourceLabel !== extId ? `${sourceLabel} (${extId})` : sourceLabel
+        name =
+          extDsMatch?.display_name ||
+          (shortMetric ? getPropertyDisplayName(shortMetric, t) : resolveFallbackName())
+        resolvedUnit = resolvedUnit ?? (extDsMatch?.unit || undefined)
+      } else if (isDevice) {
+        const devId = getSourceId(ds) || ds.id || ds.sourceId || ''
+        const device = devId ? findDevice(devices, devId) : undefined
+        const devType = device
+          ? deviceTypes.find((dt) => dt.device_type === device.device_type)
+          : undefined
+        const metricDef = field ? devType?.metrics?.find((m) => m.name === field) : undefined
+        sourceLabel = device?.name || devId || '-'
+        sourceTooltip = devId && sourceLabel !== devId ? `${sourceLabel} (${devId})` : sourceLabel
+        name =
+          metricDef?.display_name ||
+          (field ? getPropertyDisplayName(field, t) : resolveFallbackName())
+        resolvedUnit = resolvedUnit ?? (metricDef?.unit || undefined)
+      } else {
+        const rawAny = ds as unknown as Record<string, unknown>
+        const rawId = String(
+          rawAny.transformId || rawAny.agentId || getSourceId(ds) || ds.id || ds.sourceId || '',
+        )
+        const cleanId = rawId.startsWith('transform:') ? rawId.slice('transform:'.length) : rawId
+        const customName =
+          (typeof rawAny.transformName === 'string' && rawAny.transformName) ||
+          (typeof rawAny.agentName === 'string' && rawAny.agentName) ||
+          (typeof rawAny.displayName === 'string' && rawAny.displayName) ||
+          ''
+        sourceLabel = customName || cleanId || '-'
+        sourceTooltip = cleanId && sourceLabel !== cleanId ? `${sourceLabel} (${cleanId})` : sourceLabel
+        name = field ? getPropertyDisplayName(field, t) : resolveFallbackName()
+      }
+
+      return {
+        id: `${ds.source ?? ds.type}:${ds.id ?? ds.sourceId ?? idx}:${field ?? idx}`,
+        name,
+        sourceLabel,
+        sourceTooltip,
         ...parsed,
+        unit: resolvedUnit,
         warnThreshold: warningThreshold ?? sysMeta?.warningThreshold,
         dangerThreshold: dangerThreshold ?? sysMeta?.dangerThreshold,
       }
     })
-  }, [effectiveMode, sources, data, t, i18n.language, warningThreshold, dangerThreshold])
+  }, [
+    effectiveMode,
+    sources,
+    data,
+    devices,
+    deviceTypes,
+    extensions,
+    extensionDataSources,
+    t,
+    i18n.language,
+    warningThreshold,
+    dangerThreshold,
+  ])
 
   const filteredDevices = useMemo(() => {
     if (effectiveMode !== 'devices') return []
@@ -284,7 +394,11 @@ export const StatusTable = memo(function StatusTable({
                   <tr key={row.id} className="border-b border-border last:border-0 hover:bg-muted-30 transition-colors">
                     <td className="py-1 pr-2 font-medium text-foreground truncate max-w-[180px]" title={row.name}>{row.name}</td>
                     <td className="py-1 px-2">
-                      <span className="inline-flex items-center rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground truncate max-w-[110px]">
+                      <span
+                        data-status-source="true"
+                        title={row.sourceTooltip}
+                        className="inline-flex items-center rounded-md bg-muted-50 px-1.5 py-0.5 text-[11px] font-medium text-muted-foreground truncate max-w-[140px]"
+                      >
                         {row.sourceLabel}
                       </span>
                     </td>
@@ -297,13 +411,23 @@ export const StatusTable = memo(function StatusTable({
                     )}
                     <td
                       className={cn('py-1 pl-2 text-right font-semibold tabular-nums whitespace-nowrap max-w-[160px] truncate', valueTone)}
-                      title={row.unit ? `${row.valueText} ${row.unit}` : row.valueText}
+                      title={row.isEmpty ? t('defaultStates.noData') : row.unit ? `${row.valueText} ${row.unit}` : row.valueText}
                     >
-                      {row.valueText}
-                      {row.unit && (
-                        <span className="ml-0.5 text-[10px] font-normal text-muted-foreground">
-                          {row.unit}
-                        </span>
+                      {row.isEmpty ? (
+                        <span
+                          data-metric-placeholder="true"
+                          aria-label={t('defaultStates.noData')}
+                          className="inline-block h-3.5 w-10 rounded bg-muted-50 align-middle"
+                        />
+                      ) : (
+                        <>
+                          {row.valueText}
+                          {row.unit && (
+                            <span className="ml-0.5 text-[10px] font-normal text-muted-foreground">
+                              {row.unit}
+                            </span>
+                          )}
+                        </>
                       )}
                     </td>
                   </tr>

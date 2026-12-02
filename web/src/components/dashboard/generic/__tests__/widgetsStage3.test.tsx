@@ -391,7 +391,7 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
           name: 'temp',
           display_name: 'Temp',
           unit: '°C',
-          data_type: 'float',
+          data_type: 'float' as any,
           value: 24.5,
           is_virtual: false,
         },
@@ -540,6 +540,71 @@ describe('Stage 3 Built-in Widgets & Direct Controls', () => {
       target: { value: 'nonexistent' },
     })
     expect(screen.queryByText('Gateway B')).not.toBeInTheDocument()
+  })
+
+  it('StatusTable displays human-readable device, extension, and system source names and capsule placeholders instead of raw IDs or --', () => {
+    useStore.setState({
+      deviceTypes: [
+        {
+          device_type: 'sensor',
+          name: 'Env Sensor',
+          metrics: [{ name: 'temp', display_name: 'Room Temperature', unit: '°C', data_type: 'float' }],
+          commands: [],
+        } as any,
+      ],
+      extensions: [
+        { id: 'ext-weather', name: 'Weather Station', metrics: [], commands: [], state: 'running', health_status: 'healthy', version: '1.0.0' } as any,
+      ],
+      extensionDataSources: [
+        {
+          id: 'extension:ext-weather:humidity',
+          extension_id: 'ext-weather',
+          command: 'read',
+          field: 'produce:humidity',
+          display_name: 'Outdoor Humidity',
+          data_type: 'float' as any,
+          unit: '%',
+          description: '',
+          aggregatable: true,
+          default_agg_func: 'avg',
+        },
+      ],
+    })
+
+    const mixedSources = [
+      { type: 'telemetry', source: 'device', sourceId: 'dev-1', id: 'dev-1', metricId: 'temp', field: 'temp' },
+      { type: 'extension', source: 'extension', extensionId: 'ext-weather', id: 'ext-weather', extensionMetric: 'produce:humidity', field: 'produce:humidity' },
+      { type: 'system', source: 'system', id: 'host', field: 'cpu_usage', metricId: 'cpu_usage' },
+      { type: 'system', source: 'system', id: 'neomind', field: 'uptime_secs', metricId: 'uptime_secs' },
+    ] as any
+
+    mockUseDataSource.mockReturnValue({
+      data: [23.4, null, 41.2, 3665],
+      sources: mixedSources,
+      loading: false,
+      error: null,
+    })
+
+    const { container } = render(
+      <StatusTable dataSource={mixedSources} tableMode="metrics" title="Live Sources" />
+    )
+
+    // Source column resolves human names rather than raw IDs
+    const sourceBadges = Array.from(container.querySelectorAll('[data-status-source="true"]')).map((el) => el.textContent)
+    expect(sourceBadges).toEqual(['Sensor A', 'Weather Station', 'Host', 'NeoMind'])
+    expect(sourceBadges).not.toContain('dev-1')
+    expect(sourceBadges).not.toContain('ext-weather')
+
+    // Metric column uses deviceType / extensionDataSource display_name cleanly
+    expect(screen.getByText('Room Temperature')).toBeInTheDocument()
+    expect(screen.getByText('Outdoor Humidity')).toBeInTheDocument()
+    expect(screen.getByText('°C')).toBeInTheDocument()
+
+    // Empty value renders geometric capsule placeholder instead of '--'
+    expect(container.querySelector('[data-metric-placeholder="true"]')).not.toBeNull()
+    expect(screen.queryByText('--')).not.toBeInTheDocument()
+
+    useStore.setState({ deviceTypes: [], extensions: [], extensionDataSources: [] })
   })
 
   it('CommandButton direct control modes (switch, slider, segmented) send payloads and honor read-only share mode', async () => {
