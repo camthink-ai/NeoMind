@@ -231,10 +231,10 @@ export function DashboardToolbar(props: DashboardToolbarProps) {
           {editMode && onDensityChange && !isMobile && (
             <Select value={density || 'normal'} onValueChange={(v) => onDensityChange(v as 'compact' | 'normal' | 'spacious')}>
               <SelectTrigger
-                className="h-7 w-auto min-w-[84px] gap-1.5 px-2 text-xs border-border bg-background"
+                className="h-7 sm:h-7 w-auto gap-1.5 px-2 rounded-md border-0 shadow-none bg-transparent hover:bg-accent hover:text-accent-foreground text-xs sm:text-xs font-medium text-muted-foreground transition-colors cursor-pointer [&>svg:last-child]:h-3.5 [&>svg:last-child]:w-3.5"
                 aria-label={t('visualDashboard.density.label')}
               >
-                <LayoutGrid className="h-3.5 w-3.5 text-muted-foreground shrink-0" />
+                <LayoutGrid className="h-3.5 w-3.5 shrink-0" />
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">

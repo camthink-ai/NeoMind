@@ -78,7 +78,7 @@ const ConfigSectionItem = function ConfigSectionItem({ section }: { section: Con
     case 'range': {
       const props = (section as RangeSection).props
       return (
-        <div className="space-y-3">
+        <div className="grid grid-cols-3 gap-2.5">
           <Field>
             <Label>{t('configRenderer.minValue')}</Label>
             <Input
@@ -180,7 +180,7 @@ const ConfigSectionItem = function ConfigSectionItem({ section }: { section: Con
     case 'label': {
       const props = (section as LabelSection).props
       return (
-        <div className="space-y-3">
+        <div className="grid grid-cols-3 gap-2.5">
           <Field>
             <Label>{t('configRenderer.prefix')}</Label>
             <Input
@@ -212,15 +212,15 @@ const ConfigSectionItem = function ConfigSectionItem({ section }: { section: Con
     case 'boolean': {
       const props = (section as BooleanSection).props
       return (
-        <div className="space-y-3">
+        <div className="divide-y divide-border rounded-lg border border-border bg-background">
           {props.options.map((option) => (
-            <div key={option.key} className="flex items-center justify-between">
-              <div className="flex flex-col gap-1">
-                <Label htmlFor={option.key} className="cursor-pointer">
+            <div key={option.key} className="flex items-center justify-between gap-3 px-3 py-2.5">
+              <div className="flex flex-col gap-0.5 min-w-0">
+                <Label htmlFor={option.key} className="cursor-pointer text-sm">
                   {option.label}
                 </Label>
                 {option.description && (
-                  <span className="text-sm text-muted-foreground">
+                  <span className="text-xs text-muted-foreground">
                     {option.description}
                   </span>
                 )}

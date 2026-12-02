@@ -174,6 +174,12 @@ describe('Standardized Component Config Schemas & Dialog', () => {
       expect(previewPane?.className).toContain('max-w-[440px]')
       expect(previewPane?.className).not.toContain('flex-1')
 
+      const sectionCards = document.querySelectorAll('[data-config-section-card]')
+      expect(sectionCards.length, `${type} should render grouped config section cards`).toBeGreaterThanOrEqual(1)
+      expect(sectionCards[0].className).toContain('rounded-xl')
+      expect(sectionCards[0].className).toContain('bg-card')
+      expect(document.querySelector('.border-border\\/60')).toBeNull()
+
       const tabs = screen.getAllByRole('tab')
       const tabLabels = tabs.map((tab) => tab.textContent)
       expect(tabLabels[0], `${type} first tab`).toBe('componentConfig.config')

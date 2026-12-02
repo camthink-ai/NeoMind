@@ -20,6 +20,9 @@ import {
   X,
   Sparkles,
   Loader2,
+  Palette,
+  SlidersHorizontal,
+  Type,
 } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -80,20 +83,34 @@ function toTransformChartType(componentType: string): TransformChartType | undef
   }
 }
 
-function ConfigSubsection({
+function ConfigSectionCard({
   title,
+  icon: Icon,
   children,
 }: {
   title: string
+  icon?: React.ComponentType<{ className?: string }>
   children: React.ReactNode
 }) {
   return (
-    <div className="border-t border-border/60 pt-4 first:border-t-0 first:pt-0">
-      <div className="text-xs font-semibold uppercase tracking-wider text-muted-foreground mb-3">
-        {title}
+    <section
+      data-config-section-card
+      className="rounded-xl border border-border bg-card shadow-xs overflow-hidden"
+    >
+      <div className="flex items-center gap-2 px-3.5 py-2.5 bg-muted-20 border-b border-border">
+        {Icon && (
+          <span className="flex h-5 w-5 items-center justify-center rounded-md bg-background border border-border text-muted-foreground shrink-0">
+            <Icon className="h-3 w-3" />
+          </span>
+        )}
+        <h3 className="text-xs font-semibold text-foreground tracking-tight">
+          {title}
+        </h3>
       </div>
-      {children}
-    </div>
+      <div className="p-3.5 space-y-3.5">
+        {children}
+      </div>
+    </section>
   )
 }
 
@@ -250,38 +267,49 @@ export function ComponentConfigDialog({
 
   // Render unified Config tab body (Title + Style + Display / Legacy)
   const renderUnifiedConfigSections = () => (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {showTitleInDisplay && (
-        <div className="pb-1">
-          <Field>
-            <Label htmlFor="component-title-display">{t('componentConfig.displayTitle')}</Label>
+        <section
+          data-config-section-card
+          className="rounded-xl border border-border bg-card shadow-xs p-3.5"
+        >
+          <Field className="space-y-2">
+            <Label
+              htmlFor="component-title-display"
+              className="flex items-center gap-2 text-xs font-semibold text-foreground"
+            >
+              <span className="flex h-5 w-5 items-center justify-center rounded-md bg-muted-30 text-muted-foreground shrink-0">
+                <Type className="h-3 w-3" />
+              </span>
+              {t('componentConfig.displayTitle')}
+            </Label>
             <Input
               id="component-title-display"
               value={title}
               onChange={(e) => onTitleChange(e.target.value)}
               placeholder={t('componentConfig.titlePlaceholder')}
-              className="h-9"
+              className="h-9 bg-background"
             />
           </Field>
-        </div>
+        </section>
       )}
 
       {hasStyleConfig && (
-        <ConfigSubsection title={t('componentConfig.style')}>
+        <ConfigSectionCard title={t('componentConfig.style')} icon={Palette}>
           <ConfigRenderer sections={styleSections} />
-        </ConfigSubsection>
+        </ConfigSectionCard>
       )}
 
       {hasDisplayConfig && (
-        <ConfigSubsection title={t('componentConfig.display')}>
+        <ConfigSectionCard title={t('componentConfig.display')} icon={SlidersHorizontal}>
           <ConfigRenderer sections={displaySections} />
-        </ConfigSubsection>
+        </ConfigSectionCard>
       )}
 
       {hasLegacyConfig && (
-        <ConfigSubsection title={t('componentConfig.configOptions')}>
+        <ConfigSectionCard title={t('componentConfig.configOptions')} icon={Settings}>
           <ConfigRenderer sections={legacyOtherSections} />
-        </ConfigSubsection>
+        </ConfigSectionCard>
       )}
     </div>
   )
@@ -527,7 +555,7 @@ export function ComponentConfigDialog({
                 )}
               </TabsList>
 
-              <TabsContent value="config" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0">
+              <TabsContent value="config" className="flex-1 min-h-0 overflow-y-auto p-4 mt-0 bg-muted-20">
                 {renderUnifiedConfigSections()}
               </TabsContent>
 
