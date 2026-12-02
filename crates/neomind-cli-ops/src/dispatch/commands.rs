@@ -1282,6 +1282,7 @@ pub enum DashboardCommand {
     ///   `dashboard update-component <ID> --component-id c3 --set '{"title":"温度","position":{"w":6}}'`
     ///   tweak config/thresholds:
     ///   `dashboard update-component <ID> --component-id c3 --set '{"title":"温度","config":{"warningThreshold":30,"dangerThreshold":35,"unit":"°C"}}'`
+    ///   (Config keys vary by widget type — run `neomind widget get <type>` for exact `config_schema` and `usage_example`.)
     /// Chat/shell tool preferred: keep JSON out of the command string and pass
     /// the object via structured `params` (maps to `--set`).
     UpdateComponent {

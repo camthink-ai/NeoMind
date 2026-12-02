@@ -18,7 +18,9 @@ use neomind_agent::agent::AgentEvent;
 use neomind_agent::llm_backends::instance_manager::{
     get_instance_manager, set_instance_manager, LlmBackendInstanceManager,
 };
-use neomind_ai_agent::model::{AgentStatus, DeviceTargetRef, ExecutionStatus, TriggerSpec};
+use neomind_ai_agent::model::{
+    AgentStatus, DeviceTargetRef, ExecutionStatus, ToolPolicy, TriggerSpec,
+};
 use neomind_api::handlers::ServerState;
 use neomind_api::server::router::create_router_with_state;
 use neomind_devices::telemetry::DataPoint;
@@ -215,7 +217,78 @@ async fn setup_live_harness(active_backend_id: &str) -> LiveHarness {
         .await
         .expect("register meter-main-01");
 
+    let fan_tpl: DeviceTypeTemplate = serde_json::from_value(serde_json::json!({
+        "device_type": "smart-fan",
+        "name": "Greenhouse Exhaust Fan",
+        "metrics": [
+            { "name": "power_state", "display_name": "Power State", "data_type": "string", "unit": "", "required": true },
+            { "name": "speed_level", "display_name": "Speed Level", "data_type": "integer", "unit": "level", "required": false }
+        ],
+        "commands": [
+            {
+                "name": "set_power",
+                "display_name": "Set Fan Power",
+                "description": "Turn greenhouse exhaust fan on or off",
+                "parameters": [
+                    { "name": "state", "display_name": "State (on/off)", "data_type": "string", "required": true }
+                ]
+            },
+            {
+                "name": "set_speed",
+                "display_name": "Set Fan Speed",
+                "description": "Set fan speed level (0-3)",
+                "parameters": [
+                    { "name": "level", "display_name": "Level", "data_type": "integer", "min": 0.0, "max": 3.0, "required": true }
+                ]
+            }
+        ]
+    }))
+    .unwrap();
+    state
+        .devices
+        .registry
+        .register_template(fan_tpl)
+        .await
+        .expect("register smart-fan");
+
+    state
+        .devices
+        .registry
+        .register_device(DeviceConfig {
+            device_id: "fan-01".into(),
+            name: "温室排风扇".into(),
+            device_type: "smart-fan".into(),
+            adapter_type: "mqtt".into(),
+            connection_config: Default::default(),
+            adapter_id: None,
+            last_seen: chrono::Utc::now().timestamp(),
+            offline_timeout_secs: None,
+        })
+        .await
+        .expect("register fan-01");
+
     let now = chrono::Utc::now().timestamp();
+    for (field, value) in [
+        ("power_state", MetricValue::String("off".into())),
+        ("speed_level", MetricValue::Integer(0)),
+    ] {
+        state
+            .devices
+            .telemetry
+            .write(
+                "device:fan-01",
+                field,
+                DataPoint {
+                    timestamp: now,
+                    value,
+                    quality: None,
+                    metadata: None,
+                },
+            )
+            .await
+            .expect("seed fan-01 telemetry");
+    }
+
     for (idx, (temp, hum, co2, kw)) in [
         (29.8, 74.0, 880.0, 16.2),
         (30.6, 76.0, 905.0, 17.5),
@@ -254,7 +327,7 @@ async fn setup_live_harness(active_backend_id: &str) -> LiveHarness {
     let (api_key, _) = state
         .auth
         .api_key_state
-        .create_key("live-small-model-e2e".into(), vec!["admin".into()])
+        .create_key("live-small-model-e2e".into(), vec!["*".into()])
         .await;
 
     let app = create_router_with_state(state.clone());
@@ -263,6 +336,26 @@ async fn setup_live_harness(active_backend_id: &str) -> LiveHarness {
     let server_handle = tokio::spawn(async move {
         let _ = axum::serve(listener, app).await;
     });
+
+    // Seed a real webhook notification channel via the live HTTP API so `--notify` can discover & use it.
+    let client = reqwest::Client::new();
+    let ch_resp = client
+        .post(format!("http://{addr}/api/messages/channels"))
+        .bearer_auth(&api_key)
+        .json(&serde_json::json!({
+            "name": "ops-alert",
+            "channel_type": "webhook",
+            "url": "https://hooks.example.com/ops-alert"
+        }))
+        .send()
+        .await
+        .expect("seed ops-alert channel");
+    assert!(
+        ch_resp.status().is_success(),
+        "Failed to seed notification channel: {} {:?}",
+        ch_resp.status(),
+        ch_resp.text().await
+    );
 
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let workspace_root = manifest_dir.parent().and_then(|p| p.parent()).unwrap();
@@ -985,5 +1078,303 @@ async fn live_ultrasmall_2b_model_spot_check() {
     assert!(
         !ta.tool_calls.is_empty() || !tb.tool_calls.is_empty(),
         "Expected lfm2.5-2.6b to invoke CLI/skill tools at least once"
+    );
+}
+
+#[tokio::test]
+#[ignore = "requires local llama-server (29375 sparkx2.6-1.7b) and built target/debug/neomind binary"]
+async fn live_sparkx26_1_7b_diverse_agent_types_creation_suite() {
+    let h = setup_live_harness("llamacpp-sparkx26").await;
+    let rt = h.state.require_clean_slate().await.expect("runtime");
+
+    let mut summary_rows: Vec<(String, bool, String)> = Vec::new();
+    let mut failures: Vec<String> = Vec::new();
+    let mut record = |name: &str, ok: bool, detail: String| {
+        if ok {
+            println!("  [PASS] {name}: {detail}");
+        } else {
+            println!("  [FAIL] {name}: {detail}");
+            failures.push(format!("{name}: {detail}"));
+        }
+        summary_rows.push((name.to_string(), ok, detail));
+    };
+
+    // ── Type A: Event-Driven Alert Agent (`event` + `--event-filter` + `--notify`) ──
+    println!("\n=== [Spark-X2.6-1.7B Diverse Agents] Type A: Event-Driven Alert Agent ===");
+    let sa = h
+        .state
+        .agents
+        .session_manager
+        .create_session()
+        .await
+        .expect("sa");
+    let before_a: HashSet<String> = rt.list().into_iter().map(|(s, _)| s.id).collect();
+    let ta = send_production_chat_turn(
+        &h.state,
+        &sa,
+        "请先查看系统里有哪些消息通知渠道，然后创建一个事件驱动（event 触发）的 AI Agent「温室高温告警员」：\n\
+         - 当设备 greenhouse-01 上报 temperature 指标时触发（配置好 --event-filter）；\n\
+         - 当 temperature > 30°C 时通过现有真实消息渠道发送告警通知（配置 --notify）。\n\
+         请直接创建并返回 Agent ID 和配置细节。",
+        Some("llamacpp-sparkx26"),
+    )
+    .await;
+    println!("  [Type A Reply]:\n{}", ta.reply);
+
+    let agent_a = rt
+        .list()
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| !before_a.contains(&s.id));
+    match agent_a {
+        Some(spec) => {
+            println!(
+                "  Created A: id={}, name={}, trigger={:?}, inputs={:?}, notify={:?}, tool_policy={:?}",
+                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.notify, spec.tool_policy
+            );
+            let is_event = matches!(spec.trigger, TriggerSpec::Event { .. });
+            let filter_targets_gh = match &spec.trigger {
+                TriggerSpec::Event { filter } => {
+                    let fs = filter.to_string();
+                    fs.contains("greenhouse-01") || fs.contains("all")
+                }
+                _ => false,
+            };
+            let has_gh_input = spec
+                .input
+                .requirements
+                .iter()
+                .any(|r| format!("{:?}", r.source).contains("greenhouse-01"));
+            let has_real_channel = spec.notify.channels.iter().any(|c| c == "ops-alert");
+            let ok = is_event && (filter_targets_gh || has_gh_input) && has_real_channel;
+            record(
+                "Type A (Event + Notify)",
+                ok,
+                format!(
+                    "id={}, event={}, gh_filter_or_input={}, channels={:?}",
+                    spec.id,
+                    is_event,
+                    filter_targets_gh || has_gh_input,
+                    spec.notify.channels
+                ),
+            );
+        }
+        None => record(
+            "Type A (Event + Notify)",
+            false,
+            format!("no agent created (tool_calls={})", ta.tool_calls.len()),
+        ),
+    }
+
+    // ── Type B: Cron Daily Patrol Summary Agent (`cron` + multi-device + `--notify`) ──
+    println!("\n=== [Spark-X2.6-1.7B Diverse Agents] Type B: Cron Daily Patrol Summary ===");
+    let sb = h
+        .state
+        .agents
+        .session_manager
+        .create_session()
+        .await
+        .expect("sb");
+    let before_b: HashSet<String> = rt.list().into_iter().map(|(s, _)| s.id).collect();
+    let tb = send_production_chat_turn(
+        &h.state,
+        &sb,
+        "请创建一个定时巡检 AI Agent「每日能耗与环境日报」：\n\
+         - 使用 cron 调度每天早上 8 点执行（cron 表达式 `0 8 * * *`）；\n\
+         - 绑定温室设备 greenhouse-01 和电表设备 meter-main-01 的数据，每次执行汇总日报；\n\
+         - 每次运行完成后通过系统现有的真实消息渠道 `ops-alert` 发送日报（notify on always）。\n\
+         请直接创建并返回 Agent ID。",
+        Some("llamacpp-sparkx26"),
+    )
+    .await;
+    println!("  [Type B Reply]:\n{}", tb.reply);
+
+    let agent_b = rt
+        .list()
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| !before_b.contains(&s.id));
+    match agent_b {
+        Some(spec) => {
+            println!(
+                "  Created B: id={}, name={}, trigger={:?}, inputs={:?}, notify={:?}, tool_policy={:?}",
+                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.notify, spec.tool_policy
+            );
+            let is_cron = matches!(&spec.trigger, TriggerSpec::Cron { expr, .. } if expr.trim() == "0 8 * * *" || expr.contains("8 * * *"));
+            let input_dbg = format!("{:?}", spec.input.requirements);
+            let has_both_devices =
+                input_dbg.contains("greenhouse-01") && input_dbg.contains("meter-main-01");
+            let has_channel = spec.notify.channels.iter().any(|c| c == "ops-alert");
+            let ok = is_cron && has_both_devices && has_channel;
+            record(
+                "Type B (Cron + Multi-Device + Notify)",
+                ok,
+                format!(
+                    "id={}, cron={}, both_devices={}, channels={:?}, on_complete={}",
+                    spec.id,
+                    is_cron,
+                    has_both_devices,
+                    spec.notify.channels,
+                    spec.notify.on_complete
+                ),
+            );
+        }
+        None => record(
+            "Type B (Cron + Multi-Device + Notify)",
+            false,
+            format!("no agent created (tool_calls={})", tb.tool_calls.len()),
+        ),
+    }
+
+    // ── Type C: Focused Device-Control Automation (`interval 5m` + `--commands` actuator) ──
+    println!("\n=== [Spark-X2.6-1.7B Diverse Agents] Type C: Device-Control Agent ===");
+    let sc = h
+        .state
+        .agents
+        .session_manager
+        .create_session()
+        .await
+        .expect("sc");
+    let before_c: HashSet<String> = rt.list().into_iter().map(|(s, _)| s.id).collect();
+    let tc = send_production_chat_turn(
+        &h.state,
+        &sc,
+        "请先用 CLI 查看排风扇设备 `fan-01` 支持的控制命令，然后创建一个每 5 分钟（300 秒）执行的 AI Agent「温室排风联动员」：\n\
+         - 读取 greenhouse-01 的 temperature 指标和 fan-01 状态；\n\
+         - 通过 `--commands` 绑定 fan-01 的控制命令（如 `set_power`），当温度超过 30°C 时自动开启排风扇。\n\
+         请直接创建并确认绑定的控制动作。",
+        Some("llamacpp-sparkx26"),
+    )
+    .await;
+    println!("  [Type C Reply]:\n{}", tc.reply);
+
+    let agent_c = rt
+        .list()
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| !before_c.contains(&s.id));
+    match agent_c {
+        Some(spec) => {
+            println!(
+                "  Created C: id={}, name={}, trigger={:?}, inputs={:?}, controlled_actions={:?}, tool_policy={:?}",
+                spec.id, spec.name, spec.trigger, spec.input.requirements, spec.controlled_actions, spec.tool_policy
+            );
+            let is_5m = matches!(spec.trigger, TriggerSpec::Interval { every_secs: 300 });
+            let has_gh = format!("{:?}", spec.input.requirements).contains("greenhouse-01");
+            let has_fan_cmd = spec.controlled_actions.iter().any(|a| {
+                a.destination.contains("fan-01")
+                    || a.name.contains("set_power")
+                    || a.name.contains("set_speed")
+            });
+            let ok = is_5m && has_gh && has_fan_cmd;
+            record(
+                "Type C (Interval 5m + Command Control)",
+                ok,
+                format!(
+                    "id={}, interval_5m={}, gh_input={}, actions={:?}",
+                    spec.id, is_5m, has_gh, spec.controlled_actions
+                ),
+            );
+        }
+        None => record(
+            "Type C (Interval 5m + Command Control)",
+            false,
+            format!("no agent created (tool_calls={})", tc.tool_calls.len()),
+        ),
+    }
+
+    // ── Type D: Manual Free-Mode Diagnostic Agent (`manual` + `free` + tools enabled + invoke) ──
+    println!("\n=== [Spark-X2.6-1.7B Diverse Agents] Type D: Manual Free Diagnostic Agent ===");
+    let sd = h
+        .state
+        .agents
+        .session_manager
+        .create_session()
+        .await
+        .expect("sd");
+    let before_d: HashSet<String> = rt.list().into_iter().map(|(s, _)| s.id).collect();
+    let td = send_production_chat_turn(
+        &h.state,
+        &sd,
+        "请创建一个按需手动触发（manual 调度）的自由诊断 AI Agent「设备故障排查专家」：\n\
+         - 使用 `free` 执行模式并保留工具调用能力（不要加 --no-tools）；\n\
+         - 负责巡检所有设备状态与异常情况；\n\
+         - 创建完成后请立刻调用 `neomind agent invoke` 运行它一次，并把执行结果告诉我。",
+        Some("llamacpp-sparkx26"),
+    )
+    .await;
+    println!("  [Type D Reply]:\n{}", td.reply);
+
+    let agent_d = rt
+        .list()
+        .into_iter()
+        .map(|(s, _)| s)
+        .find(|s| !before_d.contains(&s.id));
+    match agent_d {
+        Some(spec) => {
+            println!(
+                "  Created D: id={}, name={}, trigger={:?}, tool_policy={:?}, inputs={:?}",
+                spec.id, spec.name, spec.trigger, spec.tool_policy, spec.input.requirements
+            );
+            let is_manual = matches!(spec.trigger, TriggerSpec::Manual);
+            let tools_enabled = !matches!(spec.tool_policy, ToolPolicy::Disabled);
+
+            let mut latest_exec = rt.latest_formal(&spec.id);
+            for _ in 0..20 {
+                if latest_exec.as_ref().is_some_and(|e| {
+                    matches!(
+                        e.status,
+                        ExecutionStatus::Completed
+                            | ExecutionStatus::Partial
+                            | ExecutionStatus::Failed
+                    )
+                }) {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+                latest_exec = rt.latest_formal(&spec.id);
+            }
+            let executed_ok = latest_exec.as_ref().is_some_and(|e| {
+                !e.dry_run
+                    && matches!(
+                        e.status,
+                        ExecutionStatus::Completed | ExecutionStatus::Partial
+                    )
+            });
+            let ok = is_manual && tools_enabled && executed_ok;
+            record(
+                "Type D (Manual + Free + Tools + Invoke)",
+                ok,
+                format!(
+                    "id={}, manual={}, tools_enabled={}, executed_ok={}, exec_status={:?}",
+                    spec.id,
+                    is_manual,
+                    tools_enabled,
+                    executed_ok,
+                    latest_exec.as_ref().map(|e| &e.status)
+                ),
+            );
+        }
+        None => record(
+            "Type D (Manual + Free + Tools + Invoke)",
+            false,
+            format!("no agent created (tool_calls={})", td.tool_calls.len()),
+        ),
+    }
+
+    println!("\n=== [Spark-X2.6-1.7B Diverse Agent Types Scorecard] ===");
+    for (name, ok, detail) in &summary_rows {
+        println!(
+            "  {} | {} | {}",
+            if *ok { "PASS" } else { "FAIL" },
+            name,
+            detail
+        );
+    }
+
+    assert!(
+        failures.is_empty(),
+        "Spark-X2.6-1.7B diverse agent creation suite had failures:\n- {}",
+        failures.join("\n- ")
     );
 }
