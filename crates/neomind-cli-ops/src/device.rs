@@ -962,18 +962,35 @@ pub async fn get_latest_metrics(client: &ApiClient, id: &str) -> Result<CliRespo
     Ok(CliResponse::success(sanitized, "Latest metrics retrieved"))
 }
 
+fn join_history_metrics(metrics: &[String]) -> Option<String> {
+    let mut deduped: Vec<&str> = Vec::new();
+    for raw in metrics {
+        for part in raw.split(',') {
+            let name = part.trim();
+            if !name.is_empty() && !deduped.contains(&name) {
+                deduped.push(name);
+            }
+        }
+    }
+    if deduped.is_empty() {
+        None
+    } else {
+        Some(deduped.join(","))
+    }
+}
+
 /// Get historical telemetry data for a device
 pub async fn get_telemetry_history(
     client: &ApiClient,
     id: &str,
-    metric: Option<&str>,
+    metrics: &[String],
     time_range: Option<&str>,
     compress: bool,
     limit: Option<usize>,
 ) -> Result<CliResponse> {
     let mut path = format!("/devices/{}/telemetry", id);
     let mut params = Vec::new();
-    if let Some(m) = metric {
+    if let Some(m) = join_history_metrics(metrics) {
         params.push(format!("metric={}", m));
     }
     // Parse --time-range (e.g., "1h", "24h", "7d", "30d") to Unix seconds and set start
@@ -3050,5 +3067,21 @@ mod tests {
         assert_eq!(cfg["telemetry_topic"], "factory/pump1/up");
         assert_eq!(cfg["command_topic"], "old/down");
         assert!(cfg.get("topic").is_none());
+    }
+
+    #[test]
+    fn join_history_metrics_splits_trims_and_dedups() {
+        assert_eq!(join_history_metrics(&[]), None);
+        assert_eq!(
+            join_history_metrics(&["  ".into(), " , ".into()]),
+            None
+        );
+        assert_eq!(
+            join_history_metrics(&[
+                "vibration_mm_s".into(),
+                " temp_c , vibration_mm_s ".into()
+            ]),
+            Some("vibration_mm_s,temp_c".to_string())
+        );
     }
 }

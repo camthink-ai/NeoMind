@@ -238,6 +238,13 @@ async fn main() -> Result<()> {
             )
             .await,
         ),
+        Command::SystemInfo => print_result(
+            neomind_cli_ops::dispatch::handlers::run_system_cmd_with_context(
+                neomind_cli_ops::dispatch::commands::SystemCommand::Info {},
+                &dispatch_ctx,
+            )
+            .await,
+        ),
         Command::Config { config_cmd } => print_result(
             neomind_cli_ops::dispatch::handlers::run_config_cmd_with_context(
                 config_cmd,

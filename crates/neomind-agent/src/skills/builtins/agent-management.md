@@ -22,8 +22,7 @@ anti_triggers:
 
 **Status / "is it OK right now" questions** about something an agent already watches: `neomind agent list` → match by name → `neomind agent latest-execution <ID>` (via shell). Do **not** invent a reading from an empty `device list` / system-info, and do **not** `agent invoke` unless the user asked for a fresh recheck.
 NEVER use the `skill` tool (`skill(action="create")`) to create an AI Agent — always run `neomind agent create` via `shell`.
-To create an AI Agent that writes computed metrics back to a device, run via `shell`:
-`neomind agent create --name "<name>" --prompt "<task>" --every 10m --device-ids <dev_id> --execution-mode structured --no-tools --output-schema '[{"name":"<field>","description":"...","write_targets":[{"target":{"kind":"device","device_id":"<dev_id>"},"metric":"<metric>","unit":"<unit>"}]}]'` (never guess `--schedule`, `--mode`, or `--bindings`; load section `Execution Modes` for more options).
+To create a structured AI Agent that writes computed metrics back to a device, run `neomind agent create` via `shell` with `--every <interval> --device-ids <dev_id> --execution-mode structured --no-tools --output-schema <json>` (never guess `--schedule`, `--mode`, or `--bindings`; load section `Execution Modes` for the exact `--output-schema` and `write_targets` JSON format).
 Read an existing conclusion with neomind agent latest-execution <ID> before starting a new run. Resolve names with agent list/get; use the intended agent, not a guessed ID.
 Use neomind agent invoke <ID> [input] for an explicitly requested fresh execution. Input requirements depend on the agent's task and bindings. Executing means the existing run continues; query its result instead of invoking again.
 Choose focused for one-pass analysis, free for tool-driven tasks, structured for schema-validated output. Structured agents require actual bound input; do not substitute memory for missing telemetry.

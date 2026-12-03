@@ -47,6 +47,28 @@ fn get_transform_namespaces() -> &'static [&'static str; 5] {
 /// - limit: optional limit on number of data points (default: 100, max: 5000)
 /// - offset: optional offset for pagination (default: 0)
 /// - aggregate: optional aggregation type (avg, min, max, sum, last)
+fn parse_requested_metrics(raw: &str) -> Result<Vec<String>, ErrorResponse> {
+    use crate::validator::validate_string_length;
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let name = part.trim();
+        if name.is_empty() {
+            continue;
+        }
+        validate_string_length(name, "metric", 1, 100)?;
+        if !out.iter().any(|existing: &String| existing == name) {
+            out.push(name.to_string());
+        }
+    }
+    if out.is_empty() {
+        validate_string_length(raw, "metric", 1, 100)?;
+        return Err(ErrorResponse::bad_request(
+            "Invalid metric: must specify at least one non-empty metric name",
+        ));
+    }
+    Ok(out)
+}
+
 #[utoipa::path(
     get,
     path = "/api/devices/{id}/telemetry",
@@ -84,12 +106,13 @@ pub async fn get_device_telemetry_handler(
 
     // Parse query parameters
     // Note: All timestamps in the storage layer are seconds since epoch
-    let metric = params.get("metric").cloned();
-
-    // Validate metric name if provided
-    if let Some(ref m) = metric {
-        validate_string_length(m, "metric", 1, 100)?;
-    }
+    let requested_metrics: Option<Vec<String>> = match params.get("metric") {
+        Some(raw) => Some(parse_requested_metrics(raw)?),
+        None => None,
+    };
+    let single_metric: Option<&str> = requested_metrics
+        .as_deref()
+        .and_then(|v| if v.len() == 1 { Some(v[0].as_str()) } else { None });
 
     // `hours` window support: when the caller asks for ?hours=N and does NOT
     // pin an explicit start, derive the window from now. The parameter was
@@ -277,11 +300,9 @@ pub async fn get_device_telemetry_handler(
         }
     };
 
-    let target_metrics: Vec<String> = if let Some(ref m) = metric {
-        vec![m.clone()]
-    } else {
-        available_metrics.clone()
-    };
+    let target_metrics: Vec<String> = requested_metrics
+        .clone()
+        .unwrap_or_else(|| available_metrics.clone());
 
     // Don't return empty response - at least try to query _raw metric
     if target_metrics.is_empty() {
@@ -702,7 +723,7 @@ pub async fn get_device_telemetry_handler(
     let (telemetry_data, total_counts, next_cursor, per_metric_stats) = bundle;
 
     let latest_timestamp: Option<i64> = if aggregate.is_none() {
-        if let Some(ref m) = metric {
+        if let Some(m) = single_metric {
             let is_empty = telemetry_data
                 .get(m)
                 .and_then(|v| v.as_array())
@@ -735,10 +756,10 @@ pub async fn get_device_telemetry_handler(
         "aggregated": aggregate.is_some(),
         "latest_timestamp": latest_timestamp,
         "pagination": build_pagination(
-            metric.as_deref(),
+            single_metric,
             offset,
             limit,
-            metric.as_deref()
+            single_metric
                 .map(|m| vec![(
                     m.to_string(),
                     total_counts.get(m).copied().unwrap_or(0),
@@ -1718,5 +1739,17 @@ mod pagination_contract_tests {
             p.get("next_cursor").is_some(),
             "key present for compatibility"
         );
+    }
+
+    #[test]
+    fn parse_requested_metrics_supports_single_comma_dedup_and_rejects_empty() {
+        use super::parse_requested_metrics;
+        assert_eq!(parse_requested_metrics("temp_c").unwrap(), vec!["temp_c"]);
+        assert_eq!(
+            parse_requested_metrics(" vibration_mm_s , temp_c, vibration_mm_s ").unwrap(),
+            vec!["vibration_mm_s", "temp_c"]
+        );
+        assert!(parse_requested_metrics("").is_err());
+        assert!(parse_requested_metrics(" , , ").is_err());
     }
 }

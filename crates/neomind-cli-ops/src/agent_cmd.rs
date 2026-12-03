@@ -70,11 +70,18 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
     };
 
     let total = agents.len();
+    let insert_non_null = |map: &mut serde_json::Map<String, serde_json::Value>,
+                           key: &str,
+                           val: serde_json::Value| {
+        if !val.is_null() {
+            map.insert(key.to_string(), val);
+        }
+    };
     let summary: Vec<serde_json::Value> = agents
         .iter()
         .map(|a| {
             let a = a.get("agent").unwrap_or(a);
-            // No optimistic defaults — missing fields stay null / absent.
+            // No optimistic defaults — missing/null fields are omitted for compact context.
             let schedule_type = a
                 .get("trigger")
                 .and_then(|t| t.get("kind"))
@@ -93,21 +100,70 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
                 .cloned()
                 .or_else(|| a.pointer("/stats/avg_duration_ms").cloned())
                 .unwrap_or(serde_json::Value::Null);
-            json!({
-                "id": a.get("id").and_then(|v| v.as_str()).unwrap_or("?"),
-                "name": a.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)"),
-                "status": a.get("status").and_then(|v| v.as_str()).unwrap_or("unknown"),
-                "execution_mode": a.get("execution_mode").cloned().unwrap_or(serde_json::Value::Null),
-                "schedule_type": schedule_type,
-                "llm_backend_id": a.get("llm_backend_id").cloned().unwrap_or(serde_json::Value::Null),
-                "notify": a.get("notify").cloned().unwrap_or(serde_json::Value::Null),
-                "last_error": last_error,
-                "last_execution_at": a.get("last_execution_at").cloned().unwrap_or(serde_json::Value::Null),
-                "execution_count": a.get("execution_count").cloned().unwrap_or(serde_json::Value::Null),
-                "success_count": a.get("success_count").cloned().unwrap_or(serde_json::Value::Null),
-                "error_count": a.get("error_count").cloned().unwrap_or(serde_json::Value::Null),
-                "avg_duration_ms": avg_duration_ms,
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert(
+                "id".into(),
+                json!(a.get("id").and_then(|v| v.as_str()).unwrap_or("?")),
+            );
+            obj.insert(
+                "name".into(),
+                json!(a.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)")),
+            );
+            obj.insert(
+                "status".into(),
+                json!(a.get("status").and_then(|v| v.as_str()).unwrap_or("unknown")),
+            );
+            insert_non_null(
+                &mut obj,
+                "execution_mode",
+                a.get("execution_mode")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(&mut obj, "schedule_type", schedule_type);
+            insert_non_null(
+                &mut obj,
+                "llm_backend_id",
+                a.get("llm_backend_id")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(
+                &mut obj,
+                "notify",
+                a.get("notify").cloned().unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(&mut obj, "last_error", last_error);
+            insert_non_null(
+                &mut obj,
+                "last_execution_at",
+                a.get("last_execution_at")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(
+                &mut obj,
+                "execution_count",
+                a.get("execution_count")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(
+                &mut obj,
+                "success_count",
+                a.get("success_count")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(
+                &mut obj,
+                "error_count",
+                a.get("error_count")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            );
+            insert_non_null(&mut obj, "avg_duration_ms", avg_duration_ms);
+            serde_json::Value::Object(obj)
         })
         .collect();
 

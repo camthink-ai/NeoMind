@@ -9,6 +9,30 @@ pub async fn get_timezone(client: &ApiClient) -> Result<CliResponse> {
     Ok(CliResponse::success(data, "Timezone retrieved"))
 }
 
+/// List current system settings (timezone + data retention).
+pub async fn list_settings(client: &ApiClient) -> Result<CliResponse> {
+    let (tz_res, ret_res) = tokio::join!(
+        client.get("/settings/timezone"),
+        client.get("/settings/retention")
+    );
+    let msg = "System settings listed (use `neomind settings set-timezone` or `neomind settings set-retention` to update)";
+    match (tz_res, ret_res) {
+        (Ok(tz), Ok(ret)) => Ok(CliResponse::success(
+            json!({ "timezone": tz, "retention": ret }),
+            msg,
+        )),
+        (Ok(tz), Err(e)) => Ok(CliResponse::success(
+            json!({ "timezone": tz, "retention_error": e.to_string() }),
+            msg,
+        )),
+        (Err(e), Ok(ret)) => Ok(CliResponse::success(
+            json!({ "timezone_error": e.to_string(), "retention": ret }),
+            msg,
+        )),
+        (Err(e), Err(_)) => Err(e),
+    }
+}
+
 /// Update timezone setting
 pub async fn update_timezone(client: &ApiClient, timezone: &str) -> Result<CliResponse> {
     let body = json!({ "timezone": timezone });

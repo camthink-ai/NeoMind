@@ -317,7 +317,7 @@ pub async fn run_device_cmd_with_context(
             get_telemetry_history(
                 &client,
                 &id,
-                metric.as_deref(),
+                &metric,
                 time_range.as_deref(),
                 compress.unwrap_or(false),
                 limit,
@@ -867,10 +867,17 @@ pub async fn run_transform_cmd_with_context(
             output_prefix,
             enabled,
         } => {
+            let (target_id, new_name) = match (id.as_deref(), name.as_deref()) {
+                (Some(i), n) => (i, n),
+                (None, Some(n)) => (n, None),
+                (None, None) => anyhow::bail!(
+                    "transform ID is required: pass it positionally (`neomind transform update <ID> ...`) or identify an existing transform with `--name <NAME>`."
+                ),
+            };
             update_transform(
                 &client,
-                &id,
-                name.as_deref(),
+                target_id,
+                new_name,
                 description.as_deref(),
                 code.as_deref(),
                 scope.as_deref(),
@@ -883,9 +890,17 @@ pub async fn run_transform_cmd_with_context(
         TransformCommand::Enable { id } => enable_transform(&client, &id).await?,
         TransformCommand::Disable { id } => disable_transform(&client, &id).await?,
         TransformCommand::Metrics => list_virtual_metrics(&client).await?,
-        TransformCommand::TestCode { code, input } => {
+        TransformCommand::TestCode { id, code, input } => {
             let input_json = crate::json_arg::parse_json_arg(&input)?;
-            test_transform_code(&client, &code, input_json).await?
+            match (code.as_deref(), id.as_deref()) {
+                (Some(c), _) => test_transform_code(&client, c, input_json).await?,
+                (None, Some(target)) => {
+                    test_existing_transform(&client, target, input_json).await?
+                }
+                (None, None) => anyhow::bail!(
+                    "either --code '<JS>' or an existing transform <ID|NAME> is required for `neomind transform test-code`"
+                ),
+            }
         }
         TransformCommand::DataSources => list_transform_data_sources(&client).await?,
     };
@@ -1590,6 +1605,10 @@ pub async fn run_settings_cmd_with_context(
     let base_format = ctx.output_format();
 
     let result = match cmd {
+        SettingsCommand::List {} => {
+            let resp = crate::settings::list_settings(&client).await?;
+            (resp, base_format)
+        }
         SettingsCommand::Timezone {} => {
             let resp = crate::settings::get_timezone(&client).await?;
             (resp, base_format)

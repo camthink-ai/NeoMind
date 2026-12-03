@@ -214,6 +214,9 @@ pub enum Command {
         #[command(subcommand)]
         system_cmd: SystemCommand,
     },
+    /// Hidden alias for `neomind system info`.
+    #[command(name = "system-info", hide = true)]
+    SystemInfo,
     /// Backup / restore the full system configuration.
     ///
     /// Example: `neomind config export > backup.json`
@@ -891,9 +894,9 @@ pub enum DeviceCommand {
         /// Device ID.
         #[arg(required = true)]
         id: String,
-        /// Metric name to filter (optional, returns all metrics if omitted).
-        #[arg(long)]
-        metric: Option<String>,
+        /// Metric name(s) to filter (repeatable or comma-separated; returns all metrics if omitted).
+        #[arg(long, alias = "metrics", value_delimiter = ',')]
+        metric: Vec<String>,
         /// Time range: "1h", "24h", "7d", "30d" (default: 24h).
         #[arg(short, long)]
         time_range: Option<String>,
@@ -1317,7 +1320,7 @@ pub enum DashboardCommand {
         #[arg(required = true)]
         id: String,
         /// JSON array of new components to append.
-        #[arg(short, long)]
+        #[arg(short, long, alias = "params")]
         components: String,
     },
     /// Remove components from dashboard by ID.
@@ -1709,9 +1712,8 @@ pub enum TransformCommand {
     ///
     /// Example: `neomind transform update transform-001 --code 'return input * 2' --enabled true`
     Update {
-        /// Transform ID.
-        #[arg(required = true)]
-        id: String,
+        /// Transform ID or unique name (optional when --name identifies an existing transform).
+        id: Option<String>,
         /// New name.
         #[arg(short, long)]
         name: Option<String>,
@@ -1783,9 +1785,11 @@ pub enum TransformCommand {
     ///
     /// Example: `neomind transform test-code --code 'return input * 1.8 + 32' --input '{"value": 100}'`
     TestCode {
+        /// Optional existing transform ID or name whose saved js_code will be tested when --code is omitted.
+        id: Option<String>,
         /// Transform code (JavaScript).
         #[arg(short, long)]
-        code: String,
+        code: Option<String>,
         /// Input data JSON.
         #[arg(short, long)]
         input: String,
@@ -2840,6 +2844,9 @@ pub enum ConfigCommand {
 /// System settings subcommands (timezone, data retention).
 #[derive(Subcommand, Debug)]
 pub enum SettingsCommand {
+    /// List current system settings (timezone and data retention).
+    #[command(hide = true, alias = "get")]
+    List {},
     /// Get the current global timezone.
     ///
     /// Returns the IANA timezone used for cron schedule evaluation and timestamp display.
@@ -3665,6 +3672,49 @@ mod unify_enable_disable_tests {
     }
 
     #[test]
+    fn device_history_metric_accepts_repeated_comma_and_alias() {
+        let none = parse("device history pump-B");
+        match none {
+            Command::Device {
+                device_cmd: super::DeviceCommand::History { metric, .. },
+            } => assert!(metric.is_empty()),
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let single = parse("device history pump-B --metric temp_c");
+        match single {
+            Command::Device {
+                device_cmd: super::DeviceCommand::History { metric, .. },
+            } => assert_eq!(metric, vec!["temp_c"]),
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let repeated = parse("device history pump-B --metric vibration_mm_s --metric temp_c");
+        match repeated {
+            Command::Device {
+                device_cmd: super::DeviceCommand::History { metric, .. },
+            } => assert_eq!(metric, vec!["vibration_mm_s", "temp_c"]),
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let comma = parse("device history pump-B --metric vibration_mm_s,temp_c");
+        match comma {
+            Command::Device {
+                device_cmd: super::DeviceCommand::History { metric, .. },
+            } => assert_eq!(metric, vec!["vibration_mm_s", "temp_c"]),
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+
+        let alias = parse("device history pump-B --metrics vibration_mm_s,temp_c");
+        match alias {
+            Command::Device {
+                device_cmd: super::DeviceCommand::History { metric, .. },
+            } => assert_eq!(metric, vec!["vibration_mm_s", "temp_c"]),
+            other => panic!("expected Device::History, got {other:?}"),
+        }
+    }
+
+    #[test]
     fn dashboard_snapshot_parses_all_flags() {
         let parsed = Args::try_parse_from([
             "neomind",
@@ -3932,6 +3982,82 @@ mod agent_plan_preview_tests {
                 agent_cmd: AgentCommand::Test { id },
             } => assert_eq!(id, "agent-001"),
             other => panic!("expected Test, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn p1_aliases_and_flexible_transform_dashboard_flags_parse() {
+        let sys_info = Args::try_parse_from(["neomind", "system-info"]).unwrap();
+        assert!(matches!(sys_info.command, Command::SystemInfo));
+
+        for sub in ["list", "get"] {
+            let settings_list = Args::try_parse_from(["neomind", "settings", sub]).unwrap();
+            assert!(matches!(
+                settings_list.command,
+                Command::Settings {
+                    settings_cmd: super::SettingsCommand::List {}
+                }
+            ));
+        }
+
+        let tr_update = Args::try_parse_from([
+            "neomind",
+            "transform",
+            "update",
+            "--code",
+            "return input",
+            "--name",
+            "c2f",
+        ])
+        .unwrap();
+        match tr_update.command {
+            Command::Transform {
+                transform_cmd: super::TransformCommand::Update { id, name, code, .. },
+            } => {
+                assert!(id.is_none());
+                assert_eq!(name.as_deref(), Some("c2f"));
+                assert_eq!(code.as_deref(), Some("return input"));
+            }
+            other => panic!("expected Transform::Update, got {other:?}"),
+        }
+
+        let tr_test = Args::try_parse_from([
+            "neomind",
+            "transform",
+            "test-code",
+            "c2f",
+            "--input",
+            "25",
+        ])
+        .unwrap();
+        match tr_test.command {
+            Command::Transform {
+                transform_cmd: super::TransformCommand::TestCode { id, code, input },
+            } => {
+                assert_eq!(id.as_deref(), Some("c2f"));
+                assert!(code.is_none());
+                assert_eq!(input, "25");
+            }
+            other => panic!("expected Transform::TestCode, got {other:?}"),
+        }
+
+        let dash_add = Args::try_parse_from([
+            "neomind",
+            "dashboard",
+            "add-components",
+            "dash-1",
+            "--params",
+            "[{\"type\":\"text\"}]",
+        ])
+        .unwrap();
+        match dash_add.command {
+            Command::Dashboard {
+                dashboard_cmd: super::DashboardCommand::AddComponents { id, components },
+            } => {
+                assert_eq!(id, "dash-1");
+                assert_eq!(components, "[{\"type\":\"text\"}]");
+            }
+            other => panic!("expected Dashboard::AddComponents, got {other:?}"),
         }
     }
 }

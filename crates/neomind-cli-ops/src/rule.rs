@@ -3,6 +3,130 @@ use crate::ApiClient;
 use anyhow::Result;
 use serde_json::json;
 
+fn extract_rules_array(data: &serde_json::Value) -> Option<&[serde_json::Value]> {
+    data.as_array()
+        .or_else(|| data.get("rules").and_then(|v| v.as_array()))
+        .or_else(|| {
+            data.get("data").and_then(|d| {
+                d.as_array()
+                    .or_else(|| d.get("rules").and_then(|v| v.as_array()))
+            })
+        })
+        .map(Vec::as_slice)
+}
+
+fn rule_item_id(r: &serde_json::Value) -> Option<&str> {
+    r.get("id")
+        .and_then(|v| v.as_str())
+        .or_else(|| r.get("rule_id").and_then(|v| v.as_str()))
+        .filter(|s| !s.is_empty())
+}
+
+fn insert_non_null(
+    map: &mut serde_json::Map<String, serde_json::Value>,
+    key: &str,
+    val: Option<&serde_json::Value>,
+) {
+    if let Some(v) = val.filter(|v| !v.is_null()) {
+        map.insert(key.to_string(), v.clone());
+    }
+}
+
+fn looks_like_uuid(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 36
+        && bytes[8] == b'-'
+        && bytes[13] == b'-'
+        && bytes[18] == b'-'
+        && bytes[23] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| matches!(i, 8 | 13 | 18 | 23) || b.is_ascii_hexdigit())
+}
+
+fn encode_path_segment(s: &str) -> String {
+    if s == "." {
+        return "%2E".to_string();
+    }
+    if s == ".." {
+        return "%2E%2E".to_string();
+    }
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+fn resolve_rule_id_from_list(rules: &[serde_json::Value], id_or_name: &str) -> Result<String> {
+    let trimmed = id_or_name.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Rule ID or name must not be empty.");
+    }
+    for r in rules {
+        if rule_item_id(r) == Some(trimmed) {
+            return Ok(trimmed.to_string());
+        }
+    }
+    let exact: Vec<&str> = rules
+        .iter()
+        .filter(|r| r.get("name").and_then(|v| v.as_str()) == Some(trimmed))
+        .filter_map(rule_item_id)
+        .collect();
+    match exact.as_slice() {
+        [single] => return Ok((*single).to_string()),
+        many if many.len() > 1 => {
+            anyhow::bail!(
+                "Multiple rules match name '{}' ({}). Specify the exact rule ID from `neomind rule list`.",
+                trimmed,
+                many.join(", ")
+            );
+        }
+        _ => {}
+    }
+    let ci: Vec<&str> = rules
+        .iter()
+        .filter(|r| {
+            r.get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| n.eq_ignore_ascii_case(trimmed))
+        })
+        .filter_map(rule_item_id)
+        .collect();
+    match ci.as_slice() {
+        [single] => Ok((*single).to_string()),
+        many if many.len() > 1 => anyhow::bail!(
+            "Multiple rules match name '{}' ({}). Specify the exact rule ID from `neomind rule list`.",
+            trimmed,
+            many.join(", ")
+        ),
+        _ => Ok(trimmed.to_string()),
+    }
+}
+
+async fn resolve_rule_id(client: &ApiClient, id_or_name: &str) -> Result<String> {
+    let trimmed = id_or_name.trim();
+    if trimmed.is_empty() {
+        anyhow::bail!("Rule ID or name must not be empty.");
+    }
+    if looks_like_uuid(trimmed) {
+        return Ok(trimmed.to_string());
+    }
+    let Ok(data) = client.get("/rules").await else {
+        return Ok(trimmed.to_string());
+    };
+    let Some(rules) = extract_rules_array(&data) else {
+        return Ok(trimmed.to_string());
+    };
+    resolve_rule_id_from_list(rules, trimmed)
+}
+
 /// List all rules with compact summary.
 ///
 /// Returns id, name, enabled, and trigger description per rule.
@@ -10,18 +134,7 @@ use serde_json::json;
 pub async fn list_rules(client: &ApiClient) -> Result<CliResponse> {
     let data = client.get("/rules").await?;
 
-    let rules = data
-        .as_array()
-        .or_else(|| data.get("rules").and_then(|v| v.as_array()))
-        .or_else(|| {
-            data.get("data").and_then(|d| d.as_array()).or_else(|| {
-                data.get("data")
-                    .and_then(|d| d.get("rules"))
-                    .and_then(|v| v.as_array())
-            })
-        });
-
-    let Some(rules) = rules else {
+    let Some(rules) = extract_rules_array(&data) else {
         return Ok(CliResponse::success(data, "Rules listed"));
     };
 
@@ -29,19 +142,26 @@ pub async fn list_rules(client: &ApiClient) -> Result<CliResponse> {
     let summary: Vec<serde_json::Value> = rules
         .iter()
         .map(|r| {
-            let trigger_type = r.get("trigger")
+            let trigger_type = r
+                .get("trigger")
                 .and_then(|t| t.get("trigger_type"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
-            json!({
-                "id": r.get("id").and_then(|v| v.as_str()).unwrap_or(r.get("rule_id").and_then(|v| v.as_str()).unwrap_or("?")),
-                "name": r.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)"),
-                "enabled": r.get("enabled").cloned().unwrap_or(serde_json::Value::Null),
-                "trigger_type": trigger_type,
-                "trigger_count": r.get("trigger_count").cloned().unwrap_or(serde_json::Value::Null),
-                "last_triggered": r.get("last_triggered").cloned().unwrap_or(serde_json::Value::Null),
-                "last_error": r.get("last_error").cloned().unwrap_or(serde_json::Value::Null),
-            })
+            let mut obj = serde_json::Map::new();
+            obj.insert(
+                "id".into(),
+                json!(rule_item_id(r).unwrap_or("?")),
+            );
+            obj.insert(
+                "name".into(),
+                json!(r.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)")),
+            );
+            insert_non_null(&mut obj, "enabled", r.get("enabled"));
+            obj.insert("trigger_type".into(), json!(trigger_type));
+            insert_non_null(&mut obj, "trigger_count", r.get("trigger_count"));
+            insert_non_null(&mut obj, "last_triggered", r.get("last_triggered"));
+            insert_non_null(&mut obj, "last_error", r.get("last_error"));
+            serde_json::Value::Object(obj)
         })
         .collect();
 
@@ -51,9 +171,11 @@ pub async fn list_rules(client: &ApiClient) -> Result<CliResponse> {
     ))
 }
 
-/// Get rule by ID
+/// Get rule by ID or unique name
 pub async fn get_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/rules/{}", id)).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.get(&format!("/rules/{}", enc)).await?;
     Ok(CliResponse::success(data, "Rule retrieved"))
 }
 
@@ -78,21 +200,37 @@ const OPERATORS: &[(&str, &str)] = &[
     ("greater_than", "greater_than"),
     (">", "greater_than"),
     ("gt", "greater_than"),
+    ("above", "greater_than"),
+    ("over", "greater_than"),
+    ("high", "greater_than"),
+    ("exceeds", "greater_than"),
+    ("more_than", "greater_than"),
     ("less_than", "less_than"),
     ("<", "less_than"),
     ("lt", "less_than"),
+    ("below", "less_than"),
+    ("under", "less_than"),
+    ("low", "less_than"),
     ("greater_equal", "greater_equal"),
     (">=", "greater_equal"),
     ("gte", "greater_equal"),
+    ("ge", "greater_equal"),
+    ("at_least", "greater_equal"),
     ("less_equal", "less_equal"),
     ("<=", "less_equal"),
     ("lte", "less_equal"),
+    ("le", "less_equal"),
+    ("at_most", "less_equal"),
     ("equal", "equal"),
     ("==", "equal"),
+    ("=", "equal"),
     ("eq", "equal"),
+    ("equals", "equal"),
     ("not_equal", "not_equal"),
     ("!=", "not_equal"),
     ("ne", "not_equal"),
+    ("neq", "not_equal"),
+    ("not_equals", "not_equal"),
 ];
 
 const SEVERITIES: &[&str] = &["info", "warning", "critical", "emergency"];
@@ -474,7 +612,9 @@ pub async fn update_rule_fast(
     id: &str,
     patch: &RuleFastPatchArgs<'_>,
 ) -> Result<CliResponse> {
-    let resp = client.get(&format!("/rules/{}", id)).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let resp = client.get(&format!("/rules/{}", enc)).await?;
     // GET returns unwrapped `{rule, history}` (or legacy `{success, data: {rule, history}}`)
     // — compose against the RULE object itself so wrapper fields never leak into PUT.
     let data = if resp.get("rule").is_some() || resp.get("condition").is_some() {
@@ -484,8 +624,8 @@ pub async fn update_rule_fast(
     };
     let existing = data.get("rule").unwrap_or(data);
     let body = compose_rule_update_body(existing, patch)?;
-    let body_str = serde_json::to_string(&body)?;
-    update_rule(client, id, &body_str).await
+    let data = client.put(&format!("/rules/{}", enc), &body).await?;
+    Ok(CliResponse::success(data, "Rule updated"))
 }
 
 /// Merge optional `--name` into a `--body` JSON object for `rule create`.
@@ -727,32 +867,40 @@ pub async fn update_rule(client: &ApiClient, id: &str, json_body: &str) -> Resul
         }
     };
 
-    let data = client.put(&format!("/rules/{}", id), &body).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.put(&format!("/rules/{}", enc), &body).await?;
     Ok(CliResponse::success(data, "Rule updated"))
 }
 
 /// Delete rule
 pub async fn delete_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    client.delete(&format!("/rules/{}", id)).await?;
-    Ok(CliResponse::success(json!({ "id": id }), "Rule deleted"))
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    client.delete(&format!("/rules/{}", enc)).await?;
+    Ok(CliResponse::success(json!({ "id": resolved }), "Rule deleted"))
 }
 
 /// Enable rule
 pub async fn enable_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": true });
-    client.post(&format!("/rules/{}/enable", id), &body).await?;
+    client.post(&format!("/rules/{}/enable", enc), &body).await?;
     Ok(CliResponse::success(
-        json!({ "id": id, "enabled": true }),
+        json!({ "id": resolved, "enabled": true }),
         "Rule enabled",
     ))
 }
 
 /// Disable rule
 pub async fn disable_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": false });
-    client.post(&format!("/rules/{}/enable", id), &body).await?;
+    client.post(&format!("/rules/{}/enable", enc), &body).await?;
     Ok(CliResponse::success(
-        json!({ "id": id, "enabled": false }),
+        json!({ "id": resolved, "enabled": false }),
         "Rule disabled",
     ))
 }
@@ -763,18 +911,24 @@ pub async fn test_rule(
     id: &str,
     input: serde_json::Value,
 ) -> Result<CliResponse> {
-    let data = client.post(&format!("/rules/{}/test", id), &input).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.post(&format!("/rules/{}/test", enc), &input).await?;
     Ok(CliResponse::success(data, "Rule tested"))
 }
 
 /// Get rule execution history
 pub async fn get_rule_history(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/rules/{}/history", id)).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.get(&format!("/rules/{}/history", enc)).await?;
     Ok(CliResponse::success(data, "Rule history retrieved"))
 }
 
 pub async fn explain_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/rules/{}/explain", id)).await?;
+    let resolved = resolve_rule_id(client, id).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.get(&format!("/rules/{}/explain", enc)).await?;
     Ok(CliResponse::success(data, "Rule explanation retrieved"))
 }
 
@@ -1067,7 +1221,7 @@ mod tests {
     #[test]
     fn rejects_unknown_operator_with_valid_list() {
         let mut args = fast_args();
-        args.operator = "above";
+        args.operator = "approx";
         let err = build_rule_body(&args).unwrap_err().to_string();
         assert!(err.contains("greater_than | less_than"), "{}", err);
     }
@@ -1174,5 +1328,66 @@ mod tests {
         assert_eq!(norm["actions"][0]["target_type"], "device");
         assert_eq!(norm["actions"][0]["target"], "line-motor-1");
         assert!(norm["actions"][0].get("message").is_none());
+    }
+
+    #[test]
+    fn operator_aliases_cover_natural_language_spellings() {
+        for (input_op, expected) in [
+            ("below", "less_than"),
+            ("low", "less_than"),
+            ("under", "less_than"),
+            ("above", "greater_than"),
+            ("high", "greater_than"),
+            ("over", "greater_than"),
+            ("exceeds", "greater_than"),
+            ("more_than", "greater_than"),
+            ("ge", "greater_equal"),
+            ("at_least", "greater_equal"),
+            ("le", "less_equal"),
+            ("at_most", "less_equal"),
+            ("equals", "equal"),
+            ("=", "equal"),
+            ("neq", "not_equal"),
+            ("not_equals", "not_equal"),
+        ] {
+            let mut args = fast_args();
+            args.operator = input_op;
+            let built = build_rule_body(&args).expect(input_op);
+            assert_eq!(built["condition"]["operator"], expected, "for {input_op}");
+
+            let p = patch(None, None, None, Some(input_op), Some(42.0), None);
+            let updated = compose_rule_update_body(&existing_rule(), &p).expect(input_op);
+            assert_eq!(updated["condition"]["operator"], expected, "update {input_op}");
+        }
+    }
+
+    #[test]
+    fn resolve_rule_id_from_list_handles_id_name_ci_and_ambiguity() {
+        let rules = vec![
+            json!({"id": "uuid-1", "name": "rule-battery-low"}),
+            json!({"id": "uuid-2", "name": "Temp High"}),
+            json!({"id": "uuid-3", "name": "DupName"}),
+            json!({"id": "uuid-4", "name": "DupName"}),
+        ];
+        assert_eq!(
+            resolve_rule_id_from_list(&rules, "uuid-1").unwrap(),
+            "uuid-1"
+        );
+        assert_eq!(
+            resolve_rule_id_from_list(&rules, "rule-battery-low").unwrap(),
+            "uuid-1"
+        );
+        assert_eq!(
+            resolve_rule_id_from_list(&rules, "temp high").unwrap(),
+            "uuid-2"
+        );
+        assert_eq!(
+            resolve_rule_id_from_list(&rules, "unknown-id").unwrap(),
+            "unknown-id"
+        );
+        let err = resolve_rule_id_from_list(&rules, "DupName")
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains("Multiple rules match name"), "{err}");
     }
 }

@@ -1876,12 +1876,88 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
     }
     let flag = spec.flag;
     let file_flag = format!("{flag}-file");
-    if argv.iter().any(|a| a == flag || a.as_str() == file_flag) {
+    let has_conflict_flag = |t: &str| {
+        t == flag
+            || t == file_flag
+            || t.starts_with(&format!("{flag}="))
+            || t.starts_with(&format!("{file_flag}="))
+            || (flag == "--components" && (t == "--params" || t.starts_with("--params=")))
+    };
+    if argv.iter().any(|a| has_conflict_flag(a)) {
+        if flag == "--components" {
+            let has_file = argv
+                .iter()
+                .any(|a| a == &file_flag || a.starts_with(&format!("{file_flag}=")));
+            if !has_file {
+                if let Some(raw_cli) = extract_cli_flag_value(&argv, &[flag, "--params"]) {
+                    if let Ok(cli_val) = neomind_cli_ops::json_arg::parse_json_arg(raw_cli) {
+                        if let (Some(a), Some(b)) = (
+                            extract_components_array(&cli_val),
+                            extract_components_array(params_val),
+                        ) {
+                            if a == b {
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         return Err(format!(
             "conflict: pass JSON via shell `params` OR `{flag}` in command — not both"
         ));
     }
     Ok(())
+}
+
+fn extract_components_array(val: &Value) -> Option<&Value> {
+    if val.is_array() {
+        return Some(val);
+    }
+    val.as_object().and_then(|o| {
+        o.get("components")
+            .or_else(|| o.get("params"))
+            .filter(|v| v.is_array())
+    })
+}
+
+fn extract_cli_flag_value<'a>(argv: &'a [String], names: &[&str]) -> Option<&'a str> {
+    let mut idx = 0;
+    while idx < argv.len() {
+        let tok = argv[idx].as_str();
+        for name in names {
+            if tok == *name {
+                return argv.get(idx + 1).map(String::as_str);
+            }
+            if let Some(rest) = tok.strip_prefix(name).and_then(|r| r.strip_prefix('=')) {
+                return Some(rest);
+            }
+        }
+        idx += 1;
+    }
+    None
+}
+
+fn strip_cli_flag_occurrences(argv: Vec<String>, names: &[&str]) -> Vec<String> {
+    let mut cleaned = Vec::with_capacity(argv.len());
+    let mut i = 0;
+    while i < argv.len() {
+        let tok = argv[i].as_str();
+        if names.contains(&tok) {
+            i += 2;
+            continue;
+        }
+        if names
+            .iter()
+            .any(|n| tok.strip_prefix(n).is_some_and(|r| r.starts_with('=')))
+        {
+            i += 1;
+            continue;
+        }
+        cleaned.push(argv[i].clone());
+        i += 1;
+    }
+    cleaned
 }
 
 fn extension_invoke_host_context_from_args(
@@ -2129,20 +2205,21 @@ fn inject_structured_json_argv(argv: Vec<String>) -> std::result::Result<Vec<Str
         return Ok(argv);
     };
     let file_flag = format!("{flag}-file");
-    if argv.iter().any(|a| a == flag || a.as_str() == file_flag) {
-        // validate_extension_params_sources should have caught this; keep
-        // host params preferred by dropping the CLI flag pair.
-        let mut cleaned = Vec::with_capacity(argv.len());
-        let mut i = 0;
-        while i < argv.len() {
-            if argv[i] == flag || argv[i] == file_flag {
-                i += 2;
-                continue;
-            }
-            cleaned.push(argv[i].clone());
-            i += 1;
-        }
-        let mut out = cleaned;
+    let has_any_flag = argv.iter().any(|a| {
+        a == flag
+            || a.as_str() == file_flag
+            || a.starts_with(&format!("{flag}="))
+            || a.starts_with(&format!("{file_flag}="))
+            || (flag == "--components" && (a == "--params" || a.starts_with("--params=")))
+    });
+    if has_any_flag {
+        // validate_extension_params_sources should have rejected differing flags; keep
+        // host params preferred by dropping any duplicate CLI flag pairs before injecting.
+        let mut out = if flag == "--components" {
+            strip_cli_flag_occurrences(argv, &[flag, file_flag.as_str(), "--params"])
+        } else {
+            strip_cli_flag_occurrences(argv, &[flag, file_flag.as_str()])
+        };
         out.push(flag.to_string());
         out.push(params.to_string());
         return Ok(out);
@@ -4369,6 +4446,11 @@ mod dispatch_edge_tests {
                 };
                 let real_here: std::collections::BTreeSet<&str> =
                     owner.get_subcommands().map(|c| c.get_name()).collect();
+                let visible_here: std::collections::BTreeSet<&str> = owner
+                    .get_subcommands()
+                    .filter(|c| !c.is_hide_set())
+                    .map(|c| c.get_name())
+                    .collect();
                 // `<ID>` and friends are arguments, not commands.
                 let named: std::collections::BTreeSet<&str> = names
                     .split_whitespace()
@@ -4387,7 +4469,7 @@ mod dispatch_edge_tests {
                 for ghost in named.difference(&real_here) {
                     problems.push(format!("`{where_} {ghost}` is listed but does not exist"));
                 }
-                for missing in real_here.difference(&named) {
+                for missing in visible_here.difference(&named) {
                     problems.push(format!(
                         "`{where_} {missing}` exists but is not in the index, so the model \
                          will not know to use it"
@@ -4414,7 +4496,11 @@ mod dispatch_edge_tests {
             .collect();
         for cmd in root.get_subcommands() {
             let name = cmd.get_name();
-            if name == "help" || indexed.contains(name) || excluded.contains(name) {
+            if name == "help"
+                || cmd.is_hide_set()
+                || indexed.contains(name)
+                || excluded.contains(name)
+            {
                 continue;
             }
             problems.push(format!(
@@ -4732,6 +4818,46 @@ mod nm247_structured_params_tests {
                 r#"["c1","c2"]"#,
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn duplicate_identical_components_in_params_and_cli_flag_allowed_and_deduped() {
+        let args = json!({
+            "command": "neomind dashboard add-components d1 --components '[{\"id\":\"b\",\"type\":\"value-card\"}]'",
+            "params": {"components": [{"id": "b", "type": "value-card"}]}
+        });
+        validate_extension_params_sources(&args)
+            .expect("identical components in params and --components should be allowed");
+
+        let ctx = extension_invoke_host_context_from_args(&args).expect("host ctx");
+        let argv = vec![
+            "neomind".into(),
+            "dashboard".into(),
+            "add-components".into(),
+            "d1".into(),
+            "--components".into(),
+            r#"[{"id":"b","type":"value-card"}]"#.into(),
+        ];
+        let out = neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
+            inject_structured_json_argv(argv)
+        })
+        .await
+        .expect("dedup inject");
+        assert_eq!(
+            out.iter().filter(|t| *t == "--components").count(),
+            1,
+            "must inject exactly one --components flag: {out:?}"
+        );
+    }
+
+    #[test]
+    fn conflicting_different_components_in_params_and_cli_flag_still_rejected() {
+        let args = json!({
+            "command": "neomind dashboard add-components d1 --components '[{\"id\":\"a\",\"type\":\"value-card\"}]'",
+            "params": [{"id": "b", "type": "value-card"}]
+        });
+        let err = validate_extension_params_sources(&args).unwrap_err();
+        assert!(err.contains("conflict"), "{err}");
     }
 
     #[test]
@@ -5333,7 +5459,7 @@ mod p0_2_envelope_help_session_tests {
         let tool = ShellTool::new(enabled_shell_config());
         let out = tool
             .execute(json!({
-                "command": "neomind dashboard add-components d1 --params '[]'"
+                "command": "neomind rule create --params '{}'"
             }))
             .await
             .unwrap();

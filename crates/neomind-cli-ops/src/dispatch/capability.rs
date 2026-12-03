@@ -181,6 +181,7 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             | SystemCommand::Health { .. }
             | SystemCommand::Stats { .. } => ProvenReadOnly,
         },
+        Command::SystemInfo => ProvenReadOnly,
         Command::Data { data_cmd } => match data_cmd {
             DataCommand::List { .. } | DataCommand::Query { .. } => ProvenReadOnly,
         },
@@ -189,7 +190,8 @@ pub fn classify_parsed_command(command: &Command) -> CliSideEffect {
             _ => Mutating,
         },
         Command::Settings { settings_cmd } => match settings_cmd {
-            SettingsCommand::Timezone {}
+            SettingsCommand::List {}
+            | SettingsCommand::Timezone {}
             | SettingsCommand::Timezones {}
             | SettingsCommand::Retention {} => ProvenReadOnly,
             _ => Mutating,

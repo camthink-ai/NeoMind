@@ -331,6 +331,15 @@ pub async fn dispatch_with_context(
                 .map_err(|e| DispatchError::Api(e.to_string()))?;
             Ok(resp)
         }
+        Command::SystemInfo => {
+            let (resp, _) = handlers::run_system_cmd_with_context(
+                commands::SystemCommand::Info {},
+                &effective_ctx,
+            )
+            .await
+            .map_err(|e| DispatchError::Api(e.to_string()))?;
+            Ok(resp)
+        }
         Command::Config { config_cmd } => {
             let (resp, _) = handlers::run_config_cmd_with_context(config_cmd, &effective_ctx)
                 .await

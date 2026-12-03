@@ -387,6 +387,22 @@ pub async fn list_virtual_metrics(client: &ApiClient) -> Result<CliResponse> {
     Ok(CliResponse::success(data, "Virtual metrics listed"))
 }
 
+/// Extract `js_code` from a `GET /automations/{id}` response.
+pub fn extract_transform_js_code(data: &serde_json::Value) -> Option<&str> {
+    [
+        "/automation/definition/js_code",
+        "/data/automation/definition/js_code",
+        "/definition/js_code",
+        "/data/definition/js_code",
+        "/automation/js_code",
+        "/js_code",
+    ]
+    .iter()
+    .filter_map(|ptr| data.pointer(ptr).and_then(|v| v.as_str()))
+    .map(str::trim)
+    .find(|s| !s.is_empty())
+}
+
 /// Test transform code
 pub async fn test_transform_code(
     client: &ApiClient,
@@ -401,6 +417,24 @@ pub async fn test_transform_code(
         .post("/automations/transforms/test-code", &body)
         .await?;
     Ok(CliResponse::success(data, "Transform code tested"))
+}
+
+/// Fetch an existing transform by ID or unique name and test its saved `js_code`.
+pub async fn test_existing_transform(
+    client: &ApiClient,
+    id_or_name: &str,
+    input_data: serde_json::Value,
+) -> Result<CliResponse> {
+    let resolved = resolve_transform_id(client, id_or_name).await?;
+    let enc = encode_path_segment(&resolved);
+    let data = client.get(&format!("/automations/{}", enc)).await?;
+    let code = extract_transform_js_code(&data).ok_or_else(|| {
+        anyhow::anyhow!(
+            "Transform '{}' has no js_code to test — pass --code '<JS>' explicitly.",
+            id_or_name
+        )
+    })?;
+    test_transform_code(client, code, input_data).await
 }
 
 /// List transform data sources
@@ -461,5 +495,33 @@ mod tests {
             .unwrap_err()
             .contains("Expected"));
         assert!(parse_transform_scope("").unwrap_err().contains("empty"));
+    }
+
+    #[test]
+    fn extract_transform_js_code_handles_nested_and_missing_shapes() {
+        let wrapped = json!({
+            "automation": {
+                "id": "t1",
+                "definition": { "js_code": "return input * 2;" }
+            }
+        });
+        assert_eq!(extract_transform_js_code(&wrapped), Some("return input * 2;"));
+
+        let data_wrapped = json!({
+            "data": {
+                "definition": { "js_code": "  return input + 1;  " }
+            }
+        });
+        assert_eq!(
+            extract_transform_js_code(&data_wrapped),
+            Some("return input + 1;")
+        );
+
+        let direct = json!({ "definition": { "js_code": "return 42;" } });
+        assert_eq!(extract_transform_js_code(&direct), Some("return 42;"));
+
+        let empty_or_missing = json!({ "automation": { "definition": { "js_code": "   " } } });
+        assert_eq!(extract_transform_js_code(&empty_or_missing), None);
+        assert_eq!(extract_transform_js_code(&json!({})), None);
     }
 }
