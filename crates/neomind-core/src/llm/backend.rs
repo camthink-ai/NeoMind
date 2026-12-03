@@ -102,6 +102,15 @@ pub struct GenerationParams {
     /// (1B–3B) intermittently emit pseudo-formats like `[key]: value` without
     /// this constraint.
     pub json_mode: Option<bool>,
+
+    /// Explicit per-request override for backend prompt KV-cache reuse (e.g.,
+    /// llama.cpp `cache_prompt`). Set `Some(false)` on short auxiliary calls
+    /// (memory extraction, captioning, background summaries) so they do not
+    /// evict the active conversation's KV prefix on single-slot servers.
+    pub cache_prompt: Option<bool>,
+
+    /// Per-request thinking token budget for backends that honor it.
+    pub reasoning_budget: Option<i32>,
 }
 
 impl Default for GenerationParams {
@@ -118,6 +127,8 @@ impl Default for GenerationParams {
             thinking_effort: None,  // Let backend decide based on model capabilities
             max_context: None,      // Let backend decide based on model capabilities
             json_mode: None,        // Only set by structured-extraction callers
+            cache_prompt: None,     // Let backend default decide
+            reasoning_budget: None, // Let backend/caller default decide
         }
     }
 }

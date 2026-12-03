@@ -347,6 +347,7 @@ pub async fn bootstrap(
         parallel: cfg.parallel,
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
+        cache_reuse: super::server::default_cache_reuse_from_env(),
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
         Ok(p) => p,

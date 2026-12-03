@@ -602,6 +602,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
             messages: vec![msg],
             params: GenerationParams {
                 max_tokens: Some(200),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,
@@ -2052,6 +2053,7 @@ Assistant: {ar}\n"
                     // call, so the latency is invisible to the user.
                     max_tokens: Some(2000),
                     thinking_enabled: Some(false), // gotcha #7 — no wasted thinking tokens
+                    cache_prompt: Some(false),     // keep active chat Slot 0 KV intact
                     ..Default::default()
                 },
                 model: Some(model),

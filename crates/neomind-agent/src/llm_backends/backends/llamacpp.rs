@@ -79,6 +79,11 @@ fn apply_thinking_override(
     if let Some(enabled) = enabled {
         body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(enabled);
     }
+    if let Some(budget) = params.reasoning_budget {
+        if enabled != Some(false) || budget == 0 {
+            body["reasoning_budget"] = serde_json::json!(budget);
+        }
+    }
 }
 
 /// Grace-window activation follows the FINAL value sent to the server: every
@@ -354,8 +359,9 @@ impl LlamaCppRuntime {
     }
 
     /// KV-cache reuse breaks mtmd image placement, so image requests opt out.
-    fn cache_prompt_for(&self, messages: &[ApiMessage]) -> bool {
-        if !self.config.cache_prompt {
+    /// Auxiliary callers can also pass `Some(false)` to protect Slot 0 KV.
+    fn cache_prompt_for(&self, messages: &[ApiMessage], override_flag: Option<bool>) -> bool {
+        if override_flag == Some(false) || !self.config.cache_prompt {
             return false;
         }
         let has_image = messages.iter().any(|m| match &m.content {
@@ -577,7 +583,7 @@ impl LlmRuntime for LlamaCppRuntime {
         );
 
         let api_messages = self.messages_to_api(&messages);
-        let cache_prompt = self.cache_prompt_for(&api_messages);
+        let cache_prompt = self.cache_prompt_for(&api_messages, input.params.cache_prompt);
         let mut req_body = serde_json::json!({
             "messages": api_messages,
             "stream": false,
@@ -868,7 +874,7 @@ impl LlmRuntime for LlamaCppRuntime {
         // Image turns must not reuse KV. llama.cpp's mtmd path reports
         // `find_slot: non-consecutive token position` and the model replies
         // as if the picture was never sent.
-        let cache_prompt = self.cache_prompt_for(&api_messages);
+        let cache_prompt = self.cache_prompt_for(&api_messages, input.params.cache_prompt);
 
         let mut req_body = serde_json::json!({
             "messages": api_messages,
@@ -1614,6 +1620,55 @@ mod tests {
             assert_eq!(body["chat_template_kwargs"]["enable_thinking"], expected);
             assert_eq!(body["chat_template_kwargs"]["other"], 1);
         }
+    }
+
+    #[test]
+    fn test_llamacpp_reasoning_budget_and_cache_prompt_override() {
+        use neomind_core::llm::backend::GenerationParams;
+
+        let mut body = serde_json::json!({"cache_prompt": true});
+        apply_thinking_override(
+            &mut body,
+            &GenerationParams {
+                thinking_enabled: Some(true),
+                reasoning_budget: Some(1536),
+                ..Default::default()
+            },
+        );
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
+        assert_eq!(body["reasoning_budget"], 1536);
+
+        // Disabled thinking omits positive budget, but honors explicit 0 budget.
+        let mut body_off = serde_json::json!({});
+        apply_thinking_override(
+            &mut body_off,
+            &GenerationParams {
+                thinking_enabled: Some(false),
+                reasoning_budget: Some(1536),
+                ..Default::default()
+            },
+        );
+        assert!(body_off.get("reasoning_budget").is_none());
+
+        let mut body_zero = serde_json::json!({});
+        apply_thinking_override(
+            &mut body_zero,
+            &GenerationParams {
+                thinking_enabled: Some(false),
+                reasoning_budget: Some(0),
+                ..Default::default()
+            },
+        );
+        assert_eq!(body_zero["reasoning_budget"], 0);
+
+        let runtime = LlamaCppRuntime::new(LlamaCppConfig::default()).unwrap();
+        let text_msgs = vec![ApiMessage {
+            role: "user".to_string(),
+            content: ApiContent::Text("hi".to_string()),
+            tool_name: None,
+        }];
+        assert!(runtime.cache_prompt_for(&text_msgs, None));
+        assert!(!runtime.cache_prompt_for(&text_msgs, Some(false)));
     }
 
     #[tokio::test]

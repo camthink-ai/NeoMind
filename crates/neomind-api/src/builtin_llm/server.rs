@@ -46,6 +46,9 @@ pub struct LlamaServerConfig {
     /// tokens across a multi-round tool loop and timing out. `None` omits the
     /// flag (server default / unrestricted).
     pub reasoning_budget: Option<i32>,
+    /// Minimum chunk size for llama-server KV-shift cache reuse (`--cache-reuse N`).
+    /// `None` or `Some(0)` omits the flag.
+    pub cache_reuse: Option<usize>,
 }
 
 /// Default `--reasoning-budget` for builtin llama-server spawns.
@@ -53,10 +56,10 @@ pub struct LlamaServerConfig {
 /// Honors `NEOMIND_BUILTIN_LLM_REASONING_BUDGET`:
 /// - `"unlimited"` / `"-1"` / `"off"` → `None` (omit flag)
 /// - non-negative integer `N` → `Some(N)`
-/// - unset / invalid → `Some(2048)` (ample reasoning per tool round while
-///   eliminating runaway thinking-loop timeouts).
+/// - unset / invalid → `Some(1536)` (ample reasoning per tool round while
+///   curbing thinking bloat on edge models).
 pub fn default_reasoning_budget_from_env() -> Option<i32> {
-    const DEFAULT_REASONING_BUDGET: i32 = 2048;
+    const DEFAULT_REASONING_BUDGET: i32 = 1536;
     match std::env::var("NEOMIND_BUILTIN_LLM_REASONING_BUDGET") {
         Ok(raw) => {
             let trimmed = raw.trim().to_ascii_lowercase();
@@ -71,6 +74,36 @@ pub fn default_reasoning_budget_from_env() -> Option<i32> {
             }
         }
         Err(_) => Some(DEFAULT_REASONING_BUDGET),
+    }
+}
+
+/// Default `--cache-reuse` for builtin llama-server spawns.
+///
+/// Honors `NEOMIND_BUILTIN_LLM_CACHE_REUSE`:
+/// - `"0"` / `"off"` / `"none"` / `"false"` → `None` (omit flag)
+/// - positive integer `N` → `Some(N)`
+/// - unset / invalid → `Some(256)`
+pub fn default_cache_reuse_from_env() -> Option<usize> {
+    const DEFAULT_CACHE_REUSE: usize = 256;
+    match std::env::var("NEOMIND_BUILTIN_LLM_CACHE_REUSE") {
+        Ok(raw) => {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed.is_empty()
+                || trimmed == "0"
+                || trimmed == "off"
+                || trimmed == "none"
+                || trimmed == "false"
+            {
+                None
+            } else {
+                trimmed
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|&v| v > 0)
+                    .or(Some(DEFAULT_CACHE_REUSE))
+            }
+        }
+        Err(_) => Some(DEFAULT_CACHE_REUSE),
     }
 }
 
@@ -453,6 +486,10 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
         args.push("--reasoning-budget".into());
         args.push(b.to_string());
     }
+    if let Some(cr) = cfg.cache_reuse.filter(|&n| n > 0) {
+        args.push("--cache-reuse".into());
+        args.push(cr.to_string());
+    }
     args
 }
 
@@ -598,18 +635,22 @@ mod tests {
             kv_quant: true,
             parallel: Some(1),
             mmproj,
-            reasoning_budget: Some(2048),
+            reasoning_budget: Some(1536),
+            cache_reuse: Some(256),
         }
     }
 
     #[test]
-    fn build_args_emits_reasoning_budget_when_set() {
+    fn build_args_emits_reasoning_budget_and_cache_reuse_when_set() {
         let mut cfg = test_server_config(None);
         let joined = build_llama_args(&cfg).join(" ");
-        assert!(joined.contains("--reasoning-budget 2048"));
+        assert!(joined.contains("--reasoning-budget 1536"));
+        assert!(joined.contains("--cache-reuse 256"));
         cfg.reasoning_budget = None;
+        cfg.cache_reuse = None;
         let joined_none = build_llama_args(&cfg).join(" ");
         assert!(!joined_none.contains("--reasoning-budget"));
+        assert!(!joined_none.contains("--cache-reuse"));
     }
 
     /// The argv surface a spawn actually produces — locked so a refactor

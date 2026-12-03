@@ -1825,11 +1825,20 @@ impl LlmInterface {
         }
     }
 
-    /// Pin the current UTC timestamp for the duration of a single user turn so
-    /// multi-round follow-up requests emit a byte-identical `## Current time`
-    /// tail and preserve llama.cpp KV-prefix cache.
+    /// Pin the current UTC timestamp with a 15-minute session-sticky TTL so
+    /// consecutive turns and multi-round ReAct calls emit a byte-identical
+    /// `## Current time` tail and preserve llama.cpp's KV-prefix cache.
     pub async fn pin_turn_timestamp(&self) {
-        *self.turn_timestamp.write().await = Some(chrono::Utc::now());
+        const PINNED_TIMESTAMP_TTL_SECS: i64 = 900;
+        let now = chrono::Utc::now();
+        let mut guard = self.turn_timestamp.write().await;
+        let should_refresh = match *guard {
+            Some(prev) => (now - prev).num_seconds().abs() >= PINNED_TIMESTAMP_TTL_SECS,
+            None => true,
+        };
+        if should_refresh {
+            *guard = Some(now);
+        }
     }
 
     #[cfg(test)]
@@ -2282,15 +2291,15 @@ impl LlmInterface {
     /// Resolve time placeholders or append `## Current time` strictly at the
     /// end of an assembled system prompt.
     ///
-    /// Uses the turn-pinned timestamp when present so multi-round ReAct calls
-    /// within one turn emit a byte-identical tail and avoid invalidating the
-    /// local KV-prefix cache across second/minute boundaries.
+    /// Uses the session-sticky pinned timestamp when present so multi-round
+    /// ReAct calls and consecutive turns emit a byte-identical tail and avoid
+    /// invalidating the local KV-prefix cache.
     async fn inject_time_placeholders(&self, prompt: String, timezone: Option<&str>) -> String {
         use crate::prompts::{
             CURRENT_TIME_PLACEHOLDER, LOCAL_TIME_PLACEHOLDER, TIMEZONE_PLACEHOLDER,
         };
 
-        // Reuse the turn-pinned timestamp when available; fall back to Utc::now().
+        // Reuse the pinned timestamp when available; fall back to Utc::now().
         let now = self
             .turn_timestamp
             .read()
@@ -2518,6 +2527,8 @@ impl LlmInterface {
             max_context: None,
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: None,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -2719,6 +2730,8 @@ impl LlmInterface {
             max_context: None,
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: None,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -3074,6 +3087,8 @@ impl LlmInterface {
             max_context: None,
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: None,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -3402,6 +3417,9 @@ impl LlmInterface {
         // producing incomplete output that gets silently discarded.
         // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
 
+        let round_reasoning_budget =
+            resolve_round_reasoning_budget(include_tools, task_message.is_some(), thinking_enabled);
+
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
             top_p: Some(eff_top_p),
@@ -3415,6 +3433,8 @@ impl LlmInterface {
             max_context: None,
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: round_reasoning_budget,
         };
 
         let system_msg = Message::system(&system_prompt);
@@ -3654,6 +3674,12 @@ impl LlmInterface {
                                     thinking_effort: retry_thinking.1,
                                     max_context: None,
                                     json_mode: None,
+                                    cache_prompt: None,
+                                    reasoning_budget: resolve_round_reasoning_budget(
+                                        false,
+                                        false,
+                                        retry_thinking.0,
+                                    ),
                                 },
                                 model: Some(model.clone()),
                                 stream: true,
@@ -3688,6 +3714,50 @@ impl LlmInterface {
 }
 
 const SKILL_SECTION_SEP: &str = "#section:";
+
+fn parse_reasoning_budget_value(raw: Option<&str>, default_value: i32) -> Option<i32> {
+    match raw {
+        Some(raw) => {
+            let trimmed = raw.trim().to_ascii_lowercase();
+            if trimmed.is_empty() || trimmed == "unlimited" || trimmed == "off" || trimmed == "-1" {
+                None
+            } else {
+                trimmed
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|&v| v >= 0)
+                    .or(Some(default_value))
+            }
+        }
+        None => Some(default_value),
+    }
+}
+
+fn parse_reasoning_budget_env_override(var_name: &str, default_value: i32) -> Option<i32> {
+    parse_reasoning_budget_value(std::env::var(var_name).ok().as_deref(), default_value)
+}
+
+/// Per-round dynamic reasoning budget (Step 2C):
+/// - Summary/tool-free rounds (`!include_tools`): `Some(0)`
+/// - Multi-round tool followups (`include_tools && is_followup_round`): `Some(1024)`
+/// - Initial tool-enabled turn (`include_tools && !is_followup_round`): `Some(1536)`
+pub(crate) fn resolve_round_reasoning_budget(
+    include_tools: bool,
+    is_followup_round: bool,
+    thinking_enabled: Option<bool>,
+) -> Option<i32> {
+    if !include_tools {
+        return parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0);
+    }
+    if thinking_enabled == Some(false) {
+        return None;
+    }
+    if is_followup_round {
+        parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_FOLLOWUP", 1024)
+    } else {
+        parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_INITIAL", 1536)
+    }
+}
 
 fn format_skill_dedup_display_key(skill_id: &str, section: Option<&str>) -> String {
     match section {
@@ -5076,5 +5146,49 @@ mod tests {
         assert!(iface.take_truncation_snapshot().is_some());
         assert!(iface.take_truncation_snapshot().is_none());
         assert!(!iface.take_history_truncated());
+    }
+
+    #[test]
+    fn round_reasoning_budget_scales_by_phase_and_honors_env() {
+        assert_eq!(
+            resolve_round_reasoning_budget(true, false, Some(true)),
+            Some(1536)
+        );
+        assert_eq!(
+            resolve_round_reasoning_budget(true, true, Some(true)),
+            Some(1024)
+        );
+        assert_eq!(
+            resolve_round_reasoning_budget(false, false, Some(false)),
+            Some(0)
+        );
+        assert_eq!(resolve_round_reasoning_budget(true, false, Some(false)), None);
+
+        assert_eq!(parse_reasoning_budget_value(Some("unlimited"), 1536), None);
+        assert_eq!(parse_reasoning_budget_value(Some("off"), 1536), None);
+        assert_eq!(parse_reasoning_budget_value(Some("512"), 1536), Some(512));
+        assert_eq!(parse_reasoning_budget_value(None, 1536), Some(1536));
+    }
+
+    #[tokio::test]
+    async fn pin_turn_timestamp_is_sticky_within_ttl_and_refreshes_after_ttl() {
+        let iface = LlmInterface::new(ChatConfig::default());
+        let recent = chrono::Utc::now() - chrono::Duration::minutes(5);
+        iface.set_turn_timestamp_for_test(Some(recent)).await;
+        iface.pin_turn_timestamp().await;
+        let kept = iface.turn_timestamp.read().await.unwrap();
+        assert_eq!(
+            kept, recent,
+            "timestamp within 15-minute TTL must stay pinned across turns"
+        );
+
+        let stale = chrono::Utc::now() - chrono::Duration::minutes(20);
+        iface.set_turn_timestamp_for_test(Some(stale)).await;
+        iface.pin_turn_timestamp().await;
+        let refreshed = iface.turn_timestamp.read().await.unwrap();
+        assert!(
+            refreshed > stale,
+            "timestamp past 15-minute TTL must refresh"
+        );
     }
 }

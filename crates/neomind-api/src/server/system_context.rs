@@ -263,6 +263,7 @@ pub async fn summarize_chat_context(
         temperature: Some(0.3),
         max_tokens: Some(256),
         thinking_enabled: Some(false),
+        cache_prompt: Some(false),
         ..Default::default()
     });
 
@@ -367,6 +368,7 @@ pub async fn summarize_agent_context(
         temperature: Some(0.3),
         max_tokens: Some(256),
         thinking_enabled: Some(false),
+        cache_prompt: Some(false),
         ..Default::default()
     });
 

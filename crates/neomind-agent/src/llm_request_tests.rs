@@ -1985,3 +1985,54 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
         "after spending the 1x foreshadow budget, multimodal must emit honest no-result note: {notes:?}"
     );
 }
+
+#[tokio::test]
+async fn multi_turn_keeps_system_prompt_byte_identical_across_turns() {
+    let (iface, requests) = harness(vec![
+        MockResponse::text("turn 1 done"),
+        MockResponse::text("turn 2 done"),
+    ])
+    .await;
+
+    // Seed a recent timestamp (<15m) so pin_turn_timestamp() keeps it sticky across Turn 1 and Turn 2.
+    let recent = chrono::Utc::now() - chrono::Duration::minutes(2);
+    iface.set_turn_timestamp_for_test(Some(recent)).await;
+    drain(
+        iface
+            .chat_stream_with_history("List devices", &[])
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let turn2_prompt = "Check device sensor-001 status";
+    let history = vec![
+        neomind_core::Message::user("List devices"),
+        neomind_core::Message::assistant("turn 1 done"),
+    ];
+    drain(
+        iface
+            .chat_stream_with_history(turn2_prompt, &history)
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[0]["messages"][0], captured[1]["messages"][0],
+        "messages[0] system prompt must remain byte-identical across turns within 15m TTL"
+    );
+    let turn2_user = captured[1]["messages"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()["content"]
+        .as_str()
+        .unwrap();
+    assert_eq!(
+        turn2_user, turn2_prompt,
+        "user prompt must stay verbatim with zero wrapper injection"
+    );
+}

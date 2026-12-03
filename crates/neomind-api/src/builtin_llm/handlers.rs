@@ -2388,6 +2388,7 @@ async fn spawn_builtin_server(
         parallel: cfg.parallel,
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
+        cache_reuse: super::server::default_cache_reuse_from_env(),
     };
     let mut proc = LlamaServerProcess::spawn(&server_cfg)?;
     if let Err(e) = proc.wait_healthy(Duration::from_secs(60)).await {
@@ -2621,6 +2622,7 @@ async fn spawn_companion_server(
         parallel: Some(1),
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
+        cache_reuse: super::server::default_cache_reuse_from_env(),
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
         Ok(p) => p,
