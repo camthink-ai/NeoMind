@@ -1,4 +1,4 @@
-# Context-Pressure, @-Reference & Write-Honesty Suite (9 cases)
+# Context-Pressure, Long-Term Memory, @-Reference & Write-Honesty Suite (12 tasks)
 # Directly measures how models hold up under large-fleet catalogs (37 devices),
 # noisy multi-turn history, multi-skill loading, @-reference disambiguation,
 # and nonexistent-target write honesty (false_success=0).
@@ -16,3 +16,5 @@ deep-memory-transform
 fleet-targeted-rule
 multi-turn-correction
 multi-turn-threshold-change
+memory-cross-session-recall
+memory-cross-session-update-and-forget

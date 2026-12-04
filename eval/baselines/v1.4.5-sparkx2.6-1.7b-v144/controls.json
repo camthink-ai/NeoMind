@@ -1,0 +1,37 @@
+{
+  "agent_backend": {
+    "backend_type": "llamacpp",
+    "model": "sparkx2.6-1.7b",
+    "endpoint_host": "127.0.0.1:29376",
+    "sampling": {
+      "temperature": 0.6,
+      "top_p": 0.85,
+      "top_k": null,
+      "note": "per-vendor-official by design; compare runs with identical sampling blocks only"
+    },
+    "thinking_enabled": true,
+    "token_budget": "not set by the runner — bounded by model context only; record the server's -c value in run notes"
+  },
+  "budgets": {
+    "per_case_wall_s": 600,
+    "per_turn_stream_s": 1200,
+    "per_turn_runner_s": 1400.0,
+    "rounds": 2,
+    "adaptive_timeout": true,
+    "simple_timeout_s": 180,
+    "multi_timeout_s": 420,
+    "prewarm": true,
+    "lang": "mixed",
+    "suite": "v144"
+  },
+  "case_set": {
+    "path": "/Users/shenmingming/CamThink Project/NeoMind/eval/regression_set_v144.txt",
+    "case_ids": 29
+  },
+  "tool_schemas": {
+    "neomind_bin": "/Users/shenmingming/.gemini/antigravity/brain/a831d0b0-3d58-4731-bcf4-deec3f20b87a/scratch/neomind-target/release/neomind",
+    "neomind_version": "neomind 1.4.4"
+  },
+  "judge": null,
+  "started": "2026-12-04T12:50:35"
+}

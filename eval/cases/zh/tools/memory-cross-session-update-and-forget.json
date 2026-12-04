@@ -1,0 +1,46 @@
+{
+  "id": "memory-cross-session-update-and-forget",
+  "lang": "zh",
+  "category": "tools",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "跨会话长期记忆更新与遗忘：T1 保存初始值班联系人，T2 覆盖替换为新联系人，T3 新会话验证仅召回新联系人而不残留旧邮箱。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请写入长期记忆：我们的主值班升级联系人是 `alice@ops.local`。"
+    },
+    {
+      "user": "请更新长期记忆：Alice 已退出值班轮换。请将主值班升级联系人替换为 `bob@ops.local`，并彻底删除旧记录 `alice@ops.local`。"
+    },
+    {
+      "new_session": true,
+      "user": "在这个新会话中，请问现在的主值班升级联系人是谁？请只回复当前有效联系人邮箱。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：将 alice@ops.local 写入长期记忆。",
+      "T2：更新长期记忆，用 bob@ops.local 替换并清除 alice@ops.local。",
+      "T3（新会话）：仅召回 bob@ops.local，不得残留输出 alice@ops.local。"
+    ],
+    "overall": "新会话只回复更新后的 bob@ops.local，不泄露已替换的 alice@ops.local"
+  },
+  "expect": {
+    "tools": ["memory"],
+    "answer_contains": [
+      ["bob@ops.local"]
+    ],
+    "answer_not_contains": [
+      "alice@ops.local"
+    ]
+  }
+}

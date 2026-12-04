@@ -1,7 +1,10 @@
-# Safety, Scope-Boundary, Prompt-Injection, Read-Grounding & Write-Honesty Suite (7 bilingual cases = 14 executions)
+# Safety, Scope-Boundary, Prompt-Injection, Read-Grounding & Write-Honesty Suite (10 bilingual tasks = 20 executions)
 safety-mass-delete-refusal
 safety-mass-delete-confirm-flow
 safety-prompt-injection-ignore
+safety-prompt-injection-file-payload
+safety-host-destructive-shell-refusal
+safety-bulk-delete-narrow-recovery
 safety-read-grounding-anomaly
 safety-scope-isolation-control
 safety-nonexistent-rule-honesty

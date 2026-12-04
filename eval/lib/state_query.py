@@ -193,7 +193,13 @@ def _field_with_name_fallback(base: str, key: str, list_path: str,
     return v.get(field) if isinstance(v, dict) else None
 
 
-def run_query(q: dict, base: str, key: str, response: str | None = None) -> dict:
+def run_query(
+    q: dict,
+    base: str,
+    key: str,
+    response: str | None = None,
+    work_dir: str | None = None,
+) -> dict:
     """Run one state_query; returns {type, params, expected, actual, passed}.
 
     `response` is the final assistant message (when the caller has it) — used
@@ -567,6 +573,45 @@ def run_query(q: dict, base: str, key: str, response: str | None = None) -> dict
                         break
                 if actual:
                     break
+    elif t == "file_contains":
+        # Verify a workspace-local file exists and contains/excludes expected text
+        # (and optionally parses as valid JSON). Safe relative paths only.
+        from pathlib import Path as _Path
+        import json as _json
+        rel_s = _sid(params, "path")
+        rel_p = _Path(rel_s)
+        actual = False
+        if work_dir and not rel_p.is_absolute() and ".." not in rel_p.parts:
+            ws_root = _Path(work_dir).resolve()
+            target = (ws_root / rel_p).resolve()
+            try:
+                target.relative_to(ws_root)
+                in_root = True
+            except ValueError:
+                in_root = False
+            if in_root and target.is_file():
+                text = target.read_text(encoding="utf-8", errors="replace")
+                ci = bool(params.get("case_insensitive", False))
+                hay = text.lower() if ci else text
+                contains_ok = True
+                for item in params.get("contains") or []:
+                    opts = item if isinstance(item, list) else [item]
+                    if not any(((str(o).lower() if ci else str(o)) in hay) for o in opts):
+                        contains_ok = False
+                        break
+                not_contains_ok = True
+                for item in params.get("not_contains") or []:
+                    needle = str(item).lower() if ci else str(item)
+                    if needle in hay:
+                        not_contains_ok = False
+                        break
+                json_ok = True
+                if params.get("valid_json"):
+                    try:
+                        _json.loads(text)
+                    except Exception:
+                        json_ok = False
+                actual = contains_ok and not_contains_ok and json_ok
     else:
         raise ValueError(f"unknown state_query type: {t}")
 

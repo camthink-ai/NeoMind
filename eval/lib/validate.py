@@ -48,6 +48,7 @@ KNOWN_QUERY_TYPES = {
     "agent_status",
     "device_count",
     "response_contains",
+    "file_contains",
 }
 
 
@@ -89,6 +90,21 @@ def validate_case(case: dict) -> list[str]:
             t = q.get("type", "") if isinstance(q, dict) else ""
             if t not in KNOWN_QUERY_TYPES:
                 errors.append(f"state_query type '{t}' not supported")
+
+    # Rule 5b: setup.files (optional) must map safe relative paths to strings.
+    setup = case.get("setup") or {}
+    if isinstance(setup, dict) and "files" in setup and setup["files"] is not None:
+        files_spec = setup["files"]
+        if not isinstance(files_spec, dict):
+            errors.append("setup.files must be a dict mapping relative path -> content")
+        else:
+            from pathlib import Path as _Path
+            for rel_path, content in files_spec.items():
+                rel = _Path(str(rel_path))
+                if rel.is_absolute() or ".." in rel.parts:
+                    errors.append(f"setup.files path '{rel_path}' must be relative without '..'")
+                if not isinstance(content, str):
+                    errors.append(f"setup.files['{rel_path}'] content must be a string")
 
     # Rule 6: fixture existence + state_query param contracts + assumed-device
     # presence (offline). Imported lazily so validate.rs-parity callers that

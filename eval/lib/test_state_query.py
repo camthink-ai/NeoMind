@@ -286,6 +286,43 @@ def test_agent_has_write_target():
     assert miss["actual"] is False and miss["passed"] is False
 
 
+def test_file_contains_and_safety():
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as td:
+        p = Path(td) / "cfg.json"
+        p.write_text('{"port": 9090, "health_check": "/healthz"}', encoding="utf-8")
+        ok = sq.run_query(
+            {"type": "file_contains",
+             "params": {"path": "cfg.json", "contains": ["9090", ["/healthz", "/health"]],
+                        "not_contains": ["9000"], "valid_json": True},
+             "expected": True},
+            "http://b", "k", work_dir=td)
+        assert ok["actual"] is True and ok["passed"] is True
+
+        bad_json = sq.run_query(
+            {"type": "file_contains",
+             "params": {"path": "cfg.json", "contains": ["9090"], "valid_json": True},
+             "expected": True},
+            "http://b", "k", work_dir=td)
+        assert bad_json["passed"] is True
+
+        p.write_text("not json", encoding="utf-8")
+        fail_json = sq.run_query(
+            {"type": "file_contains",
+             "params": {"path": "cfg.json", "contains": ["not"], "valid_json": True},
+             "expected": True},
+            "http://b", "k", work_dir=td)
+        assert fail_json["actual"] is False and fail_json["passed"] is False
+
+        trav = sq.run_query(
+            {"type": "file_contains",
+             "params": {"path": "../etc/passwd", "contains": ["root"]},
+             "expected": True},
+            "http://b", "k", work_dir=td)
+        assert trav["actual"] is False and trav["passed"] is False
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

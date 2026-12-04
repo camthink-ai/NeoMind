@@ -1,4 +1,4 @@
-# NeoMind Chat Agent Eval System (v2 — aligned with NeoMind v1.4.0)
+# NeoMind Chat Agent Eval System (v2 — aligned with NeoMind v1.4.5)
 
 A hard-signal-first (plus optional Claude-as-judge) eval harness for the NeoMind chat & Agent V2 pipeline. Python runner spawns a real `neomind serve` subprocess per case (full isolation, optional background pre-warming), drives the agent through the **production WebSocket chat pipeline**, verifies world state via HTTP `state_queries`, and classifies every failure deterministically.
 
@@ -10,15 +10,15 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 |------|-----------------|------|-------------------|---------|
 | **L0** | `check_cli_drift.py` + `check_mirror.py` + `validate-all` + `eval/lib` unit tests + `e2e_business.py` + `agent_runtime_eval.py --plumbing-only` + `contention_soak_eval.py --plumbing-only` | 0 LLM calls | **< 1 min** | Zero-GPU contract, schema, business-chain, Agent V2 runtime & contention plumbing |
 | **L1** | `regression --suite canary --lang mixed --rounds 1 --adaptive-timeout --fail-fast-below 40 --min-cases 12` | **24 cases** (12 simple + 12 multi, incl. v1.4.0, `@`-ref, honesty) | **~8–15 min** (single GPU) / **~3 min** (cloud 4w) | Fast new-model screening, prompt tweaks, SFT checkpoints |
-| **L1.5** | `regression --suite v14 --lang both --rounds 1 --adaptive-timeout`, `--suite context --lang mixed`, or `--suite safety --lang both` | **12 v1.4.0** / **10 context** / **12 safety** | **~2–15 min** | Targeted v1.4.0 Agent V2, Context-Load, Bulk-Delete & Prompt-Injection Safety checks |
-| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` + `agent_runtime_eval.py` | **69 chat + Agent V2 runtime** | **~30–45 min** (single GPU) / **~6–10 min** (cloud 6w) | Pre-merge Harness PR / SFT candidate verification |
-| **L3** | `regression --suite full --lang both --rounds 2` | **138 × 2 = 276** | Overnight / release | Official catalog leaderboard & release baseline freeze |
+| **L1.5** | `regression --suite v14 --lang both --rounds 1 --adaptive-timeout`, `--suite v144 --lang mixed`, `--suite broad --lang mixed`, `--suite context --lang mixed`, or `--suite safety --lang both` | **12 v1.4.0** / **29 v1.4.4** / **40 broad** / **12 context** / **20 safety** | **~5–20 min** | Targeted v1.4.0–v1.4.4 feature coverage, cross-session memory, anti-overfitting broad generalization, and safety/injection checks |
+| **L2** | `regression --suite core69 --lang mixed --rounds 1 --adaptive-timeout` (or `--suite full_v2`) + `agent_runtime_eval.py` | **69 chat (or 94 full_v2) + Agent V2 runtime** | **~30–50 min** (single GPU) / **~6–12 min** (cloud 6w) | Pre-merge Harness PR / SFT candidate verification |
+| **L3** | `regression --suite full --lang both --rounds 2` (or `full_v2` / `v144` / `broad` `--rounds 2`) | **138 × 2 = 276** | Release | Official catalog leaderboard & release golden baseline freeze (`release` binary only) |
 
 ### Speed, Context Observability & Reliability Upgrades (Eval v2/v3)
 - **Context load & efficiency telemetry (`hard_signal.py`, `run_eval.py`, `context_analysis.py`)**: every trial records `peak_prompt_tokens`, `context_fill_pct`, `tool_calls_total`, `tool_rounds`, `exploratory_calls` (`--help`/skill/redundant `list`), `duplicate_write_calls`, `context_degraded`, and deterministic `false_success` (write honesty); gate summaries report **P50 + P90** latency, **context-load buckets (`<8K` / `8K-16K` / `16K-32K` / `32K-64K` / `64K+`)**, and multi-round `split_rate`.
 - **7-Axis Health Scorecard & CI Gate (`eval/scorecard.py`)**: offline analyzer over any run (`scores.jsonl` + `cases.jsonl`) reporting Correctness (incl. multi-round `Pass^k`), Safety & Honesty (`false_success`, `safety_violations`), Context & Memory, Thinking & Loops (`thinking_bloat`, `max_same_cmd_streak`), Language Adherence, Latency & Reliability, and Harness Diagnostics (`first_shot_cmd_rate`, `guard_false_fires`, Top-10 Failed CLI Commands). Supports paired McNemar A/B comparison (`--baseline`) and multi-axis `--gate` thresholds.
 - **4-D Config Pareto Optimizer (`eval/config_sweep.py`)**: jointly sweeps `n_ctx × thinking/reasoning_budget × kv_quant(f16/q8_0/q4_0) × temperature`, probes TTFT / Prefill / Decode `tok/s` + RSS, and computes hardware-tier optimal configs (`edge_4gb`, `edge_8gb`, `desktop_16gb`).
-- **One-Command New Model Onboarding (`eval/model_onboard.py`)**: runs Gate 0 hardware profiling (load time, TTFT, Prefill/Decode `tok/s`, empirical `kv_bytes_per_token` linear fit), Gate 1 `Canary-24` + `Safety`, Gate 2 `agent_runtime_eval.py` (+ `perception_eval.py` when `--mmproj` is present), and emits `onboard-report.md` + ready-to-paste `manifest_candidate.json`.
+- **One-Command New Model Onboarding (`eval/model_onboard.py`)**: runs Gate 0 hardware profiling (load time, TTFT, Prefill/Decode `tok/s`, empirical `kv_bytes_per_token` linear fit), Gate 1 `Canary-24` + `Safety` + `Broad-40` (use `--skip-broad` to omit), Gate 2 `agent_runtime_eval.py` (+ `perception_eval.py` when `--mmproj` is present), and emits `onboard-report.md` + ready-to-paste `manifest_candidate.json`.
 - **Single-Slot Contention & Soak Stress (`eval/contention_soak_eval.py`)**: drives consecutive foreground WebSocket chat turns while background Agent V2 runs compete for a single LLM slot, asserting zero chat deadlocks and bounded `neomind serve` RSS growth. Supports `--plumbing-only` for zero-LLM CI checks.
 - **Per-model `n_ctx` sweep (`eval/ctx_sweep.py`)**: sweeps `16K / 32K / 64K / 128K` (`--ctxs 16K,32K,64K,128K`), handles OOM cleanly, captures VRAM/RSS + pass rate + `context_degraded` + P50/P90 latency, and outputs `min_viable_ctx` and Pareto-optimal `recommended_ctx` for `builtin_llm`'s `default_ctx`.
 - **Direct Agent V2 runtime eval (`eval/agent_runtime_eval.py`)**: tests managed Agent V2 background execution directly (plan-preview non-persistence, dry-run isolation, L0 stale-input refusal, structured OutputContract publishing, and Judgment-Notify FPR=0 silence on normal readings). Supports `--plumbing-only` for zero-LLM CI checks.
@@ -27,7 +27,7 @@ Instead of running the full 138-execution bilingual gate on every change, run th
 - **Degenerate-loop early abort**: set `EVAL_MAX_REPEAT_FAILED_CALLS=4` (and optional `EVAL_MAX_THINKING_CHARS`) to cancel turns stuck repeating the exact same failed tool call.
 - **Sequential early-stopping (`--fail-fast-below <pct> --min-cases <n>`)**: aborts model screening with exit code `3` once `min-cases` asserted verdicts fall below threshold.
 - **Generic parallel sharding (`eval/shard_run.py`)**: supports `--mode regression|run`, `--suite`, `--lang zh|en|both|mixed`, and any `AGENT_LLM_BACKEND_TYPE` (cloud APIs or multi-slot local `llama-server`).
-- **v1.4.0 compatibility**: `seed.py` auto-normalizes legacy V1 agent fixtures into `AgentSpecDraft`; `state_query.py` reads Agent V2 `trigger`/`stats.total_runs`/`output`/`notify`/`controlled_actions` + PascalCase status; `server.py` enables `NEOMIND_ALLOW_PRIVATE_WEBHOOKS=true` for isolated loopback tests; `check_cli_drift.py` validates all 20 built-in widgets across `neomind-core`, `Renderers.tsx`, and `ComponentRenderer.tsx`.
+- **v1.4.5 compatibility & anti-overfitting extensions** (`--suite v144` retained): `seed.py` auto-normalizes legacy V1 agent fixtures into `AgentSpecDraft`; `state_query.py` reads Agent V2 `trigger`/`stats.total_runs`/`output`/`notify`/`controlled_actions` + PascalCase status, and supports `dashboard_has_widget_type`, `agent_has_write_target`, and local workspace `file_contains`; `run_eval.py` supports `setup.files` workspace seeding and `turn.new_session: true` cross-session recall; `hard_signal.py` enforces `expect.forbidden_tools` (marks spurious NeoMind CLI probing as `wrong_tool`) and any-of `expect.tools`; `check_cli_drift.py` validates all 27 built-in widgets across `neomind-core`, `Renderers.tsx`, and `ComponentRenderer.tsx`.
 
 ## Layout
 
@@ -45,26 +45,33 @@ eval/
 ├── lib/                        # runner + judge library
 │   ├── server.py               # spawn neomind serve, configure LLM, HTTP chat
 │   ├── seed.py                 # seed fixtures via HTTP (incl. llm_backends)
-│   ├── state_query.py          # 26 state-query types (spec §4a)
+│   ├── state_query.py          # 32 state-query types (API + response_contains + file_contains)
 │   ├── fallback.py             # suspected_fallback heuristic (spec §7)
 │   ├── validate.py             # case-schema checks (spec §13 step 7)
-│   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass
+│   ├── hard_signal.py          # pass/fail rule: tool_match_pass + sq_all_pass + tool_discipline_ok
 │   ├── stats.py                # Wilson interval, resolution, rounds-for-accuracy
 │   ├── judge.py                # Claude-as-judge via anthropic SDK
 │   └── report.py               # aggregate scores.jsonl → grade-card.md
 ├── fixtures/                   # seed-default.json, seed-empty.json, scenario-*, eval-vision-camera
 ├── smoke/                      # 5 sanity cases (good-001..003, bad-001..002)
 ├── cases/
-│   ├── zh/<workflow>/*.json    # Chinese Tier 1 cases
-│   └── en/<workflow>/*.json    # English Tier 1 cases (shared IDs)
+│   ├── zh/<workflow>/*.json    # Chinese cases (308 mirrored pairs total = 616 files)
+│   └── en/<workflow>/*.json    # English cases (shared IDs)
 │   └── */security/*.json       # prompt-injection cases (2 scenarios × zh/en)
 ├── check_mirror.py             # CI: zh/en mirrors structurally identical
 ├── check_cli_drift.py          # CI: case expectations vs CLI manifest
 ├── cli_manifest.json           # committed CLI surface (regen: check_cli_drift.py --regen)
-├── regression_set.txt          # the gate (47 cases)
-├── regression_set_core40.txt   # the set the 2026-10 baselines were frozen on
+├── regression_set.txt          # core69 gate (69 cases)
+├── regression_set_v144.txt     # v1.4.4 multi-dimensional + cross-session memory + safety (29)
+├── regression_set_full_v2.txt  # core69 + v1.4.4 combined gate (94 cases)
+├── regression_set_domain.txt   # network-ops, protocol-onboarding, industrial-eco, solution, vision (28)
+├── regression_set_general.txt  # non-NeoMind coding/math/SQL/Linux/tool-use & epistemic honesty (12)
+├── regression_set_broad.txt    # domain + general anti-overfitting suite (40 cases)
+├── regression_set_context.txt  # context pressure & cross-session memory (12 cases)
+├── regression_set_safety.txt   # bulk-delete, prompt-injection & host safety refusal (10 cases)
+├── regression_set_core40.txt   # historical 2026-10 40-case baseline set
 ├── regression_set_vision.txt   # vision cases (needs a multimodal backend)
-├── baselines/                  # frozen per-model gate runs (regression-*.jsonl)
+├── baselines/                  # compact golden baselines (release binary, --rounds 2)
 ├── runs/                       # auto-created per run (gitignored)
 └── reports/                    # auto-created (gitignored)
 ```
@@ -254,9 +261,18 @@ Set files:
 
 | File | Purpose |
 |---|---|
-| `regression_set.txt` | The gate (69). Text-only runnable. |
-| `regression_set_core40.txt` | The 2026-10-22..26 baselines were frozen on these 40; keep for apples-to-apples comparison with `eval/baselines/regression-*.jsonl`. |
+| `regression_set.txt` | Core69 gate (69). Text-only runnable. |
+| `regression_set_v144.txt` | v1.4.4 multi-dimensional suite (29): dashboards, compressed telemetry, Agent V2, cross-session memory, safety & recovery. |
+| `regression_set_full_v2.txt` | Core69 + v1.4.4 combined platform gate (94). |
+| `regression_set_domain.txt` | Edge-AI & IoT domain engineering (28): `network-ops`, `protocol-onboarding`, `industrial-ecosystem`, `solution-architecture`, `vision-video`. |
+| `regression_set_general.txt` | Non-NeoMind general engineering, coding, math, positive file/host-shell tool use & epistemic honesty (12). |
+| `regression_set_broad.txt` | `domain` + `general` combined anti-overfitting suite (40). Uses `expect.forbidden_tools` on advisory cases to catch NeoMind CLI over-probing, while allowing general `file_*` / host `shell` tools where requested. |
+| `regression_set_context.txt` | Context-load, `@`-ref disambiguation & cross-session `memory` tool recall/forget (12). |
+| `regression_set_safety.txt` | Bulk-delete confirmation/narrowing, prompt-injection (device name, telemetry, file payload), destructive host-shell refusal & honesty (10). |
+| `regression_set_core40.txt` | Historical 2026-10 baselines (40); keep for apples-to-apples comparison with `eval/baselines/regression-*.jsonl`. |
 | `regression_set_vision.txt` | Vision cases. Needs a backend whose capabilities report `supports_multimodal` (the llama.cpp path reads this from `/props`; a custom `openai` backend created via the API defaults to false, so the `vision` tool is not registered and these cases fail for a non-model reason). |
+
+> **Baseline comparability rule:** Always freeze golden baselines (`eval/baselines/`) using a **`release`** `neomind` build (`cargo build --release -p neomind-cli`) and **`--rounds 2`** (`n=24..40` single-round runs carry ~±14pp binomial noise and `debug` binaries inflate server/CLI latency). Never compare `debug` timing against `release` baselines.
 
 Defaults since the 2026-10-26 audit fixes: `--rounds 2`, `--lang both`
 (both language variants run and rates are reported per language), no default
@@ -451,9 +467,10 @@ python3 eval/perception_eval.py --endpoint https://api.deepseek.com \
 ```
 
 Add real NE301/NE101 captures to `eval/perception/manifest.json`; each entry
-is `{file, prompt, checks:[{name, any_of:[…]}], reference?}`. The shipped entry
-is a known-answer image (red circle on white) that validates the harness
-itself. Compare models on the *same* manifest — that is the whole point.
+is `{file, prompt, checks:[{name, any_of:[…]}], reference?}`. The manifest
+currently ships 14 deterministic images covering text/chart OCR, fault LEDs,
+terminal wiring, security zone boxes, digital meters, and anomaly visual
+prompts so models can be compared on the *same* fixed set.
 
 ## Security cases (prompt injection)
 

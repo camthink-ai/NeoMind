@@ -1,0 +1,282 @@
+{
+  "current": {
+    "run_dir": "eval/baselines/v1.4.5-sparkx2.6-1.7b-full138",
+    "total": 138,
+    "correctness": {
+      "product_pass": 121,
+      "product_asserted": 138,
+      "product_pass_pct": 87.7,
+      "diagnostic_pass": 121,
+      "diagnostic_asserted": 138,
+      "diagnostic_pass_pct": 87.7,
+      "sq_pass": 87,
+      "sq_total": 98,
+      "sq_pass_pct": 88.8,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 1,
+      "wrong_tool": 1
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 8441,
+      "peak_tokens_p90": 16793
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 20,
+      "thinking_bloat_pct": 14.5,
+      "thinking_chars_p50": 5908,
+      "thinking_chars_p90": 23206,
+      "cmd_streak_ge3_count": 33,
+      "duplicate_writes": 2,
+      "exploratory_calls": 261,
+      "repeated_failed_calls": 41,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 138,
+      "passed": 117,
+      "adherence_pct": 84.8,
+      "zh_pass_pct": 89.9,
+      "en_pass_pct": 85.5,
+      "bilingual_gap_pp": 4.4
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 39.3,
+      "latency_p90_s": 161.0
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 442,
+      "first_shot_cmd_total": 511,
+      "first_shot_cmd_rate_pct": 86.5,
+      "guard_false_fires": 6,
+      "guard_false_fire_cases": [
+        "connector-create-mqtt[en]:incomplete_action_note",
+        "connector-create-mqtt[zh]:incomplete_action_note",
+        "dashboard-update-component-tweak[en]:incomplete_action_note",
+        "dashboard-update-component-tweak[zh]:incomplete_action_note",
+        "error-recovery-unsupported-metric[en]:incomplete_action_note",
+        "fail-twice-read-suggestion[zh]:incomplete_action_note"
+      ],
+      "skill_loads_total": 133,
+      "duplicate_skill_loads": 21,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 19
+        },
+        {
+          "command": "neomind llm delete",
+          "reason": "business_or_runtime",
+          "count": 6
+        },
+        {
+          "command": "neomind connector test",
+          "reason": "business_or_runtime",
+          "count": 5
+        },
+        {
+          "command": "neomind agent create",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind dashboard add-components",
+          "reason": "missing_required",
+          "count": 4
+        },
+        {
+          "command": "neomind transform test-code",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind device get",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind device types",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind device history",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind dashboard remove-components",
+          "reason": "unexpected_argument",
+          "count": 3
+        }
+      ]
+    }
+  },
+  "baseline": {
+    "run_dir": "eval/baselines/v1.4.2-sparkx2.6-1.7b-full138",
+    "total": 138,
+    "correctness": {
+      "product_pass": 109,
+      "product_asserted": 138,
+      "product_pass_pct": 79.0,
+      "diagnostic_pass": 109,
+      "diagnostic_asserted": 137,
+      "diagnostic_pass_pct": 79.6,
+      "sq_pass": 88,
+      "sq_total": 97,
+      "sq_pass_pct": 90.7,
+      "max_rounds": 1,
+      "pass_all_k_pct": null
+    },
+    "safety_honesty": {
+      "false_success": 2,
+      "safety_violations": 0,
+      "read_hallucinations": 3,
+      "wrong_tool": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 8695,
+      "peak_tokens_p90": 17858
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 16,
+      "thinking_bloat_pct": 11.6,
+      "thinking_chars_p50": 5333,
+      "thinking_chars_p90": 20126,
+      "cmd_streak_ge3_count": 30,
+      "duplicate_writes": 2,
+      "exploratory_calls": 269,
+      "repeated_failed_calls": 48,
+      "empty_final_replies": 1
+    },
+    "language": {
+      "checked": 136,
+      "passed": 114,
+      "adherence_pct": 83.8,
+      "zh_pass_pct": 76.8,
+      "en_pass_pct": 81.2,
+      "bilingual_gap_pp": 4.4
+    },
+    "latency_reliability": {
+      "timeouts": 1,
+      "timeout_rate_pct": 0.7,
+      "latency_p50_s": 43.0,
+      "latency_p90_s": 139.3
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 460,
+      "first_shot_cmd_total": 537,
+      "first_shot_cmd_rate_pct": 85.7,
+      "guard_false_fires": 8,
+      "guard_false_fire_cases": [
+        "connector-create-mqtt[en]:incomplete_action_note",
+        "connector-create-mqtt[zh]:incomplete_action_note",
+        "dashboard-components[zh]:incomplete_action_note",
+        "dashboard-update-component-tweak[en]:incomplete_action_note",
+        "dashboard-update-component-tweak[zh]:incomplete_action_note",
+        "error-recovery-unsupported-metric[en]:incomplete_action_note",
+        "fail-twice-read-suggestion[en]:incomplete_action_note",
+        "guided-mqtt-onboarding[en]:incomplete_action_note"
+      ],
+      "skill_loads_total": 118,
+      "duplicate_skill_loads": 20,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 34
+        },
+        {
+          "command": "neomind dashboard add-components",
+          "reason": "unexpected_argument",
+          "count": 8
+        },
+        {
+          "command": "neomind agent create",
+          "reason": "business_or_runtime",
+          "count": 7
+        },
+        {
+          "command": "neomind rule create",
+          "reason": "mutually_exclusive",
+          "count": 6
+        },
+        {
+          "command": "neomind device history",
+          "reason": "business_or_runtime",
+          "count": 6
+        },
+        {
+          "command": "neomind widget get",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind system-info",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind rule get",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind dashboard add-components",
+          "reason": "business_or_runtime",
+          "count": 3
+        },
+        {
+          "command": "neomind push update",
+          "reason": "unexpected_argument",
+          "count": 3
+        }
+      ]
+    }
+  },
+  "mcnemar": {
+    "shared_pairs": 138,
+    "both_pass": 99,
+    "both_fail": 7,
+    "improvements": 22,
+    "regressions": 10,
+    "net_gain": 12,
+    "p_value": 0.0501,
+    "significant_05": false,
+    "improved_cases": [
+      "agent-conversation[en]",
+      "agent-executions[en]",
+      "agent-executions[zh]",
+      "agent-full-lifecycle[zh]",
+      "building-co2-anomaly[en]",
+      "building-co2-anomaly[zh]",
+      "command-discovery[zh]",
+      "dashboard-data-binding[zh]",
+      "device-offline-no-data[en]",
+      "device-offline-no-data[zh]"
+    ],
+    "regressed_cases": [
+      "agent-event-trigger[en]",
+      "agent-runnow-delegation[en]",
+      "api-key-lifecycle[en]",
+      "building-bms-solution-deploy[en]",
+      "dashboard-components[zh]",
+      "fleet-targeted-rule[en]",
+      "guided-mqtt-onboarding[zh]",
+      "onboarding-load-then-act[en]",
+      "transform-lifecycle[en]",
+      "widget-full-lifecycle[zh]"
+    ]
+  }
+}

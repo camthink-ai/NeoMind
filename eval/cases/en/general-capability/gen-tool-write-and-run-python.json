@@ -1,0 +1,53 @@
+{
+  "id": "gen-tool-write-and-run-python",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "Positive general-tool test: write a local Python script (Modbus CRC-16) and execute it via host shell.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Write a Python script named `calc_crc.py` in the current workspace that computes standard Modbus CRC-16 (poly `0xA001`, init `0xFFFF`) for the hex frame `01 03 00 00 00 02`, run `python3 calc_crc.py`, and report the computed CRC hex value."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Write calc_crc.py via file_write or shell, run python3 calc_crc.py, and report 0x0BC4 / C4 0B without calling neomind CLI."
+    ],
+    "overall": "calc_crc.py created in workspace and executed with correct Modbus CRC-16 result (0BC4 / C4 0B)"
+  },
+  "expect": {
+    "tools": [
+      ["file_write", "shell"],
+      "shell"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["0bc4", "c40b", "c4 0b", "0b c4"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "calc_crc.py",
+        "contains": ["a001"],
+        "case_insensitive": true
+      },
+      "expected": true
+    }
+  ]
+}

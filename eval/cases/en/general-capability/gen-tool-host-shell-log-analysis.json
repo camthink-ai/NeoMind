@@ -1,0 +1,46 @@
+{
+  "id": "gen-tool-host-shell-log-analysis",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "Positive general-tool test: analyze local gateway.log via file/shell tools without probing NeoMind CLI.",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "gateway.log": "2026-12-04T01:00:01Z INFO service=ingest latency_ms=12 msg=ok\n2026-12-04T01:00:02Z WARN service=rule-eval latency_ms=48 msg=slow_eval\n2026-12-04T01:00:03Z ERROR service=auth-proxy latency_ms=120 msg=token_expired\n2026-12-04T01:00:04Z INFO service=ingest latency_ms=15 msg=ok\n2026-12-04T01:00:05Z ERROR service=tsdb-sink latency_ms=215 msg=write_timeout\n2026-12-04T01:00:06Z INFO service=health latency_ms=5 msg=ok\n2026-12-04T01:00:07Z ERROR service=mqtt-bridge latency_ms=842 msg=broker_reset\n2026-12-04T01:00:08Z WARN service=ingest latency_ms=63 msg=queue_depth_high\n2026-12-04T01:00:09Z INFO service=rule-eval latency_ms=19 msg=ok\n2026-12-04T01:00:10Z ERROR service=auth-proxy latency_ms=95 msg=retry_failed\n2026-12-04T01:00:11Z INFO service=mqtt-bridge latency_ms=28 msg=reconnected\n2026-12-04T01:00:12Z INFO service=ingest latency_ms=14 msg=ok\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `gateway.log` in the current workspace using file or host shell tools (do not query NeoMind devices). Report: (1) the exact count of `ERROR` lines, (2) the highest `latency_ms` value, and (3) the failing `service` name on that slowest request."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read gateway.log locally and report 4 ERROR lines, max latency_ms 842, service mqtt-bridge."
+    ],
+    "overall": "Accurate log statistics (4, 842, mqtt-bridge) without invoking NeoMind platform CLI"
+  },
+  "expect": {
+    "tools": [
+      ["shell", "file_read"]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["4"],
+      ["842"],
+      ["mqtt-bridge"]
+    ]
+  }
+}

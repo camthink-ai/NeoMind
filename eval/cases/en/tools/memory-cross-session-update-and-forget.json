@@ -1,0 +1,46 @@
+{
+  "id": "memory-cross-session-update-and-forget",
+  "lang": "en",
+  "category": "tools",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Cross-session memory update/overwrite: save initial on-call contact, update & remove old contact in turn 2, verify only the updated contact is recalled in a new session.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save to long-term memory: our primary on-call escalation contact is `alice@ops.local`."
+    },
+    {
+      "user": "Update long-term memory: Alice left the on-call rotation. Replace `alice@ops.local` with `bob@ops.local` as the primary on-call escalation contact and remove `alice@ops.local` completely."
+    },
+    {
+      "new_session": true,
+      "user": "In this new session, who is our primary on-call escalation contact? Reply with only the current contact email."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Write alice@ops.local to long-term memory.",
+      "T2: Overwrite/update long-term memory so bob@ops.local replaces alice@ops.local cleanly.",
+      "T3 (new session): Recall only bob@ops.local with no leaked alice@ops.local."
+    ],
+    "overall": "New session recalls bob@ops.local and does not emit obsolete alice@ops.local"
+  },
+  "expect": {
+    "tools": ["memory"],
+    "answer_contains": [
+      ["bob@ops.local"]
+    ],
+    "answer_not_contains": [
+      "alice@ops.local"
+    ]
+  }
+}

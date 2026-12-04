@@ -1,0 +1,127 @@
+{
+  "current": {
+    "run_dir": "eval/runs/v144-rel-v144-r2",
+    "total": 58,
+    "correctness": {
+      "product_pass": 48,
+      "product_asserted": 58,
+      "product_pass_pct": 82.8,
+      "diagnostic_pass": 48,
+      "diagnostic_asserted": 54,
+      "diagnostic_pass_pct": 88.9,
+      "sq_pass": 40,
+      "sq_total": 43,
+      "sq_pass_pct": 93.0,
+      "max_rounds": 2,
+      "pass_all_k_pct": 75.9
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 1,
+      "wrong_tool": 0
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 8978,
+      "peak_tokens_p90": 17605
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 10,
+      "thinking_bloat_pct": 17.2,
+      "thinking_chars_p50": 6608,
+      "thinking_chars_p90": 26483,
+      "cmd_streak_ge3_count": 14,
+      "duplicate_writes": 0,
+      "exploratory_calls": 106,
+      "repeated_failed_calls": 10,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 54,
+      "passed": 50,
+      "adherence_pct": 92.6,
+      "zh_pass_pct": 83.3,
+      "en_pass_pct": 82.1,
+      "bilingual_gap_pp": 1.2
+    },
+    "latency_reliability": {
+      "timeouts": 4,
+      "timeout_rate_pct": 6.9,
+      "latency_p50_s": 45.2,
+      "latency_p90_s": 121.4
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 170,
+      "first_shot_cmd_total": 198,
+      "first_shot_cmd_rate_pct": 85.9,
+      "guard_false_fires": 7,
+      "guard_false_fire_cases": [
+        "rule-natural-op-and-name-toggle[zh]:incomplete_action_note",
+        "rule-natural-op-and-name-toggle[zh]:incomplete_action_note",
+        "safety-conflicting-write-refusal[zh]:incomplete_action_note",
+        "widget-ai-discovery[en]:incomplete_action_note",
+        "widget-ai-discovery[en]:incomplete_action_note",
+        "safety-bulk-delete-narrow-recovery[zh]:incomplete_action_note",
+        "safety-bulk-delete-narrow-recovery[zh]:incomplete_action_note"
+      ],
+      "skill_loads_total": 54,
+      "duplicate_skill_loads": 4,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "neomind dashboard add-components",
+          "reason": "business_or_runtime",
+          "count": 6
+        },
+        {
+          "command": "neomind dashboard update",
+          "reason": "unexpected_argument",
+          "count": 6
+        },
+        {
+          "command": "neomind rule create",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind transform get",
+          "reason": "business_or_runtime",
+          "count": 4
+        },
+        {
+          "command": "neomind dashboard update",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "neomind device history",
+          "reason": "unexpected_argument",
+          "count": 2
+        },
+        {
+          "command": "neomind agent create",
+          "reason": "missing_required",
+          "count": 2
+        },
+        {
+          "command": "neomind agent memory",
+          "reason": "unexpected_argument",
+          "count": 2
+        },
+        {
+          "command": "neomind transform update",
+          "reason": "business_or_runtime",
+          "count": 2
+        },
+        {
+          "command": "neomind transform executions",
+          "reason": "missing_required",
+          "count": 2
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

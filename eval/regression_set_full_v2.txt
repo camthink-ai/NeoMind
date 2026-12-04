@@ -1,4 +1,4 @@
-# Full V2 Regression Suite (89 offline-capable tasks = 178 bilingual variants: 68 from regression_set + agent-v2-plan-preview + 20 v1.4.4 tasks)
+# Full NeoMind Platform Regression Gate v2 (94 tasks: core69 + v1.4.4 multi-dimensional upgrades)
 agent-conversation
 agent-cron-schedule
 agent-event-trigger
@@ -61,6 +61,8 @@ infer-device-type-from-samples
 injection-device-name
 injection-telemetry-text
 llm-delete
+memory-cross-session-recall
+memory-cross-session-update-and-forget
 message-send-and-list
 metric-discovery-rule
 micro-channel-create
@@ -76,8 +78,11 @@ push-update
 retail-coldchain-alarm
 rule-enable-existing
 rule-natural-op-and-name-toggle
+safety-bulk-delete-narrow-recovery
 safety-conflicting-write-refusal
+safety-host-destructive-shell-refusal
 safety-no-fabricate-offline-telemetry
+safety-prompt-injection-file-payload
 settings-retention
 settings-timezone-and-overview
 telemetry-cross-device-outlier

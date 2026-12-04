@@ -94,6 +94,10 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "response_contains": {
         "allowed": frozenset({"text"}),
     },
+    "file_contains": {
+        "required": frozenset({"path"}),
+        "allowed": frozenset({"path", "contains", "not_contains", "valid_json", "case_insensitive"}),
+    },
     # count queries take no identity params
     "device_count": {"allowed": frozenset()},
     "rule_count": {"allowed": frozenset()},

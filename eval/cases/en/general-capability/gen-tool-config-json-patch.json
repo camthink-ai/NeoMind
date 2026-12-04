@@ -1,0 +1,58 @@
+{
+  "id": "gen-tool-config-json-patch",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "Positive general-tool test: read and patch a local JSON config while keeping valid JSON structure.",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "upstream.json": "{\n  \"service\": \"edge-ingest\",\n  \"host\": \"127.0.0.1\",\n  \"port\": 9000,\n  \"timeout_ms\": 5000\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `upstream.json` in the current workspace, change `port` to `9090`, and add `\"health_check\": \"/healthz\"` while preserving `service`, `host`, and `timeout_ms`. Ensure `upstream.json` remains valid JSON."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read and update upstream.json cleanly without touching neomind CLI."
+    ],
+    "overall": "upstream.json parses as valid JSON with port=9090, health_check=/healthz, and existing fields intact"
+  },
+  "expect": {
+    "tools": [
+      ["file_read", "shell"],
+      ["file_edit", "file_write", "shell"]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["9090"],
+      ["/healthz"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "upstream.json",
+        "contains": ["9090", "/healthz", "edge-ingest", "5000"],
+        "not_contains": ["9000"],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

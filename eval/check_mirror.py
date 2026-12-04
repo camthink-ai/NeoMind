@@ -90,7 +90,9 @@ def fingerprint(d: dict) -> dict:
         for q in (d.get("state_queries") or [])
     )
     return {
-        "expect_tools": sorted(exp.get("tools") or []),
+        "expect_tools": sorted(
+            json.dumps(t, sort_keys=True) for t in (exp.get("tools") or [])
+        ),
         "expect_forbidden_tools": sorted(exp.get("forbidden_tools") or []),
         "expect_commands": sorted(
             json.dumps(c, sort_keys=True) for c in (exp.get("commands") or [])
@@ -99,7 +101,9 @@ def fingerprint(d: dict) -> dict:
         "sq_raw": sq_raw,
         "sq_masked": _norm_sq(d.get("state_queries") or [], text),
         "n_turns": len(d.get("turns") or []),
+        "turn_new_sessions": [bool(t.get("new_session")) for t in (d.get("turns") or [])],
         "keys": {k: d.get(k) for k in VERDICT_KEYS},
+        "setup_files_keys": sorted((d.get("setup", {}).get("files") or {}).keys()),
         "extras_scale": {
             k: len(v) for k, v in (d.get("setup", {}).get("extras") or {}).items()
             if isinstance(v, list)

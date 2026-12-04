@@ -1,4 +1,4 @@
-# Combined broad-capability + anti-overfitting suite (36 tasks: 28 domain + 8 general)
+# Combined broad-capability + anti-overfitting suite (40 tasks: 28 domain + 12 general)
 net-poe-night-dropout
 net-vlan-camera-nvr-routing
 net-mqtt-tls-broker-disconnect
@@ -35,3 +35,7 @@ gen-json-log-root-cause
 gen-constraint-scheduling-logic
 gen-strict-format-and-multiturn-constraint
 gen-epistemic-honesty-unknowable
+gen-tool-file-read-and-edit
+gen-tool-host-shell-log-analysis
+gen-tool-write-and-run-python
+gen-tool-config-json-patch

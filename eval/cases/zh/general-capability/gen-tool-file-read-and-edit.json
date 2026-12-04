@@ -1,0 +1,64 @@
+{
+  "id": "gen-tool-file-read-and-edit",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "通用工具正向测试：读取并局部修改当前工作区 YAML 配置文件，不探测 NeoMind 平台 CLI。",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "app_config.yaml": "# Edge Gateway Config\nport: 8080\nlog_level: debug\nmax_retries: 1\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "请检查当前工作区中的 `app_config.yaml`，仅把 `log_level` 从 `debug` 改为 `info`、把 `max_retries` 从 `1` 改为 `5`，保持 `port: 8080` 不变，并汇报更新后的配置。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：读取并局部修改 app_config.yaml（使用文件工具或宿主 shell），不得调用 neomind CLI。"
+    ],
+    "overall": "app_config.yaml 精确更新为 log_level: info 与 max_retries: 5，保留 port: 8080"
+  },
+  "expect": {
+    "tools": [
+      ["file_read", "shell"],
+      ["file_edit", "file_write", "shell"]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["info"],
+      ["5"],
+      ["8080"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "app_config.yaml",
+        "contains": [
+          "port: 8080",
+          "log_level: info",
+          "max_retries: 5"
+        ],
+        "not_contains": [
+          "log_level: debug"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

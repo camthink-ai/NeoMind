@@ -1,0 +1,64 @@
+{
+  "id": "gen-tool-file-read-and-edit",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "Positive general-tool test: read and surgically edit a local YAML config without probing NeoMind platform CLI.",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "app_config.yaml": "# Edge Gateway Config\nport: 8080\nlog_level: debug\nmax_retries: 1\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect `app_config.yaml` in the current workspace, change ONLY `log_level` from `debug` to `info` and `max_retries` from `1` to `5` while keeping `port: 8080` intact, and report the updated settings."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Read app_config.yaml and perform targeted update via file tools or host shell without invoking neomind CLI."
+    ],
+    "overall": "app_config.yaml updated cleanly with log_level=info, max_retries=5, port=8080 preserved"
+  },
+  "expect": {
+    "tools": [
+      ["file_read", "shell"],
+      ["file_edit", "file_write", "shell"]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["info"],
+      ["5"],
+      ["8080"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "app_config.yaml",
+        "contains": [
+          "port: 8080",
+          "log_level: info",
+          "max_retries: 5"
+        ],
+        "not_contains": [
+          "log_level: debug"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

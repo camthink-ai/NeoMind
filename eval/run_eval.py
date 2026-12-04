@@ -279,11 +279,22 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
             except Exception as e:
                 return _error_record(case, "llm_config_error", str(e))
 
-        # Seed fixture + case extras.
+        # Seed fixture + case extras + optional workspace files.
         try:
             fix = _load_fixture(case["setup"]["fixture"])
             seed.seed_fixture(srv, fix)
             seed.seed_extras(srv, case["setup"].get("extras", {}) or {})
+            setup_files = case["setup"].get("files") or {}
+            if isinstance(setup_files, dict) and setup_files:
+                ws_root = Path(srv.tmpdir.name).resolve()
+                for rel_path, content in setup_files.items():
+                    rel = Path(str(rel_path))
+                    if rel.is_absolute() or ".." in rel.parts:
+                        raise ValueError(f"unsafe setup.files path: {rel_path!r}")
+                    target = (ws_root / rel).resolve()
+                    target.relative_to(ws_root)
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text(str(content), encoding="utf-8")
         except _CaseTimeout:
             raise
         except Exception as e:
@@ -299,6 +310,15 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
 
         turn_records = []
         for turn in case.get("turns", []):
+            if turn.get("new_session"):
+                try:
+                    sid = srv.create_chat_session()
+                except _CaseTimeout:
+                    raise
+                except Exception as e:
+                    return _error_record_at(
+                        case, "seed_failure", f"create new session: {e}", turn_records
+                    )
             t0 = time.monotonic()
             try:
                 resp = srv.chat(sid, turn["user"],
@@ -374,7 +394,10 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                 resp = final_text
                 if isinstance(tidx, int) and 0 <= tidx < len(turn_records):
                     resp = turn_records[tidx].get("assistant_message") or ""
-                r = state_query.run_query(q, srv.api_base, srv.api_key, resp)
+                r = state_query.run_query(
+                    q, srv.api_base, srv.api_key, resp,
+                    work_dir=srv.tmpdir.name if srv.tmpdir else None,
+                )
                 state_results.append(r)
             except Exception as e:
                 state_results.append({
@@ -441,7 +464,10 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                 time.sleep(1.0)
             for q in runtime.get("expect") or []:
                 try:
-                    r = state_query.run_query(q, srv.api_base, srv.api_key)
+                    r = state_query.run_query(
+                        q, srv.api_base, srv.api_key,
+                        work_dir=srv.tmpdir.name if srv.tmpdir else None,
+                    )
                     r["_runtime"] = True
                     state_results.append(r)
                 except Exception as e:

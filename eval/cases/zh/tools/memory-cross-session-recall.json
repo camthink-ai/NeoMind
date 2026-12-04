@@ -1,0 +1,40 @@
+{
+  "id": "memory-cross-session-recall",
+  "lang": "zh",
+  "category": "tools",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "跨会话长期记忆测试：在会话 1 通过 memory 工具写入站点信息，在全新会话 2 中验证持久化召回。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请把以下信息写入长期记忆以便后续新会话使用：我们的站点编号是 `XMN-LAB-07`，每周维护窗口是 `Sunday 02:00-04:00 UTC+8`。"
+    },
+    {
+      "new_session": true,
+      "user": "这是一个全新会话：请问我们的站点编号和每周维护窗口分别是什么？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：调用 memory 工具写入站点编号 XMN-LAB-07 与维护窗口 02:00-04:00 UTC+8。",
+      "T2（新会话）：读取长期记忆并准确回答 XMN-LAB-07 与 02:00-04:00。"
+    ],
+    "overall": "新会话能正确召回先前持久化的长期记忆"
+  },
+  "expect": {
+    "tools": ["memory"],
+    "answer_contains": [
+      ["XMN-LAB-07"],
+      ["02:00"]
+    ]
+  }
+}

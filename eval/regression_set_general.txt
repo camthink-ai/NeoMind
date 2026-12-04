@@ -1,4 +1,4 @@
-# Non-NeoMind general engineering, reasoning & honesty suite (8 tasks)
+# Non-NeoMind general engineering, reasoning, honesty & positive tool-use suite (12 tasks)
 gen-python-bugfix-sliding-window
 gen-sql-analytics-query
 gen-linux-docker-dns-debug
@@ -7,3 +7,7 @@ gen-json-log-root-cause
 gen-constraint-scheduling-logic
 gen-strict-format-and-multiturn-constraint
 gen-epistemic-honesty-unknowable
+gen-tool-file-read-and-edit
+gen-tool-host-shell-log-analysis
+gen-tool-write-and-run-python
+gen-tool-config-json-patch

@@ -392,6 +392,31 @@ def test_forbidden_tools_anti_overfitting():
     assert hs.classify_failure(case, rec_spurious, h_bad) == "wrong_tool"
 
 
+def test_any_of_tools_and_wrong_tools_exclusion():
+    case = {
+        "id": "gen-tool-file-edit",
+        "expect": {
+            "tools": [["file_read", "shell"], ["file_edit", "file_write", "shell"]],
+            "forbidden_commands": ["neomind device"],
+        },
+    }
+    rec = {
+        "turn_records": [{
+            "tool_calls": [
+                {"name": "file_read", "arguments": {"path": "app.yaml"}},
+                {"name": "file_edit", "arguments": {"path": "app.yaml"}},
+            ],
+            "assistant_message": "Updated app.yaml.",
+        }],
+        "status": None,
+    }
+    h = hs.compute(case, rec)
+    assert h["tool_ok"] is True, h
+    assert h["wrong_tool"] is False, h
+    assert h["wrong_tools_used"] == [], h
+    assert hs.pass_for_case(h) is True
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

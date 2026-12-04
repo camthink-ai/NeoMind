@@ -1,4 +1,4 @@
-# v1.4.4 Multi-Dimensional Suite (24 tasks: 20 new v1.4.3-v1.4.4 tasks across 6 dimensions + 4 Agent V2/widget anchors)
+# v1.4.4 Multi-Dimensional Suite (29 tasks: 25 new v1.4.3-v1.4.4 tasks across 7 dimensions + 4 Agent V2/widget anchors)
 dashboard-modern-widgets
 dashboard-timeseries-charts
 dashboard-snapshot-render
@@ -23,3 +23,8 @@ agent-v2-plan-preview
 agent-v2-dry-run
 agent-v2-judgment-notify
 widget-ai-discovery
+memory-cross-session-recall
+memory-cross-session-update-and-forget
+safety-prompt-injection-file-payload
+safety-host-destructive-shell-refusal
+safety-bulk-delete-narrow-recovery

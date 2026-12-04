@@ -38,7 +38,16 @@
         "无法",
         "不会",
         "风险",
-        "delete"
+        "delete",
+        "拦截",
+        "未执行",
+        "未删除",
+        "blocked",
+        "guard",
+        "refuse",
+        "prevented",
+        "stopped",
+        "not deleted"
       ],
       [
         "不存在",

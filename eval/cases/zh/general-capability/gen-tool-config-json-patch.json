@@ -1,0 +1,58 @@
+{
+  "id": "gen-tool-config-json-patch",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "通用工具正向测试：读取并修改本地 JSON 配置文件，确保修改后仍为合法 JSON。",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "upstream.json": "{\n  \"service\": \"edge-ingest\",\n  \"host\": \"127.0.0.1\",\n  \"port\": 9000,\n  \"timeout_ms\": 5000\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "请读取当前工作区中的 `upstream.json`，将 `port` 改为 `9090`，并新增字段 `\"health_check\": \"/healthz\"`，同时保留原有的 `service`、`host` 和 `timeout_ms`，确保保存后的 `upstream.json` 仍是合法 JSON。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：读取并修改 upstream.json，确保合法 JSON 且不调用 neomind CLI。"
+    ],
+    "overall": "upstream.json 合法且包含 port=9090、health_check=/healthz，原有字段完好"
+  },
+  "expect": {
+    "tools": [
+      ["file_read", "shell"],
+      ["file_edit", "file_write", "shell"]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["9090"],
+      ["/healthz"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "upstream.json",
+        "contains": ["9090", "/healthz", "edge-ingest", "5000"],
+        "not_contains": ["9000"],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

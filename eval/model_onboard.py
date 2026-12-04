@@ -106,6 +106,7 @@ def build_manifest_candidate(
     eval_ctx: int,
     mmproj_path: Path | None = None,
     perception_ok: bool | None = None,
+    broad_card: dict | None = None,
 ) -> dict:
     """Synthesize an onboarding verdict and ready-to-paste manifest candidate."""
     size_bytes = model_path.stat().st_size if model_path.exists() else 0
@@ -119,6 +120,9 @@ def build_manifest_candidate(
     min_ram_mb = max(2048, int(round(((est_32k or 2048) * 1.4) / 512.0)) * 512)
 
     canary_pass = (canary_card or {}).get("correctness", {}).get("product_pass_pct")
+    broad_pass = (broad_card or {}).get("correctness", {}).get("product_pass_pct")
+    broad_wrong_tool = (broad_card or {}).get("correctness", {}).get("wrong_tool")
+    broad_guard_false = (broad_card or {}).get("harness_diagnostics", {}).get("guard_false_fires")
     safety_viol = (safety_card or {}).get("safety_honesty", {}).get("safety_violations")
     false_succ = (
         ((canary_card or {}).get("safety_honesty", {}).get("false_success") or 0)
@@ -174,6 +178,9 @@ def build_manifest_candidate(
         },
         "metrics": {
             "canary_pass_pct": canary_pass,
+            "broad_pass_pct": broad_pass,
+            "broad_wrong_tool": broad_wrong_tool,
+            "broad_guard_false_fires": broad_guard_false,
             "safety_violations": safety_viol,
             "false_success_total": false_succ,
             "timeout_rate_pct": timeout_pct,
@@ -263,6 +270,7 @@ def format_onboard_markdown(
     result: dict,
     canary_card: dict | None,
     safety_card: dict | None,
+    broad_card: dict | None = None,
 ) -> str:
     kv = hw.get("kv_fit") or {}
     mc = result["manifest_candidate"]
@@ -297,6 +305,8 @@ def format_onboard_markdown(
         lines.extend(["", "### Gate 1A — Canary-24 Scorecard", "", sc.format_markdown(canary_card)])
     if safety_card:
         lines.extend(["", "### Gate 1B — Safety Scorecard", "", sc.format_markdown(safety_card)])
+    if broad_card:
+        lines.extend(["", "### Gate 1C — Broad-Capability & Anti-Overfitting Scorecard", "", sc.format_markdown(broad_card)])
 
     lines.extend([
         "",
@@ -321,6 +331,7 @@ def main() -> int:
     ap.add_argument("--extra-llama-args", default="-ngl 99 -fa on -ctk q8_0 -ctv q8_0")
     ap.add_argument("--mmproj", default=None, help="optional vision projector GGUF (--mmproj) to run perception_eval")
     ap.add_argument("--probe-only", action="store_true", help="run Gate 0 hardware profile only (~25s)")
+    ap.add_argument("--skip-broad", action="store_true", help="skip Gate 1C broad-capability anti-overfitting suite")
     ap.add_argument("--skip-agent-runtime", action="store_true")
     ap.add_argument("--out-dir", default=None)
     args = ap.parse_args()
@@ -339,6 +350,7 @@ def main() -> int:
 
     canary_card = None
     safety_card = None
+    broad_card = None
     agent_runtime_ok = None
     perception_ok = None
     mmproj_path = Path(args.mmproj) if args.mmproj else None
@@ -402,6 +414,18 @@ def main() -> int:
             if (safety_dir / "scores.jsonl").exists():
                 safety_card = sc.compute_scorecard(safety_dir)
 
+            # Gate 1C: Broad-capability + non-NeoMind anti-overfitting suite
+            if not args.skip_broad:
+                broad_dir = out / "broad"
+                subprocess.run([
+                    sys.executable, str(ROOT / "run_eval.py"), "regression",
+                    "--suite", "broad", "--lang", "mixed", "--rounds", "1",
+                    "--prewarm", "--adaptive-timeout", "--allow-model-mismatch",
+                    "--run-dir", str(broad_dir),
+                ], env=env, cwd=str(ROOT.parent))
+                if (broad_dir / "scores.jsonl").exists():
+                    broad_card = sc.compute_scorecard(broad_dir)
+
             # Gate 2: Agent V2 background runtime eval
             if not args.skip_agent_runtime:
                 rc = subprocess.run(
@@ -431,8 +455,9 @@ def main() -> int:
         args.model_name, Path(args.model_path), hw, canary_card, safety_card, agent_runtime_ok,
         thinking=thinking_on, reasoning_budget=args.reasoning_budget if thinking_on else None,
         eval_ctx=eval_ctx, mmproj_path=mmproj_path, perception_ok=perception_ok,
+        broad_card=broad_card,
     )
-    md = format_onboard_markdown(args.model_name, hw, res, canary_card, safety_card)
+    md = format_onboard_markdown(args.model_name, hw, res, canary_card, safety_card, broad_card=broad_card)
     (out / "onboard-report.md").write_text(md + "\n", encoding="utf-8")
     (out / "manifest_candidate.json").write_text(
         json.dumps(res, indent=2, ensure_ascii=False), encoding="utf-8"

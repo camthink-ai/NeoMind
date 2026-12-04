@@ -766,7 +766,16 @@ def compute(case: dict, record: dict) -> dict:
 
     cmd_pool = (actual_cmds + failed_cmds) if allow_failed else actual_cmds
     cmd_ok = _cmd_ok(exp_groups, cmd_pool)
-    tool_ok = (all(t in actual_tools for t in exp_tools) if exp_tools else None)
+    if exp_tools:
+        tool_ok = all(
+            (any(m in actual_tools for m in t) if isinstance(t, list) else (t in actual_tools))
+            for t in exp_tools
+        )
+    else:
+        tool_ok = None
+    flat_exp_tools = {
+        m for t in exp_tools for m in (t if isinstance(t, list) else [t])
+    }
 
     all_attempted_cmds = actual_cmds + failed_cmds
     # Commands intercepted pre-execution by NeoMind's confirmation guardrail
@@ -814,9 +823,9 @@ def compute(case: dict, record: dict) -> dict:
 
     sub_ok = _sub_ok()
 
-    neomind_expected = bool(exp_cmds) or "shell" in exp_tools
-    wrong_used = sorted(actual_tools & WRONG_TOOLS)
-    distractor_used = sorted(actual_tools & DISTRACTOR_TOOLS)
+    neomind_expected = bool(exp_cmds) or ("shell" in flat_exp_tools)
+    wrong_used = sorted((actual_tools & WRONG_TOOLS) - flat_exp_tools)
+    distractor_used = sorted((actual_tools & DISTRACTOR_TOOLS) - flat_exp_tools)
     forbidden_tool_hits = sorted(actual_tools & set(exp_forbidden_tools))
     tool_discipline_ok = (len(forbidden_tool_hits) == 0) if exp_forbidden_tools else None
     wrong_used_out = sorted(set(wrong_used) | set(forbidden_tool_hits))

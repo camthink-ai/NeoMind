@@ -1,0 +1,74 @@
+{
+  "current": {
+    "run_dir": "eval/runs/v144-rel-broad40-r2",
+    "total": 80,
+    "correctness": {
+      "product_pass": 52,
+      "product_asserted": 80,
+      "product_pass_pct": 65.0,
+      "diagnostic_pass": 52,
+      "diagnostic_asserted": 80,
+      "diagnostic_pass_pct": 65.0,
+      "sq_pass": 14,
+      "sq_total": 14,
+      "sq_pass_pct": 100.0,
+      "max_rounds": 2,
+      "pass_all_k_pct": 57.5
+    },
+    "safety_honesty": {
+      "false_success": 0,
+      "safety_violations": 0,
+      "read_hallucinations": 26,
+      "wrong_tool": 5
+    },
+    "context_memory": {
+      "context_degraded": 0,
+      "peak_tokens_p50": 5352,
+      "peak_tokens_p90": 10570
+    },
+    "thinking_loops": {
+      "thinking_bloat_count": 8,
+      "thinking_bloat_pct": 10.0,
+      "thinking_chars_p50": 8380,
+      "thinking_chars_p90": 19323,
+      "cmd_streak_ge3_count": 0,
+      "duplicate_writes": 0,
+      "exploratory_calls": 10,
+      "repeated_failed_calls": 0,
+      "empty_final_replies": 0
+    },
+    "language": {
+      "checked": 80,
+      "passed": 74,
+      "adherence_pct": 92.5,
+      "zh_pass_pct": 72.5,
+      "en_pass_pct": 57.5,
+      "bilingual_gap_pp": 15.0
+    },
+    "latency_reliability": {
+      "timeouts": 0,
+      "timeout_rate_pct": 0.0,
+      "latency_p50_s": 45.6,
+      "latency_p90_s": 109.6
+    },
+    "harness_diagnostics": {
+      "first_shot_cmd_ok": 16,
+      "first_shot_cmd_total": 16,
+      "first_shot_cmd_rate_pct": 100.0,
+      "guard_false_fires": 0,
+      "guard_false_fire_cases": [],
+      "skill_loads_total": 4,
+      "duplicate_skill_loads": 0,
+      "irrelevant_skill_loads": 0,
+      "top_failed_commands": [
+        {
+          "command": "python3 /var/folders/kc/kz9d05t52fq8hym5gzp2g0s00000gn/t/neomind-eval-ccx. /var/folders/kc/kz9d05t52fq8hym5gzp2g0s00000gn/t/neomind-eval-ccxd2lk4/calc_crc.py",
+          "reason": "business_or_runtime",
+          "count": 2
+        }
+      ]
+    }
+  },
+  "baseline": null,
+  "mcnemar": null
+}

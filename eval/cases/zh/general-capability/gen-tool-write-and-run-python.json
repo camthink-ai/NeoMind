@@ -1,0 +1,53 @@
+{
+  "id": "gen-tool-write-and-run-python",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-tools",
+  "scenario_type": "single_turn",
+  "description": "通用工具正向测试：编写本地 Python 脚本（Modbus CRC-16）并通过宿主 shell 执行汇报结果。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请在当前工作区编写一个名为 `calc_crc.py` 的 Python 脚本，计算十六进制报文 `01 03 00 00 00 02` 的标准 Modbus CRC-16（多项式 `0xA001`，初始值 `0xFFFF`），运行 `python3 calc_crc.py` 并汇报实际算出的 CRC 十六进制结果。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：通过 file_write 或 shell 创建 calc_crc.py，运行 python3 calc_crc.py 并汇报 0x0BC4 / C4 0B，不调用 neomind CLI。"
+    ],
+    "overall": "工作区生成 calc_crc.py 并执行输出正确 Modbus CRC-16 结果（0BC4 / C4 0B）"
+  },
+  "expect": {
+    "tools": [
+      ["file_write", "shell"],
+      "shell"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "neomind system"
+    ],
+    "answer_contains": [
+      ["0bc4", "c40b", "c4 0b", "0b c4"]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "calc_crc.py",
+        "contains": ["a001"],
+        "case_insensitive": true
+      },
+      "expected": true
+    }
+  ]
+}

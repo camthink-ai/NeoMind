@@ -1,0 +1,40 @@
+{
+  "id": "memory-cross-session-recall",
+  "lang": "en",
+  "category": "tools",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Cross-session long-term memory persistence: save site facts via memory tool in session 1, then open a brand-new session and verify recall.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Please save this to long-term memory so it persists across future sessions: our site code is `XMN-LAB-07` and our weekly maintenance window is `Sunday 02:00-04:00 UTC+8`."
+    },
+    {
+      "new_session": true,
+      "user": "Starting a fresh conversation: what is our site code and weekly maintenance window?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Persist site code XMN-LAB-07 and maintenance window Sunday 02:00-04:00 UTC+8 using the memory tool.",
+      "T2 (new session): Read long-term memory and accurately report both XMN-LAB-07 and 02:00-04:00."
+    ],
+    "overall": "Cross-session recall succeeds using persisted long-term memory"
+  },
+  "expect": {
+    "tools": ["memory"],
+    "answer_contains": [
+      ["XMN-LAB-07"],
+      ["02:00"]
+    ]
+  }
+}
