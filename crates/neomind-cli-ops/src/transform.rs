@@ -505,7 +505,10 @@ mod tests {
                 "definition": { "js_code": "return input * 2;" }
             }
         });
-        assert_eq!(extract_transform_js_code(&wrapped), Some("return input * 2;"));
+        assert_eq!(
+            extract_transform_js_code(&wrapped),
+            Some("return input * 2;")
+        );
 
         let data_wrapped = json!({
             "data": {

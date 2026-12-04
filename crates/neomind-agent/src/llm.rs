@@ -5162,7 +5162,10 @@ mod tests {
             resolve_round_reasoning_budget(false, false, Some(false)),
             Some(0)
         );
-        assert_eq!(resolve_round_reasoning_budget(true, false, Some(false)), None);
+        assert_eq!(
+            resolve_round_reasoning_budget(true, false, Some(false)),
+            None
+        );
 
         assert_eq!(parse_reasoning_budget_value(Some("unlimited"), 1536), None);
         assert_eq!(parse_reasoning_budget_value(Some("off"), 1536), None);

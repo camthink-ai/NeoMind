@@ -148,13 +148,13 @@ pub async fn list_rules(client: &ApiClient) -> Result<CliResponse> {
                 .and_then(|v| v.as_str())
                 .unwrap_or("unknown");
             let mut obj = serde_json::Map::new();
-            obj.insert(
-                "id".into(),
-                json!(rule_item_id(r).unwrap_or("?")),
-            );
+            obj.insert("id".into(), json!(rule_item_id(r).unwrap_or("?")));
             obj.insert(
                 "name".into(),
-                json!(r.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)")),
+                json!(r
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(unnamed)")),
             );
             insert_non_null(&mut obj, "enabled", r.get("enabled"));
             obj.insert("trigger_type".into(), json!(trigger_type));
@@ -878,7 +878,10 @@ pub async fn delete_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let resolved = resolve_rule_id(client, id).await?;
     let enc = encode_path_segment(&resolved);
     client.delete(&format!("/rules/{}", enc)).await?;
-    Ok(CliResponse::success(json!({ "id": resolved }), "Rule deleted"))
+    Ok(CliResponse::success(
+        json!({ "id": resolved }),
+        "Rule deleted",
+    ))
 }
 
 /// Enable rule
@@ -886,7 +889,9 @@ pub async fn enable_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let resolved = resolve_rule_id(client, id).await?;
     let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": true });
-    client.post(&format!("/rules/{}/enable", enc), &body).await?;
+    client
+        .post(&format!("/rules/{}/enable", enc), &body)
+        .await?;
     Ok(CliResponse::success(
         json!({ "id": resolved, "enabled": true }),
         "Rule enabled",
@@ -898,7 +903,9 @@ pub async fn disable_rule(client: &ApiClient, id: &str) -> Result<CliResponse> {
     let resolved = resolve_rule_id(client, id).await?;
     let enc = encode_path_segment(&resolved);
     let body = json!({ "enabled": false });
-    client.post(&format!("/rules/{}/enable", enc), &body).await?;
+    client
+        .post(&format!("/rules/{}/enable", enc), &body)
+        .await?;
     Ok(CliResponse::success(
         json!({ "id": resolved, "enabled": false }),
         "Rule disabled",
@@ -1357,7 +1364,10 @@ mod tests {
 
             let p = patch(None, None, None, Some(input_op), Some(42.0), None);
             let updated = compose_rule_update_body(&existing_rule(), &p).expect(input_op);
-            assert_eq!(updated["condition"]["operator"], expected, "update {input_op}");
+            assert_eq!(
+                updated["condition"]["operator"], expected,
+                "update {input_op}"
+            );
         }
     }
 

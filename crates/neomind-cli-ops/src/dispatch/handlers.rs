@@ -723,7 +723,8 @@ pub async fn run_rule_cmd_with_context(
         } => {
             let json_body = match body {
                 Some(b) => {
-                    let merged = crate::rule::merge_rule_create_name_into_body(&b, name.as_deref())?;
+                    let merged =
+                        crate::rule::merge_rule_create_name_into_body(&b, name.as_deref())?;
                     if let Ok(mut val) = crate::json_arg::parse_json_arg(&merged) {
                         if let Some(obj) = val.as_object_mut() {
                             let cond_missing = obj.get("condition").is_none_or(|v| v.is_null());
@@ -775,9 +776,7 @@ pub async fn run_rule_cmd_with_context(
                                     );
                                 }
                             }
-                            if !obj.contains_key("cooldown")
-                                && !obj.contains_key("cooldown_ms")
-                            {
+                            if !obj.contains_key("cooldown") && !obj.contains_key("cooldown_ms") {
                                 if let Some(cd) = cooldown {
                                     obj.insert("cooldown".to_string(), serde_json::json!(cd));
                                 }

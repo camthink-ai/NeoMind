@@ -172,13 +172,51 @@ impl ShellTool {
     }
 
     /// Build a platform-appropriate shell command.
-    /// Unix: login shell (`$SHELL -l -c`) with isolated process group;
-    ///       falls back to `/bin/sh -c` without `-l` if $SHELL is not set.
+    /// Unix: on Linux, uses a non-login shell (`$SHELL -c` or `/bin/sh -c`) so
+    ///       `/etc/profile` cannot wipe `PATH` or inject login-script stderr
+    ///       noise (`amixer`, `resize`, etc.); on macOS/other Unix, uses a
+    ///       login shell (`$SHELL -l -c`) when `$SHELL` is valid and prefixes
+    ///       `PATH` inside the command so `path_helper` / login profiles
+    ///       cannot shadow the active `neomind` binary.
     /// Windows: `cmd /C`
     fn build_command(command: &str) -> std::process::Command {
         let (shell, is_login) = shell_path();
+
+        // Prepend a directory containing a `neomind` that resolves to the
+        // binary currently running the server, so subprocess `neomind ...`
+        // invocations can't hit a stale install (`~/.cargo/bin/neomind` was
+        // 0.9.24 while the platform ran 1.1.2 — silent version AND data-dir
+        // drift, particularly for local-only commands that bypass in-process
+        // dispatch). When this binary IS `neomind`, its own directory is
+        // that directory. The desktop bundle names it differently
+        // (`neomind-tauri`), so a plain PATH entry can never satisfy a
+        // `neomind` lookup — alias it under <data>/bin/ and prepend THAT.
+        let dir_to_prepend = std::env::current_exe().ok().and_then(|exe| {
+            let is_plain_neomind = exe
+                .file_name()
+                .map(|f| f == "neomind" || f == "neomind.exe")
+                .unwrap_or(false);
+            let dir = if is_plain_neomind {
+                exe.parent().map(|p| p.to_path_buf())
+            } else {
+                Self::ensure_neomind_alias(&exe)
+            };
+            dir.map(|d| d.display().to_string())
+        });
+
+        #[cfg(unix)]
+        let effective_command: std::borrow::Cow<'_, str> =
+            match (is_login, dir_to_prepend.as_deref()) {
+                (true, Some(dir)) => {
+                    std::borrow::Cow::Owned(wrap_login_command_with_path(command, dir))
+                }
+                _ => std::borrow::Cow::Borrowed(command),
+            };
+        #[cfg(not(unix))]
+        let effective_command = std::borrow::Cow::Borrowed(command);
+
         let mut cmd = std::process::Command::new(shell);
-        shell_arg(&mut cmd, command, is_login);
+        shell_arg(&mut cmd, effective_command.as_ref(), is_login);
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         set_process_group(&mut cmd);
 
@@ -199,36 +237,15 @@ impl ShellTool {
         let images_dir = Self::resolve_images_dir();
         cmd.env("NEOMIND_IMAGES_DIR", &images_dir);
 
-        // Prepend a directory containing a `neomind` that resolves to the
-        // binary currently running the server, so subprocess `neomind ...`
-        // invocations can't hit a stale install (`~/.cargo/bin/neomind` was
-        // 0.9.24 while the platform ran 1.1.2 — silent version AND data-dir
-        // drift, particularly for local-only commands that bypass in-process
-        // dispatch). When this binary IS `neomind`, its own directory is
-        // that directory. The desktop bundle names it differently
-        // (`neomind-tauri`), so a plain PATH entry can never satisfy a
-        // `neomind` lookup — alias it under <data>/bin/ and prepend THAT.
-        if let Ok(exe) = std::env::current_exe() {
-            let is_plain_neomind = exe
-                .file_name()
-                .map(|f| f == "neomind" || f == "neomind.exe")
-                .unwrap_or(false);
-            let dir_to_prepend = if is_plain_neomind {
-                exe.parent().map(|p| p.to_path_buf())
-            } else {
-                Self::ensure_neomind_alias(&exe)
-            };
-            if let Some(dir) = dir_to_prepend {
-                let dir = dir.display().to_string();
-                match std::env::var_os("PATH") {
-                    Some(existing) => {
-                        let new_path =
-                            format!("{}{}{}", dir, path_delimiter(), existing.to_string_lossy());
-                        cmd.env("PATH", new_path);
-                    }
-                    None => {
-                        cmd.env("PATH", dir);
-                    }
+        if let Some(dir) = dir_to_prepend {
+            match std::env::var_os("PATH") {
+                Some(existing) => {
+                    let new_path =
+                        format!("{}{}{}", dir, path_delimiter(), existing.to_string_lossy());
+                    cmd.env("PATH", new_path);
+                }
+                None => {
+                    cmd.env("PATH", dir);
                 }
             }
         }
@@ -1207,14 +1224,57 @@ impl Drop for SubprocessGuard {
 // Platform-specific helpers
 // ============================================================================
 
-/// Returns the user's login shell from `$SHELL`, falling back to `/bin/sh`.
-/// Returns (shell_path, is_login): is_login is false for the fallback.
+/// Resolves the Unix shell from an optional `$SHELL` value, falling back to `/bin/sh`.
+///
+/// Linux uses a non-login shell (`is_login = false`) because non-interactive tool
+/// calls should not source `/etc/profile` (embedded images commonly overwrite `PATH`
+/// and run hardware/audio commands such as `amixer` or `resize` on login).
+/// macOS/other Unix retain `is_login = true` when `$SHELL` is valid so desktop GUI
+/// launches still pick up user-installed tools such as Homebrew.
+#[cfg(unix)]
+fn resolve_unix_shell(
+    shell_env: Option<&str>,
+    is_linux: bool,
+    exists: impl Fn(&str) -> bool,
+) -> (String, bool) {
+    if let Some(raw) = shell_env {
+        let s = raw.trim();
+        let file_name = std::path::Path::new(s)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("");
+        if !s.is_empty() && !matches!(file_name, "nologin" | "false") && exists(s) {
+            return (s.to_string(), !is_linux);
+        }
+    }
+    ("/bin/sh".to_string(), false)
+}
+
+/// Returns the platform shell from `$SHELL`, falling back to `/bin/sh`.
+/// Returns `(shell_path, is_login)`.
 #[cfg(unix)]
 fn shell_path() -> (String, bool) {
-    match std::env::var("SHELL") {
-        Ok(shell) => (shell, true),
-        Err(_) => ("/bin/sh".to_string(), false),
-    }
+    let shell_env = std::env::var("SHELL").ok();
+    resolve_unix_shell(shell_env.as_deref(), cfg!(target_os = "linux"), |p| {
+        std::path::Path::new(p).is_file()
+    })
+}
+
+/// Safely single-quotes a string for POSIX sh/bash/zsh.
+#[cfg(unix)]
+fn posix_single_quote(s: &str) -> String {
+    format!("'{}'", s.replace('\'', "'\\''"))
+}
+
+/// Prepends `dir` to `PATH` inside a login-shell command string so profile scripts
+/// (e.g., `/etc/zprofile` running `/usr/libexec/path_helper`) cannot shadow `dir`.
+#[cfg(unix)]
+fn wrap_login_command_with_path(command: &str, dir: &str) -> String {
+    format!(
+        "PATH={}:\"${{PATH:-}}\"; export PATH\n{}",
+        posix_single_quote(dir),
+        command
+    )
 }
 
 #[cfg(windows)]
@@ -1223,7 +1283,7 @@ fn shell_path() -> (&'static str, bool) {
 }
 
 /// Adds the shell flag argument.
-/// Unix: `-l -c` for login shells, `-c` for fallback `/bin/sh`.
+/// Unix: `-l -c` when `is_login` is true, `-c` otherwise.
 /// Windows: `/C`.
 #[cfg(unix)]
 fn shell_arg(cmd: &mut std::process::Command, command: &str, is_login: bool) {
@@ -3160,7 +3220,8 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
     }
 }
 
-const LEAKED_XML_TOOL_TAGS: &[&str] = &["</arg_key>", "<arg_value>", "</arg_value>", "</tool_call>"];
+const LEAKED_XML_TOOL_TAGS: &[&str] =
+    &["</arg_key>", "<arg_value>", "</arg_value>", "</tool_call>"];
 
 fn contains_leaked_xml_tool_fragment(s: &str) -> bool {
     LEAKED_XML_TOOL_TAGS.iter().any(|tag| s.contains(tag))
@@ -6473,9 +6534,88 @@ mod p0_2_envelope_help_session_tests {
     #[test]
     fn normalize_leaked_shell_params_flags_strips_agent_control_trailing_param() {
         use super::normalize_leaked_shell_params_flags;
-        let argv = tokenize_neomind_command("neomind agent control ag-1 paused --param status=paused")
-            .unwrap();
+        let argv =
+            tokenize_neomind_command("neomind agent control ag-1 paused --param status=paused")
+                .unwrap();
         let cleaned = normalize_leaked_shell_params_flags(argv);
-        assert_eq!(cleaned, vec!["neomind", "agent", "control", "ag-1", "paused"]);
+        assert_eq!(
+            cleaned,
+            vec!["neomind", "agent", "control", "ag-1", "paused"]
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_resolve_unix_shell_disables_login_on_linux_and_keeps_on_macos() {
+        use super::resolve_unix_shell;
+
+        // Linux disables `-l` so `/etc/profile` cannot overwrite PATH or fire
+        // login-only hooks (e.g. `amixer set Master 70%`).
+        assert_eq!(
+            resolve_unix_shell(Some("/bin/bash"), true, |_| true),
+            ("/bin/bash".to_string(), false)
+        );
+        // macOS retains `-l` for valid user shells.
+        assert_eq!(
+            resolve_unix_shell(Some(" /bin/zsh "), false, |_| true),
+            ("/bin/zsh".to_string(), true)
+        );
+        // Empty, missing, or stub shells fall back to `/bin/sh` without `-l`.
+        assert_eq!(
+            resolve_unix_shell(None, false, |_| true),
+            ("/bin/sh".to_string(), false)
+        );
+        assert_eq!(
+            resolve_unix_shell(Some(""), false, |_| true),
+            ("/bin/sh".to_string(), false)
+        );
+        assert_eq!(
+            resolve_unix_shell(Some("/usr/sbin/nologin"), false, |_| true),
+            ("/bin/sh".to_string(), false)
+        );
+        assert_eq!(
+            resolve_unix_shell(Some("/bin/false"), false, |_| true),
+            ("/bin/sh".to_string(), false)
+        );
+        assert_eq!(
+            resolve_unix_shell(Some("/nonexistent/shell"), false, |_| false),
+            ("/bin/sh".to_string(), false)
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_posix_single_quote_and_login_path_wrap() {
+        use super::{posix_single_quote, wrap_login_command_with_path};
+        use std::os::unix::fs::PermissionsExt;
+
+        let tricky = "/tmp/my 'dir' $HOME";
+        assert_eq!(posix_single_quote(tricky), "'/tmp/my '\\''dir'\\'' $HOME'");
+
+        let tmp = tempfile::tempdir().unwrap();
+        let bin_dir = tmp.path().join("bin 'quoted' $x");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        let fake_neomind = bin_dir.join("fake-neomind-probe");
+        std::fs::write(&fake_neomind, "#!/bin/sh\necho \"probe-ok:$1\"\nexit 42\n").unwrap();
+        let mut perms = std::fs::metadata(&fake_neomind).unwrap().permissions();
+        perms.set_mode(0o755);
+        std::fs::set_permissions(&fake_neomind, perms).unwrap();
+
+        // Simulate a login profile resetting PATH right before the wrapped command runs.
+        let inner = wrap_login_command_with_path(
+            "fake-neomind-probe hello",
+            &bin_dir.display().to_string(),
+        );
+        let script = format!("export PATH=\"/usr/bin:/bin\"\n{}", inner);
+        let output = std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(script)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(42));
+        assert_eq!(
+            String::from_utf8_lossy(&output.stdout).trim(),
+            "probe-ok:hello"
+        );
     }
 }

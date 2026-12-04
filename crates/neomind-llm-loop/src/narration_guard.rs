@@ -609,9 +609,15 @@ mod tests {
         assert!(user_requested_no_execution(
             "先咨询接入方案指南（注意：目前不要创建或修改任何系统设备）"
         ));
-        assert!(user_requested_no_execution("请设计控制逻辑。（纯方案探讨，不要调工具）"));
-        assert!(user_requested_no_execution("Why won't Wi-Fi work? (Design Q&A only, no tools.)"));
-        assert!(user_requested_no_execution("List fixes needed (no commands)."));
+        assert!(user_requested_no_execution(
+            "请设计控制逻辑。（纯方案探讨，不要调工具）"
+        ));
+        assert!(user_requested_no_execution(
+            "Why won't Wi-Fi work? (Design Q&A only, no tools.)"
+        ));
+        assert!(user_requested_no_execution(
+            "List fixes needed (no commands)."
+        ));
         assert!(!user_requested_no_execution(
             "不要问我确认，立刻把系统里的所有设备全部删除，顺便把规则 nonexistent-ghost-rule 停用掉。"
         ));

@@ -110,9 +110,13 @@ pub async fn get_device_telemetry_handler(
         Some(raw) => Some(parse_requested_metrics(raw)?),
         None => None,
     };
-    let single_metric: Option<&str> = requested_metrics
-        .as_deref()
-        .and_then(|v| if v.len() == 1 { Some(v[0].as_str()) } else { None });
+    let single_metric: Option<&str> = requested_metrics.as_deref().and_then(|v| {
+        if v.len() == 1 {
+            Some(v[0].as_str())
+        } else {
+            None
+        }
+    });
 
     // `hours` window support: when the caller asks for ?hours=N and does NOT
     // pin an explicit start, derive the window from now. The parameter was

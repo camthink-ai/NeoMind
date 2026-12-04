@@ -3324,7 +3324,10 @@ mod rule_threshold_hyphen_tests {
         .expect("channel-create --params alias must parse");
         match cc.command {
             Command::Message {
-                message_cmd: MessageCommand::ChannelCreate { config: Some(c), .. },
+                message_cmd:
+                    MessageCommand::ChannelCreate {
+                        config: Some(c), ..
+                    },
             } => assert!(c.contains("example.com")),
             other => panic!("expected ChannelCreate, got {other:?}"),
         }
@@ -4124,15 +4127,9 @@ mod agent_plan_preview_tests {
             other => panic!("expected Transform::Update, got {other:?}"),
         }
 
-        let tr_test = Args::try_parse_from([
-            "neomind",
-            "transform",
-            "test-code",
-            "c2f",
-            "--input",
-            "25",
-        ])
-        .unwrap();
+        let tr_test =
+            Args::try_parse_from(["neomind", "transform", "test-code", "c2f", "--input", "25"])
+                .unwrap();
         match tr_test.command {
             Command::Transform {
                 transform_cmd: super::TransformCommand::TestCode { id, code, input },

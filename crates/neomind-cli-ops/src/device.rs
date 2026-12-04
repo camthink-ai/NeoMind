@@ -3072,15 +3072,9 @@ mod tests {
     #[test]
     fn join_history_metrics_splits_trims_and_dedups() {
         assert_eq!(join_history_metrics(&[]), None);
+        assert_eq!(join_history_metrics(&["  ".into(), " , ".into()]), None);
         assert_eq!(
-            join_history_metrics(&["  ".into(), " , ".into()]),
-            None
-        );
-        assert_eq!(
-            join_history_metrics(&[
-                "vibration_mm_s".into(),
-                " temp_c , vibration_mm_s ".into()
-            ]),
+            join_history_metrics(&["vibration_mm_s".into(), " temp_c , vibration_mm_s ".into()]),
             Some("vibration_mm_s,temp_c".to_string())
         );
     }

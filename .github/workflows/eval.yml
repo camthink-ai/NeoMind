@@ -103,10 +103,7 @@ jobs:
           for f in glob.glob("eval/cases/**/*.json", recursive=True):
               ids.add(json.load(open(f))["id"])
           bad = []
-          for setfile in ("eval/regression_set.txt", "eval/regression_set_canary24.txt",
-                          "eval/regression_set_context.txt", "eval/regression_set_safety.txt",
-                          "eval/regression_set_v14.txt",
-                          "eval/regression_set_core40.txt", "eval/regression_set_vision.txt"):
+          for setfile in sorted(glob.glob("eval/regression_set*.txt")):
               for line in open(setfile):
                   cid = line.strip()
                   if cid and not cid.startswith("#") and cid not in ids:

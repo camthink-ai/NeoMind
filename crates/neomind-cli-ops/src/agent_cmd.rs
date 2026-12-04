@@ -107,11 +107,17 @@ pub async fn list_agents(client: &ApiClient) -> Result<CliResponse> {
             );
             obj.insert(
                 "name".into(),
-                json!(a.get("name").and_then(|v| v.as_str()).unwrap_or("(unnamed)")),
+                json!(a
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("(unnamed)")),
             );
             obj.insert(
                 "status".into(),
-                json!(a.get("status").and_then(|v| v.as_str()).unwrap_or("unknown")),
+                json!(a
+                    .get("status")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("unknown")),
             );
             insert_non_null(
                 &mut obj,

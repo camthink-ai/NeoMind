@@ -2021,14 +2021,14 @@ async fn multi_turn_keeps_system_prompt_byte_identical_across_turns() {
     let captured = requests.lock().unwrap();
     assert_eq!(captured.len(), 2);
     assert_eq!(
-        captured[0]["messages"][0], captured[1]["messages"][0],
+        captured[0]["messages"][0]["role"], captured[1]["messages"][0]["role"],
+        "messages[0] role must stay identical across turns"
+    );
+    assert_eq!(
+        captured[0]["messages"][0]["content"], captured[1]["messages"][0]["content"],
         "messages[0] system prompt must remain byte-identical across turns within 15m TTL"
     );
-    let turn2_user = captured[1]["messages"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()["content"]
+    let turn2_user = captured[1]["messages"].as_array().unwrap().last().unwrap()["content"]
         .as_str()
         .unwrap();
     assert_eq!(

@@ -254,13 +254,7 @@ fn english_verb_is_non_action(msg_lower: &str, verb: &str, verb_pos: usize) -> b
         }
         "connect" => {
             const SUBJECTS: &[&str] = &[
-                "both ",
-                "devices ",
-                "cameras ",
-                "they ",
-                "sensors ",
-                "clients ",
-                "nodes ",
+                "both ", "devices ", "cameras ", "they ", "sensors ", "clients ", "nodes ",
             ];
             SUBJECTS.iter().any(|s| prefix.ends_with(s))
         }
