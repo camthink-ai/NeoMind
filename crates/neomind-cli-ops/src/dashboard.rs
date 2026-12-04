@@ -301,14 +301,34 @@ fn normalize_component_obj(comp: &mut serde_json::Value) {
 /// - a single component object `{"type": "...", ...}` (or `{"component_type": "..."}`)
 /// - an ID-keyed map `{"card-1": {"type": "...", ...}, ...}` (injects `"id"` from key)
 pub fn normalize_components_array(val: serde_json::Value) -> serde_json::Value {
-    let mut arr = match val {
-        serde_json::Value::Array(a) => a,
-        serde_json::Value::Object(mut map) => {
-            if let Some(serde_json::Value::Array(inner)) =
-                map.remove("components").or_else(|| map.remove("params"))
+    let mut current = val;
+    for _ in 0..4 {
+        match current {
+            serde_json::Value::Object(mut map)
+                if map.contains_key("components") || map.contains_key("params") =>
             {
-                inner
-            } else if map.contains_key("type")
+                if let Some(inner) = map.remove("components").or_else(|| map.remove("params")) {
+                    if inner.is_array() || inner.is_object() {
+                        current = inner;
+                        continue;
+                    }
+                    // Restore key and fall through if inner is neither array nor object.
+                    map.insert("components".to_string(), inner);
+                }
+                current = serde_json::Value::Object(map);
+                break;
+            }
+            other => {
+                current = other;
+                break;
+            }
+        }
+    }
+
+    let mut arr = match current {
+        serde_json::Value::Array(a) => a,
+        serde_json::Value::Object(map) => {
+            if map.contains_key("type")
                 || map.contains_key("component_type")
                 || map.contains_key("componentType")
             {
@@ -1191,6 +1211,11 @@ mod tests {
         let arr = normalize_components_array(wrapped);
         assert_eq!(arr.as_array().unwrap().len(), 1);
         assert_eq!(arr[0]["type"], "markdown-display");
+
+        let double_wrapped = json!({"params": {"params": [{"type": "gauge", "title": "G"}]}});
+        let arr_dw = normalize_components_array(double_wrapped);
+        assert_eq!(arr_dw.as_array().unwrap().len(), 1);
+        assert_eq!(arr_dw[0]["type"], "gauge");
 
         let keyed = json!({
             "card-1": {"type": "value-card", "title": "Temp"}

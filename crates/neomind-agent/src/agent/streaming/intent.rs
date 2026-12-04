@@ -73,16 +73,32 @@ const INSTRUCTIONAL_QUESTION_PATTERNS: &[&str] = &[
     "如何",
     "怎么",
     "怎样",
+    "该如何",
     "为什么",
     "什么是",
     "是什么",
     "如何才能",
+    "请解释",
+    "请说明",
+    "请分析",
+    "请设计",
+    "如何设计",
+    "怎么排查",
+    "如何排查",
     "how do i",
+    "how do you",
+    "how should",
+    "how would",
     "how to",
     "how can i",
     "how does",
     "what is",
     "what's",
+    "what causes",
+    "what are the likely causes",
+    "why does",
+    "why can't",
+    "why cannot",
     "explain",
 ];
 
@@ -157,7 +173,8 @@ const ZH_COMPLETED_PREFIXES: &[&str] = &[
 /// ("安装路径", "更新日志", "创建时间", "控制面板").
 const ZH_NOUN_SUFFIXES: &[&str] = &[
     "路径", "日志", "时间", "状态", "列表", "链接", "按钮", "面板", "说明", "记录", "历史", "信息",
-    "详情", "名称", "方式", "方法",
+    "详情", "名称", "方式", "方法", "逻辑", "方案", "策略", "架构", "原理", "协议", "指南", "设计",
+    "流程", "规范", "回路", "机制", "模式", "教程", "文档", "步骤", "概念", "差异", "区别", "对比",
 ];
 
 /// Clause punctuation that terminates lookback for Chinese completed-aspect
@@ -194,6 +211,112 @@ fn chinese_verb_is_non_action(msg: &str, verb: &str, verb_pos: usize) -> bool {
     }
     let after = &msg[verb_pos + verb.len()..];
     ZH_NOUN_SUFFIXES.iter().any(|s| after.starts_with(s))
+}
+
+/// True when an English action verb is clearly used as a hardware/network noun
+/// or descriptive topology verb (e.g. `"managed switch"`, `"Both connect"`,
+/// `"control logic"`), rather than a user imperative to mutate NeoMind.
+fn english_verb_is_non_action(msg_lower: &str, verb: &str, verb_pos: usize) -> bool {
+    let prefix = &msg_lower[..verb_pos];
+    let after = &msg_lower[verb_pos + verb.len()..];
+    match verb {
+        "switch" => {
+            const SWITCH_MODIFIERS: &[&str] = &[
+                "a ",
+                "an ",
+                "the ",
+                "l2 ",
+                "l3 ",
+                "layer-2 ",
+                "layer-3 ",
+                "layer 2 ",
+                "layer 3 ",
+                "poe ",
+                "network ",
+                "ethernet ",
+                "managed ",
+                "unmanaged ",
+                "core ",
+                "access ",
+                "aggregation ",
+            ];
+            const SWITCH_NOUN_FOLLOWS: &[&str] = &[
+                " port",
+                " vlan",
+                " trunk",
+                " config",
+                " routing",
+                " backplane",
+                " fabric",
+            ];
+            SWITCH_MODIFIERS.iter().any(|m| prefix.ends_with(m))
+                || SWITCH_NOUN_FOLLOWS.iter().any(|f| after.starts_with(f))
+        }
+        "connect" => {
+            const SUBJECTS: &[&str] = &[
+                "both ",
+                "devices ",
+                "cameras ",
+                "they ",
+                "sensors ",
+                "clients ",
+                "nodes ",
+            ];
+            SUBJECTS.iter().any(|s| prefix.ends_with(s))
+        }
+        "control" => {
+            const NOUN_FOLLOWS: &[&str] = &[
+                " logic",
+                " loop",
+                " strategy",
+                " architecture",
+                " system",
+                " panel",
+                " cabinet",
+                " theory",
+                " algorithm",
+                " interlock",
+            ];
+            NOUN_FOLLOWS.iter().any(|f| after.starts_with(f))
+        }
+        _ => false,
+    }
+}
+
+fn is_engineering_consulting_without_platform_target(msg_lower: &str) -> bool {
+    const ENGINEERING_Q_MARKERS: &[&str] = &[
+        "how do you",
+        "how should we",
+        "how would you",
+        "what are the likely causes",
+        "what causes",
+        "how to troubleshoot",
+        "请解释",
+        "请分析",
+        "如何排查",
+        "怎么排查",
+        "该如何设计",
+    ];
+    const NEOMIND_TARGETS: &[&str] = &[
+        "neomind",
+        "dashboard",
+        "widget",
+        "rule",
+        "agent",
+        "extension",
+        "channel",
+        "connector",
+        "仪表盘",
+        "规则",
+        "扩展",
+        "渠道",
+        "连接器",
+        "设备类型",
+        "智能体",
+        "工作流",
+    ];
+    ENGINEERING_Q_MARKERS.iter().any(|m| msg_lower.contains(m))
+        && !NEOMIND_TARGETS.iter().any(|t| msg_lower.contains(t))
 }
 
 /// True when an action verb at `verb_pos` is under an immediate negation
@@ -295,9 +418,13 @@ pub(crate) fn user_message_requires_action(msg: &str) -> bool {
     {
         return false;
     }
+    if is_engineering_consulting_without_platform_target(&msg_lower) {
+        return false;
+    }
     verb_hits.into_iter().any(|(pos, verb)| {
         !action_verb_is_negated(&msg_lower, pos)
             && !chinese_verb_is_non_action(&msg_lower, verb, pos)
+            && !english_verb_is_non_action(&msg_lower, verb, pos)
     })
 }
 
@@ -2436,6 +2563,23 @@ mod tests {
         assert!(user_message_requires_action("已启用。请更新配置"));
         assert!(user_message_requires_action("已绑定; 删除规则"));
         assert!(user_message_requires_action("已安装, 请启用它"));
+
+        // H3: engineering/consulting Q&A and noun compounds must not trigger action guards
+        assert!(!user_message_requires_action(
+            "Both connect to a managed switch, and devices inside VLAN 20 cannot be reached."
+        ));
+        assert!(!user_message_requires_action(
+            "Now add an intermittent cellular uplink reliability requirement. How do you ensure zero sensor data loss?"
+        ));
+        assert!(!user_message_requires_action(
+            "请设计办公楼 HVAC 暖通空调的智能节能控制逻辑（纯方案探讨）"
+        ));
+        assert!(!user_message_requires_action(
+            "补充故障容错层，控制逻辑该如何设计？"
+        ));
+        assert!(!user_message_requires_action(
+            "请解释现场传感器的三个经典工程坑"
+        ));
     }
 
     /// Live 2026-10-21: "Send it a set_alarm command" extracts action=write/send

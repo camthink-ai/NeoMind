@@ -721,6 +721,7 @@ impl HostLlmPort {
                     || neomind_agent::tools::resolve_tool_name(&orig_name) == "shell"
                 {
                     neomind_agent::toolkit::shell::unwrap_nested_shell_json_args(&mut args);
+                    neomind_agent::toolkit::shell::sanitize_leaked_xml_tool_fragments(&mut args);
                 }
                 let call_key = format!("{orig_name}:{args}");
                 let trace_args = sanitize_trace_arguments(&args);

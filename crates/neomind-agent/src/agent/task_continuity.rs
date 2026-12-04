@@ -4948,6 +4948,7 @@ pub fn canonicalize_tool_arguments(
     let real = crate::tools::resolve_tool_name(tool_name);
     if real == "shell" {
         crate::toolkit::shell::unwrap_nested_shell_json_args(&mut cleaned);
+        crate::toolkit::shell::sanitize_leaked_xml_tool_fragments(&mut cleaned);
         // Strip lifecycle/internal flags again in case they were inside the nested JSON.
         strip_new_operation_flag(&mut cleaned);
         if let Some(obj) = cleaned.as_object_mut() {

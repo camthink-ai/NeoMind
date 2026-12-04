@@ -1554,6 +1554,31 @@ pub(crate) fn classify_shell_capability_with_args(
     cmd: &str,
     args: &Value,
 ) -> crate::agent::task_continuity::ToolCapability {
+    let mut owned_args;
+    let mut sanitized_cmd = cmd;
+    let mut eff_args = args;
+    if contains_leaked_xml_tool_fragment(cmd) {
+        owned_args = args.clone();
+        if !owned_args.is_object() {
+            owned_args = serde_json::json!({});
+        }
+        if let Some(obj) = owned_args.as_object_mut() {
+            obj.insert("command".to_string(), Value::String(cmd.to_string()));
+        }
+        sanitize_leaked_xml_tool_fragments(&mut owned_args);
+        sanitized_cmd = owned_args
+            .get("command")
+            .and_then(|v| v.as_str())
+            .unwrap_or(cmd);
+        eff_args = &owned_args;
+    }
+    classify_shell_capability_with_args_inner(sanitized_cmd, eff_args)
+}
+
+fn classify_shell_capability_with_args_inner(
+    cmd: &str,
+    args: &Value,
+) -> crate::agent::task_continuity::ToolCapability {
     use crate::agent::task_continuity::ToolCapability;
     use neomind_cli_ops::dispatch::CliSideEffect;
 
@@ -1568,7 +1593,7 @@ pub(crate) fn classify_shell_capability_with_args(
             use crate::agent::task_continuity::RetryPolicy;
             let mut any_mutating = false;
             for part in &parts {
-                let cap = classify_shell_capability_with_args(part, args);
+                let cap = classify_shell_capability_with_args_inner(part, args);
                 match cap.retry_policy {
                     RetryPolicy::Never => {
                         return ToolCapability::mutating_unknown_sensitive();
@@ -1851,20 +1876,15 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
         }
         neomind_cli_ops::json_arg::ExpectedJsonKind::Array if !params_val.is_array() => {
             let wrapped_components_or_single = spec.flag == "--components"
-                && params_val.as_object().is_some_and(|o| {
-                    o.get("components")
-                        .or_else(|| o.get("params"))
-                        .is_some_and(|v| v.is_array())
-                        || o.get("type")
+                && (extract_components_array(params_val).is_some()
+                    || params_val.as_object().is_some_and(|o| {
+                        o.get("type")
                             .or_else(|| o.get("component_type"))
                             .or_else(|| o.get("componentType"))
                             .and_then(|v| v.as_str())
                             .is_some_and(|s| !s.trim().is_empty())
-                });
-            let wrapped_ids_array = spec.flag == "--ids"
-                && params_val
-                    .as_object()
-                    .is_some_and(|o| o.get("ids").is_some_and(|v| v.is_array()));
+                    }));
+            let wrapped_ids_array = spec.flag == "--ids" && extract_ids_array(params_val).is_some();
             if !wrapped_components_or_single && !wrapped_ids_array {
                 return Err(format!(
                     "shell params for `{}` must be a JSON array",
@@ -1876,29 +1896,46 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
     }
     let flag = spec.flag;
     let file_flag = format!("{flag}-file");
+    let accepts_params_alias = flag == "--components" || flag == "--set";
     let has_conflict_flag = |t: &str| {
         t == flag
             || t == file_flag
             || t.starts_with(&format!("{flag}="))
             || t.starts_with(&format!("{file_flag}="))
-            || (flag == "--components" && (t == "--params" || t.starts_with("--params=")))
+            || (accepts_params_alias && (t == "--params" || t.starts_with("--params=")))
     };
     if argv.iter().any(|a| has_conflict_flag(a)) {
-        if flag == "--components" {
-            let has_file = argv
-                .iter()
-                .any(|a| a == &file_flag || a.starts_with(&format!("{file_flag}=")));
-            if !has_file {
-                if let Some(raw_cli) = extract_cli_flag_value(&argv, &[flag, "--params"]) {
-                    if let Ok(cli_val) = neomind_cli_ops::json_arg::parse_json_arg(raw_cli) {
-                        if let (Some(a), Some(b)) = (
-                            extract_components_array(&cli_val),
-                            extract_components_array(params_val),
-                        ) {
-                            if a == b {
-                                return Ok(());
-                            }
-                        }
+        // Keep `extension invoke` strict XOR per NM-247 PreparedInvoke binding.
+        let is_extension_invoke = matches!(
+            neomind_core::command_contract::domain_action_from_argv(&argv),
+            Some(("extension", "invoke"))
+        );
+        let has_file = argv
+            .iter()
+            .any(|a| a == &file_flag || a.starts_with(&format!("{file_flag}=")));
+        if !is_extension_invoke && !has_file {
+            let flag_names: &[&str] = if accepts_params_alias {
+                &[flag, "--params"]
+            } else {
+                &[flag]
+            };
+            if let Some(raw_cli) = extract_cli_flag_value(&argv, flag_names) {
+                if let Ok(cli_val) = neomind_cli_ops::json_arg::parse_json_arg(raw_cli) {
+                    let identical = if flag == "--components" {
+                        matches!(
+                            (extract_components_array(&cli_val), extract_components_array(params_val)),
+                            (Some(a), Some(b)) if a == b
+                        )
+                    } else if flag == "--ids" {
+                        matches!(
+                            (extract_ids_array(&cli_val), extract_ids_array(params_val)),
+                            (Some(a), Some(b)) if a == b
+                        )
+                    } else {
+                        cli_val == *params_val
+                    };
+                    if identical {
+                        return Ok(());
                     }
                 }
             }
@@ -1911,14 +1948,27 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
 }
 
 fn extract_components_array(val: &Value) -> Option<&Value> {
+    let mut cur = val;
+    for _ in 0..4 {
+        if cur.is_array() {
+            return Some(cur);
+        }
+        let obj = cur.as_object()?;
+        cur = obj.get("components").or_else(|| obj.get("params"))?;
+    }
+    if cur.is_array() {
+        Some(cur)
+    } else {
+        None
+    }
+}
+
+fn extract_ids_array(val: &Value) -> Option<&Value> {
     if val.is_array() {
         return Some(val);
     }
-    val.as_object().and_then(|o| {
-        o.get("components")
-            .or_else(|| o.get("params"))
-            .filter(|v| v.is_array())
-    })
+    val.as_object()
+        .and_then(|o| o.get("ids").filter(|v| v.is_array()))
 }
 
 fn extract_cli_flag_value<'a>(argv: &'a [String], names: &[&str]) -> Option<&'a str> {
@@ -2059,7 +2109,7 @@ pub(crate) fn normalize_leaked_shell_params_flags(argv: Vec<String>) -> Vec<Stri
             | "show"
             | "channel-delete"
             | "channel-test"
-    );
+    ) || (domain == "agent" && action == "control");
     // Inspect stripped-global argv starting at `idx = 3` (`neomind <domain> <action> ...`)
     // so global flags like `--json` / `--format json` never shift indices, and `--id <val>`
     // flag values are not mistaken for a positional `<ID>`.
@@ -2205,17 +2255,18 @@ fn inject_structured_json_argv(argv: Vec<String>) -> std::result::Result<Vec<Str
         return Ok(argv);
     };
     let file_flag = format!("{flag}-file");
+    let accepts_params_alias = flag == "--components" || flag == "--set";
     let has_any_flag = argv.iter().any(|a| {
         a == flag
             || a.as_str() == file_flag
             || a.starts_with(&format!("{flag}="))
             || a.starts_with(&format!("{file_flag}="))
-            || (flag == "--components" && (a == "--params" || a.starts_with("--params=")))
+            || (accepts_params_alias && (a == "--params" || a.starts_with("--params=")))
     });
     if has_any_flag {
         // validate_extension_params_sources should have rejected differing flags; keep
         // host params preferred by dropping any duplicate CLI flag pairs before injecting.
-        let mut out = if flag == "--components" {
+        let mut out = if accepts_params_alias {
             strip_cli_flag_occurrences(argv, &[flag, file_flag.as_str(), "--params"])
         } else {
             strip_cli_flag_occurrences(argv, &[flag, file_flag.as_str()])
@@ -2450,6 +2501,14 @@ pub(crate) fn tokenize_neomind_command(input: &str) -> std::result::Result<Vec<S
             }
             '"' if !in_single => {
                 in_double = !in_double;
+            }
+            '=' if !in_single
+                && !in_double
+                && is_primary_json_cli_flag(&current)
+                && matches!(chars.peek(), Some('{' | '[')) =>
+            {
+                tokens.push(std::mem::take(&mut current));
+                tokens.push(take_json_value_blob(&mut chars)?);
             }
             c if c.is_whitespace() && !in_single && !in_double => {
                 if !current.is_empty() {
@@ -3101,6 +3160,88 @@ pub fn unwrap_nested_shell_json_args(args: &mut Value) {
     }
 }
 
+const LEAKED_XML_TOOL_TAGS: &[&str] = &["</arg_key>", "<arg_value>", "</arg_value>", "</tool_call>"];
+
+fn contains_leaked_xml_tool_fragment(s: &str) -> bool {
+    LEAKED_XML_TOOL_TAGS.iter().any(|tag| s.contains(tag))
+}
+
+fn strip_dangling_primary_json_flag(prefix: &str) -> &str {
+    let trimmed = prefix.trim_end();
+    if let Some((head, tail)) = trimmed.rsplit_once(char::is_whitespace) {
+        let bare = tail.strip_suffix('=').unwrap_or(tail);
+        if is_primary_json_cli_flag(bare) {
+            return head.trim_end();
+        }
+    }
+    trimmed
+}
+
+/// Sanitize leaked XML tool-call tag fragments from `shell` tool `command` strings
+/// (e.g. `neomind dashboard add-components d1 --params</arg_key><arg_value>{"params":[...]}`).
+///
+/// Only activates when `command` contains leaked `<arg_key>` / `<arg_value>` / `<tool_call>`
+/// closing/opening tags so ordinary shell redirections (`<`, `>`) are never touched.
+pub fn sanitize_leaked_xml_tool_fragments(args: &mut Value) {
+    let Some(raw_cmd) = args.get("command").and_then(|v| v.as_str()) else {
+        return;
+    };
+    let Some(first_tag_idx) = LEAKED_XML_TOOL_TAGS
+        .iter()
+        .filter_map(|tag| raw_cmd.find(tag))
+        .min()
+    else {
+        return;
+    };
+
+    let raw_prefix = raw_cmd[..first_tag_idx].trim();
+    let suffix = &raw_cmd[first_tag_idx..];
+
+    let after_open = suffix
+        .find("<arg_value>")
+        .map(|i| &suffix[i + "<arg_value>".len()..])
+        .unwrap_or(suffix);
+    let candidate = after_open
+        .find("</arg_value>")
+        .or_else(|| after_open.find("</tool_call>"))
+        .map(|end| &after_open[..end])
+        .unwrap_or(after_open)
+        .trim();
+
+    let parsed_json = if candidate.starts_with('{') || candidate.starts_with('[') {
+        serde_json::from_str::<Value>(candidate)
+            .ok()
+            .filter(|v| v.is_object() || v.is_array())
+    } else {
+        None
+    };
+
+    let raw_prefix_owned = raw_prefix.to_string();
+    let clean_without_dangling = strip_dangling_primary_json_flag(raw_prefix).to_string();
+
+    let Some(obj) = args.as_object_mut() else {
+        return;
+    };
+    let params_absent = obj.get("params").is_none_or(Value::is_null);
+    if let Some(parsed) = parsed_json {
+        if !clean_without_dangling.is_empty() {
+            obj.insert("command".to_string(), Value::String(clean_without_dangling));
+        }
+        if params_absent {
+            obj.insert("params".to_string(), parsed);
+        }
+    } else if !raw_prefix_owned.is_empty() {
+        let next_cmd = if params_absent {
+            raw_prefix_owned
+        } else {
+            clean_without_dangling
+        };
+        if !next_cmd.is_empty() {
+            obj.insert("command".to_string(), Value::String(next_cmd));
+        }
+    }
+}
+
 #[async_trait]
 impl Tool for ShellTool {
     fn name(&self) -> &str {
@@ -3181,11 +3322,13 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
     fn execution_timeout(&self, args: &Value) -> Result<Duration> {
         let mut normalized = args.clone();
         unwrap_nested_shell_json_args(&mut normalized);
+        sanitize_leaked_xml_tool_fragments(&mut normalized);
         Ok(self.command_timeout(&normalized)? + Duration::from_secs(5))
     }
 
     async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
         unwrap_nested_shell_json_args(&mut args);
+        sanitize_leaked_xml_tool_fragments(&mut args);
 
         let command = args
             .get("command")
@@ -6251,5 +6394,88 @@ mod p0_2_envelope_help_session_tests {
             ShellTool::recovery_hint("neomind channel-list", "", "error: unrecognized subcommand")
                 .expect("channel-list hint");
         assert!(ch_hint.contains("neomind message channel-list"));
+    }
+
+    #[test]
+    fn sanitize_leaked_xml_tool_fragments_extracts_json_params_and_cleans_command() {
+        let mut args = json!({
+            "command": "neomind dashboard add-components dash-1 --params</arg_key><arg_value>{\"params\":[{\"id\":\"gauge-1\",\"type\":\"gauge\"}]}"
+        });
+        super::sanitize_leaked_xml_tool_fragments(&mut args);
+        assert_eq!(
+            args["command"].as_str().unwrap(),
+            "neomind dashboard add-components dash-1"
+        );
+        assert_eq!(args["params"]["params"][0]["type"], "gauge");
+        validate_extension_params_sources(&args)
+            .expect("double-wrapped params extracted from leaked XML must validate cleanly");
+
+        // Normal shell redirections must NEVER be touched.
+        let mut redir = json!({"command": "echo hi > /tmp/out.txt"});
+        super::sanitize_leaked_xml_tool_fragments(&mut redir);
+        assert_eq!(redir["command"], "echo hi > /tmp/out.txt");
+        assert!(redir.get("params").is_none());
+    }
+
+    #[test]
+    fn tokenize_neomind_command_preserves_quotes_in_equals_inline_json() {
+        let cmd = r#"neomind dashboard add-components dash-1 --params={"components":[{"id":"gauge-1","type":"gauge"}]}"#;
+        let argv = tokenize_neomind_command(cmd).expect("inline = json must tokenize");
+        assert_eq!(
+            argv,
+            vec![
+                "neomind",
+                "dashboard",
+                "add-components",
+                "dash-1",
+                "--params",
+                r#"{"components":[{"id":"gauge-1","type":"gauge"}]}"#,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn duplicate_identical_json_allowed_and_deduped_for_config_and_set() {
+        let cfg_args = json!({
+            "command": "neomind message channel-create --name alerts --type webhook --config '{\"url\":\"http://127.0.0.1:9999\"}'",
+            "params": {"url": "http://127.0.0.1:9999"}
+        });
+        validate_extension_params_sources(&cfg_args)
+            .expect("identical --config and shell params must be allowed");
+
+        let set_args = json!({
+            "command": "neomind dashboard update-component d1 --component-id c1 --params '{\"title\":\"Battery\"}'",
+            "params": {"title": "Battery"}
+        });
+        validate_extension_params_sources(&set_args)
+            .expect("identical --params alias for --set and shell params must be allowed");
+
+        let ctx = extension_invoke_host_context_from_args(&set_args).expect("host ctx");
+        let argv = vec![
+            "neomind".into(),
+            "dashboard".into(),
+            "update-component".into(),
+            "d1".into(),
+            "--component-id".into(),
+            "c1".into(),
+            "--params".into(),
+            r#"{"title":"Battery"}"#.into(),
+        ];
+        let out = neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
+            inject_structured_json_argv(argv)
+        })
+        .await
+        .expect("dedup update-component inject");
+        assert_eq!(out.iter().filter(|t| *t == "--params").count(), 0);
+        assert_eq!(out.iter().filter(|t| *t == "--set").count(), 1);
+    }
+
+    #[test]
+    fn normalize_leaked_shell_params_flags_strips_agent_control_trailing_param() {
+        use super::normalize_leaked_shell_params_flags;
+        let argv = tokenize_neomind_command("neomind agent control ag-1 paused --param status=paused")
+            .unwrap();
+        let cleaned = normalize_leaked_shell_params_flags(argv);
+        assert_eq!(cleaned, vec!["neomind", "agent", "control", "ag-1", "paused"]);
     }
 }

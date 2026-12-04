@@ -356,12 +356,16 @@ pub async fn run_device_cmd_with_context(
         }
         DeviceCommand::WriteMetric {
             id,
+            id_flag,
             metric,
             value,
             timestamp,
             source,
             unit,
         } => {
+            let id = id
+                .or(id_flag)
+                .ok_or_else(|| anyhow::anyhow!("device ID is required"))?;
             // Try parsing value as number, bool, then fallback to string
             let value_json = if let Ok(n) = value.parse::<f64>() {
                 serde_json::json!(n)
@@ -718,7 +722,72 @@ pub async fn run_rule_cmd_with_context(
             cooldown,
         } => {
             let json_body = match body {
-                Some(b) => crate::rule::merge_rule_create_name_into_body(&b, name.as_deref())?,
+                Some(b) => {
+                    let merged = crate::rule::merge_rule_create_name_into_body(&b, name.as_deref())?;
+                    if let Ok(mut val) = crate::json_arg::parse_json_arg(&merged) {
+                        if let Some(obj) = val.as_object_mut() {
+                            let cond_missing = obj.get("condition").is_none_or(|v| v.is_null());
+                            if cond_missing
+                                && operator.is_some()
+                                && threshold.is_some()
+                                && (source.is_some()
+                                    || (trigger_device.is_some() && metric.is_some()))
+                            {
+                                let rule_name = obj
+                                    .get("name")
+                                    .and_then(|v| v.as_str())
+                                    .or(name.as_deref())
+                                    .unwrap_or("rule");
+                                let fast = crate::rule::RuleFastPathArgs {
+                                    name: rule_name,
+                                    trigger_device: trigger_device.as_deref(),
+                                    metric: metric.as_deref(),
+                                    source: source.as_deref(),
+                                    operator: operator.as_deref().unwrap_or_default(),
+                                    threshold: threshold.unwrap_or_default(),
+                                    notify: notify.as_deref(),
+                                    severity: severity.as_deref(),
+                                    cooldown,
+                                };
+                                if let Ok(built) = crate::rule::build_rule_body(&fast) {
+                                    if let Some(cond) = built.get("condition") {
+                                        obj.insert("condition".to_string(), cond.clone());
+                                    }
+                                }
+                            }
+                            let actions_empty = match obj.get("actions") {
+                                None => true,
+                                Some(v) if v.is_null() => true,
+                                Some(v) => v.as_array().is_some_and(|a| a.is_empty()),
+                            };
+                            if actions_empty {
+                                if let Some(msg) =
+                                    notify.as_deref().map(str::trim).filter(|s| !s.is_empty())
+                                {
+                                    let sev = severity.as_deref().unwrap_or("warning");
+                                    obj.insert(
+                                        "actions".to_string(),
+                                        serde_json::json!([{
+                                            "type": "notify",
+                                            "message": msg,
+                                            "severity": sev,
+                                        }]),
+                                    );
+                                }
+                            }
+                            if !obj.contains_key("cooldown")
+                                && !obj.contains_key("cooldown_ms")
+                            {
+                                if let Some(cd) = cooldown {
+                                    obj.insert("cooldown".to_string(), serde_json::json!(cd));
+                                }
+                            }
+                        }
+                        val.to_string()
+                    } else {
+                        merged
+                    }
+                }
                 None => {
                     let Some(name) = name else {
                         anyhow::bail!("--name is required on the flag fast path (or use --body)");

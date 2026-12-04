@@ -957,8 +957,11 @@ pub enum DeviceCommand {
     /// Example: `neomind device write-metric <ID> --metric temperature --value 25.5`
     WriteMetric {
         /// Device ID.
-        #[arg(required = true)]
-        id: String,
+        #[arg(required_unless_present = "id_flag")]
+        id: Option<String>,
+        /// Device ID (flag form — backward compatible).
+        #[arg(long = "id", value_name = "ID", hide = true, conflicts_with = "id")]
+        id_flag: Option<String>,
         /// Metric name (template metric, or any free-named derived metric when `--source ai|virtual`).
         #[arg(long)]
         metric: String,
@@ -1296,7 +1299,7 @@ pub enum DashboardCommand {
         #[arg(short, long)]
         component_id: String,
         /// Partial component JSON, deep-merged into the component.
-        #[arg(short, long)]
+        #[arg(short, long, alias = "params")]
         set: String,
     },
     /// Add components to dashboard (append mode).
@@ -1451,16 +1454,9 @@ pub enum RuleCommand {
         /// Required fields: name, condition (optional for schedule/manual), actions.
         /// Conditions: {"condition_type":"comparison","source":"device:sensor1:temp","operator":"greater_than","threshold":30}
         /// Actions: [{"type":"notify","message":"Too hot","severity":"critical"}]
-        // `--name` is intentionally NOT in conflicts_with_all: models often emit
-        // `rule create --name X --body '{...}'`. Handler merges/validates name.
-        #[arg(
-            short,
-            long,
-            conflicts_with_all = [
-                "trigger_device", "source", "metric", "operator", "threshold", "notify",
-                "severity", "cooldown"
-            ]
-        )]
+        /// `--name` and fast-path flags may also accompany `--body`: missing JSON
+        /// fields (`name`, `condition`, `actions`, `cooldown`) are merged non-destructively.
+        #[arg(short, long)]
         body: Option<String>,
         /// Rule name.
         #[arg(short, long, required_unless_present = "body")]
@@ -2371,7 +2367,7 @@ pub enum MessageCommand {
         #[arg(long)]
         url: Option<String>,
         /// Channel config as JSON. Run `channel-type-schema <TYPE>` for field details.
-        #[arg(long, required_unless_present_any = ["param", "url"])]
+        #[arg(long, alias = "params", required_unless_present_any = ["param", "url"])]
         config: Option<String>,
         /// Channel config field as key=value. Repeatable; avoids JSON quoting.
         /// Merged over --config when both are given.
@@ -3233,7 +3229,11 @@ mod rule_threshold_hyphen_tests {
             Command::Device {
                 device_cmd:
                     DeviceCommand::WriteMetric {
-                        id, metric, value, ..
+                        id: Some(id),
+                        id_flag: None,
+                        metric,
+                        value,
+                        ..
                     },
             } => {
                 assert_eq!(id, "fridge-1");
@@ -3260,6 +3260,109 @@ mod rule_threshold_hyphen_tests {
             "expected DisplayHelp-style error, got kind={:?} msg={rendered}",
             err.kind()
         );
+    }
+
+    #[test]
+    fn harness_cli_aliases_and_non_conflicting_rule_create_parse() {
+        use super::{DashboardCommand, DeviceCommand, MessageCommand};
+        // 1. dashboard update-component --params alias
+        let upd = Args::try_parse_from([
+            "neomind",
+            "dashboard",
+            "update-component",
+            "d1",
+            "--component-id",
+            "c1",
+            "--params",
+            r#"{"title":"Updated"}"#,
+        ])
+        .expect("update-component --params alias must parse");
+        match upd.command {
+            Command::Dashboard {
+                dashboard_cmd: DashboardCommand::UpdateComponent { set, .. },
+            } => assert!(set.contains("Updated")),
+            other => panic!("expected UpdateComponent, got {other:?}"),
+        }
+
+        // 2. device write-metric --id flag form
+        let wm = Args::try_parse_from([
+            "neomind",
+            "device",
+            "write-metric",
+            "--id",
+            "sensor-001",
+            "--metric",
+            "temp",
+            "--value",
+            "25.5",
+        ])
+        .expect("write-metric --id flag must parse");
+        match wm.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::WriteMetric {
+                        id: None,
+                        id_flag: Some(id_flag),
+                        ..
+                    },
+            } => assert_eq!(id_flag, "sensor-001"),
+            other => panic!("expected WriteMetric, got {other:?}"),
+        }
+
+        // 3. message channel-create --params alias
+        let cc = Args::try_parse_from([
+            "neomind",
+            "message",
+            "channel-create",
+            "--name",
+            "alerts",
+            "--type",
+            "webhook",
+            "--params",
+            r#"{"url":"https://example.com/hook"}"#,
+        ])
+        .expect("channel-create --params alias must parse");
+        match cc.command {
+            Command::Message {
+                message_cmd: MessageCommand::ChannelCreate { config: Some(c), .. },
+            } => assert!(c.contains("example.com")),
+            other => panic!("expected ChannelCreate, got {other:?}"),
+        }
+
+        // 4. rule create --body combined with fast-path flags
+        let rc = Args::try_parse_from([
+            "neomind",
+            "rule",
+            "create",
+            "--name",
+            "r1",
+            "--trigger-device",
+            "s1",
+            "--metric",
+            "temp",
+            "--operator",
+            "greater_than",
+            "--threshold",
+            "30",
+            "--body",
+            r#"{"actions":[{"type":"notify","message":"Hot"}]}"#,
+        ])
+        .expect("rule create --body with fast-path flags must parse");
+        match rc.command {
+            Command::Rule {
+                rule_cmd:
+                    RuleCommand::Create {
+                        body: Some(_),
+                        trigger_device: Some(d),
+                        metric: Some(m),
+                        ..
+                    },
+            } => {
+                assert_eq!(d, "s1");
+                assert_eq!(m, "temp");
+            }
+            other => panic!("expected Rule::Create, got {other:?}"),
+        }
     }
 }
 

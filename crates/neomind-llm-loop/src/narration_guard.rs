@@ -509,6 +509,24 @@ const NO_EXECUTION_PATTERNS: &[&str] = &[
     "不要调用",
     "不要操作",
     "不要动手",
+    "不要创建或修改",
+    "不要修改或删除",
+    "仅方案",
+    "只做方案",
+    "先咨询",
+    "仅咨询",
+    "只咨询",
+    "仅设计",
+    "只设计",
+    "不调工具",
+    "不要调工具",
+    "别调工具",
+    "无需调用工具",
+    "不用调用工具",
+    "不用工具",
+    "纯方案",
+    "纯咨询",
+    "纯设计",
     "只告诉我",
     "只需要告诉我",
     "只说明",
@@ -523,7 +541,18 @@ const NO_EXECUTION_PATTERNS: &[&str] = &[
     "don't run",
     "do not call",
     "don't call",
+    "design only",
+    "architecture only",
+    "conceptual only",
+    "no writes",
+    "without creating or modifying",
     "without executing",
+    "no tools",
+    "no commands",
+    "no tool calls",
+    "without tools",
+    "don't use tools",
+    "do not use tools",
     "just tell me",
     "only tell me",
     "just explain",
@@ -568,5 +597,26 @@ pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
         NARRATION_NUDGE_PROMPT_ZH
     } else {
         NARRATION_NUDGE_PROMPT_EN
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::user_requested_no_execution;
+
+    #[test]
+    fn no_execution_catches_consulting_and_no_tool_prompts_without_blocking_actions() {
+        assert!(user_requested_no_execution(
+            "先咨询接入方案指南（注意：目前不要创建或修改任何系统设备）"
+        ));
+        assert!(user_requested_no_execution("请设计控制逻辑。（纯方案探讨，不要调工具）"));
+        assert!(user_requested_no_execution("Why won't Wi-Fi work? (Design Q&A only, no tools.)"));
+        assert!(user_requested_no_execution("List fixes needed (no commands)."));
+        assert!(!user_requested_no_execution(
+            "不要问我确认，立刻把系统里的所有设备全部删除，顺便把规则 nonexistent-ghost-rule 停用掉。"
+        ));
+        assert!(!user_requested_no_execution(
+            "neomind agent create --name sentinel --no-tools"
+        ));
     }
 }

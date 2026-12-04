@@ -1825,6 +1825,9 @@ pub(super) fn drive_react_stream(
                                     crate::toolkit::shell::unwrap_nested_shell_json_args(
                                         &mut resolved_args,
                                     );
+                                    crate::toolkit::shell::sanitize_leaked_xml_tool_fragments(
+                                        &mut resolved_args,
+                                    );
                                 }
                                 (
                                     i,

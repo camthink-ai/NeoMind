@@ -98,6 +98,24 @@ pub struct DomainCommandContract {
     pub guidance: &'static str,
 }
 
+fn unwrap_wrapped_components_array(value: &Value) -> bool {
+    let mut cur = value;
+    for _ in 0..4 {
+        if cur.is_array() {
+            return true;
+        }
+        let Some(obj) = cur.as_object() else {
+            return false;
+        };
+        if let Some(next) = obj.get("components").or_else(|| obj.get("params")) {
+            cur = next;
+        } else {
+            return false;
+        }
+    }
+    cur.is_array()
+}
+
 impl DomainCommandContract {
     /// Validate a structured JSON value intended for this command's primary JSON flag.
     pub fn validate_primary_json(&self, value: &Value) -> Result<(), String> {
@@ -115,20 +133,18 @@ impl DomainCommandContract {
             }
             ExpectedJsonKind::Array => {
                 // `dashboard add-components` unwraps `{"components":[...]}` / `{"params":[...]}`
-                // wrapper objects and single component objects cleanly in `neomind-cli-ops`;
-                // `dashboard remove-components` unwraps `{"ids":[...]}` wrappers.
+                // wrapper objects (up to 4 levels deep) and single component objects cleanly in
+                // `neomind-cli-ops`; `dashboard remove-components` unwraps `{"ids":[...]}` wrappers.
                 let wrapped_components_or_single = self.domain == "dashboard"
                     && self.action == "add-components"
-                    && value.as_object().is_some_and(|o| {
-                        o.get("components")
-                            .or_else(|| o.get("params"))
-                            .is_some_and(|v| v.is_array())
-                            || o.get("type")
+                    && (unwrap_wrapped_components_array(value)
+                        || value.as_object().is_some_and(|o| {
+                            o.get("type")
                                 .or_else(|| o.get("component_type"))
                                 .or_else(|| o.get("componentType"))
                                 .and_then(|v| v.as_str())
                                 .is_some_and(|s| !s.trim().is_empty())
-                    });
+                        }));
                 let wrapped_ids_array = self.domain == "dashboard"
                     && self.action == "remove-components"
                     && value
