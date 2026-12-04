@@ -151,6 +151,80 @@ function shouldShowUnauthorizedToast(): boolean {
 export const tokenManager = unifiedTokenManager
 
 // ============================================================================
+// In-flight API request tracking (used by headless snapshot readiness gate)
+// ============================================================================
+
+let inFlightApiRequests = 0
+const apiActivityListeners = new Set<() => void>()
+
+function notifyApiActivityListeners() {
+  for (const listener of apiActivityListeners) {
+    try {
+      listener()
+    } catch (error) {
+      console.error('Error in API activity listener:', error)
+    }
+  }
+}
+
+export function getInFlightApiRequestCount(): number {
+  return inFlightApiRequests
+}
+
+/**
+ * Resolves once there are no in-flight `fetchAPI` requests continuously for
+ * `quietMs`, or after `timeoutMs` elapses (whichever comes first).
+ */
+export function waitForApiIdle(options: { quietMs?: number; timeoutMs?: number } = {}): Promise<void> {
+  const quietMs = Math.max(0, options.quietMs ?? 200)
+  const timeoutMs = Math.max(0, options.timeoutMs ?? 5000)
+
+  return new Promise((resolve) => {
+    let settled = false
+    let quietTimer: ReturnType<typeof setTimeout> | null = null
+    let maxTimer: ReturnType<typeof setTimeout> | null = null
+
+    const finish = () => {
+      if (settled) return
+      settled = true
+      if (quietTimer !== null) clearTimeout(quietTimer)
+      if (maxTimer !== null) clearTimeout(maxTimer)
+      apiActivityListeners.delete(evaluate)
+      resolve()
+    }
+
+    const evaluate = () => {
+      if (settled) return
+      if (inFlightApiRequests > 0) {
+        if (quietTimer !== null) {
+          clearTimeout(quietTimer)
+          quietTimer = null
+        }
+        return
+      }
+      if (quietTimer === null) {
+        quietTimer = setTimeout(finish, quietMs)
+      }
+    }
+
+    maxTimer = setTimeout(finish, timeoutMs)
+    apiActivityListeners.add(evaluate)
+    evaluate()
+  })
+}
+
+async function trackInFlightRequest<T>(fn: () => Promise<T>): Promise<T> {
+  inFlightApiRequests += 1
+  notifyApiActivityListeners()
+  try {
+    return await fn()
+  } finally {
+    inFlightApiRequests = Math.max(0, inFlightApiRequests - 1)
+    notifyApiActivityListeners()
+  }
+}
+
+// ============================================================================
 // Enhanced Fetch with Auth
 // ============================================================================
 
@@ -171,7 +245,14 @@ export interface FetchOptions extends RequestInit {
   signal?: AbortSignal      // For timeout/cancellation support
 }
 
-export async function fetchAPI<T>(
+export function fetchAPI<T>(
+  path: string,
+  options: FetchOptions = {}
+): Promise<T> {
+  return trackInFlightRequest(() => executeFetchAPI<T>(path, options))
+}
+
+async function executeFetchAPI<T>(
   path: string,
   options: FetchOptions = {}
 ): Promise<T> {

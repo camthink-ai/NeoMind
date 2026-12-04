@@ -29,6 +29,7 @@ import { chartColors as designChartColors, chartColorsHex } from '@/design-syste
 import type { DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
+import { useShareMode } from '../ShareModeContext'
 import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   aggregateData,
@@ -381,7 +382,7 @@ export const PieChart = memo(function PieChart({
   )
 })
 
-const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegend, showLabels, variant, innerRadius, outerRadius, effectiveColors, width, height }: {
+const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegend, showLabels, variant, innerRadius, outerRadius, effectiveColors, animate, width, height }: {
   chartData: PieData[]
   showTooltip: boolean
   showLegend: boolean
@@ -390,6 +391,7 @@ const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegen
   innerRadius: number | string
   outerRadius: number | string
   effectiveColors: readonly string[]
+  animate: boolean
   width: number
   height: number
 }) => {
@@ -417,8 +419,8 @@ const PieChartRenderer = createMemoRenderer(({ chartData, showTooltip, showLegen
         innerRadius={resolvedInnerRadius}
         outerRadius={outerRadius}
         dataKey="value"
-        isAnimationActive
-        animationDuration={600}
+        isAnimationActive={animate}
+        animationDuration={animate ? 600 : 0}
       >
         {chartData.map((entry, index) => (
           <Cell key={`cell-${index}`} fill={entry.color || effectiveColors[index % effectiveColors.length]} stroke="none" />
@@ -440,12 +442,14 @@ function PieChartWithDimensions({ chartData, showTooltip, showLegend, showLabels
   outerRadius: number | string
   effectiveColors: readonly string[]
 }) {
+  const { isSnapshot = false } = useShareMode()
+  const animate = !isSnapshot
   const { ref, width, height, turn } = useChartDimensions()
   const staggeredChartData = useStaggeredData(chartData, turn)
   return (
     <div ref={ref} style={{ width: '100%', height: '100%' }}>
       {width > 0 && height > 0 && (
-        <PieChartRenderer chartData={staggeredChartData} showTooltip={showTooltip} showLegend={showLegend} showLabels={showLabels} variant={variant} innerRadius={innerRadius} outerRadius={outerRadius} effectiveColors={effectiveColors} width={width} height={height} />
+        <PieChartRenderer chartData={staggeredChartData} showTooltip={showTooltip} showLegend={showLegend} showLabels={showLabels} variant={variant} innerRadius={innerRadius} outerRadius={outerRadius} effectiveColors={effectiveColors} animate={animate} width={width} height={height} />
       )}
     </div>
   )

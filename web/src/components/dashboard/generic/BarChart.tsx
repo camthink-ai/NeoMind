@@ -32,6 +32,7 @@ import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
+import { useShareMode } from '../ShareModeContext'
 import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   createChartTimeFormatter,
@@ -375,7 +376,7 @@ export const BarChart = memo(function BarChart({
   )
 })
 
-const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, width, height, uid }: {
+const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, animate, width, height, uid }: {
   data: any[]
   seriesInfo: { dataKey: string; name: string; color: string }[] | null
   showGrid: boolean
@@ -384,6 +385,7 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
   color?: string
   chartData: any[]
   stacked: boolean
+  animate: boolean
   width: number
   height: number
   uid: string
@@ -408,10 +410,10 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
         seriesInfo.map((info, i) => (
           // stackId groups the series into one stacked bar per category;
           // same constant for every series = stacked, omit = grouped.
-          <Bar key={info.dataKey} dataKey={info.dataKey} name={info.name} fill={`url(#bar-grad-${uid}-${i})`} radius={4} isAnimationActive animationDuration={600} stackId={stacked ? 'stack' : undefined} />
+          <Bar key={info.dataKey} dataKey={info.dataKey} name={info.name} fill={`url(#bar-grad-${uid}-${i})`} radius={4} isAnimationActive={animate} animationDuration={animate ? 600 : 0} stackId={stacked ? 'stack' : undefined} />
         ))
       ) : (
-        <Bar dataKey="value" fill={`url(#bar-grad-${uid}-0)`} radius={4} isAnimationActive animationDuration={600}>
+        <Bar dataKey="value" fill={`url(#bar-grad-${uid}-0)`} radius={4} isAnimationActive={animate} animationDuration={animate ? 600 : 0}>
           {chartData.some(d => d.color) && chartData.map((entry, index) => (
             <Cell key={`cell-${index}`} fill={entry.color || color || fallbackColors[index % fallbackColors.length]} />
           ))}
@@ -431,6 +433,8 @@ function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showL
   chartData: any[]
   stacked: boolean
 }) {
+  const { isSnapshot = false } = useShareMode()
+  const animate = !isSnapshot
   const { ref, width, height, turn } = useChartDimensions()
   const staggeredData = useStaggeredData(data, turn)
   const staggeredSeriesInfo = useStaggeredData(seriesInfo, turn)
@@ -439,7 +443,7 @@ function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showL
   return (
     <div ref={ref} style={{ width: '100%', height: '100%' }}>
       {width > 0 && height > 0 && (
-        <BarChartRenderer uid={uid} data={staggeredData} seriesInfo={staggeredSeriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={staggeredChartData} stacked={stacked} width={width} height={height} />
+        <BarChartRenderer uid={uid} data={staggeredData} seriesInfo={staggeredSeriesInfo} showGrid={showGrid} showTooltip={showTooltip} showLegend={showLegend} color={color} chartData={staggeredChartData} stacked={stacked} animate={animate} width={width} height={height} />
       )}
     </div>
   )

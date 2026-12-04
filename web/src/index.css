@@ -1519,6 +1519,19 @@ html {
   }
 }
 
+/* Snapshot capture mode: disable CSS transitions/animations so gauges,
+   progress bars, skeletons, and status pulses never get captured mid-frame. */
+[data-snapshot-root="true"],
+[data-snapshot-root="true"] *,
+[data-snapshot-root="true"] *::before,
+[data-snapshot-root="true"] *::after {
+  animation-duration: 0s !important;
+  animation-delay: 0s !important;
+  transition-duration: 0s !important;
+  transition-delay: 0s !important;
+  scroll-behavior: auto !important;
+}
+
 /* Tabular numerals app-wide — IoT/data app: device IDs, telemetry values,
    timestamps align in columns without digit-width jitter (1 vs 7 vs 0 no
    longer shift width). Linear-style default; override with the

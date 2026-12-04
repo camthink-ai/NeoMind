@@ -1605,7 +1605,18 @@ pub async fn capture_page_png_via_cdp(
                 }),
             )
             .await?;
-            tokio::time::sleep(Duration::from_millis(250)).await;
+            let _ = cdp_call(
+                &mut ws,
+                &mut next_id,
+                &egress,
+                "Runtime.evaluate",
+                serde_json::json!({
+                    "expression": "new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))",
+                    "awaitPromise": true,
+                }),
+            )
+            .await;
+            tokio::time::sleep(Duration::from_millis(100)).await;
         }
 
         let shot = cdp_call(

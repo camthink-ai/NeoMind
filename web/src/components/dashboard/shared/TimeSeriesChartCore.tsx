@@ -32,6 +32,7 @@ import { EmptyState, ErrorState } from './DefaultStates'
 import { WidgetCardFrame, type WidgetCardStyle } from './WidgetCardFrame'
 import { useChartDimensions, useStaggeredData, createMemoRenderer } from './chartHooks'
 import { useChartPipeline, alignMultiSource, type SeriesData } from './useChartPipeline'
+import { useShareMode } from '../ShareModeContext'
 import {
   isSeriesDataArray,
   isNumberArray,
@@ -177,6 +178,7 @@ interface RendererProps {
   warningThreshold?: number
   dangerThreshold?: number
   showPoints: boolean
+  animate: boolean
   width: number
   height: number
   uid: string
@@ -215,7 +217,7 @@ function buildYAxisDomain(yMin?: number, yMax?: number): [number | 'auto', numbe
 
 const LineChartRenderer = createMemoRenderer(({
   data, series, showGrid, showTooltip, showLegend, color, smooth, fillArea,
-  unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, width, height, uid,
+  unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, animate, width, height, uid,
 }: RendererProps) => {
   const domain = buildYAxisDomain(yMin, yMax)
   const yAxisWidth = computeYAxisWidth(data, series.length, unit)
@@ -251,7 +253,7 @@ const LineChartRenderer = createMemoRenderer(({
         const dotConfig = showPoints ? { r: 2.5, strokeWidth: 1.5 } : data.length <= 2 ? { r: 4, strokeWidth: 2 } : false
         return (
           <g key={i}>
-            {fillArea && <Area type={smooth ? 'monotone' : 'linear'} dataKey={`series${i}`} stroke="none" fill={`url(#line-grad-${uid}-${i})`} isAnimationActive animationDuration={800} />}
+            {fillArea && <Area type={smooth ? 'monotone' : 'linear'} dataKey={`series${i}`} stroke="none" fill={`url(#line-grad-${uid}-${i})`} isAnimationActive={animate} animationDuration={animate ? 800 : 0} />}
             <Line
               type={smooth ? 'monotone' : 'linear'}
               dataKey={`series${i}`}
@@ -260,8 +262,8 @@ const LineChartRenderer = createMemoRenderer(({
               strokeWidth={2}
               dot={dotConfig}
               connectNulls
-              isAnimationActive
-              animationDuration={800}
+              isAnimationActive={animate}
+              animationDuration={animate ? 800 : 0}
               activeDot={{ r: 4, className: 'fill-background stroke-[2px]' }}
               strokeLinejoin="round"
               strokeLinecap="round"
@@ -275,7 +277,7 @@ const LineChartRenderer = createMemoRenderer(({
 
 const AreaChartRenderer = createMemoRenderer(({
   data, series, showGrid, showTooltip, showLegend, color, smooth,
-  unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, width, height, uid,
+  unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints, animate, width, height, uid,
 }: Omit<RendererProps, 'fillArea'>) => {
   const domain = buildYAxisDomain(yMin, yMax)
   const yAxisWidth = computeYAxisWidth(data, series.length, unit)
@@ -319,8 +321,8 @@ const AreaChartRenderer = createMemoRenderer(({
             strokeWidth={2}
             fill={`url(#area-grad-${uid}-${i})`}
             dot={dotConfig}
-            isAnimationActive
-            animationDuration={800}
+            isAnimationActive={animate}
+            animationDuration={animate ? 800 : 0}
             strokeLinejoin="round"
             strokeLinecap="round"
             connectNulls
@@ -331,8 +333,10 @@ const AreaChartRenderer = createMemoRenderer(({
   )
 })
 
-function ChartWithDimensions(props: Omit<RendererProps, 'width' | 'height' | 'uid'> & { mode: 'line' | 'area' }) {
+function ChartWithDimensions(props: Omit<RendererProps, 'width' | 'height' | 'uid' | 'animate'> & { mode: 'line' | 'area' }) {
   const { mode, data, series, showGrid, showTooltip, showLegend, color, smooth, fillArea, unit, yMin, yMax, warningThreshold, dangerThreshold, showPoints } = props
+  const { isSnapshot = false } = useShareMode()
+  const animate = !isSnapshot
   const { ref, width, height, turn } = useChartDimensions()
   const staggeredData = useStaggeredData(data, turn)
   const staggeredSeries = useStaggeredData(series, turn)
@@ -357,6 +361,7 @@ function ChartWithDimensions(props: Omit<RendererProps, 'width' | 'height' | 'ui
             warningThreshold={warningThreshold}
             dangerThreshold={dangerThreshold}
             showPoints={showPoints}
+            animate={animate}
             width={width}
             height={height}
           />
@@ -377,6 +382,7 @@ function ChartWithDimensions(props: Omit<RendererProps, 'width' | 'height' | 'ui
             warningThreshold={warningThreshold}
             dangerThreshold={dangerThreshold}
             showPoints={showPoints}
+            animate={animate}
             width={width}
             height={height}
           />

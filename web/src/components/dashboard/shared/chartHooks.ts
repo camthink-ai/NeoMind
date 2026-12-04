@@ -1,6 +1,7 @@
 // Chart sizing/stagger/memoization hooks — split from ChartContainer.tsx
 // (react-refresh requires component files to export only components).
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
+import { useShareMode } from '../ShareModeContext'
 
 // Global stagger counter — each chart gets a unique turn
 // When all charts unmount, the counter resets to prevent unbounded growth
@@ -11,6 +12,7 @@ const activeTurns = new Set<number>()
 const MAX_STAGGER_TURN = 20
 
 export function useChartDimensions() {
+  const { isSnapshot = false } = useShareMode()
   const ref = useRef<HTMLDivElement>(null)
   const [dims, setDims] = useState({ width: 0, height: 0 })
 
@@ -39,24 +41,34 @@ export function useChartDimensions() {
       }
     }
 
-    // Stagger initial measurement: wait for (turn + 1) RAFs
-    // This prevents all charts from rendering SVG in the same frame
     let rafId: number | null = null
-    let remaining = turnRef.current + 1
+    let initialDone = isSnapshot
 
-    const scheduleMeasure = () => {
-      if (remaining > 0) {
-        remaining--
-        rafId = requestAnimationFrame(scheduleMeasure)
-      } else {
-        measure()
-        initialDone = true
+    if (isSnapshot) {
+      // Snapshot capture: measure synchronously without RAF stagger so charts
+      // mount SVG immediately, with one RAF fallback if layout isn't committed yet.
+      measure()
+      if (el.clientWidth === 0 || el.clientHeight === 0) {
+        rafId = requestAnimationFrame(measure)
       }
+    } else {
+      // Stagger initial measurement: wait for (turn + 1) RAFs
+      // This prevents all charts from rendering SVG in the same frame
+      let remaining = turnRef.current + 1
+
+      const scheduleMeasure = () => {
+        if (remaining > 0) {
+          remaining--
+          rafId = requestAnimationFrame(scheduleMeasure)
+        } else {
+          measure()
+          initialDone = true
+        }
+      }
+      rafId = requestAnimationFrame(scheduleMeasure)
     }
-    rafId = requestAnimationFrame(scheduleMeasure)
 
     // After initial measurement, use ResizeObserver for size changes
-    let initialDone = false
     const ro = new ResizeObserver(() => {
       if (!initialDone) return // Skip RO during stagger phase
       measure()
@@ -70,7 +82,7 @@ export function useChartDimensions() {
       activeTurns.delete(turnRef.current)
       if (activeTurns.size === 0) chartTurn = 0
     }
-  }, [])
+  }, [isSnapshot])
 
   return { ref, width: dims.width, height: dims.height, turn: turnRef.current }
 }
@@ -83,9 +95,11 @@ export function useChartDimensions() {
  * SVG in the same frame, which causes 6000ms+ frame spikes in WKWebView.
  */
 export function useStaggeredData<T>(data: T, turn: number): T {
+  const { isSnapshot = false } = useShareMode()
   const [rendered, setRendered] = useState(data)
 
   useEffect(() => {
+    if (isSnapshot) return
     let remaining = turn + 1
     let rafId: number
     const schedule = () => {
@@ -98,9 +112,9 @@ export function useStaggeredData<T>(data: T, turn: number): T {
     }
     rafId = requestAnimationFrame(schedule)
     return () => cancelAnimationFrame(rafId)
-  }, [data, turn])
+  }, [data, turn, isSnapshot])
 
-  return rendered
+  return isSnapshot ? data : rendered
 }
 
 /**

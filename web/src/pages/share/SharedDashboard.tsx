@@ -12,7 +12,7 @@ import type { ReactNode, ErrorInfo } from 'react'
 import { useParams, useSearchParams } from 'react-router-dom'
 import { useTranslation } from 'react-i18next'
 import i18n from '@/i18n/config'
-import { fetchAPI } from '@/lib/api'
+import { fetchAPI, waitForApiIdle } from '@/lib/api'
 import { AlertTriangle, Eye, Zap, EyeOff, Camera, Loader2, Languages, Check } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
@@ -201,21 +201,55 @@ export function SharedDashboard() {
     }
   }, [isSnapshotMode, snapshotTheme])
 
-  // Signal data-snapshot-ready once components, fonts, images, and charts settle
+  // Signal data-snapshot-ready once components, widget API requests, fonts, images, and charts settle
   useEffect(() => {
     if (!isSnapshotMode || loading || !data) return
     const hasComponents = (data.dashboard.components?.length ?? 0) > 0
     if (hasComponents && !contentReady) return
 
     let cancelled = false
+    const waitFrames = (count: number) =>
+      new Promise<void>((resolve) => {
+        let remaining = count
+        const step = () => {
+          if (cancelled || remaining <= 0) {
+            resolve()
+            return
+          }
+          remaining -= 1
+          if (typeof requestAnimationFrame === 'function') {
+            requestAnimationFrame(step)
+          } else {
+            setTimeout(step, 16)
+          }
+        }
+        step()
+      })
+
     const waitAndMarkReady = async () => {
       try {
-        if (typeof document !== 'undefined' && 'fonts' in document) {
+        // 1. Let newly mounted DashboardGrid widgets run their effects and start API requests
+        await waitFrames(2)
+        if (cancelled) return
+
+        // 2. Wait for widget API calls (telemetry, system stats, device current values, etc.) to settle
+        if (hasComponents) {
+          await waitForApiIdle({ quietMs: 200, timeoutMs: 5000 })
+          if (cancelled) return
+        }
+
+        // 3. Flush React state updates from fetched data into the DOM (post-fetch images & SVG charts)
+        await waitFrames(2)
+        if (cancelled) return
+
+        if (typeof document !== 'undefined' && 'fonts' in document && document.fonts) {
           await Promise.race([
-            (document as any).fonts.ready,
+            document.fonts.ready,
             new Promise((r) => setTimeout(r, 1500)),
           ])
+          if (cancelled) return
         }
+
         const rootEl = captureRef.current
         if (rootEl) {
           const allImgs = Array.from(rootEl.querySelectorAll('img'))
@@ -238,9 +272,12 @@ export function SharedDashboard() {
               ),
               new Promise((r) => setTimeout(r, 2500)),
             ])
+            if (cancelled) return
           }
         }
-        await new Promise((r) => setTimeout(r, hasComponents ? 600 : 100))
+
+        // 4. Final frame commit for Recharts SVG and layout stabilization
+        await waitFrames(2)
       } finally {
         if (!cancelled) setSnapshotReady(true)
       }
@@ -324,6 +361,12 @@ export function SharedDashboard() {
       proxyCleanupRef.current = null
     }
   }, [token])
+
+  const allowInteractive = data?.permissions.allow_interactive ?? false
+  const shareModeValue = useMemo(
+    () => ({ isShared: true, allowInteractive, isSnapshot: isSnapshotMode }),
+    [allowInteractive, isSnapshotMode],
+  )
 
   // Loading state
   if (loading) {
@@ -447,7 +490,7 @@ export function SharedDashboard() {
       <div className={isSnapshotMode ? 'flex-1 overflow-visible p-4 relative' : 'flex-1 overflow-auto p-4 pb-safe relative'}>
         {data.dashboard.components && data.dashboard.components.length > 0 ? (
           <div ref={captureRef} className="w-full">
-            <ShareModeProvider value={{ isShared: true, allowInteractive: isInteractive }}>
+            <ShareModeProvider value={shareModeValue}>
               <SharedDashboardContent
                 dashboard={data.dashboard}
                 isSnapshotMode={isSnapshotMode}
@@ -546,9 +589,9 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
   }, [fetchDevices, fetchDeviceTypes, fetchDevicesCurrentBatch, isSnapshotMode])
 
   // Polling: refresh device current values every 30s for real-time updates
-  // (shared dashboard has no WebSocket, so we poll instead)
+  // (shared dashboard has no WebSocket, so we poll instead; skip in snapshot mode)
   useEffect(() => {
-    if (!ready) return
+    if (!ready || isSnapshotMode) return
     const interval = setInterval(async () => {
       try {
         const devices = useStore.getState().devices
@@ -560,7 +603,7 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
       }
     }, 30_000)
     return () => clearInterval(interval)
-  }, [ready, fetchDevicesCurrentBatch])
+  }, [ready, isSnapshotMode, fetchDevicesCurrentBatch])
 
   const gridComponents = useMemo(
     () =>
