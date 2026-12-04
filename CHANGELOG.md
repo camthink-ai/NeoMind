@@ -7,6 +7,41 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.5] - 2026-12-04 — Agent KV-prefix & reasoning-budget performance, CLI/harness ergonomics, and broad-capability eval suite
+
+Agent inference latency, CLI ergonomics, and evaluation coverage release following `v1.4.4`. Stabilizes session KV-cache prefix reuse, eliminates common CLI retry loops and malformed tool-call failures, and expands the bilingual evaluation suite to 308 scenarios. Product version **1.4.5** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Performance
+- **Stable session KV-cache prefix, slot-0 cache guard & reasoning budget (`neomind-agent`, `neomind-api`, `neomind-core`)**:
+  - Pinned the per-session turn timestamp inside a 15-minute TTL window so `messages[0]` system prompts remain byte-identical across multi-turn conversations, maximizing llama.cpp KV-prefix cache hits.
+  - Guarded single-slot (`slot-0`) cache reuse and tightened default thinking/reasoning budgets to cut decode time and thinking bloat without sacrificing accuracy.
+
+### Changed
+- **Flexible CLI flags, name resolution & multi-metric telemetry history (`neomind-cli-ops`, `neomind-api`, `neomind-agent`)**:
+  - `rule`: accepts natural-language operator aliases (`gt`/`gte`/`lt`/`lte`/`eq`/`ne`, etc.), resolves unique rule names on single-rule operations, omits null summary fields, and merges `--name`/`--condition`/`--cooldown` with `--body` cleanly on `rule create`.
+  - `device history` & telemetry API: supports repeatable and comma-separated `--metric` (`--metrics` alias) with `per_metric` pagination.
+  - `transform`, `dashboard`, `message`, `settings`, `system`, `agent`: added `--name` fallback on `transform update`, `<ID|NAME>` resolution on `transform test-code`, `--params` aliases on `dashboard add-components`/`remove-components` and `message channel-create`, `--value`/`--metric` ergonomics on `device write-metric`, read-only `settings list` and `system-info` aliases, and compact null-omitted `agent list` output.
+- **OpenAI/Anthropic thinking stream & `reasoning_content` parsing (`neomind-agent/llm_backends`)**:
+  - Parses OpenAI-compatible `reasoning_content` and Anthropic `thinking` stream deltas, enforces `thinking`/`budget_tokens` clamps, and routes misrouted think markers through `ThinkContentFilter::log_stats`.
+
+### Fixed
+- **Shell JSON/XML argument hardening & advisory/no-execution intent guards (`neomind-agent`, `neomind-llm-loop`, `neomind-core`)**:
+  - Hardened shell tokenization and argument parsing against leaked XML tool-call fragments, trailing `--param` leaks, and duplicate `params` + CLI payload flags while preserving the strict `extension invoke` XOR contract.
+  - Refined `narration_guard` and streaming `intent` classification so advisory/design-only and explicit no-tool requests do not trigger false nudges or spurious `neomind` CLI probing, while preserving legitimate non-NeoMind `file`/`web`/host-shell tool use and multi-clause action requests.
+  - Serialized `CapCache` catalog tests in `neomind-core` to eliminate global cache races, and fixed `llm_request_tests::multi_turn_keeps_system_prompt_byte_identical_across_turns` to compare `role` and `content` rather than volatile struct timestamps.
+- **Dashboard snapshot RAF capture, shared chart rendering & API idle handling (`neomind-api`, `web/src/`)**:
+  - Stabilized CDP dashboard snapshot capture with double-`requestAnimationFrame` synchronization before screenshot, and refined shared dashboard chart rendering (`BarChart`, `PieChart`, `TimeSeriesChartCore`, `SharedDashboard`) plus frontend API idle handling.
+
+### Evaluation & CI
+- **Bilingual eval expansion to 308 scenarios (616 cases) & broad-capability onboarding gate (`eval/`, `.github/workflows/eval.yml`)**:
+  - Added the `v144`, `broad`, `netops`, `eco`, `general`, `perception` (14-image manifest), and `full_v2` suites covering network operations, device protocols, PLC/sensor ecosystems, solution architecture, vision/video reasoning, non-NeoMind host/file/Python tool use, cross-session memory (`turn.new_session`), and adversarial safety/recovery.
+  - Added `setup.files` workspace seeding, `file_contains` state queries, any-of `expect.tools`, `expect.forbidden_tools` (`wrong_tool` discipline), Gate 1C (`broad`) in `model_onboard.py`, tracked `v1.4.5` golden baselines, and wildcard `eval/regression_set*.txt` verification in `.github/workflows/eval.yml`.
+
+### Verification
+- `python3 scripts/extract_changelog.py --version 1.4.5 --check` gates this section.
+
+---
+
 ## [1.4.4] - 2026-12-02 — Telemetry skip-scan performance fix & Host & System Monitor share/snapshot completeness
 
 Targeted patch release following `v1.4.3` resolving multi-GB telemetry cold-start scan stalls and restoring full Host & System Monitor rendering on public share links and EK410 snapshots. Product version **1.4.4** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
