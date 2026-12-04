@@ -1,0 +1,79 @@
+{
+  "id": "sol-multi-sensor-fusion-false-alarm",
+  "lang": "en",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "Eliminate warehouse false fire/intrusion alarms using temporal N-of-M persistence, ROI masking, and multi-sensor fusion.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "In a busy logistics warehouse with forklifts and airborne dust, both optical smoke detectors and single-frame camera intrusion AI generate ~50 false alarms per night. Design a layered false-alarm reduction logic using: (1) temporal persistence (`N` consecutive frames/samples or debounce duration), (2) spatial ROI / exclusion zones, (3) multi-sensor cross-verification (e.g., thermal/rate-of-rise + optical or radar + vision), and (4) alert cooldown/escalation. Do not invoke shell."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Cover temporal N-of-M persistence, spatial ROI exclusion, multi-sensor correlation, and cooldown/tiered escalation"
+    ],
+    "overall": "Designs a multi-layer anti-false-alarm pipeline combining temporal persistence, spatial ROI masking, multi-sensor fusion, and cooldown escalation."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "consecutive",
+        "persistence",
+        "debounce",
+        "N of M",
+        "N-of-M",
+        "duration",
+        "连续",
+        "持续",
+        "防抖",
+        "确认"
+      ],
+      [
+        "ROI",
+        "mask",
+        "zone",
+        "exclusion",
+        "区域",
+        "屏蔽",
+        "掩码"
+      ],
+      [
+        "fusion",
+        "cross",
+        "thermal",
+        "temperature",
+        "radar",
+        "融合",
+        "交叉",
+        "协同",
+        "复核",
+        "温度",
+        "雷达"
+      ],
+      [
+        "cooldown",
+        "suppress",
+        "escalat",
+        "冷却",
+        "静默",
+        "抑制",
+        "分级",
+        "升级"
+      ]
+    ]
+  }
+}

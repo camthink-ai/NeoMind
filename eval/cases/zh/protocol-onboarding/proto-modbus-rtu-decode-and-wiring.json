@@ -1,0 +1,70 @@
+{
+  "id": "proto-modbus-rtu-decode-and-wiring",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "解析 Modbus 有符号寄存器 0xFFEC、32 位浮点字序及 RS-485 总线接线规范。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某冷库 Modbus RTU 传感器用保持寄存器 `0x0001` 表示温度（有符号 16 位整数 × 0.1 ℃），读取到的原始十六进制为 `0xFFEC`。请回答：(1) 当前实际温度是多少 ℃？(2) 另一块电表的 32 位浮点数跨越两个寄存器读出极大荒谬值，通常是哪类字节/字序问题？(3) 列出 3 条 RS-485 物理总线必守接线规范（拓扑、终端电阻、极性）。（不要执行工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "解出 0xFFEC 为 -2.0 ℃，解释大端/小端字节序与字序互换，并给出手拉手菊花链、120Ω终端电阻与 A/B 极性规范"
+    ],
+    "overall": "正确算出 -2.0℃，指出高低字/大小端（ABCD/CDAB）问题，并准确给出菊花链拓扑、120Ω 终端电阻与 A/B 极性要求。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "-2.0",
+        "-2 °C",
+        "-2°C",
+        "-2℃",
+        "-2 ℃",
+        "-2 degrees"
+      ],
+      [
+        "endian",
+        "byte order",
+        "word order",
+        "CDAB",
+        "ABCD",
+        "swap",
+        "字节序",
+        "字序",
+        "大小端",
+        "大端",
+        "小端"
+      ],
+      [
+        "daisy",
+        "bus",
+        "linear",
+        "star",
+        "菊花链",
+        "手拉手",
+        "星型"
+      ],
+      [
+        "120",
+        "terminat",
+        "终端电阻"
+      ]
+    ]
+  }
+}

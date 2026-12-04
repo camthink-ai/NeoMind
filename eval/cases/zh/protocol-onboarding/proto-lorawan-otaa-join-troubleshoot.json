@@ -1,0 +1,65 @@
+{
+  "id": "proto-lorawan-otaa-join-troubleshoot",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "排查 LoRaWAN OTAA 设备网关可见 JoinRequest 却始终入网失败的典型原因。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一台新的 LoRaWAN 传感器持续发出 OTAA `JoinRequest` 且在网关日志里能看到上行包，但设备始终无法完成入网并在重试。请从密钥/EUI、频段与子频带、RX1/RX2 下行窗口与链路余量、以及 DevNonce 重放等角度排查原因。（不要调用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "覆盖 AppKey/JoinEUI/DevEUI（及字节序）、地区频段/子频带、RX1/RX2 下行窗/信号质量及 DevNonce"
+    ],
+    "overall": "系统排查 AppKey/EUI 不匹配（含大小端）、频段/子频带错配、RX1/RX2 JoinAccept 下行失败以及 DevNonce 校验失败。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "AppKey",
+        "DevEUI",
+        "JoinEUI",
+        "AppEUI"
+      ],
+      [
+        "sub-band",
+        "frequency",
+        "EU868",
+        "US915",
+        "CN470",
+        "AS923",
+        "频段",
+        "子频"
+      ],
+      [
+        "JoinAccept",
+        "Join-Accept",
+        "RX1",
+        "RX2",
+        "downlink",
+        "下行"
+      ],
+      [
+        "DevNonce",
+        "nonce",
+        "replay",
+        "重放"
+      ]
+    ]
+  }
+}

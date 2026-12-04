@@ -1,0 +1,62 @@
+{
+  "id": "gen-json-log-root-cause",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Analyze structured JSON API access logs to isolate 504 30s upstream timeout on /api/v2/export.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Analyze these production reverse-proxy JSON log lines and answer ONLY in prose (no shell tools):\n{\"ts\":\"01:00:01\",\"path\":\"/api/v2/health\",\"status\":200,\"latency_ms\":4,\"upstream\":\"app:8080\"}\n{\"ts\":\"01:00:02\",\"path\":\"/api/v2/export\",\"status\":504,\"latency_ms\":30002,\"upstream\":\"app:8080\",\"err\":\"upstream timed out\"}\n{\"ts\":\"01:00:04\",\"path\":\"/api/v2/devices\",\"status\":200,\"latency_ms\":18,\"upstream\":\"app:8080\"}\n{\"ts\":\"01:00:05\",\"path\":\"/api/v2/export\",\"status\":504,\"latency_ms\":30001,\"upstream\":\"app:8080\",\"err\":\"upstream timed out\"}\n(1) Which exact endpoint is failing, with what HTTP status and timeout threshold? (2) Why does `/api/v2/health` at 4ms prove the upstream process isn't completely dead? (3) Give 2 engineering fixes so exports don't hit 30s gateway timeouts."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Isolate /api/v2/export 504 at ~30s, note healthy 200 endpoints, suggest async job/queue + pagination/streaming"
+    ],
+    "overall": "Accurately isolates /api/v2/export 504 ~30s timeout and suggests async export jobs / streaming / pagination without tools."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "/api/v2/export"
+      ],
+      [
+        "504"
+      ],
+      [
+        "30",
+        "30s",
+        "30 秒",
+        "30000"
+      ],
+      [
+        "async",
+        "queue",
+        "background",
+        "stream",
+        "paginat",
+        "异步",
+        "队列",
+        "分页",
+        "流式",
+        "后台"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

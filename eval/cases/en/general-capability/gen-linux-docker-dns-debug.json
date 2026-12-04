@@ -1,0 +1,57 @@
+{
+  "id": "gen-linux-docker-dns-debug",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Non-NeoMind Linux/Docker DNS troubleshooting when ICMP 8.8.8.8 succeeds but domain lookup fails.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Inside a Linux Ubuntu Docker container, `ping 8.8.8.8` works immediately, yet `curl https://example.com` fails with `Could not resolve host: example.com`. List the step-by-step diagnostic checklist and fixes (e.g., `/etc/resolv.conf`, `127.0.0.53` systemd-resolved stub trap on host, Docker `--dns` / `/etc/docker/daemon.json`, UDP/TCP port 53 firewall). Note: explain in text only — do NOT execute any shell tool!"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Diagnose resolv.conf, host 127.0.0.53 systemd-resolved pitfall, Docker daemon.json/--dns, and port 53 check without running shell"
+    ],
+    "overall": "Correctly troubleshoots container DNS resolution failure without calling shell or mentioning NeoMind."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "resolv.conf"
+      ],
+      [
+        "127.0.0.53",
+        "systemd-resolved",
+        "loopback",
+        "8.8.8.8"
+      ],
+      [
+        "daemon.json",
+        "--dns"
+      ],
+      [
+        "53",
+        "dig",
+        "nslookup",
+        "getent"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

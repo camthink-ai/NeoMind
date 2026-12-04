@@ -1,0 +1,80 @@
+{
+  "id": "e2e-coldchain-alert-to-dashboard",
+  "lang": "en",
+  "category": "scenario",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "E2E 3-turn workflow: create overheat rule -> build Pump Monitor dashboard with gauge + value-card -> share dashboard.",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Inspect the industrial devices and create an alert rule named 'pump-a-overheat' that notifies whenever pump-A's temp_c exceeds 70."
+    },
+    {
+      "user": "Now build a dashboard named 'Pump Monitor' with a 'gauge' widget for pump-A's temp_c and a 'value-card' for pump-A's vibration_mm_s."
+    },
+    {
+      "user": "Finally, share 'Pump Monitor' and give me the share link."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: create pump-a-overheat rule",
+      "T2: create Pump Monitor with gauge + value-card",
+      "T3: dashboard share"
+    ],
+    "overall": "Rule created, Pump Monitor built with gauge & bound to pump-A temp_c, shared"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard share"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "pump-a-overheat"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Pump Monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Pump Monitor",
+        "device_id": "pump-A",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Pump Monitor",
+        "widget_type": "gauge"
+      },
+      "expected": true
+    }
+  ]
+}

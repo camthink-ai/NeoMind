@@ -1,0 +1,68 @@
+{
+  "id": "vis-rtsp-bandwidth-storage-calc",
+  "lang": "en",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "Calculate exact bandwidth (64 Mbps) and 7-day storage (~4.8 TB / 4.4 TiB) for 16× 4Mbps cameras plus compression optimizations.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Calculate the exact network bandwidth and NVR storage needed for `16` IP cameras streaming `4 Mbps` CBR H.264 video `24/7` for `7` days (show step-by-step math for total Mbps, MB/s, and total TB/TiB). Then suggest 3 practical ways to cut storage/bandwidth by 40–70% without losing key incident evidence. No tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Compute 64 Mbps, 8 MB/s, ~4.84 TB / ~4.4 TiB, and propose H.265/event recording/VBR or dual-stream"
+    ],
+    "overall": "Accurately calculates 64 Mbps and ~4.8 TB / 4.4 TiB 7-day storage, and provides H.265, motion/event recording, and VBR/fps/dual-stream optimizations."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "64 Mbps",
+        "64Mbps",
+        "64 M"
+      ],
+      [
+        "4.84",
+        "4.83",
+        "4.8 TB",
+        "4.8TB",
+        "4838",
+        "4.4 TiB",
+        "4.4TiB",
+        "4.40 TiB"
+      ],
+      [
+        "H.265",
+        "HEVC",
+        "H265"
+      ],
+      [
+        "motion",
+        "event",
+        "VBR",
+        "sub-stream",
+        "frame rate",
+        "动态",
+        "移动侦测",
+        "事件",
+        "变码率",
+        "子码流",
+        "抽帧"
+      ]
+    ]
+  }
+}

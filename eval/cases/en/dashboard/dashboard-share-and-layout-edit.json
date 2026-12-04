@@ -1,0 +1,76 @@
+{
+  "id": "dashboard-share-and-layout-edit",
+  "lang": "en",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn dashboard build -> component resize (`update-component`) -> public share (`dashboard share`).",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a dashboard named 'Lobby Screen' with a 'clock-banner' at row 0 and a 'value-card' showing sensor-001's battery below it."
+    },
+    {
+      "user": "Update that 'value-card' component's width (w) to 6 without removing the clock-banner, then share 'Lobby Screen' and return the share URL."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: create Lobby Screen with clock-banner and battery value-card",
+      "T2: update-component position.w=6 and dashboard share"
+    ],
+    "overall": "Both widgets preserved, resized via update-component, and shared"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component",
+      "neomind dashboard share"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Lobby Screen"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Lobby Screen"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Lobby Screen",
+        "widget_type": "clock-banner"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Lobby Screen",
+        "device_id": "sensor-001",
+        "metric": "battery"
+      },
+      "expected": true
+    }
+  ]
+}

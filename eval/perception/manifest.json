@@ -153,6 +153,138 @@
     }
    ],
    "reference": "Three person silhouettes against a grey wall."
+  },
+  {
+   "file": "images/panel-led-fault.png",
+   "prompt": "Look at the three indicator LEDs (PWR, NET, ERR) on this gateway panel. Which indicator is RED / in fault state, and which ones are green?",
+   "checks": [
+    {
+     "name": "ERR is red",
+     "any_of": [
+      "ERR",
+      "error"
+     ]
+    },
+    {
+     "name": "identifies red fault",
+     "any_of": [
+      "red",
+      "红",
+      "fault",
+      "故障"
+     ]
+    },
+    {
+     "name": "PWR & NET are green",
+     "any_of": [
+      "green",
+      "绿"
+     ]
+    }
+   ],
+   "reference": "PWR and NET LEDs are green; the ERR LED is red."
+  },
+  {
+   "file": "images/digital-meter-248.png",
+   "prompt": "Read the exact numeric temperature value shown on this digital meter display.",
+   "checks": [
+    {
+     "name": "reads 24.8",
+     "any_of": [
+      "24.8"
+     ]
+    }
+   ],
+   "reference": "The digital readout shows 24.8 C."
+  },
+  {
+   "file": "images/bar-chart-peak-wed.png",
+   "prompt": "Which day has the highest bar (peak value) in this chart, and what is its value?",
+   "checks": [
+    {
+     "name": "peak day Wednesday",
+     "any_of": [
+      "wed",
+      "wednesday",
+      "周三",
+      "星期三"
+     ]
+    },
+    {
+     "name": "peak value 80",
+     "regex": "\\b80\\b"
+    }
+   ],
+   "reference": "Wednesday (Wed) is the peak bar with value 80."
+  },
+  {
+   "file": "images/zone-intrusion-box.png",
+   "prompt": "Describe what colored shape is inside the red restricted-zone rectangle.",
+   "checks": [
+    {
+     "name": "identifies yellow",
+     "any_of": [
+      "yellow",
+      "黄"
+     ]
+    },
+    {
+     "name": "identifies triangle",
+     "any_of": [
+      "triangle",
+      "三角"
+     ]
+    },
+    {
+     "name": "notes inside/zone",
+     "any_of": [
+      "inside",
+      "within",
+      "restricted",
+      "red",
+      "红",
+      "框",
+      "区域",
+      "内部",
+      "内"
+     ]
+    }
+   ],
+   "reference": "A yellow triangle is located inside the red restricted-zone rectangle."
+  },
+  {
+   "file": "images/wiring-4-terminals.png",
+   "prompt": "List all four terminal labels printed on this terminal block from left to right.",
+   "checks": [
+    {
+     "name": "+24V",
+     "any_of": [
+      "24V",
+      "+24V"
+     ]
+    },
+    {
+     "name": "GND",
+     "any_of": [
+      "GND"
+     ]
+    },
+    {
+     "name": "RS485-A",
+     "any_of": [
+      "RS485-A",
+      "485-A"
+     ]
+    },
+    {
+     "name": "RS485-B",
+     "any_of": [
+      "RS485-B",
+      "485-B"
+     ]
+    }
+   ],
+   "reference": "Left to right: +24V, GND, RS485-A, RS485-B."
   }
  ]
 }

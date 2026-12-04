@@ -1,0 +1,63 @@
+{
+  "id": "vis-rtsp-webrtc-hls-latency",
+  "lang": "en",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "Compare browser live-view streaming protocols (HLS 6-15s lag vs WebRTC sub-second vs MSE/fMP4) + GOP keyframe impact.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Our camera streams `RTSP` on the LAN, and users view live video inside a modern web browser (which cannot play raw RTSP natively). (1) Why does transcoding/remuxing to `HLS` produce 6–15+ seconds of glass-to-glass latency? (2) Compare `WebRTC` (sub-second latency, UDP/NAT traversal via ICE/STUN/TURN) vs `HTTP-FLV / MSE (fMP4 over WebSocket)` when 20 concurrent users watch over WAN/NAT. (3) How does camera GOP / I-frame keyframe interval affect startup latency? Do not invoke tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Explain HLS segment buffering, compare WebRTC ICE/STUN/TURN vs MSE/WebSocket, and explain I-frame/GOP startup delay"
+    ],
+    "overall": "Explains HLS segment delay, contrasts WebRTC (with ICE/STUN/TURN) vs MSE/fMP4/FLV, and explains GOP/keyframe interval effect."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "segment",
+        "chunk",
+        "playlist",
+        "buffer",
+        "切片",
+        "分片",
+        "缓冲"
+      ],
+      [
+        "WebRTC"
+      ],
+      [
+        "STUN",
+        "TURN",
+        "ICE",
+        "NAT",
+        "穿透"
+      ],
+      [
+        "GOP",
+        "I-frame",
+        "keyframe",
+        "key-frame",
+        "关键帧",
+        "I帧",
+        "I 帧"
+      ]
+    ]
+  }
+}

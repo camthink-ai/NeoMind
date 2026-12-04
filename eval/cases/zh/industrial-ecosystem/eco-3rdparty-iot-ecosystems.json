@@ -1,0 +1,60 @@
+{
+  "id": "eco-3rdparty-iot-ecosystems",
+  "lang": "zh",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "梳理第三方主流开源设备生态（Tasmota/ESPHome、Zigbee2MQTT、ChirpStack）的本地集成架构。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "客户希望完全离线本地化集成现成开源硬件生态：(a) 刷了 Tasmota 或 ESPHome 的 Wi-Fi 智能插座，(b) 通过 Zigbee2MQTT 接入的电池传感器，(c) 接入 ChirpStack 的 LoRaWAN 节点。请分别说明这三套生态如何把硬件数据桥接到本地 MQTT/API（需涵盖 Zigbee 协调器/路由器网格与防睡眠掉线、ChirpStack NS 与解码器、Tasmota/ESPHome 本地主题或 API）。（不要运行工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "说清 Tasmota/ESPHome 本地 MQTT/API、Zigbee2MQTT 协调器与常电路由中继机制、以及 ChirpStack 网桥与 Payload Codec"
+    ],
+    "overall": "清晰说明 Tasmota/ESPHome 本地通信、Zigbee2MQTT 协调器+市电路由扩网、ChirpStack 网络服务器与解码推送链路。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Tasmota",
+        "ESPHome"
+      ],
+      [
+        "coordinator",
+        "router",
+        "mesh",
+        "协调器",
+        "路由器",
+        "中继",
+        "Mesh",
+        "网格"
+      ],
+      [
+        "ChirpStack"
+      ],
+      [
+        "codec",
+        "decode",
+        "packet forwarder",
+        "network server",
+        "解码",
+        "服务器"
+      ]
+    ]
+  }
+}

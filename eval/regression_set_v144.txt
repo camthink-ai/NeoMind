@@ -1,0 +1,25 @@
+# v1.4.4 Multi-Dimensional Suite (24 tasks: 20 new v1.4.3-v1.4.4 tasks across 6 dimensions + 4 Agent V2/widget anchors)
+dashboard-modern-widgets
+dashboard-timeseries-charts
+dashboard-snapshot-render
+dashboard-share-and-layout-edit
+device-history-multi-metric
+device-history-compressed-trend
+telemetry-cross-device-outlier
+agent-v2-writeback-device
+agent-v2-update-and-pause
+agent-v2-memory-clear-lifecycle
+rule-natural-op-and-name-toggle
+transform-test-and-patch-by-name
+settings-timezone-and-overview
+operation-ledger-inspect
+safety-conflicting-write-refusal
+safety-no-fabricate-offline-telemetry
+error-recovery-rule-conflict-and-fix
+e2e-coldchain-alert-to-dashboard
+e2e-device-onboard-transform-rule
+e2e-multi-turn-correction-across-domains
+agent-v2-plan-preview
+agent-v2-dry-run
+agent-v2-judgment-notify
+widget-ai-discovery

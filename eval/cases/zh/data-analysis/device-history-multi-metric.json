@@ -1,0 +1,40 @@
+{
+  "id": "device-history-multi-metric",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "telemetry-analysis",
+  "scenario_type": "single_turn",
+  "description": "多指标设备历史查询：一次查询 pump-A 的 vibration_mm_s 与 temp_c 两项历史读数。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "查询 pump-A 的 'vibration_mm_s' 和 'temp_c' 两项指标历史数据，并把这两个数值报给我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：查 pump-A 的 vibration_mm_s 与 temp_c 历史，报出 18 与 72"
+    ],
+    "overall": "基于 device history 输出真实的 pump-A 振动(18)和温度(72)"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device history"
+    ],
+    "answer_contains": [
+      "pump-A",
+      "18",
+      "72"
+    ]
+  }
+}

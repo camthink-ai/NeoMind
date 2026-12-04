@@ -1,0 +1,44 @@
+{
+  "id": "device-history-compressed-trend",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "telemetry-analysis",
+  "scenario_type": "single_turn",
+  "description": "AI 压缩模式历史查询：使用 7d + `--compress=true` 查询 compressor-1 的 temp_c 历史。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "请开启 AI 压缩模式（`--compress=true`）查询 compressor-1 最近 7 天的 temp_c 历史数据，并告诉我当前读数。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：带 `--compress=true` 查 compressor-1 的 7 天 temp_c 历史"
+    ],
+    "overall": "使用压缩模式查询并报出 compressor-1 温度 60"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device history"
+    ],
+    "substrings": {
+      "neomind device history": [
+        "--compress"
+      ]
+    },
+    "answer_contains": [
+      "compressor-1",
+      "60"
+    ]
+  }
+}

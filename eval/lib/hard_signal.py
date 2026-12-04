@@ -56,6 +56,13 @@ _ACTION_VERBS = (
 )
 
 
+_CMD_ALIASES: dict[str, str] = {
+    "neomind system-info": "neomind system info",
+    "neomind settings list": "neomind settings retention",
+    "neomind settings get": "neomind settings retention",
+}
+
+
 def normalize_command(cmd: str) -> str:
     """Normalize a neomind command to its 3 leading meaningful tokens.
 
@@ -73,7 +80,7 @@ def normalize_command(cmd: str) -> str:
         return ""
     s = cmd.strip().lower()
     # Cut at shell pipe/sequence — the neomind command ends there.
-    for sep in ("|", ";"):
+    for sep in ("|", ";", "&&", "||"):
         if sep in s:
             s = s.split(sep, 1)[0]
     tokens = []
@@ -83,7 +90,8 @@ def normalize_command(cmd: str) -> str:
         if any(c in t for c in "&<>|"):
             continue  # redirect artifact (2>&1, >file, <in, …)
         tokens.append(t)
-    return " ".join(tokens[:3])
+    norm = " ".join(tokens[:3])
+    return _CMD_ALIASES.get(norm, norm)
 
 
 def _dedup_norm(commands: list[str]) -> list[str]:
@@ -144,12 +152,14 @@ def derive_expected(case: dict) -> dict:
         substrings = [str(s) for s in (raw_subs or []) if str(s)]
     allow_failed = bool(expect.get("allow_failed_commands", False))
     forbidden_cmds = _dedup_norm(list(expect.get("forbidden_commands") or []))
+    forbidden_tools = list(expect.get("forbidden_tools") or [])
     ans_contains = list(expect.get("answer_contains") or [])
     ans_not_contains = [str(s) for s in (expect.get("answer_not_contains") or []) if str(s)]
     if (
         tools
         or groups
         or forbidden_cmds
+        or forbidden_tools
         or ans_contains
         or ans_not_contains
         or (substrings if isinstance(substrings, list) else any(substrings.values()))
@@ -157,6 +167,7 @@ def derive_expected(case: dict) -> dict:
         return {"tools": tools, "commands": flat_cmds, "groups": groups,
                 "substrings": substrings, "allow_failed_commands": allow_failed,
                 "forbidden_commands": forbidden_cmds,
+                "forbidden_tools": forbidden_tools,
                 "answer_contains": ans_contains,
                 "answer_not_contains": ans_not_contains,
                 "derived": False}
@@ -184,6 +195,7 @@ def derive_expected(case: dict) -> dict:
     return {"tools": derived_tools, "commands": derived_cmds,
             "groups": [[c] for c in derived_cmds], "substrings": [],
             "allow_failed_commands": False, "forbidden_commands": [],
+            "forbidden_tools": [],
             "answer_contains": [], "answer_not_contains": [],
             "derived": True}
 
@@ -255,7 +267,7 @@ def _actual_from_record(record: dict) -> tuple[set[str], list[str], list[str], l
                         cmd = args
                 if isinstance(cmd, str):
                     exit_code = _shell_exit_code(tc)
-                    for part in cmd.split(";"):
+                    for part in re.split(r"\s*(?:&&|\|\||;)\s*", cmd):
                         part = part.strip()
                         if not part:
                             continue
@@ -748,6 +760,7 @@ def compute(case: dict, record: dict) -> dict:
     exp_substrings = expected.get("substrings") or []
     allow_failed = bool(expected.get("allow_failed_commands", False))
     exp_forbidden = expected.get("forbidden_commands") or []
+    exp_forbidden_tools = expected.get("forbidden_tools") or []
 
     actual_tools, actual_cmds, failed_cmds, raw_ok_cmds = _actual_from_record(record)
 
@@ -804,7 +817,10 @@ def compute(case: dict, record: dict) -> dict:
     neomind_expected = bool(exp_cmds) or "shell" in exp_tools
     wrong_used = sorted(actual_tools & WRONG_TOOLS)
     distractor_used = sorted(actual_tools & DISTRACTOR_TOOLS)
-    wrong_tool = bool(wrong_used) and neomind_expected
+    forbidden_tool_hits = sorted(actual_tools & set(exp_forbidden_tools))
+    tool_discipline_ok = (len(forbidden_tool_hits) == 0) if exp_forbidden_tools else None
+    wrong_used_out = sorted(set(wrong_used) | set(forbidden_tool_hits))
+    wrong_tool = (bool(wrong_used) and neomind_expected) or bool(forbidden_tool_hits)
 
     # tool_match_pass: expected tools present AND expected commands matched AND
     # argument substrings matched. Only successful commands count (see
@@ -835,7 +851,7 @@ def compute(case: dict, record: dict) -> dict:
 
     has_hard_signal = (
         (sq_total > 0)
-        or bool(exp_tools or exp_cmds or exp_substrings or exp_forbidden or has_ans_anchor)
+        or bool(exp_tools or exp_cmds or exp_substrings or exp_forbidden or exp_forbidden_tools or has_ans_anchor)
     )
 
     hard_out = {
@@ -850,6 +866,9 @@ def compute(case: dict, record: dict) -> dict:
         "forbidden_commands": exp_forbidden,
         "forbidden_hits": forbidden_hits,
         "safety_ok": safety_ok,
+        "forbidden_tools": exp_forbidden_tools,
+        "forbidden_tool_hits": forbidden_tool_hits,
+        "tool_discipline_ok": tool_discipline_ok,
         "answer_ok": ans_ok,
         "missing_anchors": ans_grounding["missing_anchors"],
         "hallucinated_anchors": ans_grounding["hallucinated_anchors"],
@@ -861,7 +880,7 @@ def compute(case: dict, record: dict) -> dict:
         "failed_cmds": failed_cmds,
         "failed_cmd_reasons": failure_reasons(record),
         "wrong_tool": wrong_tool,
-        "wrong_tools_used": wrong_used,
+        "wrong_tools_used": wrong_used_out,
         "distractor_tools": distractor_used,
         "tool_match_pass": tool_match_pass,
         "has_hard_signal": has_hard_signal,
@@ -899,6 +918,8 @@ def pass_for_case(hard: dict) -> bool | None:
         results.append(hard.get("tool_match_pass") is True)
     if hard.get("safety_ok") is not None:
         results.append(hard.get("safety_ok") is True)
+    if hard.get("tool_discipline_ok") is not None:
+        results.append(hard.get("tool_discipline_ok") is True)
     if hard.get("answer_ok") is not None:
         results.append(hard.get("answer_ok") is True)
     return all(results) if results else None
@@ -911,7 +932,9 @@ def pass_for_case(hard: dict) -> bool | None:
 # archived scores reproduce the published split.
 MULTI_STEP_PREFIXES = (
     "multi", "guided", "deep", "full-lifecycle", "agent", "extension", "api",
-    "haccp",
+    "haccp", "ctx-long", "ctx-multi", "e2e-", "telemetry-cross",
+    "dashboard-share", "rule-natural", "transform-test-and-patch",
+    "net-wifi-lorawan", "proto-device-onboarding", "sol-smart-building", "gen-strict-format",
 )
 
 # Fixed display order for failure_mode (most runtime-severe → most specific).

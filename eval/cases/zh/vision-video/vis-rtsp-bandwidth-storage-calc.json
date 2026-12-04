@@ -1,0 +1,68 @@
+{
+  "id": "vis-rtsp-bandwidth-storage-calc",
+  "lang": "zh",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "精确计算 16 路 4Mbps H.264 摄像头 24×7 录制 7 天的总带宽（64 Mbps）与存储空间（约 4.8 TB / 4.4 TiB），并给出优化方法。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请精确计算 `16` 路 IP 摄像头均按 `4 Mbps` 固定码率（H.264 CBR）`24 小时×7 天` 连续录制所需：(1) 总网络带宽（Mbps / MB/s）；(2) 7 天累计存储总容量（TB 或 TiB，请写出计算步骤）；(3) 在不丢失关键异常证据的前提下，给出 3 种可将带宽或存储压降 40–70% 的常用工程策略。（勿用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "准确算出 64 Mbps、约 4.8 TB（4838 GB / 4.4 TiB），并建议 H.265、动检/事件触发录制与 VBR/主子码流策略"
+    ],
+    "overall": "准确算对 64 Mbps 与 4.8 TB（或 4.4 TiB）总容量，并提出 H.265、事件触发/移动侦测录制与 VBR/变帧率策略。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "64 Mbps",
+        "64Mbps",
+        "64 M"
+      ],
+      [
+        "4.84",
+        "4.83",
+        "4.8 TB",
+        "4.8TB",
+        "4838",
+        "4.4 TiB",
+        "4.4TiB",
+        "4.40 TiB"
+      ],
+      [
+        "H.265",
+        "HEVC",
+        "H265"
+      ],
+      [
+        "motion",
+        "event",
+        "VBR",
+        "sub-stream",
+        "frame rate",
+        "动态",
+        "移动侦测",
+        "事件",
+        "变码率",
+        "子码流",
+        "抽帧"
+      ]
+    ]
+  }
+}

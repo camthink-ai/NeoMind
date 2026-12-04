@@ -1,0 +1,62 @@
+{
+  "id": "dashboard-timeseries-charts",
+  "lang": "en",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "single_turn",
+  "description": "v1.4.4 dashboard timeseries + KPI binding: build Pump Trends with line-chart (temp_c) and kpi-group (vibration_mm_s) on pump-A.",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Create a dashboard named 'Pump Trends' with a 'line-chart' plotting pump-A's temp_c metric and a 'kpi-group' widget showing pump-A's vibration_mm_s."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: create Pump Trends with line-chart (pump-A temp_c) + kpi-group"
+    ],
+    "overall": "Pump Trends exists with line-chart and pump-A temp_c data binding"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Pump Trends"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Pump Trends",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Pump Trends",
+        "device_id": "pump-A",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

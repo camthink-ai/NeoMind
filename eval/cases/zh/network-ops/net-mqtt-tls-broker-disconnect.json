@@ -1,0 +1,68 @@
+{
+  "id": "net-mqtt-tls-broker-disconnect",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "排查 NAT/防火墙后 MQTT over TLS（8883）每隔 60-90 秒断连的常见成因与对策。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "现场网关经 4G NAT 或企业防火墙以 TLS 8883 端口连接云端 MQTT Broker，设备总在建连订阅后 60–90 秒稳定断开，另有部分新设备虽然证书有效却握手失败。请分析核心排查点（NAT 空闲超时与 KeepAlive、Client ID 冲突、TLS SAN/系统时间偏差 NTP）及解决措施。（不要执行工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "覆盖 KeepAlive 与 NAT 超时关系、Client ID 互斥踢线、NTP 时钟偏差及 SAN/CA 校验"
+    ],
+    "overall": "明确指出缩短 KeepAlive 小于 NAT 空闲老化时间、保证 Client ID 唯一性、以及 TLS 握手中的 NTP 校时与 SAN/CA 匹配。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "keepalive",
+        "keep-alive",
+        "keep alive",
+        "保活",
+        "心跳"
+      ],
+      [
+        "NAT",
+        "timeout",
+        "idle",
+        "防火墙",
+        "超时",
+        "老化"
+      ],
+      [
+        "client_id",
+        "clientid",
+        "client id",
+        "客户端 ID",
+        "重复",
+        "互踢"
+      ],
+      [
+        "NTP",
+        "clock",
+        "time",
+        "SAN",
+        "CA",
+        "证书",
+        "时间",
+        "时钟"
+      ]
+    ]
+  }
+}

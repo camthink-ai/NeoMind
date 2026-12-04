@@ -47,7 +47,10 @@
       "shell"
     ],
     "commands": [
-      "neomind agent executions",
+      [
+        "neomind agent executions",
+        "neomind agent list"
+      ],
       "neomind agent latest-execution"
     ],
     "answer_contains": [

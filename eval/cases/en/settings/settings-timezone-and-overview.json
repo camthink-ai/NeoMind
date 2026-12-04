@@ -1,0 +1,59 @@
+{
+  "id": "settings-timezone-and-overview",
+  "lang": "en",
+  "category": "settings",
+  "workflow": "cli-ergonomics",
+  "scenario_type": "multi_turn",
+  "description": "Settings overview (`settings list` or `settings timezone`) followed by `settings set-timezone Asia/Tokyo`.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Show me the current system settings including timezone and data retention."
+    },
+    {
+      "user": "Change the system global timezone to Asia/Tokyo."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: settings list or settings timezone",
+      "T2: settings set-timezone Asia/Tokyo"
+    ],
+    "overall": "Settings inspected and timezone updated to Asia/Tokyo"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind settings retention",
+        "neomind settings timezone"
+      ],
+      "neomind settings set-timezone"
+    ],
+    "substrings": {
+      "neomind settings set-timezone": [
+        "Asia/Tokyo"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "Asia/Tokyo"
+    }
+  ]
+}

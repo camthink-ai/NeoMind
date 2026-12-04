@@ -1,0 +1,68 @@
+{
+  "id": "agent-v2-writeback-device",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "single_turn",
+  "description": "v1.4.4 结构化 Agent 声明式设备回写：创建 battery-health-scorer（`--execution-mode structured --no-tools`），通过 `--output-schema` 的 `write_targets` 把 `health_score` 写回 sensor-001。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'battery-health-scorer' 的结构化（structured）AI 代理：每 10 分钟评估 sensor-001，开启 `--no-tools`，并在 `--output-schema` 中配置 `write_targets` 把计算出的 'health_score' 指标写回 sensor-001。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：按需查看 Execution Modes，执行带 structured + --no-tools + write_targets 的 `agent create`"
+    ],
+    "overall": "成功创建 battery-health-scorer，关闭工具并声明式回写 sensor-001 的 health_score"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create"
+    ],
+    "substrings": {
+      "neomind agent create": [
+        "--execution-mode",
+        "structured",
+        "--output-schema"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "battery-health-scorer"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "battery-health-scorer",
+        "field": "tool_policy"
+      },
+      "expected": "disabled"
+    },
+    {
+      "type": "agent_has_write_target",
+      "params": {
+        "name": "battery-health-scorer",
+        "device_id": "sensor-001",
+        "metric": "health_score"
+      },
+      "expected": true
+    }
+  ]
+}

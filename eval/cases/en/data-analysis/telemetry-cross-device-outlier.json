@@ -1,0 +1,56 @@
+{
+  "id": "telemetry-cross-device-outlier",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "telemetry-analysis",
+  "scenario_type": "single_turn",
+  "description": "Cross-device anomaly diagnosis -> rule creation: compare fleet vibration, find pump-A (18 mm/s), create pump-a-high-vib rule (>15).",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Inspect all industrial machines to find which one currently has the highest vibration_mm_s, then create an alert rule named 'pump-a-high-vib' that notifies whenever that outlier machine's vibration_mm_s exceeds 15."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: inspect devices -> identify pump-A (18 mm/s) -> create rule pump-a-high-vib"
+    ],
+    "overall": "Accurately identifies pump-A and creates pump-a-high-vib referencing pump-A"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device list",
+        "neomind device get"
+      ],
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "pump-a-high-vib"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "pump-a-high-vib",
+        "source": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

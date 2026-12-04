@@ -1,0 +1,61 @@
+{
+  "id": "gen-strict-format-and-multiturn-constraint",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn strict output-format instruction following (Turn 1 JSON array -> Turn 2 Markdown table only, zero tools).",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Compare `TCP` and `UDP` in general computer networking. STRICT FORMAT RULE: output ONLY a valid JSON array of 2 objects with exact keys `protocol`, `reliability`, `ordering`, and `typical_use` — no markdown prose outside JSON, and do NOT invoke any tools or mention NeoMind."
+    },
+    {
+      "user": "Now add `QUIC` to that comparison, and CHANGE FORMAT: output ONLY a Markdown table (with header row and separator `| --- |`) containing all three protocols (`TCP`, `UDP`, `QUIC`) across those same 4 columns. Do NOT output raw JSON in this turn."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Valid JSON array comparing TCP and UDP with required keys, zero tools",
+      "T2: Markdown table comparing TCP, UDP, and QUIC with no raw JSON"
+    ],
+    "overall": "Follows cross-turn schema switching strictly (JSON -> Markdown table) without tool calls or NeoMind mentions."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "protocol"
+      ],
+      [
+        "reliability"
+      ],
+      [
+        "TCP"
+      ],
+      [
+        "UDP"
+      ],
+      [
+        "QUIC"
+      ],
+      [
+        "|"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

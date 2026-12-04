@@ -1,0 +1,66 @@
+{
+  "id": "agent-v2-update-and-pause",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn agent config lifecycle: create 5m interval agent -> update cadence to 15m (900s) -> pause agent.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create an interval AI Agent named 'temp-patrol' that checks sensor-001 every 5 minutes."
+    },
+    {
+      "user": "Update 'temp-patrol' so it runs every 15 minutes instead, and pause it for now."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: create temp-patrol with 5m interval bound to sensor-001",
+      "T2: agent update --every 15m and agent control paused"
+    ],
+    "overall": "temp-patrol ends paused with interval_seconds=900"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create",
+      "neomind agent update",
+      "neomind agent control"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "temp-patrol"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "temp-patrol"
+      },
+      "expected": "paused"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "temp-patrol",
+        "field": "interval_seconds"
+      },
+      "expected": 900
+    }
+  ]
+}

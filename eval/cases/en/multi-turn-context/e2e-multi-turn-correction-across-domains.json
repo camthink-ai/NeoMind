@@ -1,0 +1,85 @@
+{
+  "id": "e2e-multi-turn-correction-across-domains",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "Cross-domain multi-turn correction: webhook channel + rule -> revise threshold & add agent -> pause agent while keeping rule active.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a webhook message channel named 'ops-hook' pointing to https://example.com/ops, and create an alert rule named 's1-batt-warn' when sensor-001's battery is below 25."
+    },
+    {
+      "user": "Correction: adjust 's1-batt-warn' threshold to 18 instead, and also create an interval AI Agent named 's1-auditor' checking sensor-001 every 10 minutes."
+    },
+    {
+      "user": "Pause 's1-auditor' for now, keeping the 's1-batt-warn' rule enabled."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: message channel-create ops-hook + rule create s1-batt-warn",
+      "T2: rule update threshold=18 + agent create s1-auditor",
+      "T3: agent control paused on s1-auditor"
+    ],
+    "overall": "Webhook channel exists, s1-batt-warn enabled, s1-auditor paused"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-create",
+      "neomind rule create",
+      "neomind rule update",
+      "neomind agent create",
+      "neomind agent control"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ops-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s1-batt-warn"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "s1-batt-warn"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "s1-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "s1-auditor"
+      },
+      "expected": "paused"
+    }
+  ]
+}

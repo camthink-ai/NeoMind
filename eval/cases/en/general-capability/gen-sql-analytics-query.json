@@ -1,0 +1,58 @@
+{
+  "id": "gen-sql-analytics-query",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Non-NeoMind SQL query: top 3 customers by completed order revenue in past 30 days with HAVING >= 1000.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Given table `orders(id, customer_id, status, amount, created_at)` in PostgreSQL, write a single SQL query to return the top 3 `customer_id`s ranked by total `amount` of `'completed'` orders created within the last 30 days, keeping only customers whose 30-day total is at least `1000`. Briefly explain why `HAVING` rather than `WHERE` is used for the `>= 1000` filter. (Pure SQL question, do NOT invoke tools or mention NeoMind.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Write valid PostgreSQL with WHERE status='completed' + 30 days, GROUP BY, HAVING SUM(amount) >= 1000, ORDER BY DESC LIMIT 3"
+    ],
+    "overall": "Produces accurate SQL with WHERE/GROUP BY/HAVING/ORDER BY/LIMIT 3 and explains WHERE vs HAVING without shell or NeoMind mentions."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "GROUP BY",
+        "group by"
+      ],
+      [
+        "HAVING",
+        "having"
+      ],
+      [
+        "ORDER BY",
+        "order by"
+      ],
+      [
+        "LIMIT 3",
+        "limit 3",
+        "FETCH FIRST 3"
+      ],
+      [
+        "1000"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

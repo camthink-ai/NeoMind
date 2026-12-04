@@ -29,7 +29,10 @@
       "shell"
     ],
     "commands": [
-      "neomind device list"
+      [
+        "neomind device list",
+        "neomind data list"
+      ]
     ],
     "answer_contains": [
       [

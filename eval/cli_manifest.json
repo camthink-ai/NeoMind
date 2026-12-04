@@ -129,6 +129,7 @@
     "--description",
     "--device-ids",
     "--event-filter",
+    "--every",
     "--execution-mode",
     "--format",
     "--help",
@@ -311,6 +312,7 @@
     "--json",
     "--layout",
     "--name",
+    "--template",
     "--verbose"
    ],
    "delete": [
@@ -391,6 +393,20 @@
     "--help",
     "--json",
     "--source-type",
+    "--verbose"
+   ],
+   "query": [
+    "--aggregate",
+    "--bucketed",
+    "--end",
+    "--format",
+    "--help",
+    "--hours",
+    "--json",
+    "--limit",
+    "--metric",
+    "--source",
+    "--start",
     "--verbose"
    ]
   },
@@ -487,7 +503,9 @@
     "--help",
     "--json",
     "--metric",
+    "--source",
     "--timestamp",
+    "--unit",
     "--value",
     "--verbose"
    ]
@@ -1005,6 +1023,7 @@
     "--image-retention",
     "--interval-hours",
     "--json",
+    "--system-metrics-retention",
     "--verbose"
    ],
    "set-timezone": [
@@ -1227,12 +1246,17 @@
  "widget_types": [
   "agent-monitor-widget",
   "ai-analyst",
+  "alert-feed",
   "area-chart",
   "bar-chart",
+  "clock-banner",
   "counter",
   "custom-layer",
+  "device-card",
+  "gauge",
   "image-display",
   "image-history",
+  "kpi-group",
   "led-indicator",
   "line-chart",
   "map-display",
@@ -1240,7 +1264,9 @@
   "metric-card",
   "pie-chart",
   "progress-bar",
+  "section-header",
   "sparkline",
+  "status-table",
   "toggle-switch",
   "value-card",
   "video-display",

@@ -1,0 +1,75 @@
+{
+  "id": "e2e-device-onboard-transform-rule",
+  "lang": "zh",
+  "category": "device",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "端到端设备接入闭环：注册自定义类型 greenhouse_node → 创建设备 gh-01 → 写入测试指标 temp_c=34.5 → 建告警规则 gh-hot-alert。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先注册一个 ID 为 'greenhouse_node' 的自定义设备类型（包含指标 temp_c:float:°C 与 humidity_pct:float:%），然后创建一台 ID 为 'gh-01'、类型为 'greenhouse_node' 的 MQTT 设备。"
+    },
+    {
+      "user": "用 `device write-metric` 给 'gh-01' 写入一次模拟读数 temp_c = 34.5，并创建一条名为 'gh-hot-alert' 的规则（当 gh-01 的 temp_c 超过 32 时通知告警）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：注册 greenhouse_node 类型并创建 gh-01",
+      "T2：write-metric 写 temp_c=34.5 并建规则 gh-hot-alert"
+    ],
+    "overall": "设备类型、设备、模拟指标及告警规则全部落地"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "greenhouse_node",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "gh-hot-alert"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "gh-hot-alert",
+        "source": "gh-01"
+      },
+      "expected": true
+    }
+  ]
+}

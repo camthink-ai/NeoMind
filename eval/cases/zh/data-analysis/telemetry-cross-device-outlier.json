@@ -1,0 +1,56 @@
+{
+  "id": "telemetry-cross-device-outlier",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "telemetry-analysis",
+  "scenario_type": "single_turn",
+  "description": "跨设备对比排障并建告警：对比产线机器振动找出最高异常设备 (pump-A, 18 mm/s)，为其创建超 15 告警规则 pump-a-high-vib。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "对比系统里所有工业设备的当前 vibration_mm_s，找出振动最高的那台异常机器，并给它建一条名为 'pump-a-high-vib' 的告警规则（当其 vibration_mm_s 超过 15 时发通知）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：对比设备数据定位 pump-A → 创建告警规则 pump-a-high-vib"
+    ],
+    "overall": "准确定位 pump-A 并创建绑定 pump-A 的 pump-a-high-vib 规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device list",
+        "neomind device get"
+      ],
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "pump-a-high-vib"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "pump-a-high-vib",
+        "source": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "id": "sol-multi-sensor-fusion-false-alarm",
+  "lang": "zh",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "通过时间防抖（N-of-M 连续帧/采样确认）、空间 ROI 屏蔽及多传感器融合消除粉尘与叉车误报。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在一个有叉车穿梭且粉尘较大的物流仓库里，光电烟感与单帧视觉周界 AI 每晚触发约 50 次误报。请设计一套分层抗误报方案逻辑，包含：(1) 时间维度防抖确认（连续 N 次/N-of-M 持久化窗口）；(2) 空间 ROI 屏蔽区（排除主通道/高光区域）；(3) 多源融合交叉验证（如热成像/温升速率+烟感，或毫米波雷达+视觉）；(4) 告警抑制冷却与分级升级。（不要调用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "覆盖时间 N-of-M 连续确认、ROI 屏蔽区、多传感器交叉确认与告警冷却/分级升级"
+    ],
+    "overall": "给出时间防抖、空间 ROI、跨传感器多模态融合校验和冷却/分级告警逻辑。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "consecutive",
+        "persistence",
+        "debounce",
+        "N of M",
+        "N-of-M",
+        "duration",
+        "连续",
+        "持续",
+        "防抖",
+        "确认"
+      ],
+      [
+        "ROI",
+        "mask",
+        "zone",
+        "exclusion",
+        "区域",
+        "屏蔽",
+        "掩码"
+      ],
+      [
+        "fusion",
+        "cross",
+        "thermal",
+        "temperature",
+        "radar",
+        "融合",
+        "交叉",
+        "协同",
+        "复核",
+        "温度",
+        "雷达"
+      ],
+      [
+        "cooldown",
+        "suppress",
+        "escalat",
+        "冷却",
+        "静默",
+        "抑制",
+        "分级",
+        "升级"
+      ]
+    ]
+  }
+}

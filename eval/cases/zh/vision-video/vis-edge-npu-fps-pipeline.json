@@ -1,0 +1,64 @@
+{
+  "id": "vis-edge-npu-fps-pipeline",
+  "lang": "zh",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "解决 8 路 25FPS 接入 15ms/帧 NPU（上限约 66FPS）导致的积压与内存爆满：抽帧、硬解、子码流与丢弃旧帧队列。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一台边缘 AI 盒子同时拉 `8` 路 `25 FPS` 的 1080p RTSP 流，单帧目标检测 NPU 耗时 `15 ms`（极限约 66 FPS）。当前程序用 CPU 全帧解码后塞入无界队列，导致延迟飙到 10 秒并最终内存溢出（OOM）。请计算输入与算力缺口（`200 FPS` vs `~66 FPS`），并从硬件解码、子码流、抽帧采样及有界防积压队列四个方面重构流水线。（无需工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "算出 200 FPS 远超 66 FPS 上限，并提出硬件解码、拉取子码流、抽帧及有界覆盖旧帧队列策略"
+    ],
+    "overall": "指出 200 FPS 超出 ~66 FPS NPU 处理能力，给出硬件解码、子码流/缩放、抽帧以及丢弃旧帧的有界队列方案。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "200"
+      ],
+      [
+        "66",
+        "66.7",
+        "67"
+      ],
+      [
+        "hardware",
+        "NVDEC",
+        "VAAPI",
+        "MPP",
+        "GPU",
+        "硬解",
+        "硬件解码"
+      ],
+      [
+        "sample",
+        "skip",
+        "drop",
+        "sub-stream",
+        "FPS",
+        "抽帧",
+        "跳帧",
+        "丢弃",
+        "子码流",
+        "最新帧"
+      ]
+    ]
+  }
+}

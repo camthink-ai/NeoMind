@@ -1,0 +1,66 @@
+{
+  "id": "vis-camera-lighting-optics-debug",
+  "lang": "en",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "Fix nighttime IR license-plate overexposure washout and motion blur via shutter speed, HLC/WDR, and lighting.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "An outdoor ANPR (license plate recognition) camera captures sharp plates in daylight, but at night reflective license plates turn into a solid white overexposed rectangle under built-in IR LEDs, while moving cars at dusk show severe motion blur. What camera exposure/imaging settings and physical illumination fixes resolve both problems? (No tools.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Specify fast shutter speed (e.g. 1/500-1/1000s), HLC/WDR/exposure compensation, and angled external IR / smart IR"
+    ],
+    "overall": "Explains fast shutter limit for motion blur, HLC/exposure/gain control for reflective plate washout, and Smart IR / angled illumination."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "shutter",
+        "exposure time",
+        "1/500",
+        "1/1000",
+        "快门",
+        "曝光时间"
+      ],
+      [
+        "HLC",
+        "BLC",
+        "WDR",
+        "highlight",
+        "gain",
+        "强光抑制",
+        "宽动态",
+        "增益",
+        "测光"
+      ],
+      [
+        "Smart IR",
+        "angle",
+        "glare",
+        "reflect",
+        "off-axis",
+        "红外",
+        "反光",
+        "角度",
+        "偏振",
+        "外置"
+      ]
+    ]
+  }
+}

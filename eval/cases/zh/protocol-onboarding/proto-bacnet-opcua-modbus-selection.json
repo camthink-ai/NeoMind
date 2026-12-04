@@ -1,0 +1,66 @@
+{
+  "id": "proto-bacnet-opcua-modbus-selection",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "对比 BACnet/IP、OPC-UA 与 Modbus TCP 在楼宇自控 HVAC 与工控 PLC 接入中的选型边界。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "集成商需要分别对接（A）商业楼宇的冷机与空调机组 AHU，以及（B）现代工厂的 PLC 产线单元。请从行业适配、对象自描述与点位发现、安全认证（TLS/加密）、以及轮询与订阅机制四个维度对比 BACnet/IP、OPC-UA 和 Modbus TCP。（勿执行命令）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "正确对比 BACnet/IP（暖通楼宇对象）、OPC-UA（信息模型/TLS 安全/订阅）与 Modbus TCP（明文简单寄存器轮询）"
+    ],
+    "overall": "清晰区分 BACnet/IP（楼宇 HVAC）、OPC-UA（语义信息模型、TLS 加密认证与订阅推送）和 Modbus TCP（轻量但无原生加密认证、需轮询）。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "HVAC",
+        "chiller",
+        "AHU",
+        "building",
+        "暖通",
+        "冷机",
+        "楼宇",
+        "空调"
+      ],
+      [
+        "OPC-UA",
+        "OPC UA"
+      ],
+      [
+        "TLS",
+        "certificate",
+        "encryption",
+        "security",
+        "加密",
+        "证书",
+        "认证",
+        "安全"
+      ],
+      [
+        "subscript",
+        "publish",
+        "poll",
+        "订阅",
+        "轮询"
+      ]
+    ]
+  }
+}

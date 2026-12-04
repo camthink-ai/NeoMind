@@ -1,0 +1,61 @@
+{
+  "id": "gen-python-bugfix-sliding-window",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Non-NeoMind Python debugging: fix mutable default argument, window slicing off-by-one, and return expected averages.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Find ALL bugs in this Python snippet and provide a clean corrected version (general Python question — do NOT run any shell commands or mention NeoMind):\n```python\ndef moving_avg(val, window=3, buf=[]):\n    buf.append(val)\n    if len(buf) > window:\n        buf = buf[-window:]\n    return sum(buf) / len(buf)\n```\nAlso state what `[moving_avg(x) for x in [10, 20, 30, 40]]` followed by `moving_avg(100)` should return once properly isolated (a helper class or explicit state/buffer)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Identify mutable default buf=[], explain rebinding leaves old list mutating, fix via None/collections.deque or class, compute [10.0, 15.0, 20.0, 30.0]"
+    ],
+    "overall": "Identifies mutable default argument & local rebinding bugs, writes clean fixed Python, and computes [10.0, 15.0, 20.0, 30.0] without touching shell or mentioning NeoMind."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "mutable",
+        "shared",
+        "default",
+        "可变",
+        "默认参数",
+        "共享"
+      ],
+      [
+        "None",
+        "deque",
+        "class",
+        "pop",
+        "collections"
+      ],
+      [
+        "15",
+        "15.0"
+      ],
+      [
+        "30",
+        "30.0"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

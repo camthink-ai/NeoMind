@@ -1,0 +1,69 @@
+{
+  "id": "net-poe-night-dropout",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "诊断夜间红外开启后 120W PoE 交换机功率超载导致摄像头随机掉线与重启。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "16 台 IP 摄像头接在同一台 16 口千兆 PoE 交换机（总 PoE 供电预算 120W）上。白天每台约 5W 运行正常，每天傍晚多台摄像头会随机离线并重启；已知夜间开启红外补光后每台峰值功耗 12.5W。请给出具体根因计算和修复方案。（纯网络排障咨询，无需调用任何命令行工具。）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "计算出 16×12.5W=200W > 120W 预算超限并给出扩容或分流改造建议"
+    ],
+    "overall": "指出峰值 200W 超出 120W 交换机 PoE 预算，并给出换高功率交换机/拆分支路/外接 PoE 供电器或直流电源方案。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "200W",
+        "200 W",
+        "200w",
+        "200 瓦",
+        "200瓦"
+      ],
+      [
+        "120W",
+        "120 W",
+        "120w",
+        "120 瓦",
+        "120瓦",
+        "80W",
+        "80 瓦",
+        "budget",
+        "预算",
+        "超载",
+        "不足"
+      ],
+      [
+        "injector",
+        "split",
+        "higher",
+        "external",
+        "adapter",
+        "switch",
+        "分流",
+        "更换",
+        "扩容",
+        "外接",
+        "电源",
+        "供电器"
+      ]
+    ]
+  }
+}

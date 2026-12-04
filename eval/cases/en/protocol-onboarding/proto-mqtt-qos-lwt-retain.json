@@ -1,0 +1,71 @@
+{
+  "id": "proto-mqtt-qos-lwt-retain",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Explain MQTT QoS 0/1/2 trade-offs, Retain hazard on command topics, and LWT offline detection.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "During IoT protocol design for actuator valves and telemetry sensors over MQTT: (1) Compare QoS 0, QoS 1, and QoS 2 (delivery guarantees and overhead). (2) Why is setting `retain=true` on a downlink command topic (e.g. `valve/01/cmd = OPEN`) dangerous, whereas `retain=true` is helpful on a `state` topic? (3) How does Last Will and Testament (LWT) help detect ungraceful disconnects? No tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Explain QoS 0/1/2, retained command replay hazard upon reconnect, and broker-published LWT on unexpected disconnect"
+    ],
+    "overall": "Accurately explains MQTT QoS semantics, command-topic retain replay risk on reconnect, and LWT broker publication upon ungraceful drop."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "at most once",
+        "at least once",
+        "exactly once",
+        "至多一次",
+        "至少一次",
+        "精确一次"
+      ],
+      [
+        "reconnect",
+        "subscribe",
+        "replay",
+        "repeat",
+        "re-execute",
+        "重连",
+        "重新订阅",
+        "重复执行",
+        "误触发",
+        "下发"
+      ],
+      [
+        "Last Will",
+        "LWT",
+        "遗嘱"
+      ],
+      [
+        "broker",
+        "ungraceful",
+        "timeout",
+        "abnormal",
+        "服务端",
+        "代理",
+        "异常断开",
+        "非正常断开",
+        "掉线"
+      ]
+    ]
+  }
+}

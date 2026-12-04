@@ -1,0 +1,66 @@
+{
+  "id": "proto-bacnet-opcua-modbus-selection",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Compare BACnet/IP, OPC-UA, and Modbus TCP for building HVAC vs industrial PLC integration.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Our integrator wants to connect both (A) a commercial building's chillers/AHUs and (B) a modern smart-factory PLC cell. Compare BACnet/IP, OPC-UA, and Modbus TCP across typical domain fit, semantic self-description/object discovery, security (TLS/auth), and polling vs pub-sub/subscriptions. Do not execute commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Correctly map BACnet/IP to HVAC/ASHRAE, OPC-UA to PLC security+information model+subscriptions, Modbus TCP to simple unencrypted register polling"
+    ],
+    "overall": "Contrasts BACnet/IP (HVAC), OPC-UA (semantic nodes + X.509/TLS security + subscriptions), and Modbus TCP (simple unauthenticated register polling)."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "HVAC",
+        "chiller",
+        "AHU",
+        "building",
+        "暖通",
+        "冷机",
+        "楼宇",
+        "空调"
+      ],
+      [
+        "OPC-UA",
+        "OPC UA"
+      ],
+      [
+        "TLS",
+        "certificate",
+        "encryption",
+        "security",
+        "加密",
+        "证书",
+        "认证",
+        "安全"
+      ],
+      [
+        "subscript",
+        "publish",
+        "poll",
+        "订阅",
+        "轮询"
+      ]
+    ]
+  }
+}

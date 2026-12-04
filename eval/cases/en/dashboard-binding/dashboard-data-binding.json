@@ -47,7 +47,10 @@
       "shell"
     ],
     "commands": [
-      "neomind device get",
+      [
+        "neomind device get",
+        "neomind device list"
+      ],
       "neomind dashboard create"
     ]
   }

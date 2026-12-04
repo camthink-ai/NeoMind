@@ -1,0 +1,63 @@
+{
+  "id": "vis-rtsp-webrtc-hls-latency",
+  "lang": "zh",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "对比浏览器实时看图协议（HLS 延迟、WebRTC 低延迟与 ICE/TURN、MSE/fMP4）及关键帧 GOP 对首屏/延迟的影响。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "现场摄像头内网输出 `RTSP`，前端需在浏览器中实时播放（浏览器无法直接原生播 RTSP）。请回答：(1) 为什么转成 `HLS` 会有 6–15 秒以上端到端延迟？(2) 在跨公网/NAT 与多人并发场景下，对比 `WebRTC`（毫秒级延迟及 ICE/STUN/TURN 穿透）与 `MSE / WebSocket-fMP4 / HTTP-FLV` 的优劣；(3) 相机 GOP（I 帧关键帧间隔）对首屏起播和延迟有什么影响？（勿调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "说明 HLS 切片缓存延迟、对比 WebRTC（ICE/STUN/TURN 穿透与复杂度）与 MSE/fMP4/FLV、说明 GOP/I 帧间隔决定起播等待与低延迟"
+    ],
+    "overall": "说清 HLS 分片缓冲机制、WebRTC NAT 穿透与 MSE/fMP4 权衡、以及 GOP/I 帧间隔对首屏与延迟的影响。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "segment",
+        "chunk",
+        "playlist",
+        "buffer",
+        "切片",
+        "分片",
+        "缓冲"
+      ],
+      [
+        "WebRTC"
+      ],
+      [
+        "STUN",
+        "TURN",
+        "ICE",
+        "NAT",
+        "穿透"
+      ],
+      [
+        "GOP",
+        "I-frame",
+        "keyframe",
+        "key-frame",
+        "关键帧",
+        "I帧",
+        "I 帧"
+      ]
+    ]
+  }
+}

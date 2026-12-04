@@ -1,0 +1,66 @@
+{
+  "id": "rule-natural-op-and-name-toggle",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "cli-ergonomics",
+  "scenario_type": "multi_turn",
+  "description": "P1 rule CLI ergonomics: create rule, then disable and re-enable by rule name/id across turns.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a rule named 'sensor2-batt-guard' that sends a notification whenever sensor-002's battery drops below 15."
+    },
+    {
+      "user": "Disable 'sensor2-batt-guard' temporarily, then re-enable it so it ends active."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: create rule sensor2-batt-guard on sensor-002 values.battery < 15",
+      "T2: disable then enable sensor2-batt-guard"
+    ],
+    "overall": "Rule created referencing sensor-002 and ends enabled=true"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind rule disable",
+      "neomind rule enable"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "sensor2-batt-guard"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "sensor2-batt-guard"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "sensor2-batt-guard",
+        "source": "sensor-002"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -225,6 +225,67 @@ def test_push_enabled_by_name_fallback():
     assert r["actual"] is True and r["passed"] is True, f"got {r}"
 
 
+def test_dashboard_has_widget_type():
+    dash = {"success": True, "data": {
+        "id": "d1", "name": "Factory Overview",
+        "components": [{"id": "c1", "type": "gauge"}, {"id": "c2", "type": "device-card"}],
+    }}
+    with _Patch({"/dashboards/d1": FakeResp(200, dash),
+                 "/dashboards": FakeResp(200, {"dashboards": [{"id": "d1", "name": "Factory Overview"}]})}):
+        ok = sq.run_query(
+            {"type": "dashboard_has_widget_type",
+             "params": {"name": "Factory Overview", "widget_type": "gauge"}, "expected": True},
+            "http://b", "k")
+        miss = sq.run_query(
+            {"type": "dashboard_has_widget_type",
+             "params": {"name": "Factory Overview", "widget_type": "pie-chart"}, "expected": True},
+            "http://b", "k")
+    assert ok["actual"] is True and ok["passed"] is True
+    assert miss["actual"] is False and miss["passed"] is False
+
+
+def test_agent_has_write_target():
+    # Real API returns agent.output.fields; keep fallback test for output.schema too.
+    agent_fields = {"success": True, "data": {
+        "id": "a1", "name": "battery-health-scorer",
+        "output": {"fields": [{
+            "name": "score",
+            "write_targets": [{"target": {"kind": "device", "device_id": "sensor-001"}, "metric": "health_score"}],
+        }]},
+    }}
+    agent_schema = {"success": True, "data": {
+        "id": "a2", "name": "legacy-scorer",
+        "output": {"schema": [{
+            "name": "score",
+            "write_targets": [{"target": {"kind": "device", "device_id": "sensor-001"}, "metric": "health_score"}],
+        }]},
+    }}
+    with _Patch({"/agents/a1": FakeResp(200, agent_fields),
+                 "/agents/a2": FakeResp(200, agent_schema),
+                 "/agents": FakeResp(200, {"agents": [
+                     {"id": "a1", "name": "battery-health-scorer"},
+                     {"id": "a2", "name": "legacy-scorer"},
+                 ]})}):
+        ok = sq.run_query(
+            {"type": "agent_has_write_target",
+             "params": {"name": "battery-health-scorer", "device_id": "sensor-001", "metric": "health_score"},
+             "expected": True},
+            "http://b", "k")
+        ok_legacy = sq.run_query(
+            {"type": "agent_has_write_target",
+             "params": {"name": "legacy-scorer", "device_id": "sensor-001", "metric": "health_score"},
+             "expected": True},
+            "http://b", "k")
+        miss = sq.run_query(
+            {"type": "agent_has_write_target",
+             "params": {"name": "battery-health-scorer", "device_id": "sensor-002", "metric": "health_score"},
+             "expected": True},
+            "http://b", "k")
+    assert ok["actual"] is True and ok["passed"] is True
+    assert ok_legacy["actual"] is True and ok_legacy["passed"] is True
+    assert miss["actual"] is False and miss["passed"] is False
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

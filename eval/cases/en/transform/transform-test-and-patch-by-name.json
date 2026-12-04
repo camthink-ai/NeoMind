@@ -1,0 +1,51 @@
+{
+  "id": "transform-test-and-patch-by-name",
+  "lang": "en",
+  "category": "transform",
+  "workflow": "cli-ergonomics",
+  "scenario_type": "multi_turn",
+  "description": "P1 transform CLI ergonomics: create k2c -> test-code against k2c -> update description and code.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a global transform named 'k2c' with JavaScript code 'return input - 273.15', and test it with input 300."
+    },
+    {
+      "user": "Update 'k2c' so its description is 'Kelvin to Celsius' and its code is 'return Number((input - 273.15).toFixed(2))'."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: transform create k2c + transform test-code input 300",
+      "T2: transform update description + code"
+    ],
+    "overall": "Transform k2c created, tested, and updated cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform create",
+      "neomind transform test-code",
+      "neomind transform update"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "k2c"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,66 @@
+{
+  "id": "eco-sensor-drift-and-calibration",
+  "lang": "zh",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "分析 NDIR CO2 传感器 24 小时营业场所 ABC 自动基线陷阱、电化学寿命漂移及三线制 Pt100 测温补偿。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请解释现场传感器的三个经典工程坑：(1) 在 24 小时有人值守的中控室里，如果开启 NDIR CO2 传感器的自动基线校准（ABC），为什么读数会越测越低甚至严重偏低？(2) 为什么电化学毒气传感器（如 CO/H2S）1–3 年后需要定期标定或更换？(3) 现场布线长达 30 米时，为什么 Pt100 必须优先选三线制或四线制而不是两线制？（不要调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "解释 ABC 默认定期回归室外 400ppm 导致 24h 场所零点偏高/读数偏低、电化学电解液消耗与校准、三线制消除导线电阻误差"
+    ],
+    "overall": "清晰解释 NDIR ABC 基线漂移成因、电化学传感元器件老化标定与三/四线制消除长线阻值误差。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "400",
+        "fresh air",
+        "outdoor",
+        "baseline",
+        "室外",
+        "新鲜空气",
+        "基线"
+      ],
+      [
+        "electrolyte",
+        "consum",
+        "aging",
+        "degrad",
+        "replace",
+        "calibrat",
+        "电解液",
+        "消耗",
+        "老化",
+        "标定",
+        "更换"
+      ],
+      [
+        "lead resistance",
+        "wire resistance",
+        "cable resistance",
+        "导线电阻",
+        "引线电阻",
+        "线阻",
+        "补偿"
+      ]
+    ]
+  }
+}

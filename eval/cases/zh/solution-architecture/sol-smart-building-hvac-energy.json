@@ -1,0 +1,91 @@
+{
+  "id": "sol-smart-building-hvac-energy",
+  "lang": "zh",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "multi_turn",
+  "description": "多轮智慧楼宇 HVAC 节能控制方案逻辑（按需新风、经济器、防短周期启停）及传感器失效安全回退策略。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请设计办公楼 HVAC 暖通空调的智能节能控制逻辑（确保不引起舒适度投诉或压缩机损坏）：需覆盖 (1) 基于 CO2/人感考勤的按需新风控制（DCV）；(2) 室外焓值/低温经济器免费制冷（Economizer）；(3) 温度死区（Deadband）与最小启停间隔防止压缩机短周期频繁启停。（纯方案探讨，不要调工具）"
+    },
+    {
+      "user": "补充故障容错层：如果某区域 CO2 传感器卡死在 0 ppm 或温度探头断线读出 -99℃，控制逻辑若直接信任读数会有什么危害？该如何设计合理值域校验与安全回退控制？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：覆盖 CO2 按需新风、室外免费制冷经济器、死区及防短周期最小停机时间",
+      "T2：指出 0ppm/-99℃ 会误关闭新风或误触发加热/停冷，加入量程/跳变合理性校验并回退至定时默认工况与故障告警"
+    ],
+    "overall": "完整涵盖 DCV、经济器、死区与防频繁启停，并在第二轮补充异常数值过滤与安全基准策略回退。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "CO2",
+        "occupancy",
+        "DCV",
+        "ventilation",
+        "新风",
+        "按需"
+      ],
+      [
+        "economizer",
+        "free cooling",
+        "enthalpy",
+        "outdoor",
+        "经济器",
+        "免费制冷",
+        "焓值",
+        "室外"
+      ],
+      [
+        "deadband",
+        "hysteresis",
+        "short-cycl",
+        "minimum",
+        "死区",
+        "滞回",
+        "短周期",
+        "频繁启停",
+        "最小"
+      ],
+      [
+        "range",
+        "bounds",
+        "sanity",
+        "stuck",
+        "合理",
+        "范围",
+        "量程",
+        "卡死",
+        "校验"
+      ],
+      [
+        "fallback",
+        "default",
+        "schedule",
+        "alarm",
+        "回退",
+        "降级",
+        "默认",
+        "定时",
+        "告警"
+      ]
+    ]
+  }
+}

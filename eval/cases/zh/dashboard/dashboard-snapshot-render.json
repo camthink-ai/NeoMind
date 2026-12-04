@@ -1,0 +1,65 @@
+{
+  "id": "dashboard-snapshot-render",
+  "lang": "zh",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "multi_turn",
+  "description": "v1.4.4 仪表盘截图渲染：先创建带 clock-banner 的看板，再用 `neomind dashboard snapshot` 渲染 800x480 快照。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'Ops Snapshot Board' 的仪表盘并添加一个 'clock-banner' 时钟横幅组件。"
+    },
+    {
+      "user": "使用 `neomind dashboard snapshot` 为 'Ops Snapshot Board' 生成一张宽 800、高 480 的快照。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建看板并添加 clock-banner",
+      "T2：执行 dashboard snapshot --width 800 --height 480"
+    ],
+    "overall": "看板包含 clock-banner 且按 800x480 完成快照渲染"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard snapshot"
+    ],
+    "substrings": {
+      "neomind dashboard snapshot": [
+        "--width",
+        "800"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Ops Snapshot Board"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Ops Snapshot Board",
+        "widget_type": "clock-banner"
+      },
+      "expected": true
+    }
+  ]
+}

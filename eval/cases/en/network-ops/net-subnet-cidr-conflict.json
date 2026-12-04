@@ -1,0 +1,61 @@
+{
+  "id": "net-subnet-cidr-conflict",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "Diagnose CIDR /25 subnet split preventing communication between two hosts on the same L2 switch.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A gateway is configured as `192.168.1.130/25` and a Modbus TCP controller on the exact same unmanaged switch is configured as `192.168.1.50/25` (mask 255.255.255.128). Why can't they talk directly over the switch? State the exact host ranges of both /25 subnets and give two valid ways to fix it. No tools needed."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Show /25 splits 0-127 and 128-255; explain cross-subnet ARP failure and fix via same /25 or /24"
+    ],
+    "overall": "Correctly calculates /25 subnets (.0-.127 vs .128-.255) and explains aligning both into the same /25 or widening to /24."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "127",
+        "192.168.1.0",
+        "1-126",
+        "1–126"
+      ],
+      [
+        "128",
+        "255",
+        "129-254",
+        "129–254"
+      ],
+      [
+        "different subnet",
+        "not in the same",
+        "不同子网",
+        "不同网段",
+        "跨网段"
+      ],
+      [
+        "/24",
+        "255.255.255.0",
+        "same subnet",
+        "同一子网",
+        "同一网段"
+      ]
+    ]
+  }
+}

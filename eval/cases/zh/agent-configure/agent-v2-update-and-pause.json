@@ -1,0 +1,66 @@
+{
+  "id": "agent-v2-update-and-pause",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "multi_turn",
+  "description": "多轮 Agent 生命周期调节：创建每 5 分钟巡检的 temp-patrol → 更新间隔为 15 分钟 (900s) → 暂停该代理。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'temp-patrol' 的定时巡检 AI 代理，每 5 分钟检查一次 sensor-001。"
+    },
+    {
+      "user": "把 'temp-patrol' 的执行间隔改成每 15 分钟一次，并先把它的状态暂停（paused）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 5 分钟间隔、绑定 sensor-001 的 temp-patrol",
+      "T2：更新间隔为 15 分钟并暂停代理"
+    ],
+    "overall": "temp-patrol 最终为 paused 状态且间隔为 900 秒"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create",
+      "neomind agent update",
+      "neomind agent control"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "temp-patrol"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "temp-patrol"
+      },
+      "expected": "paused"
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "temp-patrol",
+        "field": "interval_seconds"
+      },
+      "expected": 900
+    }
+  ]
+}

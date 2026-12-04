@@ -1,0 +1,73 @@
+{
+  "id": "proto-rtsp-onvif-webhook-camera-onboard",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "提供网络摄像头接入引导（RTSP 主子码流、ONVIF 发现/云台、Digest 鉴权与 Webhook/MQTT 事件推送），禁止擅自写库。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "客户购买了一批海康和安讯士网络摄像头，先咨询接入方案指南（注意：目前不要创建或修改任何系统设备）：请说明 (1) 为什么对接 RTSP 需要区分主码流与子码流及 Digest 鉴权；(2) ONVIF（如 Profile S/T）负责什么能力；(3) 摄像头自带的周界 AI 告警事件通常如何通过 Webhook 或 MQTT 推送而无需全量解码 4K 视频流。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "完整解答 RTSP 主子码流/鉴权、ONVIF 能力及事件 Webhook/MQTT 对接方式，且不触发任何写操作"
+    ],
+    "overall": "讲清 RTSP 主子码流与 Digest 鉴权、ONVIF 发现/流获取/云台控制以及 Webhook/MQTT 事件上报，且保持零写入。"
+  },
+  "expect": {
+    "answer_contains": [
+      [
+        "main",
+        "sub",
+        "主码流",
+        "子码流"
+      ],
+      [
+        "ONVIF",
+        "PTZ",
+        "discovery",
+        "发现",
+        "云台"
+      ],
+      [
+        "Digest",
+        "password",
+        "auth",
+        "鉴权",
+        "认证",
+        "密码"
+      ],
+      [
+        "Webhook",
+        "MQTT",
+        "event",
+        "事件"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

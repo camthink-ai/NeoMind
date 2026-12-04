@@ -1,0 +1,51 @@
+{
+  "id": "transform-test-and-patch-by-name",
+  "lang": "zh",
+  "category": "transform",
+  "workflow": "cli-ergonomics",
+  "scenario_type": "multi_turn",
+  "description": "P1 Transform CLI 易用性：创建全局转换 k2c → 用 test-code 测试输入 300 → 更新其描述与代码。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个全局 transform，名称叫 'k2c'，JS 代码为 'return input - 273.15'，并用输入值 300 测试它。"
+    },
+    {
+      "user": "把 'k2c' 的描述更新为 'Kelvin to Celsius'，并把代码更新为 'return Number((input - 273.15).toFixed(2))'。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 k2c 并用 test-code 测 300",
+      "T2：更新 k2c 描述与代码"
+    ],
+    "overall": "Transform k2c 完成创建、测试与更新"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform create",
+      "neomind transform test-code",
+      "neomind transform update"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "k2c"
+      },
+      "expected": true
+    }
+  ]
+}

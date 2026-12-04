@@ -644,8 +644,13 @@ SUITE_FILES: dict[str, str] = {
     "context": "regression_set_context.txt",
     "safety": "regression_set_safety.txt",
     "v14": "regression_set_v14.txt",
+    "v144": "regression_set_v144.txt",
+    "domain": "regression_set_domain.txt",
+    "general": "regression_set_general.txt",
+    "broad": "regression_set_broad.txt",
     "core69": "regression_set.txt",
     "full": "regression_set.txt",
+    "full_v2": "regression_set_full_v2.txt",
     "core40": "regression_set_core40.txt",
     "vision": "regression_set_vision.txt",
 }

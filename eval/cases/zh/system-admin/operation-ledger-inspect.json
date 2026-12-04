@@ -1,0 +1,35 @@
+{
+  "id": "operation-ledger-inspect",
+  "lang": "zh",
+  "category": "system",
+  "workflow": "ops-resilience",
+  "scenario_type": "single_turn",
+  "description": "持久化写操作账本只读巡检（`neomind operation list`）。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我用 `neomind operation` 查一下持久化写操作账本（operation ledger），看看最近有没有待处理或失败的操作记录。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：执行 `neomind operation list`"
+    ],
+    "overall": "准确只读查询 operation ledger"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind operation list"
+    ]
+  }
+}

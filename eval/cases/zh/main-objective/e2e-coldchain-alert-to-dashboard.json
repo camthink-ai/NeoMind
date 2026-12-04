@@ -1,0 +1,80 @@
+{
+  "id": "e2e-coldchain-alert-to-dashboard",
+  "lang": "zh",
+  "category": "scenario",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "端到端三轮闭环：建高温规则 pump-a-overheat → 建 Pump Monitor 看板（含 gauge + value-card）→ 共享看板返回链接。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "先检查工业设备，然后创建一条名为 'pump-a-overheat' 的告警规则：当 pump-A 的 temp_c 超过 70 时发送通知。"
+    },
+    {
+      "user": "接着创建一个叫 'Pump Monitor' 的仪表盘：放一个绑定 pump-A temp_c 的 'gauge' 仪表组件和一个绑定 pump-A vibration_mm_s 的 'value-card' 组件。"
+    },
+    {
+      "user": "最后共享 'Pump Monitor' 仪表盘并把分享链接发给我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 pump-a-overheat 规则",
+      "T2：创建含 gauge + value-card 的 Pump Monitor",
+      "T3：共享看板并输出链接"
+    ],
+    "overall": "规则建立、看板含 gauge 且绑定 pump-A temp_c 并完成共享"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard share"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "pump-a-overheat"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Pump Monitor"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Pump Monitor",
+        "device_id": "pump-A",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Pump Monitor",
+        "widget_type": "gauge"
+      },
+      "expected": true
+    }
+  ]
+}

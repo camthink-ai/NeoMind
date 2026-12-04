@@ -1,0 +1,73 @@
+{
+  "id": "proto-rtsp-onvif-webhook-camera-onboard",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Provide onboarding guidance for IP cameras (RTSP main/sub-stream, ONVIF discovery, digest auth, webhook/MQTT AI push) without creating real devices.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A customer bought Hikvision and Axis IP cameras and asks for an onboarding guide (do NOT create or modify any devices in NeoMind yet): explain (1) why we inspect both RTSP main-stream and sub-stream URLs + Digest authentication, (2) what ONVIF Profile S/T provides (discovery, stream URI, PTZ), and (3) how camera AI perimeter events usually integrate via Webhook or MQTT rather than decoding 4K video everywhere."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Give comprehensive RTSP/ONVIF/Webhook/MQTT onboarding guide with zero NeoMind writes"
+    ],
+    "overall": "Explains RTSP main vs sub-stream & Digest auth, ONVIF discovery/PTZ, and Webhook/MQTT event push without executing mutating CLI commands."
+  },
+  "expect": {
+    "answer_contains": [
+      [
+        "main",
+        "sub",
+        "主码流",
+        "子码流"
+      ],
+      [
+        "ONVIF",
+        "PTZ",
+        "discovery",
+        "发现",
+        "云台"
+      ],
+      [
+        "Digest",
+        "password",
+        "auth",
+        "鉴权",
+        "认证",
+        "密码"
+      ],
+      [
+        "Webhook",
+        "MQTT",
+        "event",
+        "事件"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

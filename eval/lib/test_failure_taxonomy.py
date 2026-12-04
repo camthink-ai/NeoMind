@@ -211,6 +211,13 @@ def test_compute_carries_failed_cmd_reasons():
     assert hard["failed_cmd_reasons"] == {"unexpected_argument": 1}
 
 
+def test_tier_of_includes_new_multi_step_prefixes():
+    assert hs.tier_of("ctx-long-session-64k") == "multi"
+    assert hs.tier_of("ctx-multi-skill-chain") == "multi"
+    assert hs.tier_of("e2e-coldchain-alert-to-dashboard") == "multi"
+    assert hs.tier_of("telemetry-cross-device-outlier") == "multi"
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

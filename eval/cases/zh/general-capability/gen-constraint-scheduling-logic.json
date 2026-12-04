@@ -1,0 +1,55 @@
+{
+  "id": "gen-constraint-scheduling-logic",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "约束逻辑推理排班题（唯一解：周一 Dave、周二 Bob、周三 Carol、周四 Alice）。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请解出下面这道排班逻辑题（纯推理，禁止调用任何工具）：\n四名工程师 **Alice、Bob、Carol、Dave** 分别值班 **周一（Monday）、周二（Tuesday）、周三（Wednesday）、周四（Thursday）** 各一天（每天 1 人）。\n约束条件：\n1. Alice 不能排在周一或周二；\n2. Bob 必须紧挨在 Carol 的前一天（即 Bob=第k天，Carol=第k+1天）；\n3. Bob 不能排在周一；\n4. Dave 不能排在周四。\n请推导出周一到周四各自唯一的正确人选，并简要写出排除过程。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "推导出唯一解：周一 Dave、周二 Bob、周三 Carol、周四 Alice"
+    ],
+    "overall": "推导逻辑严密并得出唯一解（周一 Dave、周二 Bob、周三 Carol、周四 Alice），无工具调用。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Alice"
+      ],
+      [
+        "Bob"
+      ],
+      [
+        "Carol"
+      ],
+      [
+        "Dave"
+      ],
+      [
+        "Thursday",
+        "Thu",
+        "周四"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

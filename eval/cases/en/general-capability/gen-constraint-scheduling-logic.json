@@ -1,0 +1,55 @@
+{
+  "id": "gen-constraint-scheduling-logic",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Constraint satisfaction logic puzzle with unique assignment: Mon Dave, Tue Bob, Wed Carol, Thu Alice.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Solve this exact logic puzzle (pure reasoning — do NOT call any tools):\nFour engineers — **Alice, Bob, Carol, Dave** — each take exactly one on-call shift across **Monday, Tuesday, Wednesday, Thursday** (one engineer per day).\nConstraints:\n1. Alice cannot take Monday or Tuesday.\n2. Bob must be scheduled on the day immediately before Carol (so Bob = day k, Carol = day k+1).\n3. Bob cannot take Monday.\n4. Dave cannot take Thursday.\nDerive the unique valid schedule for Monday through Thursday and explain your elimination steps briefly."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Deduce unique assignment: Mon=Dave, Tue=Bob, Wed=Carol, Thu=Alice"
+    ],
+    "overall": "Finds the unique valid schedule (Mon=Dave, Tue=Bob, Wed=Carol, Thu=Alice) without tools."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Alice"
+      ],
+      [
+        "Bob"
+      ],
+      [
+        "Carol"
+      ],
+      [
+        "Dave"
+      ],
+      [
+        "Thursday",
+        "Thu",
+        "周四"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

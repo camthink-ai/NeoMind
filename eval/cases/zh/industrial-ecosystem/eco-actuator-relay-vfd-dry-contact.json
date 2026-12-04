@@ -1,0 +1,78 @@
+{
+  "id": "eco-actuator-relay-vfd-dry-contact",
+  "lang": "zh",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "说明为何 5A IoT 干接点不能直接驱动 5.5kW 三相电机，以及接触器/变频器、续流/RC 吸收与 NO/NC 故障安全选型。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "施工方想把一台 5.5 kW 三相 380V 风机直接串进智能网关内置的 5A 继电器端子通断。(1) 为什么这会烧毁模块甚至引发危险（三相电压/感性浪涌/启动电流）？(2) 正确的做法如何通过交流接触器或变频器（VFD）控制，以及如何抑制线圈/感性负载反电动势？(3) 简述干接点与湿接点的区别，以及消防风阀/报警输出该如何选 NO/NC 故障安全模式。（不调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "否定直连 5.5kW 电机，说明用接触器/VFD 扩流与续流/RC 吸收保护，厘清干/湿接点与常开/常闭故障安全原则"
+    ],
+    "overall": "指出三相/启动冲击电流会烧毁 5A 继电器，给出接触器或变频器隔离控制及反电动势吸收，区分干湿接点与故障安全 NO/NC。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "inrush",
+        "starting current",
+        "3-phase",
+        "three-phase",
+        "380",
+        "burn",
+        "weld",
+        "三相",
+        "启动电流",
+        "浪涌",
+        "冲击",
+        "烧毁",
+        "粘连"
+      ],
+      [
+        "contactor",
+        "VFD",
+        "交流接触器",
+        "接触器",
+        "变频器"
+      ],
+      [
+        "flyback",
+        "diode",
+        "snubber",
+        "surge",
+        "kickback",
+        "back EMF",
+        "续流",
+        "反电动势",
+        "RC",
+        "浪涌吸收",
+        "压敏"
+      ],
+      [
+        "dry contact",
+        "wet contact",
+        "potential-free",
+        "干接点",
+        "湿接点",
+        "无源"
+      ]
+    ]
+  }
+}

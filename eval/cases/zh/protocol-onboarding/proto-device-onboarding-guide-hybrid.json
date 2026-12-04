@@ -1,0 +1,90 @@
+{
+  "id": "proto-device-onboarding-guide-hybrid",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "多轮第三方异构设备接入引导：LoRaWAN 温湿度 + RS-485 电力仪表 + Wi-Fi 继电器的网关协议汇聚、物模型规范与离线判定周期。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我们准备接入三种第三方异构设备（仅做接入指导，先不要真正创建设备）：(a) Milesight EM300-TH（LoRaWAN 温湿度），(b) 安科瑞 ADL400（RS-485 Modbus RTU 电表），(c) Shelly Plus 1PM（Wi-Fi MQTT 开关）。网关层应如何把三种协议标准化为统一的遥测/控制模型，设备类型模板（metrics/unit）又该怎么建模规范？"
+    },
+    {
+      "user": "追问：LoRaWAN 传感器为了省电每 15 分钟（900s）才上报一次，而电表每 5 秒轮询一次。如果统一按 60 秒无数据判定离线会有什么后果？分别应该怎样设置合理的心跳/离线判定窗口？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：给出 LoRaWAN Codec 解码、RS-485 Modbus 采集网关、Wi-Fi MQTT 接入及统一字段/单位物模型设计，且不执行写入",
+      "T2：指出 60s 超时会导致低功耗设备频繁误报离线，建议按上报周期 2–3 倍（约 30–45 分钟 vs 15–30 秒）分级设定"
+    ],
+    "overall": "给出第三方协议汇聚与统一物模型架构，并正确提出按上报周期 2–3 倍分级设定离线超时阈值，且无未授权写入。"
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      [
+        "codec",
+        "payload",
+        "decode",
+        "ChirpStack",
+        "LoRa",
+        "解码",
+        "载荷"
+      ],
+      [
+        "gateway",
+        "bridge",
+        "converter",
+        "RS-485",
+        "RS485",
+        "网关",
+        "采集"
+      ],
+      [
+        "false",
+        "flapping",
+        "误报",
+        "频繁离线",
+        "误判"
+      ],
+      [
+        "2",
+        "3",
+        "30",
+        "1800",
+        "2700",
+        "multiple",
+        "2倍",
+        "3倍",
+        "两倍",
+        "三倍",
+        "30 分钟",
+        "45 分钟"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

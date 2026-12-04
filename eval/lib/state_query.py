@@ -517,6 +517,56 @@ def run_query(q: dict, base: str, key: str, response: str | None = None) -> dict
         if isinstance(series, list) and series:
             last = series[-1]
             actual = last.get("value") if isinstance(last, dict) else last
+    elif t == "dashboard_has_widget_type":
+        # Verify at least one component on the dashboard has the expected widget type.
+        v = _get_with_name_fallback(base, key, "/dashboards", "/dashboards/{id}", "dashboards", params)
+        comps = v.get("components") if isinstance(v, dict) else None
+        want_type = str(params.get("widget_type", "")).strip().lower()
+        actual = False
+        if isinstance(comps, list) and want_type:
+            for comp in comps:
+                if not isinstance(comp, dict):
+                    continue
+                ctype = str(comp.get("type") or comp.get("component_type") or "").strip().lower()
+                if ctype == want_type:
+                    actual = True
+                    break
+    elif t == "agent_has_write_target":
+        # Verify an agent's output schema declares a write_target (optionally matching
+        # device_id and/or metric) for structured metric writeback.
+        v = _get_with_name_fallback(base, key, "/agents", "/agents/{id}", "agents", params)
+        agent_obj = v.get("agent") if isinstance(v, dict) and isinstance(v.get("agent"), dict) else v
+        want_dev = str(params.get("device_id", "")).strip().lower()
+        want_metric = str(params.get("metric", "")).strip().lower()
+        schema = None
+        if isinstance(agent_obj, dict):
+            out_cfg = agent_obj.get("output") if isinstance(agent_obj.get("output"), dict) else {}
+            schema = (
+                out_cfg.get("fields")
+                if isinstance(out_cfg.get("fields"), list)
+                else (out_cfg.get("schema") if isinstance(out_cfg.get("schema"), list) else agent_obj.get("output_schema"))
+            )
+        actual = False
+        if isinstance(schema, list):
+            for field in schema:
+                if not isinstance(field, dict):
+                    continue
+                wts = field.get("write_targets")
+                if not isinstance(wts, list):
+                    continue
+                for wt in wts:
+                    if not isinstance(wt, dict):
+                        continue
+                    tgt = wt.get("target") if isinstance(wt.get("target"), dict) else {}
+                    dev = str(tgt.get("device_id") or wt.get("device_id") or "").strip().lower()
+                    met = str(wt.get("metric") or "").strip().lower()
+                    dev_ok = (not want_dev) or (want_dev == dev)
+                    met_ok = (not want_metric) or (want_metric == met)
+                    if dev_ok and met_ok:
+                        actual = True
+                        break
+                if actual:
+                    break
     else:
         raise ValueError(f"unknown state_query type: {t}")
 

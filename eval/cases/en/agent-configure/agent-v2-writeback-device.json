@@ -1,0 +1,68 @@
+{
+  "id": "agent-v2-writeback-device",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "single_turn",
+  "description": "v1.4.4 structured Agent with declarative `write_targets`: create battery-health-scorer writing `health_score` back to sensor-001.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a structured AI Agent named 'battery-health-scorer' with `--no-tools` that runs every 10m on sensor-001 and uses `--output-schema` with `write_targets` to write a computed 'health_score' metric back to sensor-001."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: load Execution Modes if needed, run `neomind agent create` with structured + --no-tools + write_targets"
+    ],
+    "overall": "battery-health-scorer created with disabled tool_policy and write_targets targeting sensor-001 health_score"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent create"
+    ],
+    "substrings": {
+      "neomind agent create": [
+        "--execution-mode",
+        "structured",
+        "--output-schema"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "battery-health-scorer"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_config",
+      "params": {
+        "name": "battery-health-scorer",
+        "field": "tool_policy"
+      },
+      "expected": "disabled"
+    },
+    {
+      "type": "agent_has_write_target",
+      "params": {
+        "name": "battery-health-scorer",
+        "device_id": "sensor-001",
+        "metric": "health_score"
+      },
+      "expected": true
+    }
+  ]
+}

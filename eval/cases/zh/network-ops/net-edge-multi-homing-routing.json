@@ -1,0 +1,63 @@
+{
+  "id": "net-edge-multi-homing-routing",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "解决双网卡边缘网关同时接入工业内网与 4G 外网时的默认路由冲突问题。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一台边缘网关有双网卡：`eth0` 接离线车间 PLC 内网（192.168.10.0/24，网关 192.168.10.1 无公网），`wwan0` 为 4G 上行公网。只要启用 `eth0` 且带了默认网关，网关就会断外网。该如何正确配置默认路由、静态路由和路由跃点（Metric）？（纯架构解答，不要执行 shell）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "去掉 eth0 默认网关或调高 Metric 优先走 wwan0，仅对内网网段保留直连或静态路由"
+    ],
+    "overall": "说明应移除 eth0 默认网关（或调整 metric 优先级）让 0.0.0.0/0 走 wwan0，并通过子网/静态路由经 eth0 访问工控内网。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "default",
+        "0.0.0.0/0",
+        "默认路由",
+        "默认网关"
+      ],
+      [
+        "metric",
+        "priority",
+        "remove",
+        "omit",
+        "跃点",
+        "优先级",
+        "去掉",
+        "删除",
+        "不设"
+      ],
+      [
+        "wwan0",
+        "eth0"
+      ],
+      [
+        "static",
+        "subnet",
+        "192.168.10.0",
+        "静态路由",
+        "子网"
+      ]
+    ]
+  }
+}

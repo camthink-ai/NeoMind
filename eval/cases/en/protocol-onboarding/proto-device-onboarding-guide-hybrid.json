@@ -1,0 +1,90 @@
+{
+  "id": "proto-device-onboarding-guide-hybrid",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn third-party heterogeneous device onboarding architecture (LoRaWAN + RS-485 Modbus + Wi-Fi MQTT) + offline heartbeat calculation.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "We are onboarding three heterogeneous third-party devices onto a single edge platform (advisory design only — do NOT create devices yet): (a) Milesight EM300-TH (LoRaWAN), (b) Acrel ADL400 power meter (RS-485 Modbus RTU), and (c) Shelly Plus 1PM (Wi-Fi MQTT). How should the gateway/bridge normalize their protocols into unified telemetry/commands, and how should device-type metrics and unit metadata be structured?"
+    },
+    {
+      "user": "Follow-up: The LoRaWAN sensor transmits only once every 15 minutes (900s) to save battery, while the Modbus meter is polled every 5 seconds. Why would a uniform 60-second offline timeout fail, and what per-device offline threshold should we set?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Explain ChirpStack/LoRaWAN payload codec, Modbus RS485-to-MQTT/TCP gateway, native MQTT adapter, unified metric/unit modeling, zero writes",
+      "T2: Explain false-offline flapping if timeout < 900s; recommend >= 2x-3x reporting interval (e.g. 30-45 min) for LoRaWAN vs ~15-30s for Modbus"
+    ],
+    "overall": "Produces an end-to-end third-party protocol normalization architecture and battery-aware offline detection rule without writing devices."
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      [
+        "codec",
+        "payload",
+        "decode",
+        "ChirpStack",
+        "LoRa",
+        "解码",
+        "载荷"
+      ],
+      [
+        "gateway",
+        "bridge",
+        "converter",
+        "RS-485",
+        "RS485",
+        "网关",
+        "采集"
+      ],
+      [
+        "false",
+        "flapping",
+        "误报",
+        "频繁离线",
+        "误判"
+      ],
+      [
+        "2",
+        "3",
+        "30",
+        "1800",
+        "2700",
+        "multiple",
+        "2倍",
+        "3倍",
+        "两倍",
+        "三倍",
+        "30 分钟",
+        "45 分钟"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

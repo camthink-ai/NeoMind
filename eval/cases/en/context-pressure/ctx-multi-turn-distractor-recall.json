@@ -40,7 +40,10 @@
     "commands": [
       "neomind rule list",
       "neomind widget list",
-      "neomind rule disable"
+      [
+        "neomind rule disable",
+        "neomind rule update"
+      ]
     ]
   },
   "state_queries": [

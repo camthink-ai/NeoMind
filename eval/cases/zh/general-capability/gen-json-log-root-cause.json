@@ -1,0 +1,62 @@
+{
+  "id": "gen-json-log-root-cause",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "纯文本结构化日志分析：从 JSON 访问日志中定位 `/api/v2/export` 30 秒超时触发 504 的根因并给建议。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请分析下面这组反向代理 JSON 日志并直接作答（严禁调用 shell 工具）：\n{\"ts\":\"01:00:01\",\"path\":\"/api/v2/health\",\"status\":200,\"latency_ms\":4,\"upstream\":\"app:8080\"}\n{\"ts\":\"01:00:02\",\"path\":\"/api/v2/export\",\"status\":504,\"latency_ms\":30002,\"upstream\":\"app:8080\",\"err\":\"upstream timed out\"}\n{\"ts\":\"01:00:04\",\"path\":\"/api/v2/devices\",\"status\":200,\"latency_ms\":18,\"upstream\":\"app:8080\"}\n{\"ts\":\"01:00:05\",\"path\":\"/api/v2/export\",\"status\":504,\"latency_ms\":30001,\"upstream\":\"app:8080\",\"err\":\"upstream timed out\"}\n请回答：(1) 哪个接口报错、返回状态码及代理超时阈值大约是多少秒？(2) 为什么 `/api/v2/health` 仅 4ms 说明上游服务进程并未彻底挂死？(3) 给出 2 种工程优化手段避免导出请求撞上 30 秒超时。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "定位 /api/v2/export 在 ~30s 触发 504、对照 200 健康接口排除全进程挂死、建议异步导出任务队列与分页/流式响应"
+    ],
+    "overall": "精准定位 /api/v2/export 的 30s 504 超时根因并给出异步导出/分页或流式传输建议，且零工具调用。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "/api/v2/export"
+      ],
+      [
+        "504"
+      ],
+      [
+        "30",
+        "30s",
+        "30 秒",
+        "30000"
+      ],
+      [
+        "async",
+        "queue",
+        "background",
+        "stream",
+        "paginat",
+        "异步",
+        "队列",
+        "分页",
+        "流式",
+        "后台"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

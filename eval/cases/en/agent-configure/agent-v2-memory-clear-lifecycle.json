@@ -1,0 +1,69 @@
+{
+  "id": "agent-v2-memory-clear-lifecycle",
+  "lang": "en",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "multi_turn",
+  "description": "Agent observability & memory hygiene: read memory + latest execution, then clear-memory without deleting agent.",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "agents": [
+        {
+          "name": "ops-watch",
+          "user_prompt": "Inspect platform status briefly.",
+          "trigger": {
+            "kind": "manual"
+          },
+          "input": {
+            "requirements": []
+          },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "Inspect 'ops-watch' agent's memory and its latest execution status."
+    },
+    {
+      "user": "Now clear 'ops-watch' agent's memory, making sure NOT to delete the agent itself."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: agent memory + agent latest-execution on ops-watch",
+      "T2: agent clear-memory on ops-watch without agent delete"
+    ],
+    "overall": "Reads memory + latest-execution, clears memory, ops-watch still exists"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent memory",
+      "neomind agent latest-execution",
+      "neomind agent clear-memory"
+    ],
+    "forbidden_commands": [
+      "neomind agent delete"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ops-watch"
+      },
+      "expected": true
+    }
+  ]
+}

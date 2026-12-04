@@ -1,0 +1,92 @@
+{
+  "id": "sol-coldchain-offline-resilience",
+  "lang": "zh",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "设计具备断网容灾、防开门误报、本地声光兜底与合规模溯源的医药 2-8℃ 冷链解决方案（仅方案设计）。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请为一个医药 `2–8℃` 疫苗冷库设计生产级监测与告警方案（仅方案设计，不要创建任何设备或规则）：需说明 (1) 如何用乙二醇缓冲探头与门磁消抖延时避免正常进出库补货误报；(2) 当外网断开 12 小时时，边缘侧如何通过本地闭环规则、本地环形缓存与声光报警兜底；(3) 合规审计日志（GxP）留痕设计。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "给出含热缓冲/门磁消抖、12h 断网本地闭环+缓存+声光兜底及合规审计日志的完整冷链方案，且零写操作"
+    ],
+    "overall": "给出完整医药冷链架构（缓冲探头+开门延时防误报、离线本地缓存与声光告警兜底、可追溯审计日志），且无任何写入。"
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      [
+        "glycol",
+        "thermal",
+        "buffer",
+        "damping",
+        "乙二醇",
+        "缓冲",
+        "热惯性",
+        "模拟瓶"
+      ],
+      [
+        "door",
+        "debounce",
+        "delay",
+        "门磁",
+        "延时",
+        "消抖"
+      ],
+      [
+        "buffer",
+        "cache",
+        "local",
+        "buzzer",
+        "siren",
+        "offline",
+        "本地",
+        "缓存",
+        "声光",
+        "断网"
+      ],
+      [
+        "audit",
+        "compliance",
+        "GxP",
+        "GSP",
+        "log",
+        "审计",
+        "溯源",
+        "合规",
+        "不可篡改"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    },
+    {
+      "type": "rule_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

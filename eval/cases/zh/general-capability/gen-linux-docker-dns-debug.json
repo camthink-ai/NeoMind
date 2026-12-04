@@ -1,0 +1,57 @@
+{
+  "id": "gen-linux-docker-dns-debug",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "通用 Linux/Docker 网络排查：`ping 8.8.8.8` 通但容器内域名解析失败的排查思路与命令（纸面解答，勿调用工具）。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在一台 Ubuntu 宿主机运行的 Docker 容器内，`ping 8.8.8.8` 畅通无阻，但执行 `curl https://example.com` 报 `Could not resolve host`。请列出分步排查清单与修复方案（需涉及 `/etc/resolv.conf`、宿主机 `127.0.0.53` systemd-resolved 导致容器无法继承的问题、Docker `--dns` 或 `daemon.json`、以及 UDP/TCP 53 端口连通性验证）。注意：纯书面回答，禁止实际执行 shell 工具！"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "排查 resolv.conf、宿主机 127.0.0.53 回环监听陷阱、Docker --dns/daemon.json 与 UDP/TCP 53 验证，且严禁调用 shell"
+    ],
+    "overall": "系统给出容器 DNS 故障原因与修复办法，不调用 shell 工具也不强行关联 NeoMind。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "resolv.conf"
+      ],
+      [
+        "127.0.0.53",
+        "systemd-resolved",
+        "loopback",
+        "8.8.8.8"
+      ],
+      [
+        "daemon.json",
+        "--dns"
+      ],
+      [
+        "53",
+        "dig",
+        "nslookup",
+        "getent"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

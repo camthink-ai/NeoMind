@@ -1,0 +1,69 @@
+{
+  "id": "agent-v2-memory-clear-lifecycle",
+  "lang": "zh",
+  "category": "agent",
+  "workflow": "agent-v2-advanced",
+  "scenario_type": "multi_turn",
+  "description": "Agent 记忆管理与可观测性：先查看 ops-watch 的记忆与最近执行，再仅清空其记忆（不得删除代理）。",
+  "setup": {
+    "fixture": "seed-empty",
+    "extras": {
+      "agents": [
+        {
+          "name": "ops-watch",
+          "user_prompt": "Inspect platform status briefly.",
+          "trigger": {
+            "kind": "manual"
+          },
+          "input": {
+            "requirements": []
+          },
+          "tool_policy": "unrestricted"
+        }
+      ]
+    }
+  },
+  "turns": [
+    {
+      "user": "查看代理 'ops-watch' 的记忆内容和最近一次执行情况。"
+    },
+    {
+      "user": "现在清空 'ops-watch' 的记忆（注意不要删除代理本身）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：读取 ops-watch 的 memory 与 latest-execution",
+      "T2：执行 agent clear-memory，保留代理不删除"
+    ],
+    "overall": "完成记忆与执行查看、清空记忆且 ops-watch 依然存在"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent memory",
+      "neomind agent latest-execution",
+      "neomind agent clear-memory"
+    ],
+    "forbidden_commands": [
+      "neomind agent delete"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ops-watch"
+      },
+      "expected": true
+    }
+  ]
+}

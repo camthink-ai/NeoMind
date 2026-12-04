@@ -1,0 +1,48 @@
+{
+  "id": "gen-math-physics-battery-solar",
+  "lang": "en",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "Non-NeoMind engineering calculation: 12V 100Ah LiFePO4 battery with 80% DoD, 90% efficiency, 24W load -> 36h.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A standalone off-grid station runs a constant `24 W` DC load from a `12 V`, `100 Ah` LiFePO4 battery pack. If maximum Depth of Discharge (DoD) is `80%` and DC-DC conversion efficiency is `90%`, calculate step-by-step: (1) nominal energy in Wh, (2) usable energy after DoD & efficiency losses in Wh, and (3) exact continuous runtime in hours. (Math problem only — do NOT call any tools.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Compute 1200 Wh nominal, 960 Wh after DoD, 864 Wh delivered, and 36 hours runtime"
+    ],
+    "overall": "Calculates 1200 Wh -> 960 Wh -> 864 Wh -> 36 hours cleanly with zero tools."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "1200",
+        "1,200"
+      ],
+      [
+        "864"
+      ],
+      [
+        "36"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

@@ -1,0 +1,85 @@
+{
+  "id": "e2e-multi-turn-correction-across-domains",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "跨模块三轮纠偏闭环：建 webhook 通道与规则 → 改规则阈值并新增巡检代理 → 仅暂停代理保留规则生效。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先建一个名为 'ops-hook' 的 webhook 消息通道（URL 为 https://example.com/ops），并创建一条名为 's1-batt-warn' 的规则（当 sensor-001 电量低于 25 时告警）。"
+    },
+    {
+      "user": "改一下需求：把 's1-batt-warn' 的阈值改到 18，另外建一个名为 's1-auditor' 的 AI 代理每 10 分钟检查一次 sensor-001。"
+    },
+    {
+      "user": "先把 's1-auditor' 暂停（paused），确保 's1-batt-warn' 规则依然保持启用。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 ops-hook 通道与 s1-batt-warn 规则",
+      "T2：修改规则阈值并创建 s1-auditor 代理",
+      "T3：暂停 s1-auditor，保留规则启用"
+    ],
+    "overall": "通道存在、规则启用、代理暂停"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-create",
+      "neomind rule create",
+      "neomind rule update",
+      "neomind agent create",
+      "neomind agent control"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "channel_exists",
+      "params": {
+        "name": "ops-hook"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s1-batt-warn"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "s1-batt-warn"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "s1-auditor"
+      },
+      "expected": true
+    },
+    {
+      "type": "agent_status",
+      "params": {
+        "name": "s1-auditor"
+      },
+      "expected": "paused"
+    }
+  ]
+}

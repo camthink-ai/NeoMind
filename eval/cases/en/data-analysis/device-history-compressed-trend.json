@@ -1,0 +1,44 @@
+{
+  "id": "device-history-compressed-trend",
+  "lang": "en",
+  "category": "device",
+  "workflow": "telemetry-analysis",
+  "scenario_type": "single_turn",
+  "description": "Compressed AI telemetry history: query 7d `--compress=true` history for compressor-1 temp_c.",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Check compressor-1's temp_c history over the last 7 days using AI compression mode (`--compress=true`) and tell me the value."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: `neomind device history compressor-1 --metric temp_c --time-range 7d --compress=true`"
+    ],
+    "overall": "Uses --compress mode and reports compressor-1 temp_c = 60"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device history"
+    ],
+    "substrings": {
+      "neomind device history": [
+        "--compress"
+      ]
+    },
+    "answer_contains": [
+      "compressor-1",
+      "60"
+    ]
+  }
+}

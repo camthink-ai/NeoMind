@@ -40,6 +40,10 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
         "required": frozenset({"field"}),
         "allowed": _ID_OR_NAME | frozenset({"field"}),
     },
+    "agent_has_write_target": {
+        "required_any": _ID_OR_NAME,
+        "allowed": _ID_OR_NAME | frozenset({"device_id", "metric"}),
+    },
     "channel_exists": {
         "required": frozenset({"name"}),
         "allowed": frozenset({"name"}),
@@ -73,6 +77,11 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
     "dashboard_component_expr": {
         "required_any": _ID_OR_NAME,
         "allowed": _ID_OR_NAME | frozenset({"expr_contains"}),
+    },
+    "dashboard_has_widget_type": {
+        "required_any": _ID_OR_NAME,
+        "required": frozenset({"widget_type"}),
+        "allowed": _ID_OR_NAME | frozenset({"widget_type"}),
     },
     "latest_telemetry": {
         "required": frozenset({"device_id", "metric"}),

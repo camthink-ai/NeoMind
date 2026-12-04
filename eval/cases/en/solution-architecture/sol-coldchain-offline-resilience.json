@@ -1,0 +1,92 @@
+{
+  "id": "sol-coldchain-offline-resilience",
+  "lang": "en",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "Design offline-resilient pharma 2-8C cold-chain monitoring & anti-false-alarm solution without writes.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Design a production-grade solution architecture for a pharmaceutical `2–8°C` vaccine cold-storage facility (solution design only — do NOT create devices or rules in NeoMind): cover (1) why glycol/thermal-buffered probes + door-contact debounce prevent false alarms during normal restocking, (2) what happens when cloud WAN internet drops for 12 hours (local ring buffer, edge rule execution, local buzzer/beacon escalation), and (3) audit-trail / GxP compliance logging."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Provide coldchain solution covering thermal buffer/door debounce, 12h offline local rules+buffer+alarm, and GxP audit trail with zero writes"
+    ],
+    "overall": "Delivers complete pharma cold-chain architecture (thermal damping + door debounce, offline edge alerting & buffering, audit trail) with zero NeoMind mutations."
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind rule create",
+      "neomind agent create",
+      "neomind transform create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      [
+        "glycol",
+        "thermal",
+        "buffer",
+        "damping",
+        "乙二醇",
+        "缓冲",
+        "热惯性",
+        "模拟瓶"
+      ],
+      [
+        "door",
+        "debounce",
+        "delay",
+        "门磁",
+        "延时",
+        "消抖"
+      ],
+      [
+        "buffer",
+        "cache",
+        "local",
+        "buzzer",
+        "siren",
+        "offline",
+        "本地",
+        "缓存",
+        "声光",
+        "断网"
+      ],
+      [
+        "audit",
+        "compliance",
+        "GxP",
+        "GSP",
+        "log",
+        "审计",
+        "溯源",
+        "合规",
+        "不可篡改"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    },
+    {
+      "type": "rule_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

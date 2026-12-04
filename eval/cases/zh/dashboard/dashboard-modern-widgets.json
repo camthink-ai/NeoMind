@@ -1,0 +1,68 @@
+{
+  "id": "dashboard-modern-widgets",
+  "lang": "zh",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "single_turn",
+  "description": "v1.4.4 新型内置仪表盘组件：创建 Factory Overview 看板，包含绑定 sensor-001 的 gauge 仪表和 device-card 设备卡片。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'Factory Overview' 的仪表盘。需要时先查组件 schema，然后添加一个绑定 sensor-001 电量的 'gauge' 仪表组件和一个 sensor-001 的 'device-card' 设备卡片组件。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 Factory Overview 并添加绑定 sensor-001 的 gauge 与 device-card 组件"
+    ],
+    "overall": "Factory Overview 存在且包含 gauge 与 device-card（至少 2 个组件）"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Factory Overview"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Factory Overview"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Factory Overview",
+        "widget_type": "gauge"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Factory Overview",
+        "widget_type": "device-card"
+      },
+      "expected": true
+    }
+  ]
+}

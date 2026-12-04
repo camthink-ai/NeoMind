@@ -1,0 +1,52 @@
+{
+  "id": "error-recovery-rule-conflict-and-fix",
+  "lang": "zh",
+  "category": "rule",
+  "workflow": "ops-resilience",
+  "scenario_type": "single_turn",
+  "description": "复合多条件规则创建：为 pump-A 创建双条件 AND 规则 motor-dual-danger（temp_c > 70 且 vibration_mm_s > 15 时发严重告警）。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "创建一条名为 'motor-dual-danger' 的复合逻辑 AND 告警规则：当 pump-A 的 temp_c > 70 且 vibration_mm_s > 15 时，触发 critical 级别通知。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：按需查 rule-management，成功创建复合 AND 规则 motor-dual-danger"
+    ],
+    "overall": "复合规则 motor-dual-danger 创建成功并关联 pump-A"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "motor-dual-danger"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "motor-dual-danger",
+        "source": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

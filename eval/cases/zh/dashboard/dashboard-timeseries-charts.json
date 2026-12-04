@@ -1,0 +1,62 @@
+{
+  "id": "dashboard-timeseries-charts",
+  "lang": "zh",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "single_turn",
+  "description": "v1.4.4 时序折线与 KPI 组组件：创建 Pump Trends 看板，包含 pump-A 的 temp_c 折线图（line-chart）与 vibration_mm_s 指标组（kpi-group）。",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'Pump Trends' 的仪表盘，添加一个绘制 pump-A temp_c 趋势的 'line-chart' 组件，以及一个展示 pump-A vibration_mm_s 的 'kpi-group' 组件。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：创建 Pump Trends，添加 line-chart 与 kpi-group 并绑定 pump-A"
+    ],
+    "overall": "Pump Trends 存在、含 line-chart 且绑定了 pump-A temp_c"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Pump Trends"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Pump Trends",
+        "widget_type": "line-chart"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Pump Trends",
+        "device_id": "pump-A",
+        "metric": "temp_c"
+      },
+      "expected": true
+    }
+  ]
+}

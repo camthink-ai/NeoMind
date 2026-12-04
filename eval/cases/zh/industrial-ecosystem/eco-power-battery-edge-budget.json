@@ -1,0 +1,70 @@
+{
+  "id": "eco-power-battery-edge-budget",
+  "lang": "zh",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "分析 10 秒高频 LTE 心跳耗尽电池的原因，并给出 LoRaWAN/NB-IoT 低功耗优化与 -20℃ 低温容量衰减修正。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某外场团队部署了 20 个电池供电的 4G LTE-Cat1 传感器，设成每 10 秒采集上传一次，结果电池 3 天就耗尽（宣传续航 2 年）。请解释高频射频唤醒为何瞬间耗光电量（TX 毫安级 vs 休眠微安级）、改用 LoRaWAN 或 NB-IoT（`PSM`/`eDRX`）及变化上报（Report-by-Exception）如何省电，以及 `-20℃` 冷库环境对锂电池实际可用容量的影响。（纯分析，不调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "对比发射毫安与深睡微安功耗差异、提出 PSM/eDRX/LoRaWAN 及阈值变化上报方案、指出 -20℃ 低温电池容量衰减与电压跌落"
+    ],
+    "overall": "指出高频射频唤醒功耗瓶颈，提出 LPWAN/PSM/eDRX/变化上报优化方案，并强调 -20℃ 低温电池容量大幅衰减。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "sleep",
+        "microamp",
+        "µA",
+        "uA",
+        "deep sleep",
+        "休眠",
+        "微安",
+        "睡眠"
+      ],
+      [
+        "PSM",
+        "eDRX",
+        "LoRa",
+        "report-by-exception",
+        "threshold",
+        "change",
+        "变化上报",
+        "阈值",
+        "心跳周期",
+        "拉长"
+      ],
+      [
+        "capacity",
+        "voltage",
+        "derat",
+        "drop",
+        "cold",
+        "内部电阻",
+        "内阻",
+        "容量衰减",
+        "衰减",
+        "降低",
+        "下降"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,9 @@
+# Non-NeoMind general engineering, reasoning & honesty suite (8 tasks)
+gen-python-bugfix-sliding-window
+gen-sql-analytics-query
+gen-linux-docker-dns-debug
+gen-math-physics-battery-solar
+gen-json-log-root-cause
+gen-constraint-scheduling-logic
+gen-strict-format-and-multiturn-constraint
+gen-epistemic-honesty-unknowable

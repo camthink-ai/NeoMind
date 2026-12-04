@@ -1,0 +1,70 @@
+{
+  "id": "proto-modbus-rtu-decode-and-wiring",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Decode signed Modbus int16 0xFFEC, explain 32-bit endianness ABCD/CDAB, and RS-485 wiring.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A cold-storage Modbus RTU sensor holds temperature in Holding Register `0x0001` as signed 16-bit integer × 0.1 °C, and we read raw hex `0xFFEC`. (1) What is the exact temperature in °C? (2) Another energy meter returns crazy huge numbers for a 32-bit float across two registers — what encoding/word-order issue causes this? (3) List 3 mandatory RS-485 physical bus wiring rules (topology, termination, polarity). Do not call shell."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Decode 0xFFEC = -20 -> -2.0 C, explain endianness/word swap, and RS-485 daisy-chain + 120 ohm + A/B polarity"
+    ],
+    "overall": "Accurately decodes 0xFFEC as -2.0°C, identifies endianness/byte-word swap for 32-bit floats, and specifies daisy-chain, 120Ω termination, and A+/B- polarity."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "-2.0",
+        "-2 °C",
+        "-2°C",
+        "-2℃",
+        "-2 ℃",
+        "-2 degrees"
+      ],
+      [
+        "endian",
+        "byte order",
+        "word order",
+        "CDAB",
+        "ABCD",
+        "swap",
+        "字节序",
+        "字序",
+        "大小端",
+        "大端",
+        "小端"
+      ],
+      [
+        "daisy",
+        "bus",
+        "linear",
+        "star",
+        "菊花链",
+        "手拉手",
+        "星型"
+      ],
+      [
+        "120",
+        "terminat",
+        "终端电阻"
+      ]
+    ]
+  }
+}

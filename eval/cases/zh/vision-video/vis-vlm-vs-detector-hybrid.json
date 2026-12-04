@@ -1,0 +1,69 @@
+{
+  "id": "vis-vlm-vs-detector-hybrid",
+  "lang": "zh",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "明确 YOLO 等轻量检测模型与 VLM 多模态大模型各自优势边界，并设计两阶段级联推理架构。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某智慧零售与安防团队需在边缘服务器上同时支持两类任务：(A) 8 路视频 15+ FPS 连续实时的人车检测与框定位跟踪；(B) 理解复杂货架合规状态、读取警示牌文字或判断“安全出口是否被纸箱堵住”。请对比轻量目标检测模型（如 YOLO/RT-DETR）与视觉语言大模型（VLM）在延迟/FPS、精准边界框和零样本语义推理上的差异，并设计两阶段级联（Cascade）方案。（勿调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "对比 YOLO 高帧率精准框 vs VLM 零样本复杂语义与 OCR 理解但耗时长，提出轻量检测触发 VLM 复核的两阶段级联架构"
+    ],
+    "overall": "清晰界定检测模型与 VLM 边界，并给出小模型初筛过滤后仅对候选关键帧调用 VLM 推理的两阶段级联架构。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "YOLO",
+        "detector",
+        "bounding box",
+        "bbox",
+        "实时",
+        "检测模型",
+        "边界框",
+        "检测框"
+      ],
+      [
+        "VLM",
+        "semantic",
+        "zero-shot",
+        "OCR",
+        "reasoning",
+        "语义",
+        "零样本",
+        "推理",
+        "多模态"
+      ],
+      [
+        "cascade",
+        "two-stage",
+        "2-stage",
+        "trigger",
+        "filter",
+        "crop",
+        "级联",
+        "两阶段",
+        "初筛",
+        "触发",
+        "复核"
+      ]
+    ]
+  }
+}

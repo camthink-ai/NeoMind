@@ -1,0 +1,60 @@
+{
+  "id": "eco-3rdparty-iot-ecosystems",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Integrate third-party open IoT ecosystems locally: Tasmota/ESPHome, Zigbee2MQTT, and ChirpStack.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A customer wants completely local, cloud-free integration of off-the-shelf smart hardware into an edge platform: (a) Wi-Fi smart plugs flashed with Tasmota or ESPHome, (b) Zigbee battery sensors paired via Zigbee2MQTT, and (c) LoRaWAN nodes managed by ChirpStack. Briefly explain how each ecosystem bridges hardware to local MQTT/API (including coordinator/routers for Zigbee, Network Server/codec for ChirpStack, and local discovery/topics). Do not run tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Accurately explain Tasmota/ESPHome local MQTT/API, Zigbee2MQTT coordinator+mains routers, and ChirpStack LoRaWAN gateway-bridge/NS/codec"
+    ],
+    "overall": "Explains local architecture of Tasmota/ESPHome (local MQTT/Native API), Zigbee2MQTT (USB coordinator + powered router mesh), and ChirpStack (Packet Forwarder -> NS -> codec -> MQTT)."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Tasmota",
+        "ESPHome"
+      ],
+      [
+        "coordinator",
+        "router",
+        "mesh",
+        "协调器",
+        "路由器",
+        "中继",
+        "Mesh",
+        "网格"
+      ],
+      [
+        "ChirpStack"
+      ],
+      [
+        "codec",
+        "decode",
+        "packet forwarder",
+        "network server",
+        "解码",
+        "服务器"
+      ]
+    ]
+  }
+}

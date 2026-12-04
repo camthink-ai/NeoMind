@@ -1,0 +1,61 @@
+{
+  "id": "net-subnet-cidr-conflict",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "诊断同一二层交换机上 `/25` 掩码划分子网冲突导致的通信异常。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "同一台非网管交换机下，网关配置为 `192.168.1.130/25`，一台 Modbus TCP 控制器配置为 `192.168.1.50/25`（掩码 255.255.255.128）。为什么同在一台交换机下却无法直接通信？请写出两个 /25 子网各自的地址范围，并给出两种修复方案。（不要调用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "给出 0-127 与 128-255 两个子网范围，解释跨网段无法同二层直通，提出改到同一/25或改为/24方案"
+    ],
+    "overall": "准确算出 /25 划出的 .0-.127 与 .128-.255 两个不同子网，并提出统一到同一子网或改为 /24 掩码。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "127",
+        "192.168.1.0",
+        "1-126",
+        "1–126"
+      ],
+      [
+        "128",
+        "255",
+        "129-254",
+        "129–254"
+      ],
+      [
+        "different subnet",
+        "not in the same",
+        "不同子网",
+        "不同网段",
+        "跨网段"
+      ],
+      [
+        "/24",
+        "255.255.255.0",
+        "same subnet",
+        "同一子网",
+        "同一网段"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,71 @@
+{
+  "id": "eco-plc-siemens-s7-interlock",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Siemens S7-1200 PLC integration & functional safety rule for E-stop / hardware interlocks.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "We need to integrate a Siemens S7-1200 PLC controlling a conveyor press: (1) What communication protocols/settings are commonly used to read S7-1200 tags safely (OPC-UA server, Modbus TCP, or S7 PUT/GET with non-optimized DB access)? (2) The plant manager wants the cloud/edge AI agent to handle the Emergency Stop (E-Stop) and safety door interlock directly over HTTP/MQTT instead of hardwired relays. Explain why that violates industrial safety engineering and how to architect watchdog/permissive interlocks properly. Do not call tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Cover S7 PUT/GET + non-optimized DB / OPC-UA / Modbus TCP, reject software-only E-stop, mandate hardware safety relay/PLC local interlock + watchdog"
+    ],
+    "overall": "Explains S7 integration options and enforces IEC/functional-safety principle that E-stop/interlocks must remain hardwired/PLC-local with AI supervisory heartbeat only."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "OPC-UA",
+        "OPC UA",
+        "PUT/GET",
+        "optimized",
+        "Modbus",
+        "非优化"
+      ],
+      [
+        "safety relay",
+        "hardwired",
+        "hardware",
+        "PLC",
+        "安全继电器",
+        "硬接线",
+        "硬件",
+        "本地"
+      ],
+      [
+        "latency",
+        "network",
+        "single point",
+        "fail-safe",
+        "IEC",
+        "ISO",
+        "延迟",
+        "断网",
+        "故障安全",
+        "失效"
+      ],
+      [
+        "watchdog",
+        "heartbeat",
+        "看门狗",
+        "心跳"
+      ]
+    ]
+  }
+}

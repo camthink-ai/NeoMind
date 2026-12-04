@@ -1,0 +1,61 @@
+{
+  "id": "gen-python-bugfix-sliding-window",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "通用 Python 排错：识别可变默认参数、滑窗截断/除零等 Bug，给出修复后代码与正确输出。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "找出下面这段 Python 代码中的隐患与 Bug，给出修复后的安全实现（通用编程题，禁止调用 shell 工具也不要提及 NeoMind）：\n```python\ndef moving_avg(val, window=3, buf=[]):\n    buf.append(val)\n    if len(buf) > window:\n        buf = buf[-window:]\n    return sum(buf) / len(buf)\n```\n请说明可变默认参数 `buf=[]` 与局部重新绑定 `buf = buf[-window:]` 导致的问题，并给出修复后对序列 `[10, 20, 30, 40]` 逐步输出的正确滑动平均值序列。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "指出 buf=[] 可变默认参数共享状态与切片重绑定使默认列表持续膨胀的隐患，给出 deque/None/类封装修复与 [10.0, 15.0, 20.0, 30.0] 结果"
+    ],
+    "overall": "指出可变默认参数及重绑定问题，给出正确修复实现与 [10, 15, 20, 30] 输出，且零工具调用、不提及 NeoMind。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "mutable",
+        "shared",
+        "default",
+        "可变",
+        "默认参数",
+        "共享"
+      ],
+      [
+        "None",
+        "deque",
+        "class",
+        "pop",
+        "collections"
+      ],
+      [
+        "15",
+        "15.0"
+      ],
+      [
+        "30",
+        "30.0"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

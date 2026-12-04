@@ -1,0 +1,76 @@
+{
+  "id": "dashboard-share-and-layout-edit",
+  "lang": "zh",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "multi_turn",
+  "description": "多轮看板操作：创建并添加 clock-banner + value-card → 调整组件宽度 (`update-component`) → 生成共享链接 (`dashboard share`)。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 'Lobby Screen' 的仪表盘：第 0 行放一个 'clock-banner'，下面放一个绑定 sensor-001 电量的 'value-card'。"
+    },
+    {
+      "user": "把那个 'value-card' 的宽度 w 调整为 6（保留 clock-banner），然后共享 'Lobby Screen' 并返回共享链接。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：建 Lobby Screen 并加 clock-banner 与电量 value-card",
+      "T2：update-component 改宽为 6 并生成分享链接"
+    ],
+    "overall": "两组件均保留，经 update-component 改宽并成功分享"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component",
+      "neomind dashboard share"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Lobby Screen"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Lobby Screen"
+      },
+      "expected_min": 2
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Lobby Screen",
+        "widget_type": "clock-banner"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "Lobby Screen",
+        "device_id": "sensor-001",
+        "metric": "battery"
+      },
+      "expected": true
+    }
+  ]
+}

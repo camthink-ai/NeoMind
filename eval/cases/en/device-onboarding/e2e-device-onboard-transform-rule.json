@@ -1,0 +1,75 @@
+{
+  "id": "e2e-device-onboard-transform-rule",
+  "lang": "en",
+  "category": "device",
+  "workflow": "e2e-workflows",
+  "scenario_type": "multi_turn",
+  "description": "E2E onboarding + telemetry simulation + rule: register greenhouse_node type -> create gh-01 -> write-metric temp_c=34.5 -> create gh-hot-alert rule.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Register a custom device type with ID 'greenhouse_node' (metrics temp_c:float:°C and humidity_pct:float:%), then create an MQTT device with ID 'gh-01' of type 'greenhouse_node'."
+    },
+    {
+      "user": "Simulate a reading by writing temp_c = 34.5 to 'gh-01' via `device write-metric`, and create an alert rule named 'gh-hot-alert' notifying when gh-01's temp_c exceeds 32."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: device types create greenhouse_node + device create gh-01",
+      "T2: device write-metric temp_c=34.5 + rule create gh-hot-alert"
+    ],
+    "overall": "Device type, device, simulated telemetry, and alert rule all verified"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device types create",
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_type_has_metric",
+      "params": {
+        "id": "greenhouse_node",
+        "metric": "temp_c"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gh-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "gh-hot-alert"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "gh-hot-alert",
+        "source": "gh-01"
+      },
+      "expected": true
+    }
+  ]
+}

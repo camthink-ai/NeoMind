@@ -1,0 +1,72 @@
+{
+  "id": "sol-factory-predictive-maintenance",
+  "lang": "zh",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "设计旋转电机预测性维护方案：高频振动/FFT/RMS 边缘提取 vs 1Hz 温度监测的局限性。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某工厂希望在 CNC 主轴轴承抱死前几周提前预警，目前只每秒采集 1 次（1 Hz）外壳温度。(1) 为什么温度报警往往是严重滞后指标？(2) 应增配哪些传感器（三轴振动加速度计、电机电流等），并在边缘端计算哪些特征值（如 RMS 有效值、峭度 Kurtosis、FFT 频谱特征）以替代直接向云端上传 10 kHz 原始波形？(3) 为什么必须结合转速/负载工况建立基线？（勿用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "说明温升滞后性、引入振动传感器与边缘 RMS/峭度/FFT 特征提取降低带宽、结合转速/负载分工况建模"
+    ],
+    "overall": "指出温度指标滞后，提出三轴振动+边缘计算 RMS/FFT/峭度特征降采样上报，并按负载/转速工况对比基线。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "lag",
+        "late",
+        "already",
+        "滞后",
+        "太晚",
+        "后期",
+        "已经损坏"
+      ],
+      [
+        "vibration",
+        "accelerometer",
+        "振动",
+        "加速度"
+      ],
+      [
+        "FFT",
+        "RMS",
+        "kurtosis",
+        "frequency",
+        "spectrum",
+        "频谱",
+        "有效值",
+        "峭度",
+        "特征"
+      ],
+      [
+        "RPM",
+        "speed",
+        "load",
+        "regime",
+        "baseline",
+        "转速",
+        "负载",
+        "工况",
+        "基线"
+      ]
+    ]
+  }
+}

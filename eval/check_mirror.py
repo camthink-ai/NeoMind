@@ -91,6 +91,7 @@ def fingerprint(d: dict) -> dict:
     )
     return {
         "expect_tools": sorted(exp.get("tools") or []),
+        "expect_forbidden_tools": sorted(exp.get("forbidden_tools") or []),
         "expect_commands": sorted(
             json.dumps(c, sort_keys=True) for c in (exp.get("commands") or [])
         ),

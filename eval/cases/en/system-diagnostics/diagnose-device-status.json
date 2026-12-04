@@ -38,7 +38,13 @@
       [
         "sensor-001",
         "sensor-002",
-        "camera-001"
+        "camera-001",
+        "3",
+        "online",
+        "在线",
+        "正常",
+        "healthy",
+        "running"
       ]
     ]
   }

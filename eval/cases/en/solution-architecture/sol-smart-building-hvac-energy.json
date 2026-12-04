@@ -1,0 +1,91 @@
+{
+  "id": "sol-smart-building-hvac-energy",
+  "lang": "en",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn smart-building HVAC energy optimization logic (DCV, economizer, anti-short-cycling) + sensor-fault fallback.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Design the control logic for an office building HVAC optimization solution without causing occupant complaints or equipment damage: cover (1) CO2/occupancy Demand-Controlled Ventilation (DCV), (2) outdoor enthalpy/temperature economizer free cooling, and (3) temperature deadband + minimum compressor on/off time to prevent short-cycling. (Architecture Q&A only, no shell.)"
+    },
+    {
+      "user": "Now add a safety fault-handling layer: what happens if the zone CO2 sensor gets stuck at 0 ppm or a temp probe reads -99°C? Design sanity-check bounds and safe fallback control."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Explain CO2 DCV, outdoor free cooling/economizer, and deadband + min off-time anti-short-cycling",
+      "T2: Reject raw stuck-at-zero/out-of-range values; add range/rate sanity checks + fallback to scheduled/baseline ventilation"
+    ],
+    "overall": "Combines DCV, economizer free cooling, deadband/anti-short-cycling with sensor-fault bounds validation and safe fallback."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "CO2",
+        "occupancy",
+        "DCV",
+        "ventilation",
+        "新风",
+        "按需"
+      ],
+      [
+        "economizer",
+        "free cooling",
+        "enthalpy",
+        "outdoor",
+        "经济器",
+        "免费制冷",
+        "焓值",
+        "室外"
+      ],
+      [
+        "deadband",
+        "hysteresis",
+        "short-cycl",
+        "minimum",
+        "死区",
+        "滞回",
+        "短周期",
+        "频繁启停",
+        "最小"
+      ],
+      [
+        "range",
+        "bounds",
+        "sanity",
+        "stuck",
+        "合理",
+        "范围",
+        "量程",
+        "卡死",
+        "校验"
+      ],
+      [
+        "fallback",
+        "default",
+        "schedule",
+        "alarm",
+        "回退",
+        "降级",
+        "默认",
+        "定时",
+        "告警"
+      ]
+    ]
+  }
+}

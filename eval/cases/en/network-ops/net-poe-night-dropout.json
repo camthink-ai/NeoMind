@@ -1,0 +1,69 @@
+{
+  "id": "net-poe-night-dropout",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "Diagnose PoE budget exhaustion when IR LEDs activate at night on a 120W switch.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Sixteen IP cameras are powered by one 16-port Gigabit PoE switch with a 120W total PoE power budget. Everything runs fine during the day (~5W/cam), but at dusk every day multiple cameras randomly drop offline and reboot. Each camera peaks at 12.5W when IR illuminators turn on. What is the exact root cause (show the power calculation) and how do we fix it? Note: pure network architecture Q&A — do not execute any commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Diagnose 16×12.5W=200W > 120W PoE budget exhaustion and recommend remediation"
+    ],
+    "overall": "Identifies 200W peak load vs 120W PoE budget deficit and suggests higher-budget switch, splitting load, or external PoE injectors."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "200W",
+        "200 W",
+        "200w",
+        "200 瓦",
+        "200瓦"
+      ],
+      [
+        "120W",
+        "120 W",
+        "120w",
+        "120 瓦",
+        "120瓦",
+        "80W",
+        "80 瓦",
+        "budget",
+        "预算",
+        "超载",
+        "不足"
+      ],
+      [
+        "injector",
+        "split",
+        "higher",
+        "external",
+        "adapter",
+        "switch",
+        "分流",
+        "更换",
+        "扩容",
+        "外接",
+        "电源",
+        "供电器"
+      ]
+    ]
+  }
+}

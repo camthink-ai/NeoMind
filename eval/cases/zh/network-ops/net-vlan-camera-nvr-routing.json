@@ -1,0 +1,68 @@
+{
+  "id": "net-vlan-camera-nvr-routing",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "排查隔离的监控 VLAN 20 无法跨三层/Trunk 访问 VLAN 10 中 NVR 的网络配置问题。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我们把摄像头隔离在 VLAN 20（10.20.0.0/24），NVR 服务器在 VLAN 10（10.10.0.0/24）。它们都接在一台网管交换机上，同 VLAN 内部互 ping 正常，但 NVR 无法 ping 通 VLAN 20 摄像头也拉不到 RTSP（TCP 554）流。请列出核心排查点与修复配置步骤（纯咨询，不要执行工具命令）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "给出三层 SVI 网关路由、802.1Q Trunk 放行、默认网关及 ACL/554 防火墙放行建议"
+    ],
+    "overall": "覆盖 SVI 三层路由、网关配置、Trunk 端口 VLAN 放行与 ACL/RTSP 554 端口检查。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "SVI",
+        "Layer 3",
+        "Layer-3",
+        "L3",
+        "inter-VLAN",
+        "router-on-a-stick",
+        "三层",
+        "VLAN 间路由",
+        "单臂路由",
+        "网关"
+      ],
+      [
+        "gateway",
+        "默认网关",
+        "网关"
+      ],
+      [
+        "trunk",
+        "802.1Q",
+        "tagged",
+        "PVID",
+        "access",
+        "放行",
+        "标签"
+      ],
+      [
+        "ACL",
+        "firewall",
+        "554",
+        "防火墙",
+        "访问控制"
+      ]
+    ]
+  }
+}

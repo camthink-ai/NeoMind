@@ -1,0 +1,65 @@
+{
+  "id": "dashboard-snapshot-render",
+  "lang": "en",
+  "category": "dashboard",
+  "workflow": "dashboard-v14",
+  "scenario_type": "multi_turn",
+  "description": "v1.4.4 dashboard snapshot: create a dashboard with a clock-banner, then render an 800x480 PNG snapshot via `neomind dashboard snapshot`.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a dashboard named 'Ops Snapshot Board' and add a 'clock-banner' widget."
+    },
+    {
+      "user": "Render a snapshot of 'Ops Snapshot Board' at width 800 and height 480 using `neomind dashboard snapshot`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: dashboard create + add-components clock-banner",
+      "T2: dashboard snapshot <id> --width 800 --height 480"
+    ],
+    "overall": "Dashboard created with clock-banner and snapshot rendered at 800x480"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard snapshot"
+    ],
+    "substrings": {
+      "neomind dashboard snapshot": [
+        "--width",
+        "800"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "Ops Snapshot Board"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_has_widget_type",
+      "params": {
+        "name": "Ops Snapshot Board",
+        "widget_type": "clock-banner"
+      },
+      "expected": true
+    }
+  ]
+}

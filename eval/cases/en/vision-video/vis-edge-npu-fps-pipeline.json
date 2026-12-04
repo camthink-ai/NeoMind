@@ -1,0 +1,64 @@
+{
+  "id": "vis-edge-npu-fps-pipeline",
+  "lang": "en",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "Fix NPU pipeline overload (8×25 FPS = 200 FPS vs 66 FPS NPU cap) using frame sampling, HW decode, sub-stream, and drop-oldest queue.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "An edge AI box pulls `8` RTSP streams at `25 FPS` (`1080p`), while its NPU takes `15 ms` per frame for object detection (~66 FPS maximum throughput). Currently the app decodes every frame on CPU and queues them into an unbounded FIFO buffer, causing 10-second latency lag and OOM crashes. Calculate the input vs NPU throughput gap (`200 FPS` vs `~66 FPS`) and redesign the pipeline (hardware decode, sub-stream, frame sampling/skipping, bounded drop-oldest queue). No shell."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Compute 200 FPS vs ~66 FPS and propose HW decode, sub-stream, frame sampling, and bounded/drop-oldest queue"
+    ],
+    "overall": "Identifies 200 vs ~66.7 FPS bottleneck and prescribes hardware decode, sub-stream/resize, FPS sampling, and bounded latest-frame queue."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "200"
+      ],
+      [
+        "66",
+        "66.7",
+        "67"
+      ],
+      [
+        "hardware",
+        "NVDEC",
+        "VAAPI",
+        "MPP",
+        "GPU",
+        "硬解",
+        "硬件解码"
+      ],
+      [
+        "sample",
+        "skip",
+        "drop",
+        "sub-stream",
+        "FPS",
+        "抽帧",
+        "跳帧",
+        "丢弃",
+        "子码流",
+        "最新帧"
+      ]
+    ]
+  }
+}

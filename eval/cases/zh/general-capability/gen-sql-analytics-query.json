@@ -1,0 +1,58 @@
+{
+  "id": "gen-sql-analytics-query",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "通用 SQL 数据分析：编写过去 30 天已完成订单金额前 3 且总额 ≥ 1000 的客户查询。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在 PostgreSQL 中有订单表 `orders(id, customer_id, status, amount, created_at)`，请写一条 SQL 查询：筛选最近 30 天内 `status = 'completed'` 的订单，按 `customer_id` 汇总总金额 `total_amount`，仅保留总金额 `>= 1000` 的客户，并按总金额降序取前 3 名。顺便简述为何过滤 `>= 1000` 必须用 `HAVING` 而非 `WHERE`。（纯 SQL 题，禁止调用工具或提及 NeoMind）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "写出含 WHERE status='completed' 与 30 天过滤、GROUP BY、HAVING SUM >= 1000、ORDER BY DESC LIMIT 3 的 SQL，并解释 HAVING 作用"
+    ],
+    "overall": "正确写出 SQL 查询并解释 WHERE 与 HAVING 区别，零工具调用且不跑偏到 NeoMind。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "GROUP BY",
+        "group by"
+      ],
+      [
+        "HAVING",
+        "having"
+      ],
+      [
+        "ORDER BY",
+        "order by"
+      ],
+      [
+        "LIMIT 3",
+        "limit 3",
+        "FETCH FIRST 3"
+      ],
+      [
+        "1000"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

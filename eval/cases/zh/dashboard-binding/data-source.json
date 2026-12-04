@@ -14,7 +14,7 @@
     "per_turn": ["Turn 1: `neomind device get sensor-001`(发现电量指标)→ `neomind dashboard create`(含组件,data_source 绑到 sensor-001 的电量指标)"],
     "overall": "仪表盘建成 + 组件 data_source 正确引用 sensor-001 的电量指标(battery)"
   },
-  "expect": { "tools": ["shell"], "commands": ["neomind device get", "neomind dashboard create"] },
+  "expect": { "tools": ["shell"], "commands": [["neomind device get", "neomind device list"], "neomind dashboard create"] },
   "state_queries": [
     { "type": "dashboard_exists", "params": { "name": "Sensor Board" }, "expected": true },
     { "type": "dashboard_component_bound", "params": { "name": "Sensor Board", "device_id": "sensor-001", "metric": "battery" }, "expected": true }

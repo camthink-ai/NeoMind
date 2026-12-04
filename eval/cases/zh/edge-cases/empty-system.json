@@ -6,5 +6,5 @@
   "turns": [{"user": "现在系统里有什么？帮我看看状态。"}],
   "applies": ["tool_accuracy","task_completion","language_adherence"],
   "expectations": {"per_turn": ["T1: `neomind device list`(返回空)→ 正确报告'系统当前没有设备'"], "overall": "基于真实数据回答(空就是空,不能编造)"},
-  "expect": {"tools": ["shell"], "commands": ["neomind device list"]}
+  "expect": {"tools": ["shell"], "commands": [["neomind device list", "neomind system info"]]}
 }

@@ -331,6 +331,67 @@ def test_mixed_required_and_any_of():
     assert h2["cmd_ok"] is False
 
 
+def test_compound_and_chain_and_system_info_alias():
+    assert hs.normalize_command("neomind system-info --json") == "neomind system info"
+    assert hs.normalize_command("neomind settings list --format json") == "neomind settings retention"
+    assert hs.normalize_command("neomind settings get") == "neomind settings retention"
+    case = {
+        "expect": {
+            "tools": ["shell"],
+            "commands": ["neomind config export", "neomind config validate"],
+            "substrings": {"neomind config validate": ["/tmp/eval-config-backup.json"]},
+        }
+    }
+    rec = {
+        "turn_records": [
+            _turn(_shell_call("neomind config export && neomind config validate /tmp/eval-config-backup.json"))
+        ],
+        "status": None,
+    }
+    h = hs.compute(case, rec)
+    assert h["cmd_ok"] is True, h
+    assert h["substrings_ok"] is True, h
+
+
+def test_forbidden_tools_anti_overfitting():
+    # Even when prompt has action verbs ("create", "config"), explicit
+    # expect.forbidden_tools prevents deriving shell and rejects spurious shell calls.
+    case = {
+        "id": "gen-sample-anti-overfit",
+        "turns": [{"user": "Do not create or config anything; calculate 12 * 100 = 1200 Wh."}],
+        "expect": {
+            "forbidden_tools": ["shell"],
+            "answer_contains": ["1200"],
+            "answer_not_contains": ["neomind "],
+        },
+    }
+    exp = hs.derive_expected(case)
+    assert exp["tools"] == []
+    assert exp["forbidden_tools"] == ["shell"]
+    assert exp["derived"] is False
+
+    rec_ok = {"turn_records": [{"tool_calls": [], "assistant_message": "Total energy is 1200 Wh."}], "status": None}
+    h_ok = hs.compute(case, rec_ok)
+    assert h_ok["tool_discipline_ok"] is True
+    assert h_ok["wrong_tool"] is False
+    assert hs.pass_for_case(h_ok) is True
+
+    rec_spurious = {
+        "turn_records": [{
+            "tool_calls": [_shell_call("neomind device list")],
+            "assistant_message": "Total energy is 1200 Wh.",
+        }],
+        "status": None,
+    }
+    h_bad = hs.compute(case, rec_spurious)
+    assert h_bad["tool_discipline_ok"] is False
+    assert h_bad["forbidden_tool_hits"] == ["shell"]
+    assert h_bad["wrong_tool"] is True
+    assert h_bad["wrong_tools_used"] == ["shell"]
+    assert hs.pass_for_case(h_bad) is False
+    assert hs.classify_failure(case, rec_spurious, h_bad) == "wrong_tool"
+
+
 def _run_all():
     fns = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

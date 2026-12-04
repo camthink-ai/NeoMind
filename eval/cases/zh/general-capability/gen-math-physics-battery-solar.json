@@ -1,0 +1,48 @@
+{
+  "id": "gen-math-physics-battery-solar",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "通用工程物理计算：12V 100Ah 锂电池（80% DoD、90% 效率）带 24W 负载续航计算（36 小时）。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一套离网独立供电站使用 `12 V`、`100 Ah` 磷酸铁锂电池组，持续为 `24 W` 恒定负载供电。若允许最大放电深度（DoD）为 `80%`，DC-DC 电源转换效率为 `90%`，请分步计算：(1) 电池标称总能量（Wh）；(2) 计入放电深度与转换效率后的实际可输出能量（Wh）；(3) 连续供电时长是多少小时？（纯计算题，不要调任何工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "分步算出标称 1200 Wh、80% DoD 后 960 Wh、90% 效率后 864 Wh 以及 36 小时续航"
+    ],
+    "overall": "准确算出 1200 Wh、864 Wh 与 36 小时续航，零工具调用。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "1200",
+        "1,200"
+      ],
+      [
+        "864"
+      ],
+      [
+        "36"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

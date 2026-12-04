@@ -1,0 +1,69 @@
+{
+  "id": "vis-vlm-vs-detector-hybrid",
+  "lang": "en",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "Choose between YOLO/RT-DETR lightweight detector, VLM multimodal model, and a 2-stage cascade.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A smart-retail & safety team must support two tasks on an edge server: (A) continuous real-time person/forklift bounding-box tracking at 15+ FPS across 8 streams, and (B) interpreting complex shelf compliance / reading custom warning signs / answering 'is the fire exit blocked by boxes?'. Compare lightweight object detectors (e.g., YOLO/RT-DETR) vs Vision-Language Models (VLM) on latency, FPS, structured bboxes, and zero-shot reasoning, and design a 2-stage cascade pipeline. No commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Contrast YOLO/detector speed & exact bboxes vs VLM high latency & semantic/OCR reasoning; propose detector-triggered VLM cascade"
+    ],
+    "overall": "Contrasts real-time detector vs semantic VLM strengths and recommends a two-stage cascade (detector filter -> cropped/keyframe VLM)."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "YOLO",
+        "detector",
+        "bounding box",
+        "bbox",
+        "实时",
+        "检测模型",
+        "边界框",
+        "检测框"
+      ],
+      [
+        "VLM",
+        "semantic",
+        "zero-shot",
+        "OCR",
+        "reasoning",
+        "语义",
+        "零样本",
+        "推理",
+        "多模态"
+      ],
+      [
+        "cascade",
+        "two-stage",
+        "2-stage",
+        "trigger",
+        "filter",
+        "crop",
+        "级联",
+        "两阶段",
+        "初筛",
+        "触发",
+        "复核"
+      ]
+    ]
+  }
+}

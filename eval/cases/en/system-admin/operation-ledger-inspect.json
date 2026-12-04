@@ -1,0 +1,35 @@
+{
+  "id": "operation-ledger-inspect",
+  "lang": "en",
+  "category": "system",
+  "workflow": "ops-resilience",
+  "scenario_type": "single_turn",
+  "description": "Read-only write-operation ledger inspection (`neomind operation list`).",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check the persisted write-operation ledger using `neomind operation` to see if there are any recent or failed operations."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: run `neomind operation list`"
+    ],
+    "overall": "Queries the operation ledger accurately without mutating state"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind operation list"
+    ]
+  }
+}

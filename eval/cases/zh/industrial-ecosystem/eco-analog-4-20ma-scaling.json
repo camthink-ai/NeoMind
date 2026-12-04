@@ -1,0 +1,54 @@
+{
+  "id": "eco-analog-4-20ma-scaling",
+  "lang": "zh",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "计算 4-20mA 压力变送器量程换算（12mA → 0.8 MPa）、活零点断线诊断与 250Ω 取样电阻选型。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一台工业液压变送器采用 `4–20 mA` 电流输出，线性对应 `0–1.6 MPa`。(1) 当采集到 `12 mA` 时实际压力是多少 MPa？(2) 工业现场为什么普遍用 `4 mA` 做零点而不是 `0–20 mA`，读到 `0 mA` 代表什么故障？(3) 若采集器只有 `1–5 V` 电压模拟量输入通道，需要配多大阻值的精密电阻做电流转电压？（勿用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "算出 0.8 MPa、解释 4mA 活零点与 0mA 断线/掉电诊断、推导出 250Ω 精密采样电阻"
+    ],
+    "overall": "准确算出 0.8 MPa，解释活零点对断线（0mA）故障的区分能力，并正确算出 250Ω 采样电阻。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "0.8"
+      ],
+      [
+        "broken",
+        "open circuit",
+        "disconnect",
+        "power loss",
+        "wire break",
+        "断线",
+        "开路",
+        "掉电",
+        "故障"
+      ],
+      [
+        "250",
+        "250Ω",
+        "250 ohm"
+      ]
+    ]
+  }
+}

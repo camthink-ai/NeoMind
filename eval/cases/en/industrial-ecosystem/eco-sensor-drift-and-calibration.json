@@ -1,0 +1,66 @@
+{
+  "id": "eco-sensor-drift-and-calibration",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Diagnose NDIR CO2 ABC auto-baseline trap in 24/7 spaces, electrochemical aging, and Pt100 3-wire vs 2-wire.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Explain three field sensor reliability pitfalls: (1) Why does an NDIR CO2 sensor with Automatic Baseline Calibration (ABC) enabled gradually drift downward and under-report CO2 in a 24/7 manned control room? (2) Why do electrochemical H2S/CO toxic gas sensors lose sensitivity over 1–3 years and require periodic bump tests/calibration? (3) Why is a 3-wire (or 4-wire) Pt100 RTD strongly preferred over a 2-wire Pt100 for a 30-meter cable run? Do not run shell."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Explain ABC 400ppm baseline assumption failing in 24/7 occupied spaces, electrolyte/catalyst depletion, and lead wire resistance compensation"
+    ],
+    "overall": "Explains NDIR ABC baseline distortion in 24/7 occupancy, electrochemical cell aging/calibration, and 3-wire/4-wire RTD lead resistance compensation."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "400",
+        "fresh air",
+        "outdoor",
+        "baseline",
+        "室外",
+        "新鲜空气",
+        "基线"
+      ],
+      [
+        "electrolyte",
+        "consum",
+        "aging",
+        "degrad",
+        "replace",
+        "calibrat",
+        "电解液",
+        "消耗",
+        "老化",
+        "标定",
+        "更换"
+      ],
+      [
+        "lead resistance",
+        "wire resistance",
+        "cable resistance",
+        "导线电阻",
+        "引线电阻",
+        "线阻",
+        "补偿"
+      ]
+    ]
+  }
+}

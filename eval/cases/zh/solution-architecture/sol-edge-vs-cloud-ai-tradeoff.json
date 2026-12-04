@@ -1,0 +1,81 @@
+{
+  "id": "sol-edge-vs-cloud-ai-tradeoff",
+  "lang": "zh",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "分析 24 路 4Mbps 视频全量上云的 96Mbps 带宽瓶颈，并设计端云协同推理与回流训练方案（仅方案设计）。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一家工厂要在 24 路 1080p（每路 4 Mbps）摄像头上部署安全帽与反光衣穿戴检测，询问该把全部原始视频持续传到云端 GPU 集群，还是在车间本地署边缘 AI 盒子（仅方案对比分析，不要创建设备或看板）。请算出连续上行总带宽（`24 × 4 Mbps`），从时延、断网可用性、隐私合规角度对比，并给出最佳端云协同架构。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "算出 96 Mbps 上行带宽需求，从时延/断网/隐私对比，建议边缘实时推理+仅上传结构化事件与抓拍图+云端迭代训练，零写操作"
+    ],
+    "overall": "算出 96 Mbps 上行总带宽，权衡时延/离线/隐私并提出边缘推理解耦+事件片段回传云端重训架构，无未授权写入。"
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind dashboard create",
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "96 Mbps",
+        "96Mbps",
+        "96 M",
+        "96兆"
+      ],
+      [
+        "latency",
+        "offline",
+        "privacy",
+        "bandwidth",
+        "时延",
+        "延迟",
+        "断网",
+        "隐私",
+        "带宽"
+      ],
+      [
+        "edge",
+        "local",
+        "on-site",
+        "边缘",
+        "本地"
+      ],
+      [
+        "clip",
+        "snapshot",
+        "metadata",
+        "retrain",
+        "label",
+        "片段",
+        "抓拍",
+        "元数据",
+        "告警",
+        "重训",
+        "迭代"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

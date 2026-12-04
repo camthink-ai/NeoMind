@@ -1,0 +1,59 @@
+{
+  "id": "settings-timezone-and-overview",
+  "lang": "zh",
+  "category": "settings",
+  "workflow": "cli-ergonomics",
+  "scenario_type": "multi_turn",
+  "description": "系统设置总览与时区调整：先查看当前系统设置（`settings list` / `timezone`），再改为 `Asia/Tokyo`。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我看看当前系统的全局设置（包括时区和留存策略）。"
+    },
+    {
+      "user": "把系统全局时区修改为 Asia/Tokyo。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：调用 settings list 或 settings timezone",
+      "T2：调用 settings set-timezone Asia/Tokyo"
+    ],
+    "overall": "查看设置并将时区更新为 Asia/Tokyo"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind settings retention",
+        "neomind settings timezone"
+      ],
+      "neomind settings set-timezone"
+    ],
+    "substrings": {
+      "neomind settings set-timezone": [
+        "Asia/Tokyo"
+      ]
+    }
+  },
+  "state_queries": [
+    {
+      "type": "settings_value",
+      "params": {
+        "key": "timezone",
+        "field": "timezone"
+      },
+      "expected": "Asia/Tokyo"
+    }
+  ]
+}

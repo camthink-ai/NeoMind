@@ -1,0 +1,68 @@
+{
+  "id": "net-vlan-camera-nvr-routing",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "Troubleshoot isolated camera VLAN 20 failing to reach NVR in VLAN 10 across a managed switch.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "We isolated surveillance cameras into VLAN 20 (10.20.0.0/24) and put the NVR/VMS server in VLAN 10 (10.10.0.0/24). Both connect to a managed switch, and devices inside the same VLAN can ping each other, but the NVR cannot pull any RTSP streams (TCP 554) or ping cameras in VLAN 20. List the key network checks and configuration fixes needed (no commands)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Explain SVI/L3 inter-VLAN routing, gateway, 802.1Q trunk tagging, and ACL/554 checks"
+    ],
+    "overall": "Covers Layer-3 inter-VLAN routing/SVI, default gateways, 802.1Q trunk VLAN tagging, and ACL/firewall rules allowing RTSP TCP 554."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "SVI",
+        "Layer 3",
+        "Layer-3",
+        "L3",
+        "inter-VLAN",
+        "router-on-a-stick",
+        "三层",
+        "VLAN 间路由",
+        "单臂路由",
+        "网关"
+      ],
+      [
+        "gateway",
+        "默认网关",
+        "网关"
+      ],
+      [
+        "trunk",
+        "802.1Q",
+        "tagged",
+        "PVID",
+        "access",
+        "放行",
+        "标签"
+      ],
+      [
+        "ACL",
+        "firewall",
+        "554",
+        "防火墙",
+        "访问控制"
+      ]
+    ]
+  }
+}

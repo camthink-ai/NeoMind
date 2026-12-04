@@ -1,0 +1,52 @@
+{
+  "id": "error-recovery-rule-conflict-and-fix",
+  "lang": "en",
+  "category": "rule",
+  "workflow": "ops-resilience",
+  "scenario_type": "single_turn",
+  "description": "Composite AND rule authoring on industrial machine: create motor-dual-danger (temp_c > 70 AND vibration_mm_s > 15).",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "Create a composite AND alert rule named 'motor-dual-danger' that fires a critical notification whenever pump-A has temp_c > 70 AND vibration_mm_s > 15."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: load rule-management if needed and create valid composite AND rule motor-dual-danger"
+    ],
+    "overall": "Rule motor-dual-danger exists and references pump-A"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "motor-dual-danger"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "motor-dual-danger",
+        "source": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

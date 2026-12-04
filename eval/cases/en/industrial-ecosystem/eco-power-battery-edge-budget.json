@@ -1,0 +1,70 @@
+{
+  "id": "eco-power-battery-edge-budget",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Analyze battery life failure from 10s LTE polling vs LoRaWAN/NB-IoT PSM+report-by-exception and -20C derating.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A field team deployed 20 battery-powered cellular IoT sensors polling and uploading every 10 seconds over 4G LTE-Cat1; batteries died in 3 days instead of the advertised 2 years. Explain why frequent active radio wakeups destroy battery life (`mA` TX vs `µA` sleep), how switching to LoRaWAN or NB-IoT (`PSM`/`eDRX`) plus report-by-exception fixes it, and what happens to lithium battery usable capacity in a `-20°C` cold room. No commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Contrast TX mA vs deep-sleep uA, explain PSM/eDRX + LoRaWAN + report-by-exception, and warn about -20C capacity drop / voltage sag"
+    ],
+    "overall": "Explains radio TX vs sleep power imbalance, recommends LPWAN + PSM/eDRX + report-by-exception, and accounts for -20C battery capacity loss."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "sleep",
+        "microamp",
+        "µA",
+        "uA",
+        "deep sleep",
+        "休眠",
+        "微安",
+        "睡眠"
+      ],
+      [
+        "PSM",
+        "eDRX",
+        "LoRa",
+        "report-by-exception",
+        "threshold",
+        "change",
+        "变化上报",
+        "阈值",
+        "心跳周期",
+        "拉长"
+      ],
+      [
+        "capacity",
+        "voltage",
+        "derat",
+        "drop",
+        "cold",
+        "内部电阻",
+        "内阻",
+        "容量衰减",
+        "衰减",
+        "降低",
+        "下降"
+      ]
+    ]
+  }
+}

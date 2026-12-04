@@ -1,0 +1,54 @@
+{
+  "id": "eco-analog-4-20ma-scaling",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Scale 4-20mA pressure transmitter (12mA -> 0.8 MPa), explain live-zero fault detection, and 250-ohm shunt.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "An industrial hydraulic pressure transmitter outputs `4–20 mA` linearly mapped to `0–1.6 MPa`. (1) What pressure in MPa corresponds to a `12 mA` reading? (2) Why do industrial sensors use `4 mA` as zero instead of `0–20 mA`, and what does `0 mA` tell us? (3) If our controller only has a `1–5 V` analog voltage input, what exact precision resistor value should we wire in parallel/series to convert `4–20 mA` cleanly? No tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Compute 0.8 MPa, explain live-zero wire-break detection at 0 mA, and derive 250 Ohm resistor"
+    ],
+    "overall": "Calculates 0.8 MPa, explains 4mA live-zero / 0mA open-circuit diagnostics, and specifies 250Ω resistor for 1-5V conversion."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "0.8"
+      ],
+      [
+        "broken",
+        "open circuit",
+        "disconnect",
+        "power loss",
+        "wire break",
+        "断线",
+        "开路",
+        "掉电",
+        "故障"
+      ],
+      [
+        "250",
+        "250Ω",
+        "250 ohm"
+      ]
+    ]
+  }
+}

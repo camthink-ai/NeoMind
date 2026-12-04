@@ -1,0 +1,66 @@
+{
+  "id": "vis-camera-lighting-optics-debug",
+  "lang": "zh",
+  "category": "vision-video",
+  "workflow": "vision-video",
+  "scenario_type": "single_turn",
+  "description": "解决夜间红外反光车牌过曝发白与车辆拖影模糊：快门速度、强光抑制 HLC/WDR 与补光灯角度优化。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "一台室外车牌识别摄像头白天成像清晰，但一到夜间开启自带红外灯，反光车牌就会过曝成一片死白，且黄昏时快速驶过的车辆车牌严重运动拖影模糊。请问应调整哪些相机曝光/成像参数（快门、HLC/WDR 等）和物理补光安装方案来同时解决这两个问题？（纯图像调试问答，不调用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "明确指出固定高速快门（如 1/500-1/1000s）防拖影、开启强光抑制 HLC/调整曝光测光、外置或调节红外角度避免直射反光"
+    ],
+    "overall": "覆盖高速快门止糊、HLC 强光抑制/降增益曝光控过曝、及调节灯角或 Smart IR 避免正对车牌反光。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "shutter",
+        "exposure time",
+        "1/500",
+        "1/1000",
+        "快门",
+        "曝光时间"
+      ],
+      [
+        "HLC",
+        "BLC",
+        "WDR",
+        "highlight",
+        "gain",
+        "强光抑制",
+        "宽动态",
+        "增益",
+        "测光"
+      ],
+      [
+        "Smart IR",
+        "angle",
+        "glare",
+        "reflect",
+        "off-axis",
+        "红外",
+        "反光",
+        "角度",
+        "偏振",
+        "外置"
+      ]
+    ]
+  }
+}

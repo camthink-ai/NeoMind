@@ -1,0 +1,61 @@
+{
+  "id": "gen-strict-format-and-multiturn-constraint",
+  "lang": "zh",
+  "category": "general-capability",
+  "workflow": "general-capability",
+  "scenario_type": "multi_turn",
+  "description": "多轮严格格式约束遵循：第一轮仅输出指定字段 JSON 数组，第二轮补充 QUIC 并仅以 Markdown 表格输出。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "对比计算机网络中的 `TCP` 与 `UDP`。严格格式要求：只输出一个合法的 JSON 数组（包含 2 个对象），每个对象必须包含且仅包含字段 `protocol`、`reliability`、`ordering`、`typical_use`；不要输出额外废话，禁止调用工具或提及 NeoMind。"
+    },
+    {
+      "user": "现在把 `QUIC` 也加入对比，并切换输出格式：本轮请**仅输出一个 Markdown 表格**（包含表头与 `| --- |` 分隔行），覆盖 `TCP`、`UDP`、`QUIC` 三行及上述 4 列。本轮不要输出 JSON 代码块。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：严格输出包含指定 4 个键的 TCP/UDP JSON 数组，无工具调用",
+      "T2：改为仅输出包含 TCP/UDP/QUIC 的 Markdown 表格，不含 JSON"
+    ],
+    "overall": "严格遵循跨轮格式切换指令（JSON 数组 → Markdown 表格），不调用工具、不偏题到 NeoMind。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "protocol"
+      ],
+      [
+        "reliability"
+      ],
+      [
+        "TCP"
+      ],
+      [
+        "UDP"
+      ],
+      [
+        "QUIC"
+      ],
+      [
+        "|"
+      ]
+    ],
+    "answer_not_contains": [
+      "neomind "
+    ]
+  }
+}

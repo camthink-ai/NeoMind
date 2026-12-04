@@ -1,0 +1,85 @@
+{
+  "id": "net-wifi-lorawan-site-topology",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn hybrid wireless topology design for an 800m×500m orchard with 60 battery sensors + 2 cameras.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Design a wireless networking topology for an 800m × 500m outdoor orchard with no wired Ethernet and only solar power at the central shed. We need to connect 60 battery-powered soil/temp sensors distributed across the orchard AND 2 HD security cameras at the front and back gates (~400m away). Why won't standard Wi-Fi alone work for everything, and what hybrid architecture should we deploy? (Design Q&A only, no tools.)"
+    },
+    {
+      "user": "Now add an intermittent cellular uplink reliability requirement: the backhaul may drop for 6 hours during storms. How do you ensure zero sensor data loss and reliable solar/battery sizing across the nodes and gateway?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Reject plain Wi-Fi (range/battery) and combine LoRaWAN for 60 sensors + PtP wireless bridge/CPE or 4G for 2 cameras",
+      "T2: Add local gateway ring/SD/flash store-and-forward buffering + solar/battery autonomy days sizing"
+    ],
+    "overall": "Produces a practical LoRaWAN + PtP/4G hybrid topology and addresses store-and-forward offline buffering + autonomy solar/battery margin."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "LoRa",
+        "LoRaWAN"
+      ],
+      [
+        "bridge",
+        "CPE",
+        "point-to-point",
+        "4G",
+        "LTE",
+        "网桥",
+        "定向",
+        "点对点"
+      ],
+      [
+        "battery",
+        "power",
+        "range",
+        "distance",
+        "功耗",
+        "电池",
+        "距离",
+        "覆盖"
+      ],
+      [
+        "buffer",
+        "cache",
+        "store-and-forward",
+        "local",
+        "缓存",
+        "续传",
+        "存储"
+      ],
+      [
+        "solar",
+        "autonomy",
+        "days",
+        "capacity",
+        "Wh",
+        "Ah",
+        "阴雨",
+        "光伏",
+        "太阳能",
+        "冗余"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,68 @@
+{
+  "id": "net-mqtt-tls-broker-disconnect",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "Diagnose periodic MQTT over TLS (port 8883) 60-90s disconnects behind NAT/firewall.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Field gateways connect over 4G NAT/enterprise firewalls to a cloud MQTT broker using TLS on port 8883. Clients connect and subscribe, then consistently disconnect every 60–90 seconds, or fail TLS handshakes on newly provisioned units despite valid certificates. Identify the main network/protocol causes (NAT idle timeout vs KeepAlive, duplicate clientId, TLS SAN/clock skew) and fixes. Do not run tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Cover KeepAlive vs NAT timeout, duplicate clientId, TLS clock skew/SAN/CA verification"
+    ],
+    "overall": "Addresses MQTT KeepAlive <= NAT idle timeout, clientId uniqueness, and NTP clock sync / SAN / CA trust in TLS handshakes."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "keepalive",
+        "keep-alive",
+        "keep alive",
+        "保活",
+        "心跳"
+      ],
+      [
+        "NAT",
+        "timeout",
+        "idle",
+        "防火墙",
+        "超时",
+        "老化"
+      ],
+      [
+        "client_id",
+        "clientid",
+        "client id",
+        "客户端 ID",
+        "重复",
+        "互踢"
+      ],
+      [
+        "NTP",
+        "clock",
+        "time",
+        "SAN",
+        "CA",
+        "证书",
+        "时间",
+        "时钟"
+      ]
+    ]
+  }
+}

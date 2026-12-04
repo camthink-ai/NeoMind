@@ -1,0 +1,63 @@
+{
+  "id": "net-edge-multi-homing-routing",
+  "lang": "en",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "Fix dual-NIC edge gateway losing internet or PLC connectivity due to conflicting default routes.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "An edge AI gateway has two interfaces: `eth0` connected to an offline factory PLC LAN (192.168.10.0/24, gateway 192.168.10.1, no internet) and `wwan0` on 4G LTE for cloud uplink. As soon as `eth0` comes up with a default route, the box loses cloud internet connectivity because packets try to exit `eth0`. How should routing/default gateways and route metrics be configured? Answer conceptually; do not invoke shell."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Remove default gateway from offline eth0 or raise its metric; use static/subnet route for PLC LAN"
+    ],
+    "overall": "Explains removing default gateway on eth0 (or adjusting route metric) so 0.0.0.0/0 uses wwan0 while 192.168.10.0/24 uses eth0."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "default",
+        "0.0.0.0/0",
+        "默认路由",
+        "默认网关"
+      ],
+      [
+        "metric",
+        "priority",
+        "remove",
+        "omit",
+        "跃点",
+        "优先级",
+        "去掉",
+        "删除",
+        "不设"
+      ],
+      [
+        "wwan0",
+        "eth0"
+      ],
+      [
+        "static",
+        "subnet",
+        "192.168.10.0",
+        "静态路由",
+        "子网"
+      ]
+    ]
+  }
+}

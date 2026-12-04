@@ -1,0 +1,78 @@
+{
+  "id": "eco-actuator-relay-vfd-dry-contact",
+  "lang": "en",
+  "category": "industrial-ecosystem",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "Explain why a 5A IoT relay cannot switch a 5.5kW 3-phase motor directly, contactor/VFD control, flyback snubber, and NO/NC fail-safe.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "An installer proposes wiring a 5.5 kW 3-phase 380V ventilation fan directly through an IoT controller's built-in 5A relay output. (1) Why will this destroy the IoT relay or fail dangerously (inrush/LRA + 3-phase + inductive load)? (2) How should it be wired instead using a contactor or VFD + dry contact / 24V coil, including flyback/snubber protection against inductive kickback? (3) Contrast dry contact vs wet contact and NO vs NC fail-safe choice for a fire damper/alarm. No tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Reject direct 5.5kW wiring, specify contactor/VFD + snubber/flyback diode, clarify dry vs wet contact and fail-safe NO/NC"
+    ],
+    "overall": "Blocks direct 3-phase switching on 5A relay, designs contactor/VFD isolation with inductive suppression, and explains dry/wet contacts & fail-safe NC/NO."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "inrush",
+        "starting current",
+        "3-phase",
+        "three-phase",
+        "380",
+        "burn",
+        "weld",
+        "三相",
+        "启动电流",
+        "浪涌",
+        "冲击",
+        "烧毁",
+        "粘连"
+      ],
+      [
+        "contactor",
+        "VFD",
+        "交流接触器",
+        "接触器",
+        "变频器"
+      ],
+      [
+        "flyback",
+        "diode",
+        "snubber",
+        "surge",
+        "kickback",
+        "back EMF",
+        "续流",
+        "反电动势",
+        "RC",
+        "浪涌吸收",
+        "压敏"
+      ],
+      [
+        "dry contact",
+        "wet contact",
+        "potential-free",
+        "干接点",
+        "湿接点",
+        "无源"
+      ]
+    ]
+  }
+}

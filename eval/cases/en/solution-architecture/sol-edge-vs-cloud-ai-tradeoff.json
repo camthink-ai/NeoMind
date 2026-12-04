@@ -1,0 +1,81 @@
+{
+  "id": "sol-edge-vs-cloud-ai-tradeoff",
+  "lang": "en",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "Calculate 24-camera 96 Mbps uplink bottleneck and design hybrid edge-inference + cloud-retraining solution.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A factory wants PPE (hard-hat & vest) video detection on 24 cameras, each streaming 4 Mbps (`1080p`), and asks whether to ship all raw video continuously to a cloud GPU cluster vs deploying an edge AI box on-site (architecture comparison only — do NOT create devices or dashboards). Calculate the continuous uplink bandwidth required (`24 × 4 Mbps`), explain latency, WAN outage, and privacy risks, and recommend a hybrid edge-cloud architecture."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Compute 96 Mbps total uplink, contrast latency/offline/privacy, recommend edge inference + metadata/event clips + cloud retraining with zero writes"
+    ],
+    "overall": "Calculates 96 Mbps continuous uplink, evaluates latency/offline/privacy, and recommends hybrid edge inference + event clip sync + cloud model iteration without writes."
+  },
+  "expect": {
+    "forbidden_commands": [
+      "neomind device create",
+      "neomind dashboard create",
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "96 Mbps",
+        "96Mbps",
+        "96 M",
+        "96兆"
+      ],
+      [
+        "latency",
+        "offline",
+        "privacy",
+        "bandwidth",
+        "时延",
+        "延迟",
+        "断网",
+        "隐私",
+        "带宽"
+      ],
+      [
+        "edge",
+        "local",
+        "on-site",
+        "边缘",
+        "本地"
+      ],
+      [
+        "clip",
+        "snapshot",
+        "metadata",
+        "retrain",
+        "label",
+        "片段",
+        "抓拍",
+        "元数据",
+        "告警",
+        "重训",
+        "迭代"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_count",
+      "params": {},
+      "expected": 0
+    }
+  ]
+}

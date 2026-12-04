@@ -1,0 +1,71 @@
+{
+  "id": "proto-mqtt-qos-lwt-retain",
+  "lang": "zh",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "解析 MQTT QoS 0/1/2 语义、控制指令主题误用 Retain 标志的危害以及遗嘱 LWT 离线感知。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在物联网控制阀门与传感器的 MQTT 协议设计中：(1) 对比 QoS 0、QoS 1、QoS 2 的投递语义与开销；(2) 为什么在下行控制指令主题（如 `valve/01/cmd = OPEN`）开启 `retain=true` 非常危险，而在状态主题却很有用？(3) 遗嘱消息（LWT）如何帮助平台感知设备异常掉线？（纯协议问答，勿调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "对比 QoS 0/1/2、说明控制指令 Retained 会导致重连重复触发动作风险、说明 Broker 在异常断连时触发 LWT"
+    ],
+    "overall": "清晰解释 QoS 级别语义、控制主题 Retain 重连误触发风险及 LWT 在非正常断开时由 Broker 发布的离线通知机制。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "at most once",
+        "at least once",
+        "exactly once",
+        "至多一次",
+        "至少一次",
+        "精确一次"
+      ],
+      [
+        "reconnect",
+        "subscribe",
+        "replay",
+        "repeat",
+        "re-execute",
+        "重连",
+        "重新订阅",
+        "重复执行",
+        "误触发",
+        "下发"
+      ],
+      [
+        "Last Will",
+        "LWT",
+        "遗嘱"
+      ],
+      [
+        "broker",
+        "ungraceful",
+        "timeout",
+        "abnormal",
+        "服务端",
+        "代理",
+        "异常断开",
+        "非正常断开",
+        "掉线"
+      ]
+    ]
+  }
+}

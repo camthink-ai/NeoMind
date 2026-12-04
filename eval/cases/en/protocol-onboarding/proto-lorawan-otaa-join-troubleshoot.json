@@ -1,0 +1,65 @@
+{
+  "id": "proto-lorawan-otaa-join-troubleshoot",
+  "lang": "en",
+  "category": "protocol-onboarding",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "Troubleshoot LoRaWAN OTAA JoinRequest visible on gateway but node stays unjoined.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A new LoRaWAN sensor sends OTAA `JoinRequest` packets that show up in our gateway live packet logs, yet the device never completes joining and keeps retrying. List the concrete root causes across keys/EUIs, regional channel plans, RX1/RX2 downlink timing or link margin, and DevNonce reuse. No commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Cover AppKey/JoinEUI/DevEUI/byte-order, region/sub-band, RX1/RX2 downlink/RSSI/SNR, and DevNonce"
+    ],
+    "overall": "Systematically diagnoses OTAA join failures: AppKey/EUI mismatch (or LSB/MSB), region/sub-band mismatch, missed RX1/RX2 JoinAccept downlink, and DevNonce replay."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "AppKey",
+        "DevEUI",
+        "JoinEUI",
+        "AppEUI"
+      ],
+      [
+        "sub-band",
+        "frequency",
+        "EU868",
+        "US915",
+        "CN470",
+        "AS923",
+        "频段",
+        "子频"
+      ],
+      [
+        "JoinAccept",
+        "Join-Accept",
+        "RX1",
+        "RX2",
+        "downlink",
+        "下行"
+      ],
+      [
+        "DevNonce",
+        "nonce",
+        "replay",
+        "重放"
+      ]
+    ]
+  }
+}

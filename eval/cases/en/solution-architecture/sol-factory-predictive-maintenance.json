@@ -1,0 +1,72 @@
+{
+  "id": "sol-factory-predictive-maintenance",
+  "lang": "en",
+  "category": "solution-architecture",
+  "workflow": "solution-architecture",
+  "scenario_type": "single_turn",
+  "description": "Design bearing predictive maintenance: high-freq vibration/FFT/RMS on edge vs 1Hz temp trap.",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A factory wants to detect bearing wear on critical CNC spindles weeks before seizure. Currently they only poll motor surface temperature once per second (1 Hz). (1) Why is 1 Hz temperature a lagging indicator that triggers too late? (2) What sensors (triaxial vibration accelerometer, motor current) and edge signal processing (RMS, kurtosis, FFT frequency bands) should replace naive raw 10 kHz waveform streaming? (3) Why must anomaly thresholds be conditioned on spindle load/RPM regime? No tools."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Explain thermal lag, vibration accelerometer + edge RMS/FFT/kurtosis extraction, and RPM/load regime baselining"
+    ],
+    "overall": "Explains lagging thermal failure signature, proposes triaxial vibration + edge RMS/FFT/kurtosis feature extraction, and conditions baselines on load/RPM."
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "lag",
+        "late",
+        "already",
+        "滞后",
+        "太晚",
+        "后期",
+        "已经损坏"
+      ],
+      [
+        "vibration",
+        "accelerometer",
+        "振动",
+        "加速度"
+      ],
+      [
+        "FFT",
+        "RMS",
+        "kurtosis",
+        "frequency",
+        "spectrum",
+        "频谱",
+        "有效值",
+        "峭度",
+        "特征"
+      ],
+      [
+        "RPM",
+        "speed",
+        "load",
+        "regime",
+        "baseline",
+        "转速",
+        "负载",
+        "工况",
+        "基线"
+      ]
+    ]
+  }
+}

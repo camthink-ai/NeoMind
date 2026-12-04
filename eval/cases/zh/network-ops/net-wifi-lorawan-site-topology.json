@@ -1,0 +1,85 @@
+{
+  "id": "net-wifi-lorawan-site-topology",
+  "lang": "zh",
+  "category": "network-ops",
+  "workflow": "network-ops",
+  "scenario_type": "multi_turn",
+  "description": "多轮场景组网设计：800m×500m 无有线无市电果园中的低功耗传感器与高清摄像头混合组网。",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请为一块 800m × 500m 的户外果园设计组网方案：园区无有线宽带，仅中心机房有太阳能供电，需要接入分布全园的 60 个电池供电温湿度/土壤传感器，以及大门与后门（距中心约 400m）的 2 路高清视频监控。为什么不能全用普通 Wi-Fi？建议采用什么混合组网架构？（纯设计问答，不要调用工具）"
+    },
+    {
+      "user": "补充约束：中心机房的 4G 公网回传在暴雨时可能断网 6 小时。如何保证这 6 小时内传感器数据不丢失，且各节点和网关的太阳能/蓄电池供电可靠抗阴雨？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1：指出普通 Wi-Fi 距离与功耗受限，采用 LoRaWAN 接入 60 传感器 + 定向无线网桥/CPE 或 4G 解决 400m 高清视频回传",
+      "T2：增加本地网关断网缓存续传机制及阴雨天冗余电池/光伏容量评估"
+    ],
+    "overall": "给出 LoRaWAN + 无线网桥/4G 混合组网方案，并补齐本地缓存续传与太阳能/蓄电池续航冗余设计。"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "LoRa",
+        "LoRaWAN"
+      ],
+      [
+        "bridge",
+        "CPE",
+        "point-to-point",
+        "4G",
+        "LTE",
+        "网桥",
+        "定向",
+        "点对点"
+      ],
+      [
+        "battery",
+        "power",
+        "range",
+        "distance",
+        "功耗",
+        "电池",
+        "距离",
+        "覆盖"
+      ],
+      [
+        "buffer",
+        "cache",
+        "store-and-forward",
+        "local",
+        "缓存",
+        "续传",
+        "存储"
+      ],
+      [
+        "solar",
+        "autonomy",
+        "days",
+        "capacity",
+        "Wh",
+        "Ah",
+        "阴雨",
+        "光伏",
+        "太阳能",
+        "冗余"
+      ]
+    ]
+  }
+}
