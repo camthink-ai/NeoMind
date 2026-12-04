@@ -18,8 +18,8 @@ pub mod llamacpp;
 #[cfg(feature = "llamacpp")]
 pub use llamacpp::{LlamaCppConfig, LlamaCppRuntime};
 
-// Content-channel think-marker repair shared by the llama.cpp backend paths
-#[cfg(feature = "llamacpp")]
+// Content-channel think-marker repair shared by llama.cpp and cloud backends
+#[cfg(any(feature = "llamacpp", feature = "cloud"))]
 pub(crate) mod think_filter;
 
 // OpenAI-compatible cloud backends (OpenAI, Anthropic, Google, xAI, etc.)

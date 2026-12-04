@@ -130,14 +130,7 @@ async fn wait_for_llama_model_ready(
 /// mechanism fired (grep `think_filter_strip` in server logs) instead of
 /// mistaking a non-reproducing trial for a fix.
 fn log_think_filter_stats(filter: &ThinkContentFilter) {
-    let stats = filter.stats();
-    if stats.markers_stripped > 0 || stats.chars_reclassified > 0 {
-        tracing::warn!(
-            markers_stripped = stats.markers_stripped,
-            chars_reclassified = stats.chars_reclassified,
-            "think_filter_strip: repaired think markers misrouted into the content channel"
-        );
-    }
+    filter.log_stats();
 }
 
 fn default_endpoint() -> String {

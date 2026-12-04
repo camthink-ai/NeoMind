@@ -206,6 +206,18 @@ impl ThinkContentFilter {
         self.stats
     }
 
+    /// Emit one warn log line per repaired response for observability.
+    pub(crate) fn log_stats(&self) {
+        let stats = self.stats();
+        if stats.markers_stripped > 0 || stats.chars_reclassified > 0 {
+            tracing::warn!(
+                markers_stripped = stats.markers_stripped,
+                chars_reclassified = stats.chars_reclassified,
+                "think_filter_strip: repaired think markers misrouted into the content channel"
+            );
+        }
+    }
+
     pub(crate) fn feed(&mut self, delta: &str) -> (String, String) {
         self.pending.push_str(delta);
         self.process(false)

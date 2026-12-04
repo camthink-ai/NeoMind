@@ -689,3 +689,308 @@ fn anthropic_request_carries_system_prompt_as_field_for_sft() {
         "Anthropic trace must carry the system prompt as a top-level field"
     );
 }
+
+fn spawn_mock_http_server(
+    content_type: &'static str,
+    response: String,
+) -> (
+    std::net::SocketAddr,
+    std::thread::JoinHandle<serde_json::Value>,
+) {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let mut headers = Vec::new();
+        while !headers.ends_with(b"\r\n\r\n") {
+            let mut byte = [0];
+            socket.read_exact(&mut byte).unwrap();
+            headers.push(byte[0]);
+            assert!(headers.len() < 8192);
+        }
+        let headers_str = String::from_utf8(headers).unwrap();
+        let length = headers_str
+            .lines()
+            .find_map(|line| {
+                let (key, value) = line.split_once(':')?;
+                key.eq_ignore_ascii_case("content-length")
+                    .then(|| value.trim().parse::<usize>().unwrap())
+            })
+            .unwrap();
+        let mut bytes = vec![0; length];
+        socket.read_exact(&mut bytes).unwrap();
+        write!(
+            socket,
+            "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+            response.len(),
+            response
+        )
+        .unwrap();
+        serde_json::from_slice(&bytes).unwrap()
+    });
+    (address, server)
+}
+
+#[tokio::test]
+async fn test_openai_stream_forwards_reasoning_content_and_filters_think_leak() {
+    use futures::StreamExt;
+    // 1) Reasoning deltas arrive in delta.reasoning_content and <think> tags in
+    //    content (including a fake <tool_call> inside <think>) are filtered out.
+    let sse = concat!(
+        "data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Step 1. \"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"<think>Plan: <tool_call><function=fake></function></tool_call></think>\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Final answer.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .to_string();
+    let (addr, _server) = spawn_mock_http_server("text/event-stream", sse);
+    let runtime = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let mut input = LlmInput::new("hello");
+    input.params.thinking_enabled = Some(true);
+    let chunks: Vec<_> = runtime
+        .generate_stream(input)
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(chunks.iter().all(|c| c.is_ok()));
+    let thinking: String = chunks
+        .iter()
+        .filter(|c| c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    let content: String = chunks
+        .iter()
+        .filter(|c| !c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    assert!(thinking.contains("Step 1. "));
+    assert!(thinking.contains("<function=fake>"));
+    assert_eq!(content, "Final answer.");
+    assert!(!content.contains("</think>"));
+    assert!(!content.contains("<tool_call>"));
+
+    // 2) Orphan </think> when thinking_enabled=false reclassifies opening run.
+    let sse_leak = concat!(
+        "data: {\"choices\":[{\"delta\":{\"content\":\"Internal trace\"}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{\"content\":\"</think>Clean reply.\"},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .to_string();
+    let (addr2, _server2) = spawn_mock_http_server("text/event-stream", sse_leak);
+    let runtime2 = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr2}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let mut input2 = LlmInput::new("hello");
+    input2.params.thinking_enabled = Some(false);
+    let chunks2: Vec<_> = runtime2
+        .generate_stream(input2)
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    let thinking2: String = chunks2
+        .iter()
+        .filter(|c| c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    let content2: String = chunks2
+        .iter()
+        .filter(|c| !c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    assert_eq!(thinking2, "Internal trace</think>");
+    assert_eq!(content2, "Clean reply.");
+}
+
+#[tokio::test]
+async fn test_openai_non_stream_filters_content_and_merges_reasoning() {
+    let body = serde_json::json!({
+        "choices": [{
+            "message": {
+                "content": "Leaked trace</think>Visible answer.",
+                "reasoning_content": "Server reasoning. "
+            },
+            "finish_reason": "stop"
+        }],
+        "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}
+    })
+    .to_string();
+    let (addr, _server) = spawn_mock_http_server("application/json", body);
+    let runtime = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let mut input = LlmInput::new("hello");
+    input.params.thinking_enabled = Some(false);
+    let out = runtime.generate(input).await.unwrap();
+    assert_eq!(out.text, "Visible answer.");
+    assert_eq!(
+        out.thinking.as_deref(),
+        Some("Server reasoning. Leaked trace</think>")
+    );
+}
+
+#[test]
+fn test_anthropic_request_thinking_budget_and_sampling_guards() {
+    let runtime = CloudRuntime::new(CloudConfig::anthropic("sk-test").with_model("claude-test"))
+        .expect("runtime builds");
+
+    // 1) Thinking enabled with no explicit max_tokens: budget_tokens < max_tokens
+    //    and temperature/top_p must be omitted.
+    let input_on = LlmInput {
+        messages: vec![Message::new(MessageRole::User, Content::text("hi"))],
+        params: GenerationParams {
+            thinking_enabled: Some(true),
+            temperature: Some(0.6),
+            top_p: Some(0.85),
+            max_tokens: None,
+            ..Default::default()
+        },
+        model: None,
+        stream: false,
+        tools: None,
+    };
+    let (req_on, _) = runtime.build_anthropic_request(&input_on, false);
+    let json_on = serde_json::to_value(&req_on).unwrap();
+    assert_eq!(json_on["thinking"]["type"], "enabled");
+    let budget = json_on["thinking"]["budget_tokens"].as_u64().unwrap();
+    let max_tok = json_on["max_tokens"].as_u64().unwrap();
+    assert!(
+        budget >= 1024 && budget < max_tok,
+        "budget={budget}, max_tokens={max_tok}"
+    );
+    assert!(json_on.get("temperature").is_none());
+    assert!(json_on.get("top_p").is_none());
+
+    // 2) Custom reasoning_budget is clamped strictly below explicit max_tokens.
+    let input_clamped = LlmInput {
+        params: GenerationParams {
+            thinking_enabled: Some(true),
+            max_tokens: Some(2048),
+            reasoning_budget: Some(50000),
+            ..Default::default()
+        },
+        ..input_on.clone()
+    };
+    let (req_clamped, _) = runtime.build_anthropic_request(&input_clamped, false);
+    let json_clamped = serde_json::to_value(&req_clamped).unwrap();
+    assert_eq!(json_clamped["thinking"]["type"], "enabled");
+    let budget_c = json_clamped["thinking"]["budget_tokens"].as_u64().unwrap();
+    assert!((1024..2048).contains(&budget_c), "budget_c={budget_c}");
+
+    // 3) Tiny max_tokens <= 1024 falls back to disabled instead of violating API constraint.
+    let input_tiny = LlmInput {
+        params: GenerationParams {
+            thinking_enabled: Some(true),
+            max_tokens: Some(512),
+            temperature: Some(0.6),
+            ..Default::default()
+        },
+        ..input_on.clone()
+    };
+    let (req_tiny, _) = runtime.build_anthropic_request(&input_tiny, false);
+    let json_tiny = serde_json::to_value(&req_tiny).unwrap();
+    assert_eq!(json_tiny["thinking"]["type"], "disabled");
+    assert!((json_tiny["temperature"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+
+    // 4) Explicit thinking_enabled=false keeps temperature/top_p intact.
+    let input_off = LlmInput {
+        params: GenerationParams {
+            thinking_enabled: Some(false),
+            temperature: Some(0.6),
+            top_p: Some(0.85),
+            ..Default::default()
+        },
+        ..input_on
+    };
+    let (req_off, _) = runtime.build_anthropic_request(&input_off, false);
+    let json_off = serde_json::to_value(&req_off).unwrap();
+    assert_eq!(json_off["thinking"]["type"], "disabled");
+    assert!((json_off["temperature"].as_f64().unwrap() - 0.6).abs() < 1e-6);
+    assert!((json_off["top_p"].as_f64().unwrap() - 0.85).abs() < 1e-6);
+}
+
+#[tokio::test]
+async fn test_anthropic_non_stream_extracts_thinking_and_filters_leak() {
+    let body = serde_json::json!({
+        "content": [
+            {"type": "thinking", "thinking": "Step A. ", "signature": "sig"},
+            {"type": "text", "text": "Leaked</think>Visible Anthropic answer."}
+        ],
+        "stop_reason": "end_turn",
+        "usage": {"input_tokens": 12, "output_tokens": 8}
+    })
+    .to_string();
+    let (addr, _server) = spawn_mock_http_server("application/json", body);
+    let runtime = CloudRuntime::new(
+        CloudConfig::anthropic("sk-test")
+            .with_model("claude-test")
+            .with_base_url_opt(Some(format!("http://{addr}/v1"))),
+    )
+    .unwrap();
+    let mut input = LlmInput::new("hello");
+    input.params.thinking_enabled = Some(false);
+    let out = runtime.generate(input).await.unwrap();
+    assert_eq!(out.text, "Visible Anthropic answer.");
+    assert_eq!(out.thinking.as_deref(), Some("Step A. Leaked</think>"));
+}
+
+#[tokio::test]
+async fn test_anthropic_stream_forwards_thinking_delta_and_filters_text_delta() {
+    use futures::StreamExt;
+    let sse = concat!(
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"Deep thought.\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":\"<think>Hidden</think>Final text.\"}}\n\n",
+        "event: content_block_stop\n",
+        "data: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_stop\n",
+        "data: {\"type\":\"message_stop\"}\n\n",
+    )
+    .to_string();
+    let (addr, _server) = spawn_mock_http_server("text/event-stream", sse);
+    let runtime = CloudRuntime::new(
+        CloudConfig::anthropic("sk-test")
+            .with_model("claude-test")
+            .with_base_url_opt(Some(format!("http://{addr}/v1"))),
+    )
+    .unwrap();
+    let mut input = LlmInput::new("hello");
+    input.params.thinking_enabled = Some(true);
+    let chunks: Vec<_> = runtime
+        .generate_stream(input)
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert!(chunks.iter().all(|c| c.is_ok()));
+    let thinking: String = chunks
+        .iter()
+        .filter(|c| c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    let content: String = chunks
+        .iter()
+        .filter(|c| !c.as_ref().unwrap().1)
+        .map(|c| c.as_ref().unwrap().0.as_str())
+        .collect();
+    assert_eq!(thinking, "Deep thought.Hidden</think>");
+    assert_eq!(content, "Final text.");
+}

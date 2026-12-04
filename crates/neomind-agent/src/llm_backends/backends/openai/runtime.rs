@@ -19,9 +19,47 @@ use neomind_core::llm::backend::{
 
 use neomind_core::message::{Content, ContentPart, ImageDetail, Message, MessageRole};
 
+use crate::llm_backends::backends::think_filter::{ThinkContentFilter, GRACE_CHARS};
 use crate::llm_backends::rate_limited_client::{ProviderRateLimits, RateLimitedClient};
 
 use crate::llm_backends::text_tool_calls;
+
+fn content_grace_for_params(params: &neomind_core::llm::backend::GenerationParams) -> usize {
+    let disabled = matches!(params.thinking_effort, Some(ThinkingEffort::None))
+        || (params.thinking_effort.is_none() && params.thinking_enabled == Some(false));
+    if disabled {
+        GRACE_CHARS
+    } else {
+        0
+    }
+}
+
+fn filter_content_with_grace(raw: &str, content_grace: usize) -> (String, String) {
+    let mut filter = ThinkContentFilter::with_grace(content_grace);
+    let (mut repaired_thinking, mut clean_content) = filter.feed(raw);
+    let (more_thinking, more_content) = filter.finish();
+    repaired_thinking.push_str(&more_thinking);
+    clean_content.push_str(&more_content);
+    filter.log_stats();
+    (repaired_thinking, clean_content)
+}
+
+async fn emit_filtered_pair(
+    tx: &tokio::sync::mpsc::Sender<StreamChunk>,
+    repaired: String,
+    visible: String,
+    mut acc_visible: Option<&mut String>,
+) {
+    if !repaired.is_empty() {
+        let _ = tx.send(Ok((repaired, true))).await;
+    }
+    if !visible.is_empty() {
+        if let Some(ref mut acc) = acc_visible {
+            acc.push_str(&visible);
+        }
+        let _ = tx.send(Ok((visible, false))).await;
+    }
+}
 
 fn stream_header_timeout() -> std::time::Duration {
     // Edge deployments can pair the platform with slow local backends
@@ -259,12 +297,24 @@ impl CloudRuntime {
     ) -> (AnthropicRequest, String) {
         let model = input.model.clone().unwrap_or_else(|| self.model.clone());
 
+        let wants_thinking = input
+            .params
+            .thinking_effort
+            .map(|e| !e.is_disabled())
+            .or(input.params.thinking_enabled);
+
         // Handle max_tokens: Anthropic requires this field
         const MAX_TOKENS_CAP: u32 = 32768;
         let max_tokens = match input.params.max_tokens {
             Some(v) if v >= usize::MAX - 1000 => MAX_TOKENS_CAP,
             Some(v) => (v as u32).min(MAX_TOKENS_CAP),
-            None => 8192, // Anthropic default
+            None => {
+                if wants_thinking == Some(true) {
+                    16384
+                } else {
+                    8192 // Anthropic default
+                }
+            }
         };
 
         // Extract system messages and convert remaining messages
@@ -347,6 +397,36 @@ impl CloudRuntime {
                 .collect::<Vec<_>>()
         });
 
+        // Unified effort → Anthropic thinking. Anthropic requires
+        // `1024 <= budget_tokens < max_tokens` and rejects custom
+        // `temperature`/`top_p` when extended thinking is enabled.
+        const MIN_ANTHROPIC_THINKING_BUDGET: u32 = 1024;
+        const DEFAULT_ANTHROPIC_THINKING_BUDGET: u32 = 10240;
+        let thinking = match wants_thinking {
+            Some(false) => Some(AnthropicThinking::Disabled),
+            None => None,
+            Some(true) => {
+                if max_tokens <= MIN_ANTHROPIC_THINKING_BUDGET {
+                    Some(AnthropicThinking::Disabled)
+                } else {
+                    let desired = input
+                        .params
+                        .reasoning_budget
+                        .filter(|&b| b > 0)
+                        .map(|b| b as u32)
+                        .unwrap_or(DEFAULT_ANTHROPIC_THINKING_BUDGET);
+                    let max_budget = max_tokens
+                        .saturating_sub(1024)
+                        .max(MIN_ANTHROPIC_THINKING_BUDGET)
+                        .min(max_tokens - 1);
+                    Some(AnthropicThinking::Enabled {
+                        budget_tokens: desired.clamp(MIN_ANTHROPIC_THINKING_BUDGET, max_budget),
+                    })
+                }
+            }
+        };
+        let thinking_enabled = matches!(thinking, Some(AnthropicThinking::Enabled { .. }));
+
         let request = AnthropicRequest {
             model: model.clone(),
             max_tokens,
@@ -356,30 +436,20 @@ impl CloudRuntime {
                 Some(system_text)
             },
             messages,
-            temperature: input.params.temperature,
-            top_p: input.params.top_p,
+            temperature: if thinking_enabled {
+                None
+            } else {
+                input.params.temperature
+            },
+            top_p: if thinking_enabled {
+                None
+            } else {
+                input.params.top_p
+            },
             stop_sequences: input.params.stop.clone(),
             stream,
             tools,
-            // Unified effort → Anthropic thinking. Explicit disable sends
-            // `{type:"disabled"}`; any enable sends `{type:"enabled", budget}`.
-            // Omitted → model default (adaptive thinking on modern Claude).
-            thinking: match input.params.thinking_effort {
-                Some(ThinkingEffort::None) => Some(AnthropicThinking::Disabled),
-                Some(_) => Some(AnthropicThinking::Enabled {
-                    // Rough budget: ~32K is safe headroom for thinking + answer.
-                    budget_tokens: MAX_TOKENS_CAP.min(32000),
-                }),
-                None => input.params.thinking_enabled.map(|enabled| {
-                    if enabled {
-                        AnthropicThinking::Enabled {
-                            budget_tokens: MAX_TOKENS_CAP.min(32000),
-                        }
-                    } else {
-                        AnthropicThinking::Disabled
-                    }
-                }),
-            },
+            thinking,
         };
 
         let url = format!(
@@ -652,6 +722,7 @@ impl CloudRuntime {
             self.config.provider.chat_path()
         );
 
+        let content_grace = content_grace_for_params(&input.params);
         let request = self.build_chat_request(input, false);
 
         // Create rate limit key based on provider and API key hash
@@ -710,8 +781,14 @@ impl CloudRuntime {
             .next()
             .ok_or_else(|| LlmError::Generation("No choices in response".to_string()))?;
 
+        // Repair think markers misrouted into content before appending tool-call
+        // JSON or scanning for XML tool-call fallback.
+        let raw_content = choice.message.content.unwrap_or_default();
+        let (repaired_thinking, clean_content) =
+            filter_content_with_grace(&raw_content, content_grace);
+
         // Build response text, including tool calls if present
-        let mut response_text = choice.message.content.unwrap_or_default();
+        let mut response_text = clean_content;
 
         // Handle native tool calls from OpenAI - preserve JSON format to keep tool ID
         let native_tool_calls = if let Some(ref tool_calls) = choice.message.tool_calls {
@@ -763,6 +840,14 @@ impl CloudRuntime {
                 native_tool_calls
             };
 
+        let mut thinking = choice.message.reasoning_content.unwrap_or_default();
+        thinking.push_str(&repaired_thinking);
+        let thinking = if thinking.is_empty() {
+            None
+        } else {
+            Some(thinking)
+        };
+
         let result = Ok(LlmOutput {
             text: response_text,
             finish_reason: match choice.finish_reason.as_str() {
@@ -777,7 +862,7 @@ impl CloudRuntime {
                 completion_tokens: u.completion_tokens,
                 total_tokens: u.total_tokens,
             }),
-            thinking: choice.message.reasoning_content,
+            thinking,
             tool_calls: native_tool_calls,
         });
 
@@ -815,6 +900,11 @@ impl CloudRuntime {
         start_time: Instant,
     ) -> Result<LlmOutput, LlmError> {
         let (request, url) = self.build_anthropic_request(&input, false);
+        let content_grace = if matches!(request.thinking, Some(AnthropicThinking::Disabled)) {
+            GRACE_CHARS
+        } else {
+            0
+        };
 
         let rate_limit_key = format!(
             "{:?}:{:x}",
@@ -891,14 +981,15 @@ impl CloudRuntime {
             ))
         })?;
 
-        // Build response text from content blocks
-        let mut response_text = String::new();
+        // Build response text and thinking from content blocks
+        let mut raw_text = String::new();
+        let mut thinking_text = String::new();
         let mut tool_calls_json: Vec<serde_json::Value> = Vec::new();
 
         for block in &api_response.content {
             match block {
                 AnthropicContentBlock::Text { text } => {
-                    response_text.push_str(text);
+                    raw_text.push_str(text);
                 }
                 AnthropicContentBlock::ToolUse { id, name, input } => {
                     tool_calls_json.push(serde_json::json!({
@@ -907,12 +998,20 @@ impl CloudRuntime {
                         "arguments": input
                     }));
                 }
-                // Thinking blocks are model reasoning, not visible output.
-                AnthropicContentBlock::Thinking { .. }
-                | AnthropicContentBlock::RedactedThinking { .. }
-                | AnthropicContentBlock::Unknown => {}
+                AnthropicContentBlock::Thinking { thinking, .. } => {
+                    if let Some(t) = thinking {
+                        thinking_text.push_str(t);
+                    }
+                }
+                AnthropicContentBlock::RedactedThinking { .. } | AnthropicContentBlock::Unknown => {
+                }
             }
         }
+
+        let (repaired_thinking, clean_content) =
+            filter_content_with_grace(&raw_text, content_grace);
+        thinking_text.push_str(&repaired_thinking);
+        let mut response_text = clean_content;
 
         // Append tool calls as JSON if any
         if !tool_calls_json.is_empty() {
@@ -936,7 +1035,11 @@ impl CloudRuntime {
                 completion_tokens: api_response.usage.output_tokens,
                 total_tokens: api_response.usage.input_tokens + api_response.usage.output_tokens,
             }),
-            thinking: None,
+            thinking: if thinking_text.is_empty() {
+                None
+            } else {
+                Some(thinking_text)
+            },
             tool_calls: if tool_calls_json.is_empty() {
                 None
             } else {
@@ -990,6 +1093,7 @@ impl CloudRuntime {
         let inner_client = self.client.inner().clone();
         let provider = self.config.provider;
 
+        let content_grace = content_grace_for_params(&input.params);
         let request = self.build_chat_request(input, true);
         // Idle timeout for the streaming read (see the bytes_stream loop below):
         // computed OUTSIDE the async-move block so it's a plain owned Duration,
@@ -1052,6 +1156,7 @@ impl CloudRuntime {
 
                     let mut stream = response.bytes_stream();
                     let mut buffer = Vec::new();
+                    let mut content_filter = ThinkContentFilter::with_grace(content_grace);
                     // Accumulate tool calls across chunks
                     let mut accumulated_tool_calls: std::collections::HashMap<
                         u32,
@@ -1108,6 +1213,14 @@ impl CloudRuntime {
                                         continue;
                                     }
                                     if line == "data: [DONE]" {
+                                        let (repaired, visible) = content_filter.finish();
+                                        emit_filtered_pair(
+                                            &tx,
+                                            repaired,
+                                            visible,
+                                            Some(&mut accumulated_content),
+                                        )
+                                        .await;
                                         // Flush any accumulated tool calls
                                         if !accumulated_tool_calls.is_empty() {
                                             let tool_calls_json: Vec<serde_json::Value> =
@@ -1168,12 +1281,28 @@ impl CloudRuntime {
                                             }
 
                                             if let Some(choice) = evt.choices.first() {
-                                                // Handle content
+                                                // Handle content through think-marker filter
                                                 if let Some(ref content) = choice.delta.content {
                                                     if !content.is_empty() {
-                                                        accumulated_content.push_str(content);
+                                                        let (repaired, visible) =
+                                                            content_filter.feed(content);
+                                                        emit_filtered_pair(
+                                                            &tx,
+                                                            repaired,
+                                                            visible,
+                                                            Some(&mut accumulated_content),
+                                                        )
+                                                        .await;
+                                                    }
+                                                }
+
+                                                // Handle reasoning_content (thinking)
+                                                if let Some(ref reasoning) =
+                                                    choice.delta.reasoning_content
+                                                {
+                                                    if !reasoning.is_empty() {
                                                         let _ = tx
-                                                            .send(Ok((content.clone(), false)))
+                                                            .send(Ok((reasoning.clone(), true)))
                                                             .await;
                                                     }
                                                 }
@@ -1250,6 +1379,11 @@ impl CloudRuntime {
                             }
                         }
                     }
+
+                    // Backstop for streams that end without [DONE] (idempotent after [DONE]).
+                    let (repaired, visible) = content_filter.finish();
+                    emit_filtered_pair(&tx, repaired, visible, None).await;
+                    content_filter.log_stats();
                 }
                 Err(e) => {
                     let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
@@ -1270,6 +1404,11 @@ impl CloudRuntime {
         let (tx, rx) = mpsc::channel(64);
 
         let (request, url) = self.build_anthropic_request(&input, true);
+        let content_grace = if matches!(request.thinking, Some(AnthropicThinking::Disabled)) {
+            GRACE_CHARS
+        } else {
+            0
+        };
         let api_key = self.config.api_key.clone();
         let rate_limiter = self.client.clone();
         let inner_client = self.client.inner().clone();
@@ -1346,6 +1485,7 @@ impl CloudRuntime {
 
                     let mut stream = response.bytes_stream();
                     let mut buffer = Vec::new();
+                    let mut content_filter = ThinkContentFilter::with_grace(content_grace);
                     // Accumulate tool call arguments: (id, name, arguments_json)
                     let mut accumulated_tool_calls: std::collections::HashMap<
                         u32,
@@ -1422,15 +1562,30 @@ impl CloudRuntime {
                                                     delta,
                                                 } => {
                                                     match delta.delta_type.as_str() {
+                                                        "thinking_delta" => {
+                                                            if let Some(ref thinking) =
+                                                                delta.thinking
+                                                            {
+                                                                if !thinking.is_empty() {
+                                                                    let _ = tx
+                                                                        .send(Ok((
+                                                                            thinking.clone(),
+                                                                            true,
+                                                                        )))
+                                                                        .await;
+                                                                }
+                                                            }
+                                                        }
                                                         "text_delta" => {
                                                             if let Some(ref text) = delta.text {
                                                                 if !text.is_empty() {
-                                                                    let _ = tx
-                                                                        .send(Ok((
-                                                                            text.clone(),
-                                                                            false,
-                                                                        )))
-                                                                        .await;
+                                                                    let (repaired, visible) =
+                                                                        content_filter.feed(text);
+                                                                    emit_filtered_pair(
+                                                                        &tx, repaired, visible,
+                                                                        None,
+                                                                    )
+                                                                    .await;
                                                                 }
                                                             }
                                                         }
@@ -1482,6 +1637,12 @@ impl CloudRuntime {
                                                     }
                                                 }
                                                 AnthropicStreamEvent::MessageStop => {
+                                                    let (repaired, visible) =
+                                                        content_filter.finish();
+                                                    emit_filtered_pair(
+                                                        &tx, repaired, visible, None,
+                                                    )
+                                                    .await;
                                                     // Signal end of stream
                                                     let _ =
                                                         tx.send(Ok((String::new(), false))).await;
@@ -1497,6 +1658,11 @@ impl CloudRuntime {
                             }
                         }
                     }
+
+                    // Backstop for streams ending without `message_stop` (idempotent after MessageStop).
+                    let (repaired, visible) = content_filter.finish();
+                    emit_filtered_pair(&tx, repaired, visible, None).await;
+                    content_filter.log_stats();
                 }
                 Err(e) => {
                     let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;

@@ -229,6 +229,10 @@ pub(crate) struct StreamDelta {
     /// Content can be null when model makes tool calls
     #[serde(default)]
     pub(crate) content: Option<String>,
+    /// Reasoning delta emitted by OpenAI-compatible thinking endpoints
+    /// (DeepSeek, Qwen, vLLM, SGLang, llama.cpp, RKNN, etc.).
+    #[serde(default)]
+    pub(crate) reasoning_content: Option<String>,
     /// Tool calls in streaming format (incremental updates)
     #[serde(default)]
     pub(crate) tool_calls: Option<Vec<StreamToolCall>>,
@@ -384,7 +388,11 @@ pub(crate) enum AnthropicStreamEvent {
 pub(crate) struct AnthropicDelta {
     #[serde(rename = "type")]
     pub(crate) delta_type: String,
+    #[serde(default)]
     pub(crate) text: Option<String>,
+    #[serde(default)]
+    pub(crate) thinking: Option<String>,
+    #[serde(default)]
     pub(crate) partial_json: Option<String>,
 }
 
