@@ -656,7 +656,24 @@ impl Drop for LongHorizonHarness {
     }
 }
 
+fn init_eval_tracing() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    if std::env::var_os("RUST_LOG").is_none() {
+        return;
+    }
+    INIT.call_once(|| {
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
+        let _ = tracing_subscriber::fmt()
+            .with_env_filter(filter)
+            .with_target(true)
+            .with_ansi(false)
+            .try_init();
+    });
+}
+
 async fn setup_long_horizon_harness() -> LongHorizonHarness {
+    init_eval_tracing();
     let dir = tempfile::tempdir().expect("tempdir");
     let state = ServerState::new_for_testing().await;
 
