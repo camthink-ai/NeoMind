@@ -181,8 +181,9 @@ function getMetricDataTypeForResource(
   extensions?: Extension[],
   extensionDataSources?: ExtensionDataSourceInfo[]
 ): string {
-  // Virtual metrics emitted by the rule engine itself — always numeric age in seconds.
-  if (metricName === '__last_seen_age_secs') return 'float'
+  // Virtual metrics emitted by the rule engine itself — numeric (`__last_seen_age_secs` in seconds,
+  // `__online` as 1/0).
+  if (metricName === '__last_seen_age_secs' || metricName === '__online') return 'float'
 
   if (isExtensionId(resourceId)) {
     const extId = getExtensionId(resourceId)
@@ -348,11 +349,11 @@ function getNextExecutionTime(cronExpression: string): Date | null {
 // Helper Functions
 // ============================================================================
 
-/** True if the condition tree references the `__last_seen_age_secs` virtual metric
- *  anywhere. Used to surface the stricter cooldown hint in the UI. */
+/** True if the condition tree references a system virtual metric (`__last_seen_age_secs`
+ *  or `__online`) anywhere. Used to surface the stricter cooldown hint in the UI. */
 function conditionUsesVirtualMetric(condition: UICondition | null): boolean {
   if (!condition) return false
-  if (condition.metric === '__last_seen_age_secs') return true
+  if (condition.metric === '__last_seen_age_secs' || condition.metric === '__online') return true
   return (condition.conditions || []).some(c => conditionUsesVirtualMetric(c))
 }
 
@@ -2026,6 +2027,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
                 {cond.source_type === 'device' && (
                   <SelectGroup>
                     <SelectLabel className="text-muted-foreground">{tBuilder('systemMetrics')}</SelectLabel>
+                    <SelectItem value="__online">Online status (1=online, 0=offline)</SelectItem>
                     <SelectItem value="__last_seen_age_secs">Seconds since last data</SelectItem>
                   </SelectGroup>
                 )}

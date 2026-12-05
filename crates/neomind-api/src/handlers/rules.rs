@@ -2063,3 +2063,233 @@ mod action_dto_tests {
         assert_eq!(trigger["agent_id"], "a-1");
     }
 }
+
+#[cfg(test)]
+mod online_virtual_metric_tests {
+    use super::*;
+    use std::time::Duration;
+
+    async fn wait_for_trigger_count(
+        engine: &neomind_rules::RuleEngine,
+        rule_id: &RuleId,
+        expected: u64,
+    ) -> u64 {
+        for _ in 0..100 {
+            if let Some(rule) = engine.get_rule(rule_id).await {
+                if rule.state.trigger_count >= expected {
+                    return rule.state.trigger_count;
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        engine
+            .get_rule(rule_id)
+            .await
+            .map(|r| r.state.trigger_count)
+            .unwrap_or(0)
+    }
+
+    fn make_online_rule(name: &str, device_id: &str, target: f64) -> CompiledRule {
+        let mut rule = CompiledRule::new(name);
+        rule.cooldown = Duration::from_secs(0);
+        let condition = RuleCondition::Comparison {
+            source: neomind_core::datasource::DataSourceId::device(
+                device_id,
+                neomind_rules::DEVICE_ONLINE_METRIC,
+            ),
+            operator: ComparisonOperator::Equal,
+            threshold: target,
+            threshold_value: None,
+        };
+        rule.condition = Some(condition);
+        rule.trigger = neomind_rules::RuleTrigger::from_condition(&rule.condition);
+        rule.actions = vec![neomind_rules::RuleAction::Notify {
+            message: format!("{} fired", name),
+            severity: neomind_rules::NotifySeverity::Info,
+        }];
+        rule.finalize();
+        rule
+    }
+
+    #[tokio::test]
+    async fn device_online_event_dedup_and_test_rule_handler_work_end_to_end() {
+        use neomind_core::NeoMindEvent;
+        use neomind_devices::{
+            ConnectionConfig, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
+        };
+
+        let state = ServerState::new_for_testing().await;
+        state
+            .devices
+            .service
+            .register_template(DeviceTypeTemplate::new("webhook_sensor", "Webhook Sensor"))
+            .await
+            .expect("register template");
+
+        state
+            .devices
+            .service
+            .registry()
+            .register_device(DeviceConfig {
+                device_id: "cam01".to_string(),
+                name: "Camera 01".to_string(),
+                device_type: "webhook_sensor".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+
+        let online_rule = make_online_rule("Device Online", "cam01", 1.0);
+        let online_id = online_rule.id.clone();
+        let offline_rule = make_online_rule("Device Offline", "cam01", 0.0);
+        let offline_id = offline_rule.id.clone();
+
+        state
+            .automation
+            .rule_engine
+            .add_rule(online_rule)
+            .await
+            .expect("add online rule");
+        state
+            .automation
+            .rule_engine
+            .add_rule(offline_rule)
+            .await
+            .expect("add offline rule");
+
+        // 1. On-demand test_rule_handler before any EventBus events arrive.
+        let initial_resp = test_rule_handler(
+            State(state.clone()),
+            Path(online_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            None,
+        )
+        .await
+        .expect("initial test_rule_handler")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(initial_resp["condition_met"], false);
+        assert_eq!(initial_resp["value_used"], json!(0.0));
+        assert_eq!(initial_resp["value_source"], json!("current"));
+
+        state
+            .devices
+            .service
+            .update_device_status("cam01", ConnectionStatus::Connected)
+            .await;
+
+        let connected_resp = test_rule_handler(
+            State(state.clone()),
+            Path(online_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            None,
+        )
+        .await
+        .expect("connected test_rule_handler")
+        .0
+        .data
+        .expect("data payload");
+        assert_eq!(connected_resp["condition_met"], true);
+        assert_eq!(connected_resp["value_used"], json!(1.0));
+        assert_eq!(connected_resp["value_source"], json!("current"));
+
+        // 2. Start EventBus rule-engine service and verify consecutive edge deduplication.
+        state.init_rule_engine_events().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        let event_bus = state
+            .core
+            .event_bus
+            .as_ref()
+            .expect("event_bus must be present")
+            .clone();
+
+        // First DeviceOnline transitions None -> Some(true): fires once.
+        assert!(
+            event_bus
+                .publish(NeoMindEvent::DeviceOnline {
+                    device_id: "cam01".to_string(),
+                    device_type: "webhook_sensor".to_string(),
+                    timestamp: chrono::Utc::now().timestamp(),
+                })
+                .await
+        );
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &online_id, 1).await,
+            1
+        );
+
+        // Consecutive DeviceOnline must be deduplicated even though cooldown is 0s.
+        event_bus
+            .publish(NeoMindEvent::DeviceOnline {
+                device_id: "cam01".to_string(),
+                device_type: "webhook_sensor".to_string(),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            state
+                .automation
+                .rule_engine
+                .get_rule(&online_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            1
+        );
+
+        // DeviceOffline transitions Some(true) -> Some(false): fires offline rule once.
+        event_bus
+            .publish(NeoMindEvent::DeviceOffline {
+                device_id: "cam01".to_string(),
+                reason: Some("timeout".to_string()),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &offline_id, 1).await,
+            1
+        );
+
+        // Consecutive DeviceOffline must also be deduplicated.
+        event_bus
+            .publish(NeoMindEvent::DeviceOffline {
+                device_id: "cam01".to_string(),
+                reason: Some("still offline".to_string()),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            state
+                .automation
+                .rule_engine
+                .get_rule(&offline_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            1
+        );
+
+        // Second transition Some(false) -> Some(true) fires online rule again.
+        event_bus
+            .publish(NeoMindEvent::DeviceOnline {
+                device_id: "cam01".to_string(),
+                device_type: "webhook_sensor".to_string(),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &online_id, 2).await,
+            2
+        );
+    }
+}
