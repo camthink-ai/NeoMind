@@ -35,8 +35,9 @@ pub use neomind_core::llm::compaction::{CompactionConfig, MessagePriority};
 // Public API re-exports (preserving all original import paths)
 pub use cache::ToolResultCache;
 pub use context::{
-    align_end_to_tool_group_boundary, estimate_post_summary_context_usage, partition_agent_groups,
-    protected_user_indices, PostSummaryContextUsage, RECENT_PROTECTED_USER_MSGS,
+    align_end_to_tool_group_boundary, covered_protected_user_token_cap,
+    estimate_post_summary_context_usage, partition_agent_groups, protected_user_indices,
+    PostSummaryContextUsage, RECENT_PROTECTED_USER_MSGS,
 };
 pub use intent::{
     extract_receipt_device_id, extract_send_destinations, extract_user_device_targets,

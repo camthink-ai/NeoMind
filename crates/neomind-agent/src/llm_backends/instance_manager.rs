@@ -17,6 +17,23 @@ use super::backends::create_backend;
 use super::backends::llamacpp::{LlamaCppConfig, LlamaCppRuntime};
 use super::backends::ollama::{detect_model_context, OllamaConfig, OllamaRuntime};
 
+/// Honor an explicitly configured backend `max_context` (anything other than
+/// unset `0` or the constructor default `4_096`) while capping against the
+/// probed server ceiling and `NEOMIND_MAX_CONTEXT` so a 131K server never
+/// silently raises a smaller configured 16K/32K/64K budget.
+pub(crate) fn resolve_probed_max_context(
+    stored_ctx: usize,
+    detected_ctx: usize,
+    env_cap: usize,
+) -> usize {
+    let capped_detected = detected_ctx.min(env_cap);
+    if stored_ctx == 0 || stored_ctx == 4_096 {
+        capped_detected
+    } else {
+        stored_ctx.min(capped_detected)
+    }
+}
+
 /// Ensure an instance has correct capabilities.
 ///
 /// Synchronizes the stored `supports_multimodal` flag with neomind-core's
@@ -253,16 +270,25 @@ impl LlmBackendInstanceManager {
                     let old_multimodal =
                         user_override.unwrap_or(instance.capabilities.supports_multimodal);
                     let multimodal_changed = old_multimodal != caps.supports_multimodal;
+                    let cap = std::env::var("NEOMIND_MAX_CONTEXT")
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(usize::MAX);
+                    let effective_ctx = resolve_probed_max_context(
+                        instance.capabilities.max_context,
+                        caps.max_context,
+                        cap,
+                    );
                     let other_changed = instance.capabilities.supports_thinking
                         != caps.supports_thinking
                         || instance.capabilities.supports_tools != caps.supports_tools
-                        || instance.capabilities.max_context != caps.max_context;
+                        || instance.capabilities.max_context != effective_ctx;
                     if multimodal_changed || other_changed {
                         tracing::info!(
                             backend_id = %instance.id,
                             model = %instance.model,
                             old_ctx = instance.capabilities.max_context,
-                            new_ctx = caps.max_context,
+                            new_ctx = effective_ctx,
                             user_override = ?user_override,
                             "Updated Ollama capabilities from /api/show"
                         );
@@ -276,11 +302,7 @@ impl LlmBackendInstanceManager {
                         }
                         updated.capabilities.supports_thinking = caps.supports_thinking;
                         updated.capabilities.supports_tools = caps.supports_tools;
-                        let cap = std::env::var("NEOMIND_MAX_CONTEXT")
-                            .ok()
-                            .and_then(|v| v.parse::<usize>().ok())
-                            .unwrap_or(usize::MAX);
-                        updated.capabilities.max_context = caps.max_context.min(cap);
+                        updated.capabilities.max_context = effective_ctx;
                         // Always update source to indicate the runtime API was consulted
                         // (but only when there's no user override, since override is authoritative).
                         if user_override.is_none() {
@@ -303,7 +325,7 @@ impl LlmBackendInstanceManager {
                         runtime_multimodal,
                         caps.supports_thinking,
                         caps.supports_tools,
-                        caps.max_context,
+                        effective_ctx,
                     )
                 }
                 None => {
@@ -370,8 +392,17 @@ impl LlmBackendInstanceManager {
                         let user_override = instance.capabilities.multimodal_user_override;
                         let old_multimodal =
                             user_override.unwrap_or(instance.capabilities.supports_multimodal);
+                        let cap = std::env::var("NEOMIND_MAX_CONTEXT")
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(usize::MAX);
+                        let effective_ctx = resolve_probed_max_context(
+                            instance.capabilities.max_context,
+                            caps.max_context,
+                            cap,
+                        );
                         let multimodal_changed = old_multimodal != caps.supports_multimodal;
-                        let other_changed = instance.capabilities.max_context != caps.max_context
+                        let other_changed = instance.capabilities.max_context != effective_ctx
                             || instance.capabilities.supports_tools != caps.supports_tools;
                         if multimodal_changed || other_changed {
                             tracing::info!(
@@ -379,7 +410,7 @@ impl LlmBackendInstanceManager {
                                 old_multimodal = instance.capabilities.supports_multimodal,
                                 new_multimodal = caps.supports_multimodal,
                                 old_ctx = instance.capabilities.max_context,
-                                new_ctx = caps.max_context,
+                                new_ctx = effective_ctx,
                                 user_override = ?user_override,
                                 "Updated llama.cpp capabilities from /props detection"
                             );
@@ -391,7 +422,7 @@ impl LlmBackendInstanceManager {
                             }
                             updated.capabilities.supports_thinking = caps.supports_thinking;
                             updated.capabilities.supports_tools = caps.supports_tools;
-                            updated.capabilities.max_context = caps.max_context;
+                            updated.capabilities.max_context = effective_ctx;
                             if let Err(e) = self.storage.save_instance(&updated) {
                                 tracing::warn!(
                                     error = %e,
@@ -406,7 +437,7 @@ impl LlmBackendInstanceManager {
                             runtime_multimodal,
                             caps.supports_thinking,
                             caps.supports_tools,
-                            caps.max_context,
+                            effective_ctx,
                         )
                     }
                     None => {
@@ -829,7 +860,15 @@ impl LlmBackendInstanceManager {
                 // platform turns are serialized anyway (one UI turn,
                 // extraction defers). A divide-by-slots budget here used to
                 // silently shrink the window 4× (the 8K-wedge class).
-                let effective_ctx = caps.max_context;
+                let cap = std::env::var("NEOMIND_MAX_CONTEXT")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .unwrap_or(usize::MAX);
+                let effective_ctx = resolve_probed_max_context(
+                    instance.capabilities.max_context,
+                    caps.max_context,
+                    cap,
+                );
                 let changed = instance.capabilities.supports_multimodal != caps.supports_multimodal
                     || instance.capabilities.max_context != effective_ctx
                     || instance.capabilities.supports_tools != caps.supports_tools;
@@ -1819,5 +1858,29 @@ mod tests {
             manager.get_active_instance().is_none(),
             "force remove must clear the active pointer"
         );
+    }
+
+    #[test]
+    fn resolve_probed_max_context_respects_explicit_budget_and_upgrades_defaults() {
+        // Unset (0) or default (4096) adopts probed server window capped by env_cap.
+        assert_eq!(resolve_probed_max_context(0, 131_072, usize::MAX), 131_072);
+        assert_eq!(
+            resolve_probed_max_context(4_096, 131_072, usize::MAX),
+            131_072
+        );
+        assert_eq!(resolve_probed_max_context(4_096, 131_072, 65_536), 65_536);
+
+        // Explicit configured budget stays bounded below a larger server window,
+        // and still respects a tighter server/env ceiling if detected < stored.
+        assert_eq!(
+            resolve_probed_max_context(16_384, 131_072, usize::MAX),
+            16_384
+        );
+        assert_eq!(
+            resolve_probed_max_context(65_536, 131_072, usize::MAX),
+            65_536
+        );
+        assert_eq!(resolve_probed_max_context(65_536, 8_192, usize::MAX), 8_192);
+        assert_eq!(resolve_probed_max_context(65_536, 131_072, 32_768), 32_768);
     }
 }

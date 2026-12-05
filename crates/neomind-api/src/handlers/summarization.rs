@@ -11,19 +11,39 @@
 use crate::server::ServerState;
 use neomind_agent::AgentMessage;
 
-/// Context usage ratio threshold to trigger summarization (60%).
-/// Soft path is **bill-first**: only the provider `prompt_tokens` meter
-/// (not the soft-budget estimator) may open this gate.
-const SUMMARIZATION_THRESHOLD: f64 = 0.6;
+/// Context-scaled soft threshold to trigger background auto-summarization.
+/// Every tier stays strictly below the model's inner `prompt_budget` ceiling
+/// (`55%–87.5%`) so background summarization fires cleanly before hard group
+/// truncation kicks in.
+pub(crate) fn auto_summarize_soft_threshold(max_ctx: usize) -> f64 {
+    if max_ctx < 16_384 {
+        0.52
+    } else if max_ctx < 32_768 {
+        0.58
+    } else if max_ctx < 65_536 {
+        0.66
+    } else if max_ctx < 131_072 {
+        0.70
+    } else {
+        0.78
+    }
+}
 
-/// Truncation bypass still requires substantial **billed** occupancy.
-///
-/// History: 5% (bc3a7c68) blocked T4's 0.5% spam but still allowed
-/// estimate-driven truncation to LLM-summarize at ~18–45% billed
-/// (t4-llm-execution-sample). Bill-first raises the floor to 35% so
-/// soft-budget pressure alone cannot pay for a summary until the bill
-/// shows real occupancy; the 60% soft threshold remains the primary path.
-const TRUNCATION_BYPASS_MIN_RATIO: f64 = 0.35;
+/// Context-scaled minimum billed occupancy required when `truncated == true`
+/// tries to bypass the soft threshold.
+pub(crate) fn auto_summarize_truncation_floor(max_ctx: usize) -> f64 {
+    if max_ctx < 16_384 {
+        0.42
+    } else if max_ctx < 32_768 {
+        0.46
+    } else if max_ctx < 65_536 {
+        0.55
+    } else if max_ctx < 131_072 {
+        0.58
+    } else {
+        0.65
+    }
+}
 
 /// Auto-compact gate (manual `force` does not call this).
 ///
@@ -31,19 +51,16 @@ const TRUNCATION_BYPASS_MIN_RATIO: f64 = 0.35;
 /// - `None` — usage unavailable (stream omitted the meter). Real truncation
 ///   may still compact; this is **not** the same as billed `0`.
 /// - `Some(n)` — must be a plausible meter (`0` / `u32::MAX` rejected). Soft
-///   >60% or trunc∧≥35% then apply.
-pub(crate) fn should_auto_summarize(
-    prompt_tokens: Option<u32>,
-    max_ctx: usize,
-    truncated: bool,
-) -> bool {
+///   threshold or `truncated && occupancy >= trunc_floor` then apply.
+#[doc(hidden)]
+pub fn should_auto_summarize(prompt_tokens: Option<u32>, max_ctx: usize, truncated: bool) -> bool {
     match prompt_tokens {
         None => truncated,
         Some(pt) if !neomind_core::plausible_prompt_token_meter(pt) => false,
         Some(pt) => {
             let usage_ratio = pt as f64 / max_ctx.max(1) as f64;
-            usage_ratio > SUMMARIZATION_THRESHOLD
-                || (truncated && usage_ratio >= TRUNCATION_BYPASS_MIN_RATIO)
+            usage_ratio > auto_summarize_soft_threshold(max_ctx)
+                || (truncated && usage_ratio >= auto_summarize_truncation_floor(max_ctx))
         }
     }
 }
@@ -62,8 +79,11 @@ const SUMMARY_SYSTEM_PROMPT: &str = "你是对话压缩器。将以下对话历�
 ## 已完成的操作与结论\n\
 ## 涉及实体（设备/规则/agent/文件/图片）\n\
 ## 未完成事项与下一步\n\
-要求：总共不超过 600 字；只依据给出的对话证据，不编造；保留具体数值与名称。\n\
+要求：总共控制在 1200 字以内；只依据给出的对话证据，不编造；逐项保留具体设备 ID/名称、在线/离线统计、关键数值、错误原因、用户约束，以及明确区分「已完成」与「待继续」事项。\n\
 禁止：不要把本提示中的压缩规则、章节清单或字数限制写成用户目标/未完成事项；不要把截断的填充文本当成残缺字段。";
+const SUMMARY_PLAIN_SYSTEM_PROMPT: &str =
+    "仅输出结构化 Markdown 记忆章节，严格依据给定对话内容总结，禁止调用工具或输出多余说明。";
+
 /// Build the LLM interface used for the summary call.
 ///
 /// Priority: configured `summary_instance_id` (AgentDefaults — point at a
@@ -443,6 +463,32 @@ pub(crate) fn strip_verbatim_user_block(summary: &str) -> (String, Vec<String>) 
 /// model request must still recover their wording from the summary's
 /// deterministic block. Temporary duplication with live protected messages is
 /// intentional and small.
+/// Whether a covered user prompt carries an explicit operational constraint
+/// (e.g. read-only / do-not-modify rules) that should resist FIFO eviction.
+pub(crate) fn is_constraint_user_entry(entry: &str) -> bool {
+    let lower = entry.to_ascii_lowercase();
+    const CUES: &[&str] = &[
+        "不要",
+        "禁止",
+        "严禁",
+        "不可",
+        "千万别",
+        "绝对不",
+        "切勿",
+        "只读",
+        "do not",
+        "don't",
+        "never",
+        "must not",
+        "read-only",
+    ];
+    CUES.iter().any(|c| lower.contains(c))
+}
+
+/// Max constraint user entries pinned against FIFO eviction inside the
+/// verbatim user block so Turn-1 safety rules survive long sessions.
+const MAX_PINNED_CONSTRAINT_ENTRIES: usize = 2;
+
 pub(crate) fn merge_verbatim_user_entries(
     existing: Vec<String>,
     newly_covered: &[AgentMessage],
@@ -462,8 +508,31 @@ pub(crate) fn merge_verbatim_user_entries(
         }
     }
     if merged.len() > MAX_VERBATIM_USER_ENTRIES {
-        let drop_n = merged.len() - MAX_VERBATIM_USER_ENTRIES;
-        merged.drain(0..drop_n);
+        let mut pinned_indices = Vec::new();
+        for (idx, entry) in merged.iter().enumerate() {
+            if is_constraint_user_entry(entry) {
+                pinned_indices.push(idx);
+                if pinned_indices.len() >= MAX_PINNED_CONSTRAINT_ENTRIES {
+                    break;
+                }
+            }
+        }
+        let mut idx = 0usize;
+        while merged.len() > MAX_VERBATIM_USER_ENTRIES && idx < merged.len() {
+            if pinned_indices.contains(&idx) {
+                idx += 1;
+                continue;
+            }
+            merged.remove(idx);
+            pinned_indices = pinned_indices
+                .into_iter()
+                .map(|p| if p > idx { p - 1 } else { p })
+                .collect();
+        }
+        if merged.len() > MAX_VERBATIM_USER_ENTRIES {
+            let drop_n = merged.len() - MAX_VERBATIM_USER_ENTRIES;
+            merged.drain(0..drop_n);
+        }
     }
     merged
 }
@@ -534,15 +603,18 @@ fn summary_input_budget(
             "Summary input cannot fit without discarding prior memory; coverage unchanged".into(),
         );
     }
-    Ok(available.min(context / 4))
+    Ok(available.min((context * 3) / 8))
 }
 
 /// Phrases that mean the compressor echoed its own instructions instead of
 /// dialogue evidence (seen on Spark long-smoke 2026-11-13).
-const COMPRESSOR_META_LEAKS: &[&str] = &[
+#[doc(hidden)]
+pub const COMPRESSOR_META_LEAKS: &[&str] = &[
     "对话压缩器",
     "总共不超过 600",
     "总共不超过600",
+    "总共控制在 1200",
+    "总共控制在1200",
     "按以下章节输出",
     "按指定章节",
     "供同一会话的后续轮次作为唯一记忆",
@@ -563,8 +635,348 @@ const SUMMARY_SECTION_MARKERS: &[&str] = &[
     "## 用户消息", // deterministic digest
 ];
 
-/// Soft max for accepting an LLM summary (prompt asks ≤600 字; allow slack).
-const SUMMARY_MAX_CHARS: usize = 720;
+/// Context-scaled soft target max for accepting an LLM summary.
+/// Small windows keep summaries compact so they don't eat 30%+ of live space.
+pub(crate) fn summary_max_chars(max_ctx: usize) -> usize {
+    if max_ctx <= 8_192 {
+        720
+    } else if max_ctx <= 16_384 {
+        1_100
+    } else if max_ctx <= 32_768 {
+        1_600
+    } else if max_ctx <= 65_536 {
+        2_000
+    } else {
+        2_400
+    }
+}
+
+/// Hard-reject ceiling beyond `summary_max_chars(max_ctx)` for runaway dumps.
+pub(crate) fn summary_hard_reject_chars(max_ctx: usize) -> usize {
+    summary_max_chars(max_ctx) + 1_200
+}
+
+#[cfg(test)]
+const SUMMARY_HARD_REJECT_CHARS: usize = 2800;
+
+/// Strip any `<think>...</think>` blocks (and unclosed trailing `<think>...`)
+/// defensively so reasoning traces never pollute stored summaries or trip
+/// char/meta gates.
+pub(crate) fn strip_residual_think_tags(text: &str) -> String {
+    let mut rest = text;
+    let mut out = String::with_capacity(text.len());
+    while let Some(start) = rest.find("<think>") {
+        out.push_str(&rest[..start]);
+        let after_open = &rest[start + "<think>".len()..];
+        if let Some(end) = after_open.find("</think>") {
+            rest = &after_open[end + "</think>".len()..];
+        } else {
+            // Unclosed <think> tail: drop the rest.
+            rest = "";
+            break;
+        }
+    }
+    out.push_str(rest);
+    out.replace("</think>", "").trim().to_string()
+}
+
+/// Compact a tool-result body before sending it to the summarizer: for JSON
+/// device/item/rule lists exceeding `max_chars`, emit a compact per-item digest
+/// retaining total counts, IDs, statuses, and anomalies instead of blindly
+/// truncating mid-array.
+pub(crate) fn compact_tool_result_for_summary(body: &str, max_chars: usize) -> String {
+    if body.chars().count() <= max_chars {
+        return body.to_string();
+    }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        let (meta_pairs, arr_opt) = match &val {
+            serde_json::Value::Object(map) => {
+                let mut meta = Vec::new();
+                let mut found_arr = None;
+                for (k, v) in map {
+                    if matches!(
+                        k.as_str(),
+                        "devices" | "items" | "rules" | "readings" | "data"
+                    ) {
+                        if let Some(arr) = v.as_array() {
+                            found_arr = Some((k.as_str(), arr));
+                            continue;
+                        }
+                    }
+                    if v.is_number() || v.is_boolean() || v.is_string() {
+                        meta.push(format!("{k}={v}"));
+                    }
+                }
+                if found_arr.is_none() {
+                    for (k, v) in map {
+                        if let Some(arr) = v.as_array() {
+                            found_arr = Some((k.as_str(), arr));
+                            break;
+                        }
+                    }
+                }
+                (meta, found_arr)
+            }
+            serde_json::Value::Array(arr) => (Vec::new(), Some(("items", arr))),
+            _ => (Vec::new(), None),
+        };
+
+        if let Some((arr_key, arr)) = arr_opt {
+            let mut out = String::new();
+            if !meta_pairs.is_empty() {
+                out.push_str(&meta_pairs.join(", "));
+                out.push('\n');
+            }
+            out.push_str(&format!("{arr_key}[{}]:\n", arr.len()));
+            // Emit abnormal items (offline/error/tamper/overload/low battery) first
+            // so budget truncation never drops critical faults behind healthy items.
+            let mut abnormal = Vec::new();
+            let mut normal = Vec::new();
+            for item in arr {
+                if item_looks_abnormal(item) {
+                    abnormal.push(item);
+                } else {
+                    normal.push(item);
+                }
+            }
+            let mut omitted = 0usize;
+            for item in abnormal.into_iter().chain(normal) {
+                let line = summarize_json_item_one_line(item);
+                let candidate_len = out.chars().count() + line.chars().count() + 48;
+                if candidate_len <= max_chars {
+                    out.push_str("- ");
+                    out.push_str(&line);
+                    out.push('\n');
+                } else {
+                    omitted += 1;
+                }
+            }
+            if omitted > 0 {
+                let tail = format!("…(+{omitted} more items)");
+                if out.chars().count() + tail.chars().count() <= max_chars {
+                    out.push_str(&tail);
+                }
+            }
+            return truncate_str(out.trim_end(), max_chars);
+        }
+    }
+    truncate_str(body, max_chars)
+}
+
+fn summarize_json_item_one_line(item: &serde_json::Value) -> String {
+    let Some(obj) = item.as_object() else {
+        return truncate_str(&item.to_string(), 120);
+    };
+    let mut parts = Vec::new();
+    for k in ["device_id", "id", "name", "status", "door_state"] {
+        if let Some(v) = obj.get(k) {
+            if let Some(s) = v.as_str() {
+                parts.push(format!("{k}:{s}"));
+            } else {
+                parts.push(format!("{k}:{v}"));
+            }
+        }
+    }
+    if let Some(metrics) = obj.get("metrics").and_then(|m| m.as_object()) {
+        for (mk, mv) in metrics {
+            parts.push(format!("{mk}:{mv}"));
+        }
+    }
+    for k in [
+        "battery_pct",
+        "battery",
+        "temperature_c",
+        "temperature",
+        "tamper_alert",
+        "overload_warning",
+        "power_kw",
+        "current_a",
+        "timestamp",
+        "value",
+    ] {
+        if let Some(v) = obj.get(k) {
+            parts.push(format!("{k}:{v}"));
+        }
+    }
+    if parts.is_empty() {
+        truncate_str(&item.to_string(), 120)
+    } else {
+        parts.join(", ")
+    }
+}
+
+fn item_looks_abnormal(item: &serde_json::Value) -> bool {
+    let Some(obj) = item.as_object() else {
+        return false;
+    };
+    if obj
+        .get("status")
+        .and_then(|v| v.as_str())
+        .is_some_and(|s| s.eq_ignore_ascii_case("offline") || s.eq_ignore_ascii_case("error"))
+    {
+        return true;
+    }
+    if obj.get("tamper_alert").and_then(|v| v.as_bool()) == Some(true)
+        || obj.get("overload_warning").and_then(|v| v.as_bool()) == Some(true)
+        || obj.get("success").and_then(|v| v.as_bool()) == Some(false)
+    {
+        return true;
+    }
+    let bat = obj
+        .get("battery_pct")
+        .or_else(|| obj.get("battery"))
+        .or_else(|| obj.get("metrics").and_then(|m| m.get("battery")))
+        .and_then(|v| v.as_f64());
+    bat.is_some_and(|b| b < 30.0)
+}
+
+/// Trim middle markdown sections (`## 涉及实体`, `## 已完成的操作`) first so
+/// high-value `## 用户关键指令` and trailing `## 未完成事项与下一步` stay intact.
+fn trim_sections_to_budget(cleaned: &str, max_chars: usize) -> Option<String> {
+    let mut sections: Vec<(String, Vec<String>)> = Vec::new();
+    let mut cur_heading = String::new();
+    let mut cur_lines: Vec<String> = Vec::new();
+    for line in cleaned.lines() {
+        if line.starts_with("## ") {
+            if !cur_heading.is_empty() || !cur_lines.is_empty() {
+                sections.push((
+                    std::mem::take(&mut cur_heading),
+                    std::mem::take(&mut cur_lines),
+                ));
+            }
+            cur_heading = line.to_string();
+        } else {
+            cur_lines.push(line.to_string());
+        }
+    }
+    if !cur_heading.is_empty() || !cur_lines.is_empty() {
+        sections.push((cur_heading, cur_lines));
+    }
+    if sections.len() < 2 {
+        return None;
+    }
+
+    let render = |secs: &[(String, Vec<String>)]| -> String {
+        secs.iter()
+            .filter_map(|(h, lines)| {
+                let body = lines.join("\n").trim().to_string();
+                if h.is_empty() && body.is_empty() {
+                    None
+                } else if h.is_empty() {
+                    Some(body)
+                } else if body.is_empty() {
+                    None
+                } else {
+                    Some(format!("{h}\n{body}"))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    };
+
+    // Pass 1: drop trailing lines from 涉及实体 (down to 2 lines), then 已完成的操作 (down to 3 lines).
+    for (target_prefix, min_keep) in [("## 涉及实体", 2usize), ("## 已完成的操作", 3usize)]
+    {
+        if render(&sections).chars().count() <= max_chars {
+            break;
+        }
+        let Some(sec_idx) = sections
+            .iter()
+            .position(|(h, _)| h.starts_with(target_prefix))
+        else {
+            continue;
+        };
+        let mut non_empty: Vec<String> = sections[sec_idx]
+            .1
+            .iter()
+            .filter(|l| !l.trim().is_empty())
+            .cloned()
+            .collect();
+        while non_empty.len() > min_keep && render(&sections).chars().count() > max_chars {
+            non_empty.pop();
+            sections[sec_idx].1 = non_empty.clone();
+            if non_empty.len() == min_keep {
+                sections[sec_idx].1.push("…".to_string());
+                break;
+            }
+        }
+    }
+
+    let out = render(&sections);
+    if out.chars().count() <= max_chars {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// Normalize an LLM summary for `max_ctx`: strip residual think tags, and if
+/// the output sits between `summary_max_chars(max_ctx)` and
+/// `summary_hard_reject_chars(max_ctx)`, trim middle sections first so user
+/// instructions and trailing next-steps remain intact.
+pub(crate) fn normalize_llm_summary_for_ctx(text: &str, max_ctx: usize) -> String {
+    let cleaned = strip_residual_think_tags(text);
+    let max_chars = summary_max_chars(max_ctx);
+    let hard_reject = summary_hard_reject_chars(max_ctx);
+    let char_count = cleaned.chars().count();
+    if char_count <= max_chars || char_count > hard_reject {
+        return cleaned;
+    }
+    if let Some(section_trimmed) = trim_sections_to_budget(&cleaned, max_chars) {
+        return section_trimmed;
+    }
+    let prefix: String = cleaned.chars().take(max_chars).collect();
+    let boundary = prefix
+        .rfind('\n')
+        .or_else(|| prefix.rfind('。'))
+        .or_else(|| prefix.rfind(". "))
+        .filter(|&idx| idx >= prefix.len() / 2);
+    match boundary {
+        Some(idx) => prefix[..idx].trim_end().to_string(),
+        None => prefix.trim_end().to_string(),
+    }
+}
+
+fn extract_needles_from_text(text: &str, per_text_cap: usize, needles: &mut Vec<String>) {
+    let mut added = 0usize;
+    let mut push_needle = |tok: String| -> bool {
+        if added >= per_text_cap {
+            return false;
+        }
+        if !needles.iter().any(|n| n == &tok) {
+            needles.push(tok);
+            added += 1;
+        }
+        added < per_text_cap
+    };
+
+    for tok in
+        text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
+    {
+        let digit_id = tok.len() >= 3 && tok.chars().any(|c| c.is_ascii_digit());
+        let alpha_token = tok.len() >= 4
+            && tok.chars().any(|c| c.is_ascii_alphabetic())
+            && !is_evidence_stopword(tok);
+        if (digit_id || alpha_token) && !push_needle(tok.to_string()) {
+            return;
+        }
+    }
+    let mut run = String::new();
+    for ch in text.chars() {
+        if is_cjk(ch) {
+            run.push(ch);
+        } else if run.chars().count() >= 2 {
+            if !push_needle(std::mem::take(&mut run)) {
+                return;
+            }
+        } else {
+            run.clear();
+        }
+    }
+    if run.chars().count() >= 2 {
+        let _ = push_needle(run);
+    }
+}
 
 /// Distinctive needles drawn from the summarized dialogue so a generated
 /// summary can be checked for evidence grounding.
@@ -574,37 +986,24 @@ pub(crate) fn collect_evidence_needles(messages: &[&AgentMessage]) -> Vec<String
         if msg.role != "user" && msg.role != "tool" && msg.role != "assistant" {
             continue;
         }
-        let text = msg.content.as_ref();
-        for tok in
-            text.split(|c: char| !(c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_'))
-        {
-            let digit_id = tok.len() >= 3 && tok.chars().any(|c| c.is_ascii_digit());
-            let alpha_token = tok.len() >= 4
-                && tok.chars().any(|c| c.is_ascii_alphabetic())
-                && !is_evidence_stopword(tok);
-            if (digit_id || alpha_token) && !needles.iter().any(|n| n == tok) {
-                needles.push(tok.to_string());
-            }
-        }
-        let mut run = String::new();
-        for ch in text.chars() {
-            if is_cjk(ch) {
-                run.push(ch);
-            } else if run.chars().count() >= 2 {
-                if !needles.iter().any(|n| n == &run) {
-                    needles.push(std::mem::take(&mut run));
-                } else {
-                    run.clear();
-                }
-            } else {
-                run.clear();
-            }
-        }
-        if run.chars().count() >= 2 && !needles.iter().any(|n| n == &run) {
-            needles.push(run);
+        extract_needles_from_text(msg.content.as_ref(), 16, &mut needles);
+        if needles.len() >= 96 {
+            break;
         }
     }
-    needles.truncate(64);
+    needles.truncate(96);
+    needles
+}
+
+/// Distinctive needles across `messages` plus up to 16 needles carried from `prior` summary.
+pub(crate) fn collect_evidence_needles_with_prior(
+    messages: &[&AgentMessage],
+    prior: Option<&str>,
+) -> Vec<String> {
+    let mut needles = collect_evidence_needles(messages);
+    if let Some(p) = prior.filter(|s| !s.trim().is_empty()) {
+        extract_needles_from_text(p, 16, &mut needles);
+    }
     needles
 }
 
@@ -646,16 +1045,20 @@ fn is_evidence_stopword(tok: &str) -> bool {
 }
 
 /// Return the specific rejection reason when an LLM summary fails the
-/// evidence-only gate, or `None` when it passes.
-pub(crate) fn evidence_reject_reason(
+/// evidence-only gate for `max_ctx` (including optional prior fold summary),
+/// or `None` when it passes.
+pub(crate) fn evidence_reject_reason_for_ctx_with_prior(
     text: &str,
     messages: &[&AgentMessage],
+    prior: Option<&str>,
+    max_ctx: usize,
 ) -> Option<&'static str> {
-    let trimmed = text.trim();
+    let cleaned = strip_residual_think_tags(text);
+    let trimmed = cleaned.trim();
     if trimmed.is_empty() {
         return Some("empty");
     }
-    if trimmed.chars().count() > SUMMARY_MAX_CHARS {
+    if trimmed.chars().count() > summary_hard_reject_chars(max_ctx) {
         return Some("exceeds_max_chars");
     }
     if COMPRESSOR_META_LEAKS.iter().any(|p| trimmed.contains(p)) {
@@ -664,11 +1067,30 @@ pub(crate) fn evidence_reject_reason(
     if !SUMMARY_SECTION_MARKERS.iter().any(|h| trimmed.contains(h)) {
         return Some("missing_section_header");
     }
-    let needles = collect_evidence_needles(messages);
+    let needles = collect_evidence_needles_with_prior(messages, prior);
     if !needles.is_empty() && !needles.iter().any(|n| trimmed.contains(n.as_str())) {
         return Some("no_evidence_needles");
     }
     None
+}
+
+/// Return the specific rejection reason when an LLM summary fails the
+/// evidence-only gate for `max_ctx`, or `None` when it passes.
+#[cfg(test)]
+pub(crate) fn evidence_reject_reason_for_ctx(
+    text: &str,
+    messages: &[&AgentMessage],
+    max_ctx: usize,
+) -> Option<&'static str> {
+    evidence_reject_reason_for_ctx_with_prior(text, messages, None, max_ctx)
+}
+
+#[cfg(test)]
+pub(crate) fn evidence_reject_reason(
+    text: &str,
+    messages: &[&AgentMessage],
+) -> Option<&'static str> {
+    evidence_reject_reason_for_ctx(text, messages, 32_768)
 }
 
 /// True when `text` looks like a grounded structured summary of `messages`.
@@ -676,8 +1098,22 @@ pub(crate) fn evidence_reject_reason(
 /// Rejects compressor-meta leakage, missing section headers, overlong dumps,
 /// and summaries that cite none of the distinctive evidence needles. Callers
 /// must fall back to the deterministic digest when this returns false.
-pub(crate) fn summary_is_evidence_only(text: &str, messages: &[&AgentMessage]) -> bool {
-    evidence_reject_reason(text, messages).is_none()
+pub(crate) fn summary_is_evidence_only_for_ctx_with_prior(
+    text: &str,
+    messages: &[&AgentMessage],
+    prior: Option<&str>,
+    max_ctx: usize,
+) -> bool {
+    evidence_reject_reason_for_ctx_with_prior(text, messages, prior, max_ctx).is_none()
+}
+
+#[cfg(test)]
+pub(crate) fn summary_is_evidence_only_for_ctx(
+    text: &str,
+    messages: &[&AgentMessage],
+    max_ctx: usize,
+) -> bool {
+    evidence_reject_reason_for_ctx(text, messages, max_ctx).is_none()
 }
 
 /// Empty, interrupted, non-evidence or token-limited model output cannot
@@ -686,20 +1122,29 @@ pub(crate) fn summary_is_evidence_only(text: &str, messages: &[&AgentMessage]) -
 /// stand in for it.
 ///
 /// `verbatim_users` are deterministically attached AFTER `summary_is_evidence_only`
-/// validates the raw LLM narrative so the 720-char gate only governs LLM output.
-fn finish_summary_with_verbatim(
+/// validates the raw LLM narrative so the char gate only governs LLM output.
+fn finish_summary_with_verbatim_for_ctx(
     previous_narrative: Option<&str>,
     generated: Option<(&str, &str)>,
     fallback: &str,
     max_tokens: usize,
+    max_ctx: usize,
     evidence_messages: &[&AgentMessage],
     verbatim_users: &[String],
 ) -> Result<(String, bool), String> {
-    let generated = generated
+    let normalized_generated = generated
         .filter(|(text, reason)| !text.trim().is_empty() && *reason == "Stop")
-        .filter(|(text, _)| summary_is_evidence_only(text, evidence_messages));
-    let fallback_used = generated.is_none();
-    let text = generated.map_or(fallback, |(text, _)| text);
+        .map(|(text, _)| normalize_llm_summary_for_ctx(text, max_ctx))
+        .filter(|normalized| {
+            summary_is_evidence_only_for_ctx_with_prior(
+                normalized,
+                evidence_messages,
+                previous_narrative,
+                max_ctx,
+            )
+        });
+    let fallback_used = normalized_generated.is_none();
+    let text = normalized_generated.as_deref().unwrap_or(fallback);
     let narrative = match previous_narrative.filter(|s| !s.is_empty()) {
         Some(old) if fallback_used => {
             format!("{old}\n\n{SUMMARY_SEPARATOR}\n{text}")
@@ -716,7 +1161,11 @@ fn finish_summary_with_verbatim(
             return Ok((combined, fallback_used));
         }
         if !entries.is_empty() {
-            entries.remove(0);
+            if let Some(rm_idx) = entries.iter().position(|e| !is_constraint_user_entry(e)) {
+                entries.remove(rm_idx);
+            } else {
+                entries.remove(0);
+            }
             continue;
         }
         let chars = narrative_owned.chars().count();
@@ -731,6 +1180,26 @@ fn finish_summary_with_verbatim(
 }
 
 #[cfg(test)]
+fn finish_summary_with_verbatim(
+    previous_narrative: Option<&str>,
+    generated: Option<(&str, &str)>,
+    fallback: &str,
+    max_tokens: usize,
+    evidence_messages: &[&AgentMessage],
+    verbatim_users: &[String],
+) -> Result<(String, bool), String> {
+    finish_summary_with_verbatim_for_ctx(
+        previous_narrative,
+        generated,
+        fallback,
+        max_tokens,
+        32_768,
+        evidence_messages,
+        verbatim_users,
+    )
+}
+
+#[cfg(test)]
 fn finish_summary(
     previous: Option<&str>,
     generated: Option<(&str, &str)>,
@@ -738,11 +1207,12 @@ fn finish_summary(
     max_tokens: usize,
     evidence_messages: &[&AgentMessage],
 ) -> Result<(String, bool), String> {
-    finish_summary_with_verbatim(
+    finish_summary_with_verbatim_for_ctx(
         previous,
         generated,
         fallback,
         max_tokens,
+        32_768,
         evidence_messages,
         &[],
     )
@@ -751,11 +1221,9 @@ fn finish_summary(
 /// Plan how many unsummarized messages starting at `covered` should be
 /// summarized in this cycle.
 ///
-/// - Takes the first half of unsummarized messages (`unsummarized.len() / 2`)
-///   without clamping at a recent-user floor: the context builder retains the
-///   last [`neomind_agent::agent::streaming::RECENT_PROTECTED_USER_MSGS`] user
-///   messages verbatim in their original role, and earlier user messages are
-///   carried in the deterministic verbatim block.
+/// - Uses `max(count_half, token_half)` capped at `len - 2` (for `len >= 4`)
+///   so skewed conversations with small greetings early and bulky tool JSONs
+///   mid-history actually reclaim ~50% of tokens in one compaction pass.
 /// - Aligns the end boundary backwards to an atomic `assistant + tool` group
 ///   boundary so a summary prefix never splits an assistant turn from its
 ///   contiguous tool results.
@@ -766,12 +1234,31 @@ pub(crate) fn planned_summary_target(history: &[AgentMessage], covered: usize) -
         return 0;
     }
     let unsummarized = &history[covered..];
-    let half = unsummarized.len() / 2;
-    if half == 0 {
+    let half_by_count = unsummarized.len() / 2;
+    if half_by_count == 0 {
         return 0;
     }
+    let msg_tokens: Vec<usize> = unsummarized
+        .iter()
+        .map(neomind_agent::agent::tokenizer::estimate_message_tokens)
+        .collect();
+    let total_tokens: usize = msg_tokens.iter().sum();
+    let mut half_by_tokens = half_by_count;
+    if unsummarized.len() >= 4 && total_tokens > 0 {
+        let mut acc = 0usize;
+        let max_candidate = unsummarized.len().saturating_sub(2).max(half_by_count);
+        let pct_target = if unsummarized.len() >= 14 { 75 } else { 50 };
+        for (idx, t) in msg_tokens.iter().enumerate() {
+            acc = acc.saturating_add(*t);
+            if acc.saturating_mul(100) >= total_tokens.saturating_mul(pct_target) {
+                half_by_tokens = (idx + 1).min(max_candidate);
+                break;
+            }
+        }
+    }
+    let candidate = half_by_count.max(half_by_tokens);
     let target =
-        neomind_agent::agent::streaming::align_end_to_tool_group_boundary(unsummarized, half);
+        neomind_agent::agent::streaming::align_end_to_tool_group_boundary(unsummarized, candidate);
     if target == 0 {
         return 0;
     }
@@ -848,6 +1335,27 @@ pub async fn trigger_summarization(
     force: bool,
     truncated: bool,
 ) -> Result<SummarizationOutcome, String> {
+    trigger_summarization_with_start_notify(
+        session_id,
+        state,
+        prompt_tokens,
+        force,
+        truncated,
+        None,
+    )
+    .await
+}
+
+/// Like [`trigger_summarization`], optionally signaling `on_started` once
+/// the per-session compaction lock is acquired and work gates pass.
+pub async fn trigger_summarization_with_start_notify(
+    session_id: &str,
+    state: &ServerState,
+    prompt_tokens: Option<u32>,
+    force: bool,
+    truncated: bool,
+    on_started: Option<tokio::sync::oneshot::Sender<()>>,
+) -> Result<SummarizationOutcome, String> {
     // Get the agent's LLM interface for generating the summary
     let llm_interface = match state.agents.session_manager.get_agent_llm(session_id).await {
         Some(llm) => llm,
@@ -900,6 +1408,25 @@ pub async fn trigger_summarization(
         }
         return Ok(idle_outcome(0));
     }
+
+    // Acquire the per-session compaction lock before reading metadata/history
+    // so concurrent auto/manual compactions cannot double-summarize or race.
+    let Some(_compact_guard) = state
+        .agents
+        .session_manager
+        .try_begin_compacting(session_id)
+    else {
+        tracing::info!(
+            session_id = %session_id,
+            force,
+            "Skipping summarization: session compaction or clear already in progress"
+        );
+        if force {
+            return Err("SESSION_COMPACTING".to_string());
+        }
+        return Ok(idle_outcome(0));
+    };
+
     tracing::info!(
         session_id = %session_id,
         prompt_tokens = prompt_tokens.filter(|_| meter_ok).unwrap_or(0),
@@ -948,6 +1475,9 @@ pub async fn trigger_summarization(
     let current_up_to = covered_count.saturating_sub(1);
     let unsummarized_slice = history.get(covered_count..).unwrap_or(&[]);
     let protected_users = neomind_agent::agent::streaming::protected_user_indices(&history);
+    let latest_user_idx = history.iter().rposition(|m| m.role == "user");
+    let protected_live_token_cap =
+        neomind_agent::agent::streaming::covered_protected_user_token_cap((max_ctx * 2) / 3);
     let protected_first = protected_users
         .iter()
         .copied()
@@ -983,6 +1513,10 @@ pub async fn trigger_summarization(
         return Ok(idle_outcome(current_up_to));
     }
 
+    if let Some(tx) = on_started {
+        let _ = tx.send(());
+    }
+
     // The dedicated summary runtime can have a smaller window than the chat
     // runtime. Keep the no-work gates above unchanged, then reserve its prompt
     // overhead and use the smaller window for this auxiliary request.
@@ -997,22 +1531,29 @@ pub async fn trigger_summarization(
         .unwrap_or_default();
     let previous_narrative =
         (!previous_narrative_owned.is_empty()).then_some(previous_narrative_owned.as_str());
-    let input_budget = if summary_llm.is_ready().await {
-        summary_input_budget(
-            summary_context,
-            summary_llm.estimate_prompt_overhead_tokens().await,
-            previous_narrative,
-        )?
+    let plain_overhead =
+        neomind_agent::agent::tokenizer::estimate_tokens(SUMMARY_PLAIN_SYSTEM_PROMPT)
+            .saturating_add(32);
+    let tiny_window_fallback_only = summary_context < 6_000;
+    let input_budget = if tiny_window_fallback_only {
+        (summary_context / 2).max(512)
+    } else if summary_llm.is_ready().await {
+        summary_input_budget(summary_context, plain_overhead, previous_narrative)?
     } else {
         // No model request will be sent: preserve manual/offline compaction
         // through the deterministic fallback instead of rejecting on prompt
         // overhead for an unconfigured backend.
         (summary_context / 4).max(1)
     };
-    // Evidence-first caps: prior 300/200 starved IDs & verbatim instructions
-    // before the structured summarizer ran (compact-vs-industry gap #2).
-    const PER_MESSAGE_CHAR_CAP: usize = 800;
-    const TOOL_RESULT_CHAR_CAP: usize = 500;
+    // Evidence-first caps: scale with summary_context so 16K/32K+ multi-device
+    // tool outputs retain full IDs, counts, and anomalies for the summarizer.
+    let (per_message_char_cap, tool_result_char_cap) = if summary_context >= 32_768 {
+        (1400usize, 2000usize)
+    } else if summary_context >= 16_384 {
+        (1000usize, 1200usize)
+    } else {
+        (800usize, 500usize)
+    };
 
     // Build conversation text for summarization under the remaining budget,
     // advancing strictly by atomic `assistant + tool` groups so a token-budget
@@ -1033,20 +1574,29 @@ pub async fn trigger_summarization(
             let rel_idx = group_rel_start + offset;
             let abs_idx = covered_count + rel_idx;
             let msg = &unsummarized_slice[rel_idx];
-            let is_protected_user = msg.role == "user" && protected_users.contains(&abs_idx);
+            // Only replace protected user messages with the live-retention
+            // placeholder when they fit well under the context window's live
+            // cap (or are the latest user message). Bulky protected pastes may
+            // be reclaimed from live history at inject time and must still be
+            // summarized and checked for evidence.
+            let is_live_protected_user = msg.role == "user"
+                && protected_users.contains(&abs_idx)
+                && (Some(abs_idx) == latest_user_idx
+                    || neomind_agent::agent::tokenizer::estimate_message_tokens(msg)
+                        <= protected_live_token_cap);
             let line = match msg.role.as_str() {
-                "user" if is_protected_user => {
+                "user" if is_live_protected_user => {
                     "User: [本条近期用户消息仍在原文上下文中保留]\n".to_string()
                 }
                 "user" => format!(
                     "User: {}\n",
-                    truncate_str(&msg.content, PER_MESSAGE_CHAR_CAP)
+                    truncate_str(&msg.content, per_message_char_cap)
                 ),
                 "assistant" => {
                     // Skip thinking content, only include actual response
                     format!(
                         "Assistant: {}\n",
-                        truncate_str(&msg.content, PER_MESSAGE_CHAR_CAP)
+                        truncate_str(&msg.content, per_message_char_cap)
                     )
                 }
                 "tool" => {
@@ -1054,7 +1604,7 @@ pub async fn trigger_summarization(
                         format!(
                             "[Tool {}: {}]\n",
                             tool_name,
-                            truncate_str(&msg.content, TOOL_RESULT_CHAR_CAP)
+                            compact_tool_result_for_summary(&msg.content, tool_result_char_cap)
                         )
                     } else {
                         continue;
@@ -1064,7 +1614,7 @@ pub async fn trigger_summarization(
             };
             group_text.push_str(&line);
             group_included.push(msg);
-            if !is_protected_user {
+            if !is_live_protected_user {
                 group_evidence.push(msg);
             }
         }
@@ -1141,21 +1691,30 @@ pub async fn trigger_summarization(
     // falls back to the session LLM). On failure, write the deterministic
     // digest — the summarized messages are about to be filtered out of the
     // window, so compaction must complete with SOMETHING.
-    let response = match summary_llm
-        .chat_with_thinking(&summary_prompt, Some(false))
-        .await
-    {
-        Ok(response) => Some(response),
-        Err(e) => {
-            tracing::warn!(
-                error = %e,
-                "Summarization LLM call failed — writing deterministic fallback digest"
-            );
-            None
+    let response = if tiny_window_fallback_only {
+        tracing::info!(
+            session_id = %session_id,
+            summary_context,
+            "Tiny context window (<6000) — skipping summarization LLM call and writing deterministic digest"
+        );
+        None
+    } else {
+        match summary_llm
+            .chat_plain_with_thinking(SUMMARY_PLAIN_SYSTEM_PROMPT, &summary_prompt, Some(false))
+            .await
+        {
+            Ok(response) => Some(response),
+            Err(e) => {
+                tracing::warn!(
+                    error = %e,
+                    "Summarization LLM call failed — writing deterministic fallback digest"
+                );
+                None
+            }
         }
     };
 
-    let fallback = build_fallback_summary(&included, PER_MESSAGE_CHAR_CAP);
+    let fallback = build_fallback_summary(&included, per_message_char_cap);
     let evidence_slice: &[&AgentMessage] = if evidence_messages.is_empty() {
         &included
     } else {
@@ -1170,22 +1729,32 @@ pub async fn trigger_summarization(
                 chars = resp.text.chars().count(),
                 "Summarization LLM output rejected — using digest fallback"
             );
-        } else if let Some(reject_reason) = evidence_reject_reason(&resp.text, evidence_slice) {
-            tracing::info!(
-                session_id = %session_id,
-                reject_reason,
-                chars = resp.text.chars().count(),
-                "Summarization LLM output failed evidence-only gate — using digest fallback"
-            );
+        } else {
+            let normalized = normalize_llm_summary_for_ctx(&resp.text, summary_context);
+            if let Some(reject_reason) = evidence_reject_reason_for_ctx_with_prior(
+                &normalized,
+                evidence_slice,
+                previous_narrative,
+                summary_context,
+            ) {
+                tracing::info!(
+                    session_id = %session_id,
+                    reject_reason,
+                    chars = resp.text.chars().count(),
+                    normalized_chars = normalized.chars().count(),
+                    "Summarization LLM output failed evidence-only gate — using digest fallback"
+                );
+            }
         }
     }
-    let (new_summary, fallback_used) = finish_summary_with_verbatim(
+    let (new_summary, fallback_used) = finish_summary_with_verbatim_for_ctx(
         previous_narrative,
         response
             .as_ref()
             .map(|r| (r.text.as_str(), r.finish_reason.as_str())),
         &fallback,
         max_ctx / 3,
+        summary_context,
         evidence_slice,
         &verbatim_users,
     )?;
@@ -1384,7 +1953,7 @@ mod tests {
 ## 任务与目标\n按用户要求写标题\n\
 ## 用户关键指令\n请把标题写成「厦门市集美区」，阈值 37.5，设备 NE301-002\n\
 ## 未完成事项与下一步\n待确认标题已写入";
-        assert!(summary_is_evidence_only(ok, &refs));
+        assert!(summary_is_evidence_only_for_ctx(ok, &refs, 32_768));
         let (summary, used) =
             finish_summary(None, Some((ok, "Stop")), "fallback", 32_768, &refs).unwrap();
         assert!(!used);
@@ -1674,12 +2243,27 @@ mod tests {
         assert_eq!(evidence_reject_reason("   ", &refs), Some("empty"));
         let too_long = format!(
             "## 任务与目标\n200366 {}",
-            "字".repeat(SUMMARY_MAX_CHARS + 10)
+            "字".repeat(SUMMARY_HARD_REJECT_CHARS + 10)
         );
         assert_eq!(
             evidence_reject_reason(&too_long, &refs),
             Some("exceeds_max_chars")
         );
+        // 1022-char structured summary (like T4's 21:52:22 output) and <think>
+        // wrappers must be accepted rather than dropped to mechanical fallback.
+        let t4_sized = format!(
+            "<think>internal plan</think>\n## 任务与目标\n把 200366 照片发到 20545d67\n{}",
+            "设备巡检正常。".repeat(165)
+        );
+        assert!(t4_sized.chars().count() > 720);
+        let (accepted_text, fallback_used) =
+            finish_summary(None, Some((&t4_sized, "Stop")), "fallback", 32_768, &refs)
+                .expect("finish");
+        assert!(
+            !fallback_used,
+            "1022+ char grounded summary must not fallback"
+        );
+        assert!(!accepted_text.contains("<think>"));
         let leaked = "## 任务与目标\n对话压缩器 200366";
         assert_eq!(
             evidence_reject_reason(leaked, &refs),
@@ -1842,22 +2426,54 @@ mod auto_summarize_gate_tests {
 
     #[test]
     fn truncation_bypass_needs_bill_first_occupancy() {
-        // 0.5% of 32K ≈ 164 — the T4 spam case must stay closed.
-        assert!(!should_auto_summarize(Some(164), 32_768, true));
-        // Former 5% floor (1639) is no longer enough under bill-first.
-        assert!(!should_auto_summarize(Some(1_639), 32_768, true));
-        // T4 mid-band (~18–21%) still idle — estimate trunc must not LLM-summarize yet.
-        assert!(!should_auto_summarize(Some(7_051), 32_768, true));
-        // 35% of 32K = 11468.8 → 11469 clears the bill-first trunc floor.
-        assert!(should_auto_summarize(Some(11_469), 32_768, true));
-        // Same occupancy without truncation stays idle (below 60%).
-        assert!(!should_auto_summarize(Some(11_469), 32_768, false));
+        // 8K (< 16K): trunc floor is 42%, soft threshold is 52%.
+        assert!(!should_auto_summarize(Some(80), 8_192, true));
+        assert!(!should_auto_summarize(Some(3_400), 8_192, true)); // ~41.5%
+        assert!(should_auto_summarize(Some(3_500), 8_192, true)); // ~42.7%
+        assert!(!should_auto_summarize(Some(3_500), 8_192, false));
+
+        // 16K (< 32K): trunc floor is 46%, soft threshold is 58%.
+        assert!(!should_auto_summarize(Some(164), 16_384, true));
+        assert!(!should_auto_summarize(Some(7_400), 16_384, true)); // ~45.2%
+        assert!(should_auto_summarize(Some(7_600), 16_384, true)); // ~46.4%
+        assert!(!should_auto_summarize(Some(7_600), 16_384, false));
+
+        // 32K (< 64K): trunc floor is 55%, soft threshold is 66%.
+        assert!(!should_auto_summarize(Some(11_469), 32_768, true)); // 35%
+        assert!(should_auto_summarize(Some(18_100), 32_768, true)); // ~55.2%
+        assert!(!should_auto_summarize(Some(18_100), 32_768, false)); // < 66%
+
+        // 64K / 128K / 256K context: exact T4 scenario (34,244 / 65,536 = 52.3%, truncated=true)
+        // stays well below the 58% floor and must NOT compact.
+        assert!(!should_auto_summarize(Some(34_244), 65_536, true));
+        assert!(should_auto_summarize(Some(38_100), 65_536, true)); // ~58.1%
+        assert!(!should_auto_summarize(Some(85_000), 131_072, true)); // ~64.9%
+        assert!(should_auto_summarize(Some(86_000), 131_072, true)); // ~65.6%
+        assert!(!should_auto_summarize(Some(170_000), 262_144, true)); // ~64.8% < 65%
+        assert!(should_auto_summarize(Some(171_000), 262_144, true)); // ~65.2% >= 65%
     }
 
     #[test]
     fn soft_threshold_still_fires_without_truncation() {
-        assert!(should_auto_summarize(Some(20_000), 32_768, false)); // ~61%
-        assert!(!should_auto_summarize(Some(19_000), 32_768, false)); // ~58%
+        // 8K (< 16K): 52%
+        assert!(should_auto_summarize(Some(4_300), 8_192, false)); // ~52.5%
+        assert!(!should_auto_summarize(Some(4_200), 8_192, false)); // ~51.3%
+
+        // 16K (< 32K): 58%
+        assert!(should_auto_summarize(Some(9_600), 16_384, false)); // ~58.6%
+        assert!(!should_auto_summarize(Some(9_400), 16_384, false)); // ~57.4%
+
+        // 32K (< 64K): 66%
+        assert!(should_auto_summarize(Some(21_700), 32_768, false)); // ~66.2%
+        assert!(!should_auto_summarize(Some(21_500), 32_768, false)); // ~65.6%
+
+        // 64K (< 128K): 70%; 128K / 256K: 78%
+        assert!(should_auto_summarize(Some(46_000), 65_536, false)); // ~70.2%
+        assert!(!should_auto_summarize(Some(45_000), 65_536, false)); // ~68.7%
+        assert!(should_auto_summarize(Some(102_500), 131_072, false)); // ~78.2%
+        assert!(!should_auto_summarize(Some(101_000), 131_072, false)); // ~77.1%
+        assert!(should_auto_summarize(Some(205_000), 262_144, false)); // ~78.2% >= 78%
+        assert!(!should_auto_summarize(Some(204_000), 262_144, false)); // ~77.8% < 78%
     }
 
     #[test]
@@ -1947,15 +2563,16 @@ mod trigger_meter_smoke_tests {
             .max_context_length()
             .await
             .max(1);
-        // Just under the 35% bill-first trunc floor.
-        let pt = ((max_ctx as f64) * 0.349).floor() as u32;
+        // Just under the context-scaled bill-first trunc floor.
+        let floor = auto_summarize_truncation_floor(max_ctx);
+        let pt = ((max_ctx as f64) * (floor - 0.01)).floor() as u32;
         assert!(pt > 0, "test ctx too small");
         let out = trigger_summarization(&sid, &state, Some(pt), false, true)
             .await
             .expect("trigger");
         assert_eq!(
             out.summarized_messages, 0,
-            "truncation at {pt}/{max_ctx} (<35%) must not compact"
+            "truncation at {pt}/{max_ctx} (<{floor:.2}) must not compact"
         );
     }
 }
@@ -2104,7 +2721,7 @@ mod r1_three_layer_compaction_tests {
                 "## 任务与目标\n处理 200366 照片并发送到 20545d67。{}",
                 "详情记录。".repeat(100)
             );
-            assert!(llm_narrative_1.chars().count() <= SUMMARY_MAX_CHARS);
+            assert!(llm_narrative_1.chars().count() <= summary_max_chars(32_768));
             let (summary1, fallback1) = finish_summary_with_verbatim(
                 None,
                 Some((&llm_narrative_1, "Stop")),
@@ -2271,5 +2888,161 @@ mod r1_three_layer_compaction_tests {
             AgentMessage::assistant("answer"),
         ];
         assert_eq!(planned_summary_target(&history, 0), 0);
+    }
+
+    #[test]
+    fn compact_tool_result_preserves_36_device_counts_and_anomalies() {
+        let mut devices = Vec::new();
+        for i in 1..=36 {
+            let (status, battery) = if i == 19 {
+                ("offline", 12)
+            } else if i == 27 {
+                ("online", 18)
+            } else {
+                ("online", 92)
+            };
+            devices.push(serde_json::json!({
+                "id": format!("dev-{i:03}"),
+                "name": format!("Sensor Node {i:03}"),
+                "status": status,
+                "battery_pct": battery,
+                "metrics": { "temperature": 22.5 + (i as f64 * 0.1), "humidity": 55 }
+            }));
+        }
+        let raw = serde_json::json!({ "total": 36, "devices": devices }).to_string();
+        assert!(raw.chars().count() > 2000);
+
+        let compacted = compact_tool_result_for_summary(&raw, 1200);
+        assert!(
+            compacted.chars().count() <= 1200,
+            "compacted len={} > 1200",
+            compacted.chars().count()
+        );
+        assert!(compacted.contains("devices[36]"), "{compacted}");
+        assert!(
+            compacted.contains("dev-019") && compacted.contains("offline"),
+            "must preserve offline anomaly dev-019: {compacted}"
+        );
+        assert!(
+            compacted.contains("dev-027") && compacted.contains("18"),
+            "must preserve low-battery anomaly dev-027: {compacted}"
+        );
+    }
+
+    #[test]
+    fn trim_sections_keeps_user_instructions_and_next_steps_intact() {
+        let mut big_entities = String::new();
+        for i in 1..=45 {
+            big_entities.push_str(&format!("- dev-{i:03} 在线正常 电量 90% 温度 24C\n"));
+        }
+        let summary = format!(
+            "## 任务与目标\n完成巡检汇总。\n\n\
+             ## 用户关键指令（逐字保留用户要求的原文）\n- 绝对不要修改任何设备阈值，只读汇总。\n\n\
+             ## 已完成的操作与结论\n- 查询了全部设备列表。\n- 检查了离线节点。\n- 检查了电量告警。\n- 校验了历史曲线。\n\n\
+             ## 涉及实体（设备/规则/agent/文件/图片）\n{big_entities}\n\
+             ## 未完成事项与下一步\n- 待输出最终 JSON 审计结论。"
+        );
+        let max_8k = summary_max_chars(8_192);
+        let normalized = normalize_llm_summary_for_ctx(&summary, 8_192);
+        assert!(
+            normalized.chars().count() <= max_8k,
+            "normalized chars {} > {max_8k}",
+            normalized.chars().count()
+        );
+        assert!(
+            normalized.contains("绝对不要修改任何设备阈值"),
+            "user key instruction lost: {normalized}"
+        );
+        assert!(
+            normalized.contains("待输出最终 JSON 审计结论"),
+            "next step lost: {normalized}"
+        );
+    }
+
+    #[test]
+    fn token_weighted_planned_summary_target_covers_bulky_prefix() {
+        let mut history = Vec::new();
+        // Turn 1: one bulky tool group holding ~12,000 bytes of metrics JSON.
+        history.push(AgentMessage::user("列出所有 36 台设备并找出异常"));
+        history.push(AgentMessage::assistant("正在查询设备列表"));
+        history.push(AgentMessage::tool_result("device_list", "x".repeat(12_000)));
+        // Followed by 10 short chatter turns (20 tiny messages).
+        for i in 0..10 {
+            history.push(AgentMessage::user(format!("确认第 {i} 条")));
+            history.push(AgentMessage::assistant("好的"));
+        }
+        // Index 2 is the bulky tool group (ends at 3). Message-count half = 23/2 = 11,
+        // token-weighted half also reaches at least index 3 so the bulky group is covered.
+        let target = planned_summary_target(&history, 0);
+        assert!(
+            target >= 3,
+            "token-weighted planner must cover bulky prefix (target={target})"
+        );
+        assert_ne!(history[target].role, "tool");
+    }
+
+    #[test]
+    fn merge_verbatim_pins_turn1_constraint_across_15_turns() {
+        let mut history = vec![
+            AgentMessage::user("先读取设备列表，但绝对不要修改任何设备阈值或写入规则，只读排查。"),
+            AgentMessage::assistant("明白，只做只读排查。"),
+        ];
+        for i in 2..=16 {
+            history.push(AgentMessage::user(format!("继续检查第 {i} 号区域设备")));
+            history.push(AgentMessage::assistant(format!("第 {i} 号区域无异常。")));
+        }
+        let protected = std::collections::HashSet::new();
+        let merged = merge_verbatim_user_entries(Vec::new(), &history, &protected);
+        assert_eq!(merged.len(), MAX_VERBATIM_USER_ENTRIES);
+        assert!(
+            merged
+                .iter()
+                .any(|e| e.contains("绝对不要修改任何设备阈值")),
+            "Turn-1 read-only constraint must resist FIFO eviction across 15+ turns: {merged:?}"
+        );
+    }
+
+    #[test]
+    fn tiny_4k_window_skips_llm_without_budget_error() {
+        // Guard: summary_input_budget fails when window is smaller than overhead,
+        // whereas 4K tiny-window deterministic path uses fallback without error.
+        let tiny_budget = summary_input_budget(4_096, 3_600, None);
+        assert!(
+            tiny_budget.is_err(),
+            "sanity: 4K LLM prompt overhead would otherwise error in summary_input_budget"
+        );
+        // Verify tiered summary limits stay valid for 4K / 8K / 16K / 32K / 64K / 128K / 256K.
+        assert_eq!(summary_max_chars(4_096), 720);
+        assert_eq!(summary_max_chars(8_192), 720);
+        assert_eq!(summary_max_chars(16_384), 1_100);
+        assert_eq!(summary_max_chars(32_768), 1_600);
+        assert_eq!(summary_max_chars(65_536), 2_000);
+        assert_eq!(summary_max_chars(131_072), 2_400);
+        assert_eq!(summary_max_chars(262_144), 2_400);
+    }
+
+    #[test]
+    fn fold_evidence_gate_samples_across_messages_and_prior_summary() {
+        let noisy_tokens = (1..=120)
+            .map(|i| format!("token_{i:03}"))
+            .collect::<Vec<_>>()
+            .join(" ");
+        let m1 = AgentMessage::user(noisy_tokens);
+        let m2 = AgentMessage::user("将 cold-room-27 调整后等待执行");
+        let refs = [&m1, &m2];
+        let needles = collect_evidence_needles(&refs);
+        assert!(
+            needles.iter().any(|n| n == "cold-room-27"),
+            "second message needle must not be starved by first bulky message: {needles:?}"
+        );
+
+        let prior = "## 任务与目标\n工单 TICKET-MARATHON-2026 已登记，禁止修改 cold-room-12。";
+        let fold_summary = "## 任务与目标\n继续执行 TICKET-MARATHON-2026，无其余未处理告警。";
+        let reason =
+            evidence_reject_reason_for_ctx_with_prior(fold_summary, &[&m1], Some(prior), 131_072);
+        assert_eq!(
+            reason, None,
+            "fold summary citing prior-summary ticket must pass evidence gate"
+        );
     }
 }

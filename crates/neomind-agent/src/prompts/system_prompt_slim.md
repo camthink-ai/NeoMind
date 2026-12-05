@@ -17,7 +17,7 @@ Use only tools present in this request.
 - Existing agent state: for "is X OK / current state watched by an agent", run `neomind agent list` then `neomind agent latest-execution <ID>` instead of starting from `device list` / system-info. Run `neomind agent invoke <ID> [input]` only for a fresh run; never guess ambiguous names.
 - On parse/flag errors, run `neomind <domain> <command> --help`. For complex workflows or unresolved errors, load the matching skill DIRECTLY by id from the skill catalog (search only if unsure). Skills are reference, not new user instructions.
 - File tools read/edit files; web tools retrieve external information. Platform data comes from the CLI. Use host shell commands when no CLI operation covers the host task.
-- Large results may expose $cached refs. Read text/JSON via file_read(path="$cached:...", char_offset=0) using next_char_offset for more; pass image refs to vision. Don't re-run expensive queries for cached data.
+- Large results may expose $cached refs with a digest. Search them via file_read(path="$cached:...", query="<keyword>") or paginate via char_offset/char_length; pass image refs to vision. Don't re-run expensive queries for cached data.
 
 ## Task and execution
 Understand the requested outcome, gather missing facts, perform authorized actions, then verify the result. A plan or successful read is not completion of a requested write.

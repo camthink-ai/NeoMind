@@ -120,7 +120,7 @@ impl Tool for FileReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read file with line numbers (default 400 lines; returns state:{mtime_ms,size}) or $cached:… ref via char_offset/char_length."
+        "Read file (line-numbered, state:{mtime_ms,size}) or $cached:… ref."
     }
 
     fn parameters(&self) -> Value {
@@ -128,23 +128,27 @@ impl Tool for FileReadTool {
             serde_json::json!({
                 "path": {
                     "type": "string",
-                    "description": "File path or $cached:… ref."
+                    "description": "Path or $cached:… ref."
+                },
+                "query": {
+                    "type": "string",
+                    "description": "Filter terms (| OR) for file or $cached."
                 },
                 "offset": {
                     "type": "integer",
-                    "description": "1-based start line (default 1)."
+                    "description": "Start line (1-based)."
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max lines (default 400)."
+                    "description": "Max lines/matches (400)."
                 },
                 "char_offset": {
                     "type": "integer",
-                    "description": "$cached char offset (default 0)."
+                    "description": "$cached start char."
                 },
                 "char_length": {
                     "type": "integer",
-                    "description": "$cached max chars (default 8000, cap 64000)."
+                    "description": "$cached max chars (8000, cap 64000)."
                 }
             }),
             vec!["path".to_string()],
@@ -165,6 +169,11 @@ impl Tool for FileReadTool {
             .map(|v| v as usize)
             .unwrap_or(DEFAULT_LIMIT)
             .clamp(1, 2000);
+        let query = args
+            .get("query")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|q| !q.is_empty());
 
         let resolved = self.validator.resolve_path(path_str)?;
 
@@ -192,6 +201,52 @@ impl Tool for FileReadTool {
             return Ok(ToolOutput::error(
                 "Binary file — file_read is for text. Use vision (for images) or shell tooling.",
             ));
+        }
+
+        if let Some(q) = query {
+            let terms: Vec<String> = if q.contains('|') {
+                q.split('|')
+                    .map(|t| t.trim().to_lowercase())
+                    .filter(|t| !t.is_empty())
+                    .collect()
+            } else {
+                vec![q.to_lowercase()]
+            };
+            let match_cap = args
+                .get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|v| (v as usize).clamp(1, 200))
+                .unwrap_or(50);
+            let mut text = String::new();
+            let mut match_count = 0usize;
+            let mut returned_matches = 0usize;
+            for (idx, line) in content.lines().enumerate() {
+                let lower = line.to_lowercase();
+                if terms.iter().any(|t| lower.contains(t)) {
+                    match_count += 1;
+                    if returned_matches < match_cap {
+                        let entry = format!("{}: {line}\n", idx + 1);
+                        if text.chars().count() + entry.chars().count() <= MAX_OUTPUT_CHARS {
+                            text.push_str(&entry);
+                            returned_matches += 1;
+                        }
+                    }
+                }
+            }
+            let state = FileState::of(&resolved).ok();
+            let truncated = returned_matches < match_count;
+            return Ok(ToolOutput::success(serde_json::json!({
+                "path": resolved.display().to_string(),
+                "query": q,
+                "match_count": match_count,
+                "returned_matches": returned_matches,
+                "truncated": truncated,
+                "content": text,
+                "state": state.map(|s| s.to_json()),
+                "message": format!(
+                    "Matched {match_count} line(s) for `{q}` (returned {returned_matches})."
+                ),
+            })));
         }
 
         let total_lines = content.lines().count();
@@ -360,5 +415,26 @@ mod tests {
             .await
             .unwrap();
         assert!(blind.success);
+    }
+
+    #[tokio::test]
+    async fn file_read_query_filters_matching_lines() {
+        let t = tool();
+        seed(
+            &t,
+            "app.log",
+            "info ok 1\nwarn latency 200ms\nerror timeout on valve-17\ninfo ok 2\n",
+        )
+        .await;
+        let r = t
+            .execute(serde_json::json!({"path": "app.log", "query": "warn|error"}))
+            .await
+            .unwrap();
+        assert!(r.success);
+        assert_eq!(r.data["match_count"], serde_json::json!(2));
+        let content = r.data["content"].as_str().unwrap();
+        assert!(content.contains("2: warn latency 200ms"));
+        assert!(content.contains("3: error timeout on valve-17"));
+        assert!(!content.contains("info ok"));
     }
 }

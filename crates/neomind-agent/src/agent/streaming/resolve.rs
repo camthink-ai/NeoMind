@@ -147,11 +147,24 @@ pub(crate) fn resolve_tool_name(simplified_name: &str) -> String {
 /// Returns `None` when the call is not a (servable) cached read: normal
 /// file reads, disabled/unregistered file_read, and every other tool flow
 /// through the regular execution path unchanged.
+#[cfg(test)]
 pub fn try_cached_file_read(
     registry: &crate::toolkit::registry::ToolRegistry,
     tool_name: &str,
     arguments: &serde_json::Value,
     cache: &LargeDataCache,
+) -> Option<crate::toolkit::ToolOutput> {
+    try_cached_file_read_with_context(registry, tool_name, arguments, cache, None)
+}
+
+/// Context-budget-aware `$cached:` read-back door supporting both `query`
+/// targeted search and `char_offset`/`char_length` pagination.
+pub fn try_cached_file_read_with_context(
+    registry: &crate::toolkit::registry::ToolRegistry,
+    tool_name: &str,
+    arguments: &serde_json::Value,
+    cache: &LargeDataCache,
+    max_context_tokens: Option<usize>,
 ) -> Option<crate::toolkit::ToolOutput> {
     let resolved = crate::tools::resolve_tool_name(tool_name);
     if resolved != "file_read" {
@@ -167,6 +180,18 @@ pub fn try_cached_file_read(
     if !path.starts_with("$cached:") {
         return None;
     }
+    if let Some(query) = arguments
+        .get("query")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|q| !q.is_empty())
+    {
+        let limit = arguments
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| v as usize);
+        return Some(cache.file_read_cached_search(path, query, limit));
+    }
     let char_offset = arguments
         .get("char_offset")
         .and_then(|v| v.as_u64())
@@ -175,7 +200,7 @@ pub fn try_cached_file_read(
         .get("char_length")
         .and_then(|v| v.as_u64())
         .map(|v| v as usize);
-    Some(cache.file_read_cached(path, char_offset, char_length))
+    Some(cache.file_read_cached_for_context(path, char_offset, char_length, max_context_tokens))
 }
 
 #[cfg(test)]
@@ -516,6 +541,47 @@ mod tests {
         assert!(
             data.contains(&small_b64),
             "seeded small image should be retrievable via get_latest_image"
+        );
+    }
+
+    #[test]
+    fn try_cached_file_read_dispatches_query_search_and_respects_disabled_gate() {
+        let mut cache = LargeDataCache::new();
+        cache.store(
+            "big",
+            &format!(
+                r#"{{"devices":[{{"id":"a1","status":"online"}},{{"id":"chiller-99","status":"critical"}}],"pad":"{}"}}"#,
+                "x".repeat(40_000)
+            ),
+        );
+
+        let registry = registry_with_file_read();
+        let out = try_cached_file_read_with_context(
+            &registry,
+            "file_read",
+            &serde_json::json!({"path": "$cached:big", "query": "critical"}),
+            &cache,
+            Some(16_384),
+        )
+        .expect("must intercept cached query read");
+        assert!(out.success);
+        assert_eq!(out.data["match_count"], serde_json::json!(1));
+        assert!(out.data["matches"][0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("chiller-99"));
+
+        registry.disable("file_read");
+        assert!(
+            try_cached_file_read_with_context(
+                &registry,
+                "file_read",
+                &serde_json::json!({"path": "$cached:big", "query": "critical"}),
+                &cache,
+                Some(16_384),
+            )
+            .is_none(),
+            "disabled file_read must fall through to registry gate"
         );
     }
 }

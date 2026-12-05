@@ -238,10 +238,29 @@ impl<S: Stream + Unpin> Stream for PermitStream<S> {
     }
 }
 
-// Preserve the existing 18K guard on small windows while scaling it for larger
-// contexts. This is a budget policy, not a parser for ambiguous model output.
+/// Adaptive prompt-budget in tokens for `max_ctx`:
+/// - small windows (`< 32K`) keep conservative generation percentages (`45%–70%`);
+/// - large windows (`>= 64K`) cap the generation reserve at `16K` (`<= 22%` / `20%`)
+///   so 64K gets ~78% (~51K) and 128K gets ~87.5% (~114.6K) instead of wasting 36K+.
+pub(crate) fn prompt_budget_tokens(max_ctx: usize, thinking: bool) -> usize {
+    if max_ctx < 8192 {
+        (max_ctx * if thinking { 45 } else { 50 }) / 100
+    } else if max_ctx < 16384 {
+        (max_ctx * if thinking { 55 } else { 60 }) / 100
+    } else if max_ctx < 32768 {
+        (max_ctx * if thinking { 65 } else { 70 }) / 100
+    } else if max_ctx < 65536 {
+        (max_ctx * if thinking { 75 } else { 78 }) / 100
+    } else {
+        let reserve = ((max_ctx * if thinking { 22 } else { 20 }) / 100).min(16_384);
+        max_ctx.saturating_sub(reserve)
+    }
+}
+
+// Keep the thinking-disable guard strictly above `prompt_budget_tokens(max_context, true)`
+// across every tier (`8K..128K+`) so normal multi-turn sessions never lose thinking.
 fn long_prompt_thinking_threshold(max_context: usize) -> usize {
-    18_000usize.max(max_context / 2)
+    18_000usize.max(prompt_budget_tokens(max_context, true).saturating_add(max_context / 50))
 }
 
 /// Transient skill context for the current turn.
@@ -602,6 +621,8 @@ pub struct LlmInterface {
     /// Last *raw* (uncalibrated) full-prompt estimate paired with the next
     /// measured `prompt_eval` observation (S3-3 EWMA calibration).
     last_raw_prompt_estimate: Arc<tokio::sync::Mutex<Option<usize>>>,
+    /// Calibrated estimate for the most recently dispatched stream prompt.
+    last_dispatched_calibrated_estimate: Arc<std::sync::atomic::AtomicUsize>,
     /// Per backend/model EWMA correction factors for prompt token estimates.
     prompt_calibration:
         Arc<tokio::sync::RwLock<crate::agent::token_calibration::PromptTokenCalibration>>,
@@ -783,6 +804,7 @@ impl LlmInterface {
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
+            last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
                 crate::agent::token_calibration::PromptTokenCalibration::new(),
             )),
@@ -837,6 +859,7 @@ impl LlmInterface {
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
+            last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
                 crate::agent::token_calibration::PromptTokenCalibration::new(),
             )),
@@ -889,9 +912,23 @@ impl LlmInterface {
     }
 
     /// Remember the raw (uncalibrated) prompt estimate for the next measured
-    /// `prompt_eval` observation (S3-3).
+    /// `prompt_eval` observation (S3-3), plus its calibrated counterpart.
     pub async fn note_raw_prompt_estimate(&self, estimated: usize) {
         *self.last_raw_prompt_estimate.lock().await = Some(estimated);
+        let calibrated = crate::agent::token_calibration::apply_calibration(
+            estimated,
+            self.prompt_calibration_factor().await,
+        );
+        self.last_dispatched_calibrated_estimate
+            .store(calibrated, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    /// Calibrated prompt token estimate of the most recently dispatched request.
+    pub fn last_calibrated_prompt_estimate(&self) -> Option<usize> {
+        let v = self
+            .last_dispatched_calibrated_estimate
+            .load(std::sync::atomic::Ordering::Relaxed);
+        (v > 0).then_some(v)
     }
 
     /// Estimate raw JSON schema tokens for the tool definitions actually attached
@@ -1336,6 +1373,20 @@ impl LlmInterface {
             .sum()
     }
 
+    /// Prompt budget in tokens for `max_ctx` using the bound model's
+    /// thinking capability. Shared across outer stream framing and inner
+    /// history selection so both layers enforce the same ceiling.
+    pub(crate) async fn prompt_budget_for_window(&self, max_ctx: usize) -> usize {
+        let thinking = self
+            .model
+            .read()
+            .await
+            .as_deref()
+            .map(neomind_core::llm::detect_thinking)
+            .unwrap_or(false);
+        prompt_budget_tokens(max_ctx, thinking)
+    }
+
     /// Compute the full token budget breakdown for conversation history given
     /// the model's context window, active tool profile, and EWMA calibration.
     #[allow(clippy::too_many_arguments)]
@@ -1349,36 +1400,7 @@ impl LlmInterface {
         has_user_images: bool,
         exclude_skill: bool,
     ) -> HistoryBudgetBreakdown {
-        // Use more conservative budget for small contexts
-        // < 8k: 50% for prompt, 50% for generation + overhead
-        // < 16k: 60%, >= 16k: 70%
-        // Thinking/reasoning models burn a large chunk of the GENERATION budget
-        // on CoT tokens (Anthropic: thinking counts toward max_tokens), so trim
-        // the prompt share further for them to avoid the model exhausting its
-        // output budget mid-thinking.
-        let thinking = self
-            .model
-            .read()
-            .await
-            .as_deref()
-            .map(neomind_core::llm::detect_thinking)
-            .unwrap_or(false);
-        let prompt_ratio = if thinking {
-            if max_ctx < 8192 {
-                45
-            } else if max_ctx < 16384 {
-                55
-            } else {
-                65
-            }
-        } else if max_ctx < 8192 {
-            50
-        } else if max_ctx < 16384 {
-            60
-        } else {
-            70
-        };
-        let prompt_budget = (max_ctx * prompt_ratio) / 100;
+        let prompt_budget = self.prompt_budget_for_window(max_ctx).await;
 
         // Estimate tool definition overhead using the exact profile-filtered
         // set and JSON-schema estimator shared with `estimate_prompt_breakdown_for_turn`.
@@ -1392,16 +1414,19 @@ impl LlmInterface {
         // Chat template overhead: ~10 tokens per message for role markers and special tokens
         let template_overhead_tokens = 10 * (history_msg_count + 2);
 
-        // Apply EWMA calibration to system + tool overhead so history budget
-        // matches `estimate_prompt_breakdown_for_turn` (defaults to 1.0 before
-        // prompt_eval observations arrive).
+        // Apply EWMA calibration to system, tool, and user overhead so history
+        // budget matches `estimate_prompt_breakdown_for_turn` (defaults to 1.0
+        // before prompt_eval observations arrive).
         let raw_system_tokens = estimate_tokens(system_prompt);
         let factor = self.prompt_calibration_factor().await;
         let system_tokens =
             crate::agent::token_calibration::apply_calibration(raw_system_tokens, factor);
         let tool_overhead_tokens =
             crate::agent::token_calibration::apply_calibration(raw_tool_overhead_tokens, factor);
-        let user_tokens = estimate_tokens(user_message);
+        let user_tokens = crate::agent::token_calibration::apply_calibration(
+            estimate_tokens(user_message),
+            factor,
+        );
 
         let reserved =
             system_tokens + user_tokens + tool_overhead_tokens + template_overhead_tokens + 200; // additional safety margin
@@ -1410,7 +1435,6 @@ impl LlmInterface {
 
         tracing::debug!(
             max_ctx,
-            prompt_ratio,
             prompt_budget,
             reserved,
             available_tokens,
@@ -1472,22 +1496,29 @@ impl LlmInterface {
         &self,
         history_msgs: &[&Message],
         available_tokens: usize,
+        calibration_factor: f64,
         log_label: &str,
     ) -> crate::agent::history_select::HistorySelectResult {
         let owned: Vec<Message> = history_msgs.iter().map(|m| (*m).clone()).collect();
-        let total_history_tokens: usize = owned
+        let raw_total_history_tokens: usize = owned
             .iter()
             .map(|m| estimate_tokens(&m.content.as_text()))
             .sum();
-        let selected = crate::agent::history_select::select_messages_for_history_budget(
+        let total_history_tokens = crate::agent::token_calibration::apply_calibration(
+            raw_total_history_tokens,
+            calibration_factor,
+        );
+        let selected = crate::agent::history_select::select_messages_for_history_budget_calibrated(
             &owned,
             available_tokens,
+            calibration_factor,
         );
         let inner_dropped = owned.len().saturating_sub(selected.messages.len());
         self.record_request_truncation(inner_dropped, total_history_tokens);
         if inner_dropped > 0 {
             tracing::info!(
                 total_history_tokens,
+                calibration_factor,
                 kept_messages = selected.messages.len(),
                 total_messages = owned.len(),
                 inner_dropped,
@@ -2404,6 +2435,84 @@ impl LlmInterface {
             .await
     }
 
+    /// Tool-free, agent-prompt-free non-streaming completion for auxiliary tasks
+    /// (such as conversation summarization) that must not inherit the IoT agent's
+    /// system prompt or tool schemas.
+    pub async fn chat_plain_with_thinking(
+        &self,
+        system_prompt: &str,
+        user_message: impl Into<String>,
+        thinking_override: Option<bool>,
+    ) -> AgentResult<ChatResponse> {
+        let user_message = user_message.into();
+        let _permit = self.limiter.acquire().await;
+        let _fg_guard = ForegroundChatGuard::acquire();
+        let start = Instant::now();
+
+        let model_from_config = self.model.read().await.as_ref().cloned();
+        let model = if let Some(m) = model_from_config {
+            m
+        } else {
+            let llm_guard = self.llm.read().await;
+            if let Some(ref llm) = *llm_guard {
+                llm.model_name().to_string()
+            } else {
+                "qwen3.5:4b".to_string()
+            }
+        };
+
+        let (thinking_enabled, thinking_effort) =
+            self.effective_thinking_control(thinking_override).await;
+        let (eff_temp, eff_top_p, eff_top_k, _static_max_tokens) =
+            self.get_effective_params().await;
+        let max_context = self.max_context_length().await;
+
+        let params = neomind_core::llm::backend::GenerationParams {
+            temperature: Some(eff_temp),
+            top_p: Some(eff_top_p),
+            top_k: Some(eff_top_k as u32),
+            max_tokens: None,
+            stop: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            thinking_enabled,
+            thinking_effort,
+            max_context: Some(max_context),
+            json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: None,
+        };
+
+        let messages = vec![Message::system(system_prompt), Message::user(&user_message)];
+        let input = LlmInput {
+            messages,
+            params,
+            model: Some(model),
+            stream: false,
+            tools: None,
+        };
+
+        let llm = self.get_runtime().await?;
+        let output = llm
+            .generate(input)
+            .await
+            .map_err(|e| NeoMindError::Llm(e.to_string()))?;
+
+        let duration = start.elapsed();
+        let tokens_used = output
+            .usage
+            .map(|u| u.completion_tokens as usize)
+            .unwrap_or_else(|| output.text.split_whitespace().count());
+
+        Ok(ChatResponse {
+            text: output.text,
+            tokens_used,
+            duration,
+            finish_reason: format!("{:?}", output.finish_reason),
+            thinking: output.thinking,
+        })
+    }
+
     /// Send a chat message with conversation history.
     pub async fn chat_with_history(
         &self,
@@ -2524,7 +2633,7 @@ impl LlmInterface {
             presence_penalty: None,
             thinking_enabled,
             thinking_effort,
-            max_context: None,
+            max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
             cache_prompt: None,
@@ -2561,9 +2670,11 @@ impl LlmInterface {
                 .await;
             available_tokens_obs = available_tokens;
 
+            let calibration_factor = self.prompt_calibration_factor().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
+                calibration_factor,
                 "Truncated conversation history to fit context window",
             );
             history_reason = selected.reason;
@@ -2727,7 +2838,7 @@ impl LlmInterface {
             presence_penalty: None,
             thinking_enabled,
             thinking_effort,
-            max_context: None,
+            max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
             cache_prompt: None,
@@ -2773,9 +2884,11 @@ impl LlmInterface {
                 .await;
             available_tokens_obs = available_tokens;
 
+            let calibration_factor = self.prompt_calibration_factor().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
+                calibration_factor,
                 "Truncated conversation history to fit context window",
             );
             history_reason = selected.reason;
@@ -3084,7 +3197,7 @@ impl LlmInterface {
             presence_penalty: None,
             thinking_enabled,
             thinking_effort,
-            max_context: None,
+            max_context: Some(max_ctx),
             // Chat path — no JSON constraint (structured extraction sets this).
             json_mode: None,
             cache_prompt: None,
@@ -3130,9 +3243,11 @@ impl LlmInterface {
                 .await;
             available_tokens_obs = available_tokens;
 
+            let calibration_factor = self.prompt_calibration_factor().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
+                calibration_factor,
                 "Truncated conversation history to fit context window (multimodal stream)",
             );
             history_reason = selected.reason;
@@ -3278,14 +3393,7 @@ impl LlmInterface {
 
         // Check model context capacity for adaptive prompt sizing
         let max_ctx = self.max_context_length().await;
-        // Use more conservative budget for small contexts
-        let prompt_budget = if max_ctx < 8192 {
-            (max_ctx * 50) / 100
-        } else if max_ctx < 16384 {
-            (max_ctx * 60) / 100
-        } else {
-            (max_ctx * 70) / 100
-        };
+        let prompt_budget = self.prompt_budget_for_window(max_ctx).await;
 
         let use_compact_prompt = prompt_budget < 3000; // < ~3000 tokens → use compact prompt
         let skip_history = prompt_budget < 1500; // < ~1500 tokens → skip history entirely
@@ -3371,72 +3479,6 @@ impl LlmInterface {
             "LlmInterface chat_stream_internal"
         );
 
-        // Size the prompt for the large-prompt thinking-disable guard.
-        // S3-3 EWMA calibration records the exact trimmed messages + attached
-        // tools_input right before dispatch so tool schemas are never omitted.
-        let estimated_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost(
-            history.unwrap_or(&[]),
-            &system_prompt,
-            &user_message,
-            // Price images by the backend's REAL window: on an 8–16K
-            // model a 1024/image estimate under-counts 2K-token vision
-            // payloads 2×, exactly where two images eat a quarter of a
-            // budget the guard believes is still roomy.
-            crate::agent::tokenizer::image_token_estimate(self.max_context_length().await),
-        );
-
-        // Safety: auto-disable thinking for very large prompts.
-        // Small thinking models (2B) with large prompts (20k+ tokens) tend to
-        // consume all num_predict tokens on thinking alone, producing no content.
-        // Observed: qwen3.5:2b with prompt_eval=32259, eval=32768, content=0.
-        let (thinking_enabled, thinking_effort) = if thinking_enabled == Some(true) {
-            if estimated_tokens > long_prompt_thinking_threshold(self.max_context_length().await) {
-                tracing::info!(
-                    estimated_tokens,
-                    hist_messages = history.map(|h| h.len()).unwrap_or(0),
-                    "Requesting dynamic thinking disable for large prompt"
-                );
-                self.effective_thinking_control(Some(false)).await
-            } else {
-                (thinking_enabled, thinking_effort)
-            }
-        } else {
-            (thinking_enabled, thinking_effort)
-        };
-
-        tracing::debug!(thinking_enabled = ?thinking_enabled,
-            thinking_effort = ?thinking_effort,
-            "Final streaming thinking policy after dynamic budget control");
-
-        // Get effective parameters from backend instance or local config
-        let (eff_temp, eff_top_p, eff_top_k, _static_max_tokens) =
-            self.get_effective_params().await;
-
-        // Don't set max_tokens — let the LLM backend use its own default.
-        // Setting a generation budget caused LLM to stop mid-tool-call JSON,
-        // producing incomplete output that gets silently discarded.
-        // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
-
-        let round_reasoning_budget =
-            resolve_round_reasoning_budget(include_tools, task_message.is_some(), thinking_enabled);
-
-        let params = neomind_core::llm::backend::GenerationParams {
-            temperature: Some(eff_temp),
-            top_p: Some(eff_top_p),
-            top_k: Some(eff_top_k as u32),
-            max_tokens: None,
-            stop: None,
-            frequency_penalty: None,
-            presence_penalty: None,
-            thinking_enabled,
-            thinking_effort,
-            max_context: None,
-            // Chat path — no JSON constraint (structured extraction sets this).
-            json_mode: None,
-            cache_prompt: None,
-            reasoning_budget: round_reasoning_budget,
-        };
-
         let system_msg = Message::system(&system_prompt);
         let user_msg = Message::user(&user_message);
 
@@ -3513,9 +3555,11 @@ impl LlmInterface {
             // atomic; available_tokens==0 keeps nothing (never force-insert
             // the earliest user message — that produced message_count=3
             // re-query loops after large tool returns ate the soft budget).
+            let calibration_factor = self.prompt_calibration_factor().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
+                calibration_factor,
                 "Truncated conversation history to fit context window (group-aware)",
             );
             history_reason = selected.reason;
@@ -3526,6 +3570,77 @@ impl LlmInterface {
             msgs
         } else {
             vec![system_msg, user_msg]
+        };
+
+        // Size the actually dispatched prompt (after group-aware history trimming)
+        // for the large-prompt thinking-disable guard so raw evicted history does
+        // not prematurely disable thinking on 64K multi-turn conversations.
+        let calibration_factor = self.prompt_calibration_factor().await;
+        let raw_estimated_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost(
+            &selected_history,
+            &system_prompt,
+            &user_message,
+            // Price images by the backend's REAL window: on an 8–16K
+            // model a 1024/image estimate under-counts 2K-token vision
+            // payloads 2×, exactly where two images eat a quarter of a
+            // budget the guard believes is still roomy.
+            crate::agent::tokenizer::image_token_estimate(max_ctx),
+        );
+        let estimated_tokens = crate::agent::token_calibration::apply_calibration(
+            raw_estimated_tokens,
+            calibration_factor,
+        );
+
+        // Safety: auto-disable thinking for very large prompts.
+        // Small thinking models (2B) with large prompts (20k+ tokens) tend to
+        // consume all num_predict tokens on thinking alone, producing no content.
+        // Observed: qwen3.5:2b with prompt_eval=32259, eval=32768, content=0.
+        let (thinking_enabled, thinking_effort) = if thinking_enabled == Some(true) {
+            if estimated_tokens > long_prompt_thinking_threshold(max_ctx) {
+                tracing::info!(
+                    estimated_tokens,
+                    hist_messages = selected_history.len(),
+                    "Requesting dynamic thinking disable for large prompt"
+                );
+                self.effective_thinking_control(Some(false)).await
+            } else {
+                (thinking_enabled, thinking_effort)
+            }
+        } else {
+            (thinking_enabled, thinking_effort)
+        };
+
+        tracing::debug!(thinking_enabled = ?thinking_enabled,
+            thinking_effort = ?thinking_effort,
+            "Final streaming thinking policy after dynamic budget control");
+
+        // Get effective parameters from backend instance or local config
+        let (eff_temp, eff_top_p, eff_top_k, _static_max_tokens) =
+            self.get_effective_params().await;
+
+        // Don't set max_tokens — let the LLM backend use its own default.
+        // Setting a generation budget caused LLM to stop mid-tool-call JSON,
+        // producing incomplete output that gets silently discarded.
+        // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
+
+        let round_reasoning_budget =
+            resolve_round_reasoning_budget(include_tools, task_message.is_some(), thinking_enabled);
+
+        let params = neomind_core::llm::backend::GenerationParams {
+            temperature: Some(eff_temp),
+            top_p: Some(eff_top_p),
+            top_k: Some(eff_top_k as u32),
+            max_tokens: None,
+            stop: None,
+            frequency_penalty: None,
+            presence_penalty: None,
+            thinking_enabled,
+            thinking_effort,
+            max_context: Some(max_ctx),
+            // Chat path — no JSON constraint (structured extraction sets this).
+            json_mode: None,
+            cache_prompt: None,
+            reasoning_budget: round_reasoning_budget,
         };
 
         // Outer context window (streaming layer) may have evicted the newest
@@ -3672,7 +3787,7 @@ impl LlmInterface {
                                     presence_penalty: None,
                                     thinking_enabled: retry_thinking.0,
                                     thinking_effort: retry_thinking.1,
-                                    max_context: None,
+                                    max_context: Some(max_ctx),
                                     json_mode: None,
                                     cache_prompt: None,
                                     reasoning_budget: resolve_round_reasoning_budget(

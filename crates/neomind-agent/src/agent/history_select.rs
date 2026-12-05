@@ -156,6 +156,16 @@ pub fn select_messages_for_history_budget(
     history: &[Message],
     available_tokens: usize,
 ) -> HistorySelectResult {
+    select_messages_for_history_budget_calibrated(history, available_tokens, 1.0)
+}
+
+/// Like [`select_messages_for_history_budget`], scaling per-message heuristic
+/// token counts by `calibration_factor` (EWMA measured/estimated ratio).
+pub fn select_messages_for_history_budget_calibrated(
+    history: &[Message],
+    available_tokens: usize,
+    calibration_factor: f64,
+) -> HistorySelectResult {
     if history.is_empty() {
         return HistorySelectResult {
             messages: Vec::new(),
@@ -165,7 +175,10 @@ pub fn select_messages_for_history_budget(
         };
     }
 
-    let total: usize = history.iter().map(message_tokens).sum();
+    let total: usize = history
+        .iter()
+        .map(|m| calibrated_message_tokens(m, calibration_factor))
+        .sum();
     if total <= available_tokens {
         return HistorySelectResult {
             messages: history.to_vec(),
@@ -191,7 +204,7 @@ pub fn select_messages_for_history_budget(
 
     // No complete tool interaction — previous newest-first + compress-newest.
     let Some(tool_idx) = latest_tool_idx else {
-        return select_newest_first_compress_newest(&groups, available_tokens);
+        return select_newest_first_compress_newest(&groups, available_tokens, calibration_factor);
     };
 
     let mut kept: Vec<Option<Vec<Message>>> = vec![None; groups.len()];
@@ -202,12 +215,20 @@ pub fn select_messages_for_history_budget(
     // Phase 1: reserve latest complete tool interaction (compress if needed).
     let mut used = {
         let group = &groups[tool_idx];
-        let cost: usize = group.iter().map(message_tokens).sum();
+        let cost: usize = group
+            .iter()
+            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .sum();
         if cost <= available_tokens {
             kept[tool_idx] = Some(group.clone());
             cost
-        } else if let Some(compressed_group) = compress_group(group, available_tokens) {
-            let c: usize = compressed_group.iter().map(message_tokens).sum();
+        } else if let Some(compressed_group) =
+            compress_group(group, available_tokens, calibration_factor)
+        {
+            let c: usize = compressed_group
+                .iter()
+                .map(|m| calibrated_message_tokens(m, calibration_factor))
+                .sum();
             kept[tool_idx] = Some(compressed_group);
             compressed = true;
             truncated = true;
@@ -228,7 +249,14 @@ pub fn select_messages_for_history_budget(
         if kept[i].is_some() {
             continue;
         }
-        let cost: usize = group.iter().map(message_tokens).sum();
+        if group.first().is_some_and(is_tool_result_message) {
+            truncated = true;
+            continue;
+        }
+        let cost: usize = group
+            .iter()
+            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .sum();
         if used + cost <= available_tokens {
             used += cost;
             kept[i] = Some(group.clone());
@@ -264,6 +292,7 @@ pub fn select_messages_for_history_budget(
 fn select_newest_first_compress_newest(
     groups: &[Vec<Message>],
     available_tokens: usize,
+    calibration_factor: f64,
 ) -> HistorySelectResult {
     let mut used = 0usize;
     let mut kept_rev: Vec<Vec<Message>> = Vec::new();
@@ -272,7 +301,10 @@ fn select_newest_first_compress_newest(
     let mut compressed = false;
 
     for group in groups.iter().rev() {
-        let cost: usize = group.iter().map(message_tokens).sum();
+        let cost: usize = group
+            .iter()
+            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .sum();
         if used + cost <= available_tokens {
             used += cost;
             kept_rev.push(group.clone());
@@ -282,8 +314,11 @@ fn select_newest_first_compress_newest(
         truncated = true;
         if kept_rev.is_empty() {
             let remaining = available_tokens.saturating_sub(used);
-            if let Some(compressed_group) = compress_group(group, remaining) {
-                let c: usize = compressed_group.iter().map(message_tokens).sum();
+            if let Some(compressed_group) = compress_group(group, remaining, calibration_factor) {
+                let c: usize = compressed_group
+                    .iter()
+                    .map(|m| calibrated_message_tokens(m, calibration_factor))
+                    .sum();
                 used += c;
                 kept_rev.push(compressed_group);
                 compressed = true;
@@ -364,6 +399,10 @@ pub fn select_messages_legacy_preserve_first_user(
 
 fn message_tokens(msg: &Message) -> usize {
     estimate_tokens(&msg.content.as_text())
+}
+
+fn calibrated_message_tokens(msg: &Message, calibration_factor: f64) -> usize {
+    crate::agent::token_calibration::apply_calibration(message_tokens(msg), calibration_factor)
 }
 
 /// Tool results as they appear after `AgentMessage::to_core()` (role often
@@ -484,14 +523,21 @@ pub fn tool_outcome_honesty(body: &str) -> ToolOutcomeHonesty {
 
 /// Compress tool-result bodies inside a group so the group fits `max_tokens`.
 /// Preserves tool name lines and evidence needles (device ids, error/status/ACK).
-fn compress_group(group: &[Message], max_tokens: usize) -> Option<Vec<Message>> {
+fn compress_group(
+    group: &[Message],
+    max_tokens: usize,
+    calibration_factor: f64,
+) -> Option<Vec<Message>> {
     if max_tokens == 0 {
         return None;
     }
     let mut out: Vec<Message> = group.to_vec();
     // Shrink tool results from the largest first until we fit (or cannot).
     for _ in 0..8 {
-        let cost: usize = out.iter().map(message_tokens).sum();
+        let cost: usize = out
+            .iter()
+            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .sum();
         if cost <= max_tokens {
             return Some(out);
         }
@@ -499,7 +545,7 @@ fn compress_group(group: &[Message], max_tokens: usize) -> Option<Vec<Message>> 
             .iter()
             .enumerate()
             .filter(|(_, m)| is_tool_result_message(m))
-            .max_by_key(|(_, m)| message_tokens(m))
+            .max_by_key(|(_, m)| calibrated_message_tokens(m, calibration_factor))
             .map(|(i, _)| i)
         else {
             break;
@@ -511,7 +557,10 @@ fn compress_group(group: &[Message], max_tokens: usize) -> Option<Vec<Message>> 
             break;
         }
     }
-    let cost: usize = out.iter().map(message_tokens).sum();
+    let cost: usize = out
+        .iter()
+        .map(|m| calibrated_message_tokens(m, calibration_factor))
+        .sum();
     if cost <= max_tokens {
         Some(out)
     } else if cost > max_tokens {
@@ -521,7 +570,10 @@ fn compress_group(group: &[Message], max_tokens: usize) -> Option<Vec<Message>> 
                 stub_tool_result_message(msg);
             }
         }
-        let cost: usize = out.iter().map(message_tokens).sum();
+        let cost: usize = out
+            .iter()
+            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .sum();
         if cost <= max_tokens {
             Some(out)
         } else {
@@ -547,6 +599,9 @@ fn tool_result_stub(text: &str, evidence: &[String]) -> String {
             "{header}{needle_line}\ndetails_ref={details_ref}\n[truncated: full body behind details_ref — context budget]"
         );
     }
+    let cached_line = extract_cached_data_ref(text)
+        .map(|r| format!("\ncached_ref={r}"))
+        .unwrap_or_default();
     let unknown = if evidence_has_structured_outcome(evidence) {
         String::new()
     } else {
@@ -554,11 +609,11 @@ fn tool_result_stub(text: &str, evidence: &[String]) -> String {
     };
     if evidence.is_empty() {
         format!(
-            "{header}\n[unknown: need details — truncated tool result lost structured success/fail and object ids]\n[truncated: prior tool output omitted — context budget exhausted]"
+            "{header}{cached_line}\n[unknown: need details — truncated tool result lost structured success/fail and object ids]\n[truncated: prior tool output omitted — context budget exhausted]"
         )
     } else {
         format!(
-            "{header}{needle_line}{unknown}\n[truncated: full tool output omitted — context budget exhausted]"
+            "{header}{cached_line}{needle_line}{unknown}\n[truncated: full tool output omitted — context budget exhausted]"
         )
     }
 }
@@ -645,6 +700,27 @@ fn extract_details_ref_stub(text: &str) -> Option<String> {
     None
 }
 
+/// Pull a non-`op:` `$cached:<key>` handle out of a tool-result body so
+/// compression/stubbing never strands the model without a drill-down handle.
+pub(crate) fn extract_cached_data_ref(text: &str) -> Option<String> {
+    let mut rest = text;
+    while let Some(idx) = rest.find("$cached:") {
+        let candidate_slice = &rest[idx..];
+        let end = candidate_slice
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | ',' | '}' | ')' | ']' | ';')
+            })
+            .unwrap_or(candidate_slice.len());
+        let token = &candidate_slice[..end];
+        if !token.starts_with("$cached:op:") && token.len() > "$cached:".len() {
+            return Some(token.to_string());
+        }
+        let step = end.max(1);
+        rest = &candidate_slice[step..];
+    }
+    None
+}
+
 /// Compress one tool-result message in place, stamping system evidence into
 /// `Message::compress_evidence`. Body marker lines are display-only.
 fn compress_tool_result_message(msg: &mut Message, max_chars: usize) {
@@ -673,6 +749,13 @@ fn format_compressed_tool_result(text: &str, max_chars: usize, needles: &[String
     let details_line = extract_details_ref_stub(text)
         .map(|r| format!("\ndetails_ref={r}"))
         .unwrap_or_default();
+    let cached_line = if details_line.is_empty() {
+        extract_cached_data_ref(text)
+            .map(|r| format!("\ncached_ref={r}"))
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
     let needle_line = if needles.is_empty() {
         String::new()
     } else {
@@ -687,11 +770,33 @@ fn format_compressed_tool_result(text: &str, max_chars: usize, needles: &[String
     let budget = max_chars
         .saturating_sub(header.chars().count())
         .saturating_sub(details_line.chars().count())
+        .saturating_sub(cached_line.chars().count())
         .saturating_sub(needle_line.chars().count())
         .saturating_sub(unknown_line.chars().count())
         .saturating_sub(48);
-    let body: String = body_src.chars().take(budget).collect();
-    format!("{header}{details_line}{needle_line}{unknown_line}\n{body}…\n[truncated]")
+    let body = slice_head_tail_chars(body_src, budget);
+    format!("{header}{details_line}{cached_line}{needle_line}{unknown_line}\n{body}…\n[truncated]")
+}
+
+fn slice_head_tail_chars(body_src: &str, budget: usize) -> String {
+    let total_chars = body_src.chars().count();
+    if total_chars <= budget || budget == 0 {
+        return body_src.chars().take(budget).collect();
+    }
+    if budget < 200 {
+        return body_src.chars().take(budget).collect();
+    }
+    let marker_reserve = 32usize;
+    let usable = budget.saturating_sub(marker_reserve);
+    let head_len = (usable * 60) / 100;
+    let tail_len = usable.saturating_sub(head_len);
+    let omitted = total_chars.saturating_sub(head_len + tail_len);
+    if omitted == 0 || tail_len == 0 {
+        return body_src.chars().take(budget).collect();
+    }
+    let head: String = body_src.chars().take(head_len).collect();
+    let tail: String = body_src.chars().skip(total_chars - tail_len).collect();
+    format!("{head}\n…[omitted {omitted} chars]…\n{tail}")
 }
 
 /// System-trusted needles: existing metadata, else a fresh parse of the body.
@@ -973,26 +1078,29 @@ pub fn evict_agent_message_group_at(
     }
     let role = messages[idx].role.as_str();
     if role == "tool" {
-        // Remove this tool and any contiguous tool siblings after, then the
-        // preceding assistant if it only existed to introduce them.
+        // Back up across any preceding sibling tools first, then include the
+        // introducing assistant turn if present; drain the full contiguous block.
         let mut end = idx + 1;
         while end < messages.len() && messages[end].role == "tool" {
             end += 1;
         }
-        let start = if idx > 0 && messages[idx - 1].role == "assistant" {
-            idx - 1
-        } else {
-            idx
-        };
+        let mut start = idx;
+        while start > 0 && messages[start - 1].role == "tool" {
+            start -= 1;
+        }
+        if start > 0 && messages[start - 1].role == "assistant" {
+            start -= 1;
+        }
         messages.drain(start..end);
         return;
     }
-    if role == "assistant"
-        && messages[idx]
+    let assistant_precedes_tools = role == "assistant"
+        && (messages[idx]
             .tool_calls
             .as_ref()
             .is_some_and(|c| !c.is_empty())
-    {
+            || (idx + 1 < messages.len() && messages[idx + 1].role == "tool"));
+    if assistant_precedes_tools {
         let mut end = idx + 1;
         while end < messages.len() && messages[end].role == "tool" {
             end += 1;
@@ -1712,5 +1820,93 @@ mod tests {
         assert!(text.contains("\"id\":\"rule-management\""), "{text}");
         assert!(text.contains("\"section\":\"Condition DSL\""), "{text}");
         assert!(!text.contains("[unknown: need details"), "{text}");
+    }
+
+    #[test]
+    fn calibrated_history_selection_retains_history_when_ewma_factor_is_below_one() {
+        let history = vec![
+            user("请列出所有传感器设备"),
+            assistant(&("设备列表：".to_string() + &"device-01, ".repeat(120))),
+            user("查看最新读数"),
+            assistant(&("读数正常：".to_string() + &"25.5°C, ".repeat(120))),
+        ];
+        let raw_total: usize = history.iter().map(message_tokens).sum();
+        // Budget is 85% of raw heuristic estimate (simulates heuristic over-counting BPE by ~18%).
+        let budget = (raw_total * 85) / 100;
+
+        let uncalibrated = select_messages_for_history_budget(&history, budget);
+        assert!(
+            uncalibrated.truncated,
+            "raw factor=1.0 must truncate when raw_total > budget"
+        );
+
+        let calibrated = select_messages_for_history_budget_calibrated(&history, budget, 0.75);
+        assert!(
+            !calibrated.truncated,
+            "calibrated factor=0.75 must retain all {} messages without truncation (reason={:?})",
+            history.len(),
+            calibrated.reason
+        );
+        assert_eq!(calibrated.reason, HistorySelectReason::Fits);
+        assert_eq!(calibrated.messages.len(), history.len());
+    }
+
+    #[test]
+    fn compress_preserves_non_op_cached_ref_and_tail_error() {
+        let filler = "normal telemetry reading ok; ".repeat(120);
+        let body = format!(
+            "head summary $cached:shell.stdout#abcd1234 {filler} TAIL_CRITICAL_FAULT_94_2C"
+        );
+        let compressed = compress_agent_tool_body("shell", &body, 420);
+        assert!(
+            compressed.contains("cached_ref=$cached:shell.stdout#abcd1234"),
+            "must preserve non-op cached ref: {compressed}"
+        );
+        assert!(
+            compressed.contains("TAIL_CRITICAL_FAULT_94_2C"),
+            "must preserve tail anomaly under head+tail slicing: {compressed}"
+        );
+
+        let stub = stub_agent_tool_body("shell", &body);
+        assert!(
+            stub.contains("cached_ref=$cached:shell.stdout#abcd1234"),
+            "stub must preserve non-op cached ref: {stub}"
+        );
+    }
+
+    #[test]
+    fn evict_assistant_without_tool_calls_still_drains_following_tool_results() {
+        let mut msgs = vec![
+            crate::agent::types::AgentMessage::user("u1"),
+            crate::agent::types::AgentMessage::assistant("digested older tool group"),
+            crate::agent::types::AgentMessage::tool_result("shell", "result 1"),
+            crate::agent::types::AgentMessage::tool_result("shell", "result 2"),
+            crate::agent::types::AgentMessage::user("u2"),
+        ];
+        assert!(msgs[1].tool_calls.is_none());
+        evict_agent_message_group_at(&mut msgs, 1);
+        assert_eq!(msgs.len(), 2);
+        assert_eq!(msgs[0].content.as_ref(), "u1");
+        assert_eq!(msgs[1].content.as_ref(), "u2");
+        assert!(
+            msgs.iter().all(|m| m.role != "tool"),
+            "no orphan tool results may remain: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn select_messages_drops_preexisting_orphan_tool_group_without_panicking() {
+        let history = vec![
+            tool_as_user("shell", "orphan ".repeat(200).as_str()),
+            assistant("valid assistant call"),
+            tool_as_user("shell", r#"{"ok":true}"#),
+            user("请根据以上结果创建一个告警规则"),
+        ];
+        let res = select_messages_for_history_budget(&history, 120);
+        assert!(
+            !has_orphan_tool_result(&res.messages),
+            "selected window must never contain orphan tool result: {:?}",
+            res.messages
+        );
     }
 }

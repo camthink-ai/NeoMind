@@ -1170,12 +1170,40 @@ pub struct CachedReadWindow {
     pub content_type: String,
 }
 
+/// One search match inside a cached blob, returned by
+/// `file_read(path="$cached:…", query="…")`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CachedSearchMatch {
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub index: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub line: Option<usize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub char_offset: Option<usize>,
+    pub content: String,
+}
+
+/// Bounded search results over a cached blob.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CachedSearchResult {
+    pub content_type: String,
+    pub total_chars: usize,
+    pub total_matches: usize,
+    pub returned_matches: usize,
+    pub truncated: bool,
+    pub matches: Vec<CachedSearchMatch>,
+}
+
 /// Default character window for cached-text read-back. 8K (down from the
 /// original 16K): with results retained in history, two 16K windows alone
 /// overflowed a 32K-context session in the 2026-11-09 A2 replay. 8K keeps
 /// a useful window while several reads + history still fit; oversized
 /// history results are additionally previewed by `compact_tool_results`.
 const CACHED_READ_DEFAULT_CHARS: usize = 8_000;
+/// Smaller default window when the active model window is <=16K so a single
+/// read-back window leaves ample room for conversation + tool schema.
+const CACHED_READ_SMALL_CTX_CHARS: usize = 6_000;
 /// Hard cap on a single read-back window, regardless of what the caller
 /// asks for.
 const CACHED_READ_MAX_CHARS: usize = 64_000;
@@ -1184,6 +1212,9 @@ const CACHED_READ_MAX_CHARS: usize = 64_000;
 /// must not reintroduce context bloat through multi-byte text. The window
 /// stops at whichever limit binds first.
 const CACHED_READ_MAX_BYTES: usize = 64 * 1024;
+const CACHED_READ_SMALL_CTX_MAX_BYTES: usize = 18 * 1024;
+const CACHED_SEARCH_MAX_BYTES: usize = 12 * 1024;
+const DIGEST_MAX_CHARS: usize = 1_200;
 
 /// Threshold below which we don't cache — just pass through.
 /// Set to 32KB: compact time-series format (2000 points ≈ 14KB) should reach LLM intact.
@@ -1550,6 +1581,23 @@ impl LargeDataCache {
         char_offset: usize,
         char_length: Option<usize>,
     ) -> Result<CachedReadWindow, String> {
+        self.read_cached_window_with_caps(
+            reference,
+            char_offset,
+            char_length,
+            CACHED_READ_DEFAULT_CHARS,
+            CACHED_READ_MAX_BYTES,
+        )
+    }
+
+    fn read_cached_window_with_caps(
+        &self,
+        reference: &str,
+        char_offset: usize,
+        char_length: Option<usize>,
+        default_chars: usize,
+        max_bytes: usize,
+    ) -> Result<CachedReadWindow, String> {
         let key = reference
             .strip_prefix("$cached:")
             .ok_or_else(|| format!("not a $cached: reference: {}", reference))?;
@@ -1567,7 +1615,7 @@ impl LargeDataCache {
             ));
         }
         let requested = char_length
-            .unwrap_or(CACHED_READ_DEFAULT_CHARS)
+            .unwrap_or(default_chars)
             .clamp(1, CACHED_READ_MAX_CHARS);
         // Dual cap: `requested` bounds chars, the byte budget bounds the
         // UTF-8 payload (CJK is 3 bytes/char). Always admit at least one
@@ -1577,7 +1625,7 @@ impl LargeDataCache {
         let mut used_bytes = 0usize;
         for ch in entry.data.chars().skip(char_offset).take(requested) {
             let ch_bytes = ch.len_utf8();
-            if !content.is_empty() && used_bytes + ch_bytes > CACHED_READ_MAX_BYTES {
+            if !content.is_empty() && used_bytes + ch_bytes > max_bytes {
                 break;
             }
             used_bytes += ch_bytes;
@@ -1608,7 +1656,35 @@ impl LargeDataCache {
         char_offset: usize,
         char_length: Option<usize>,
     ) -> crate::toolkit::ToolOutput {
-        match self.read_cached_window(reference, char_offset, char_length) {
+        self.file_read_cached_for_context(reference, char_offset, char_length, None)
+    }
+
+    /// Context-budget-aware variant of [`file_read_cached`](Self::file_read_cached).
+    /// On `<= 16K` model windows when `char_length` is omitted, caps default
+    /// windows to 6K chars / 18 KiB so unparameterized reads do not push the
+    /// prompt over budget, while explicit `char_length` continues to work.
+    pub fn file_read_cached_for_context(
+        &self,
+        reference: &str,
+        char_offset: usize,
+        char_length: Option<usize>,
+        max_context_tokens: Option<usize>,
+    ) -> crate::toolkit::ToolOutput {
+        let small_ctx_default =
+            char_length.is_none() && max_context_tokens.is_some_and(|c| c <= 16_384);
+        let (default_chars, max_bytes) = if small_ctx_default {
+            (CACHED_READ_SMALL_CTX_CHARS, CACHED_READ_SMALL_CTX_MAX_BYTES)
+        } else {
+            (CACHED_READ_DEFAULT_CHARS, CACHED_READ_MAX_BYTES)
+        };
+
+        match self.read_cached_window_with_caps(
+            reference,
+            char_offset,
+            char_length,
+            default_chars,
+            max_bytes,
+        ) {
             Ok(window) => {
                 // Audit parity: a served cached read-back must be visible
                 // in logs exactly like a regular tool execution.
@@ -1646,6 +1722,208 @@ impl LargeDataCache {
                     reference = %reference,
                     char_offset = char_offset,
                     "Failed $cached read-back via file_read: {}",
+                    message
+                );
+                crate::toolkit::ToolOutput::error(message)
+            }
+        }
+    }
+
+    /// Search a `$cached:` blob by keyword (`|`-separated OR terms, substring,
+    /// or multi-word AND fallback) returning matching JSON records, lines, or snippets.
+    pub fn search_cached(
+        &self,
+        reference: &str,
+        query: &str,
+        max_matches: Option<usize>,
+    ) -> Result<CachedSearchResult, String> {
+        let key = reference
+            .strip_prefix("$cached:")
+            .ok_or_else(|| format!("not a $cached: reference: {}", reference))?;
+        let entry = self.entries.get(key).ok_or_else(|| {
+            format!(
+                "Unknown $cached reference '{}' — it was evicted (size/count limits), belongs to another session, or never existed. Re-run the command that produced the original output.",
+                reference
+            )
+        })?;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            return Err("query must not be empty".to_string());
+        }
+
+        let total_chars = entry.data.chars().count();
+        let data_lower = entry.data.to_lowercase();
+        let parsed_json = serde_json::from_str::<serde_json::Value>(&entry.data).ok();
+
+        if let Some(ref json) = parsed_json {
+            if let Some((_, arr)) = Self::collect_primary_records(json) {
+                let cap = max_matches.unwrap_or(15).clamp(1, 40);
+                let mut hit_indices = Self::match_json_array_indices(&arr, trimmed, false);
+                if hit_indices.is_empty()
+                    && !trimmed.contains('|')
+                    && trimmed.split_whitespace().count() > 1
+                {
+                    hit_indices = Self::match_json_array_indices(&arr, trimmed, true);
+                }
+                let total_matches = hit_indices.len();
+                let mut matches = Vec::new();
+                let mut used_bytes = 0usize;
+                for idx in hit_indices.into_iter().take(cap) {
+                    let rendered = Self::truncate_chars(&arr[idx].to_string(), 800);
+                    let item_bytes = rendered.len();
+                    if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
+                        break;
+                    }
+                    used_bytes += item_bytes;
+                    matches.push(CachedSearchMatch {
+                        kind: "json_item".to_string(),
+                        index: Some(idx),
+                        line: None,
+                        char_offset: None,
+                        content: rendered,
+                    });
+                }
+                let returned_matches = matches.len();
+                let truncated = returned_matches < total_matches;
+                return Ok(CachedSearchResult {
+                    content_type: entry.content_type.clone(),
+                    total_chars,
+                    total_matches,
+                    returned_matches,
+                    truncated,
+                    matches,
+                });
+            }
+        }
+
+        if entry.data.contains('\n') {
+            let cap = max_matches.unwrap_or(20).clamp(1, 50);
+            let lines: Vec<(usize, &str)> = {
+                let mut out = Vec::new();
+                let mut char_pos = 0usize;
+                for line in entry.data.lines() {
+                    out.push((char_pos, line));
+                    char_pos += line.chars().count() + 1;
+                }
+                out
+            };
+            let mut hit_lines = Self::match_text_lines(&lines, trimmed, false);
+            if hit_lines.is_empty()
+                && !trimmed.contains('|')
+                && trimmed.split_whitespace().count() > 1
+            {
+                hit_lines = Self::match_text_lines(&lines, trimmed, true);
+            }
+            let total_matches = hit_lines.len();
+            let mut matches = Vec::new();
+            let mut used_bytes = 0usize;
+            for (line_idx, char_offset, line_str) in hit_lines.into_iter().take(cap) {
+                let rendered = Self::truncate_chars(line_str, 400);
+                let item_bytes = rendered.len();
+                if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
+                    break;
+                }
+                used_bytes += item_bytes;
+                matches.push(CachedSearchMatch {
+                    kind: "line".to_string(),
+                    index: None,
+                    line: Some(line_idx + 1),
+                    char_offset: Some(char_offset),
+                    content: rendered,
+                });
+            }
+            let returned_matches = matches.len();
+            let truncated = returned_matches < total_matches;
+            return Ok(CachedSearchResult {
+                content_type: entry.content_type.clone(),
+                total_chars,
+                total_matches,
+                returned_matches,
+                truncated,
+                matches,
+            });
+        }
+
+        // Single-line non-array text: return centered +/-160-char snippet windows.
+        let cap = max_matches.unwrap_or(15).clamp(1, 30);
+        let terms = Self::parse_search_terms(trimmed);
+        let spans = Self::collect_single_line_match_spans(&entry.data, &data_lower, &terms);
+        let total_matches = spans.len();
+        let mut matches = Vec::new();
+        let mut used_bytes = 0usize;
+        for (char_offset, snippet) in spans.into_iter().take(cap) {
+            let item_bytes = snippet.len();
+            if !matches.is_empty() && used_bytes + item_bytes > CACHED_SEARCH_MAX_BYTES {
+                break;
+            }
+            used_bytes += item_bytes;
+            matches.push(CachedSearchMatch {
+                kind: "snippet".to_string(),
+                index: None,
+                line: None,
+                char_offset: Some(char_offset),
+                content: snippet,
+            });
+        }
+        let returned_matches = matches.len();
+        let truncated = returned_matches < total_matches;
+        Ok(CachedSearchResult {
+            content_type: entry.content_type.clone(),
+            total_chars,
+            total_matches,
+            returned_matches,
+            truncated,
+            matches,
+        })
+    }
+
+    /// Serve `file_read(path="$cached:…", query="…")` as a compact tool result.
+    pub fn file_read_cached_search(
+        &self,
+        reference: &str,
+        query: &str,
+        max_matches: Option<usize>,
+    ) -> crate::toolkit::ToolOutput {
+        match self.search_cached(reference, query, max_matches) {
+            Ok(res) => {
+                tracing::info!(
+                    reference = %reference,
+                    query = %query,
+                    total_matches = res.total_matches,
+                    returned_matches = res.returned_matches,
+                    "Served $cached search via file_read"
+                );
+                let hint = if res.total_matches == 0 {
+                    "No matches found — try a shorter keyword or paginate with char_offset=0."
+                        .to_string()
+                } else if res.truncated {
+                    format!(
+                        "Showing {} of {} matches. Refine `query` to narrow results or pass `char_offset` to inspect surrounding context.",
+                        res.returned_matches, res.total_matches
+                    )
+                } else {
+                    format!("All {} matches returned.", res.total_matches)
+                };
+                crate::toolkit::ToolOutput::success(serde_json::json!({
+                    "reference": reference,
+                    "query": query.trim(),
+                    "content_type": res.content_type,
+                    "total_chars": res.total_chars,
+                    "match_count": res.total_matches,
+                    "returned_matches": res.returned_matches,
+                    "truncated": res.truncated,
+                    "matches": res.matches,
+                    "message": format!(
+                        "{} Cached content is not a file: no state snapshot, and it cannot be edited (do not pass to file_edit/file_write).",
+                        hint
+                    ),
+                }))
+            }
+            Err(message) => {
+                tracing::warn!(
+                    reference = %reference,
+                    query = %query,
+                    "Failed $cached search via file_read: {}",
                     message
                 );
                 crate::toolkit::ToolOutput::error(message)
@@ -2043,20 +2321,22 @@ impl LargeDataCache {
         }
     }
 
+    /// Context-window-aware slimming threshold in UTF-8 bytes.
+    /// Smaller context windows slim large payloads earlier so a single tool
+    /// call cannot consume the majority of the turn's prompt budget.
+    pub fn slim_threshold_for_context(max_context_tokens: usize) -> usize {
+        match max_context_tokens {
+            0..=16_384 => 12 * 1024,      // 12 KiB (~3K–5K tokens)
+            16_385..=32_768 => 24 * 1024, // 24 KiB (~6K–10K tokens)
+            32_769..=65_536 => 40 * 1024, // 40 KiB (~10K–16K tokens)
+            _ => SLIM_THRESHOLD_BYTES,    // 64 KiB for 128K+
+        }
+    }
+
     /// Walk a JSON tree and replace large string values IN PLACE with a
-    /// one-line natural-language summary that contains: data kind, MIME
-    /// type (if image), size, `$cached:` reference, and a concrete action
-    /// hint. The actual data is stored in cache under a path-derived key.
-    ///
-    /// Unlike [`store`](Self::store) (which caches the WHOLE tool result as
-    /// one entry when it exceeds 32KB), this method preserves all small
-    /// fields — only the large string values get replaced. This keeps
-    /// metadata visible to the LLM while preventing base64 from polluting
-    /// the prompt.
-    ///
-    /// Each large value gets its own cache key, so multiple images from the
-    /// same or different tools coexist without overwriting each other (the
-    /// 8-hex-char content hash disambiguates).
+    /// concise summary containing `$cached:` reference, size, and either a
+    /// `vision` hint (for images) or an anomaly-first structural digest +
+    /// `file_read(query=...)` hint (for text/JSON).
     ///
     /// Returns the number of values slimmed.
     pub fn slim_large_strings_in_json(
@@ -2065,7 +2345,104 @@ impl LargeDataCache {
         tool_name: &str,
     ) -> usize {
         let mut count = 0;
-        self.slim_value_recursive(value, tool_name, &mut count);
+        self.slim_value_recursive(value, tool_name, &mut count, SLIM_THRESHOLD_BYTES);
+        if count > 0 {
+            self.evict_if_needed();
+        }
+        count
+    }
+
+    /// Context-budget-aware slimming for any large tool result:
+    /// 1. Never re-slims `file_read(path="$cached:...")` outputs (loop guard).
+    /// 2. Slims large leaf strings (`> slim_threshold_for_context(max_ctx)`)
+    ///    and embedded images into `$cached:` refs with a bounded anomaly-first
+    ///    digest.
+    /// 3. Falls back to caching the whole JSON payload when an entire array of
+    ///    small objects exceeds the context threshold, preserving top-level
+    ///    metadata + `_cached_ref` + `_digest`.
+    pub fn slim_tool_result_for_context(
+        &mut self,
+        value: &mut serde_json::Value,
+        tool_name: &str,
+        max_context_tokens: usize,
+    ) -> usize {
+        if tool_name == "file_read"
+            && value
+                .get("reference")
+                .and_then(|v| v.as_str())
+                .is_some_and(|r| r.starts_with("$cached:"))
+        {
+            return 0;
+        }
+
+        let threshold = Self::slim_threshold_for_context(max_context_tokens);
+        let mut count = 0;
+        self.slim_value_recursive(value, tool_name, &mut count, threshold);
+
+        // Pass B: catch oversized structured JSON (e.g. a 200-device array of
+        // small objects with no single string exceeding `threshold`).
+        if let Ok(serialized) = serde_json::to_string(value) {
+            if serialized.len() > threshold {
+                let key = Self::make_cache_key(tool_name, &serialized);
+                let size_bytes = serialized.len();
+                let cached_ref = format!("$cached:{}", key);
+                let digest = Self::build_large_payload_digest(&serialized, DIGEST_MAX_CHARS);
+                let cached = CachedLargeResult {
+                    content_type: "application/json".to_string(),
+                    data: serialized,
+                    size_bytes,
+                    cached_at: chrono::Utc::now().timestamp(),
+                    seq: next_cache_seq(),
+                };
+                self.entries.insert(key, cached);
+
+                let mut slim_obj = serde_json::Map::new();
+                if let Some(orig) = value.as_object() {
+                    for meta_key in [
+                        "success",
+                        "exit_code",
+                        "status",
+                        "error",
+                        "command",
+                        "total",
+                        "count",
+                        "device_id",
+                        "metric",
+                        "operation_id",
+                        "details_ref",
+                    ] {
+                        if let Some(v) = orig.get(meta_key) {
+                            if v.is_boolean()
+                                || v.is_number()
+                                || v.is_null()
+                                || v.as_str().is_some_and(|s| s.len() <= 200)
+                            {
+                                slim_obj.insert(meta_key.to_string(), v.clone());
+                            }
+                        }
+                    }
+                }
+                slim_obj.insert(
+                    "_cached_ref".to_string(),
+                    serde_json::Value::String(cached_ref.clone()),
+                );
+                slim_obj.insert("_size_bytes".to_string(), serde_json::json!(size_bytes));
+                slim_obj.insert("_digest".to_string(), serde_json::Value::String(digest));
+                slim_obj.insert(
+                    "_hint".to_string(),
+                    serde_json::Value::String(format!(
+                        "Large JSON payload ({}) cached as {} — search via file_read(path=\"{}\", query=\"<keyword>\") or paginate via file_read(path=\"{}\", char_offset=0).",
+                        Self::humanize_bytes(size_bytes),
+                        cached_ref,
+                        cached_ref,
+                        cached_ref
+                    )),
+                );
+                *value = serde_json::Value::Object(slim_obj);
+                count += 1;
+            }
+        }
+
         if count > 0 {
             self.evict_if_needed();
         }
@@ -2077,77 +2454,35 @@ impl LargeDataCache {
         value: &mut serde_json::Value,
         path: &str,
         count: &mut usize,
+        threshold_bytes: usize,
     ) {
         match value {
             serde_json::Value::String(s) => {
-                if Self::should_slim_string(s) {
-                    let key = Self::make_cache_key(path, s);
-                    let (kind, mime) = Self::classify_string(s);
-                    let bytes = s.len();
-                    let size_str = Self::humanize_bytes(bytes);
-                    let cached_ref = format!("$cached:{}", key);
-
-                    // Insert cache entry directly (we already know the data).
-                    let cached = CachedLargeResult {
-                        content_type: mime.clone(),
-                        data: s.clone(),
-                        size_bytes: bytes,
-                        cached_at: chrono::Utc::now().timestamp(),
-                        seq: next_cache_seq(),
-                    };
-                    self.entries.insert(key, cached);
-
-                    // Build one complete sentence with: kind, mime, size,
-                    // $cached ref, and a single concrete action pointing at
-                    // the common `vision` tool. We intentionally avoid naming
-                    // specific extensions — the LLM picks the right one based
-                    // on what's installed and what the user asked for.
-                    let summary = if mime.starts_with("image/") {
-                        format!(
-                            "{kind} data ({mime}, {size}) cached as {ref} — pass this reference to the `vision` tool's `image` argument to analyze the content.",
-                            kind = kind,
-                            mime = mime,
-                            size = size_str,
-                            ref = cached_ref
-                        )
-                    } else {
-                        format!(
-                            "{kind} ({size}) cached as {ref} — read it back with file_read(path=\"{ref}\", char_offset=0) in char_offset/char_length windows.",
-                            kind = kind,
-                            size = size_str,
-                            ref = cached_ref
-                        )
-                    };
-
-                    *value = serde_json::Value::String(summary);
-                    *count += 1;
-                } else if (s.contains("data:image/") || s.len() > SLIM_THRESHOLD_BYTES)
+                if s.starts_with("data:image/") {
+                    self.cache_and_replace_string(value, path, count);
+                } else if (s.contains("data:image/") || s.len() > threshold_bytes)
                     && (s.starts_with('{') || s.starts_with('['))
                 {
-                    // Stringified-JSON nesting (the shell tool's `stdout`
-                    // field): the shell tool wraps a `neomind` CliResponse as
-                    // a JSON *string* inside `result.stdout` (double-encoded).
-                    // An image metric buried in that string is invisible to
-                    // the direct check above — `stdout` is one opaque string
-                    // that neither starts with `data:image/` nor exceeds the
-                    // size ceiling — so without this descent the `$cached`
-                    // flow never fires and `sanitize` later textually mangles
-                    // the base64 into `[image data, N]`, destroying the bytes
-                    // (the `device get --metric image_data` → vision failure).
-                    // Parse the inner JSON, recurse so every slimmable leaf
-                    // becomes a `$cached` ref + cache entry, then store the
-                    // re-serialized string back. `stdout` stays a string, so
-                    // the shell result contract and `result_format` are
-                    // untouched.
-                    if let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(s.as_str()) {
-                        let before = *count;
-                        self.slim_value_recursive(&mut inner, path, count);
-                        if *count > before {
-                            if let Ok(reserialized) = serde_json::to_string(&inner) {
-                                *value = serde_json::Value::String(reserialized);
+                    // Stringified-JSON nesting (e.g. shell `stdout`): descend
+                    // first so buried `data:image/` leaves become `$cached` image
+                    // refs before checking overall byte size against `threshold_bytes`.
+                    if s.contains("data:image/") {
+                        if let Ok(mut inner) = serde_json::from_str::<serde_json::Value>(s.as_str())
+                        {
+                            let before = *count;
+                            self.slim_value_recursive(&mut inner, path, count, threshold_bytes);
+                            if *count > before {
+                                if let Ok(reserialized) = serde_json::to_string(&inner) {
+                                    *s = reserialized;
+                                }
                             }
                         }
                     }
+                    if s.len() > threshold_bytes {
+                        self.cache_and_replace_string(value, path, count);
+                    }
+                } else if s.len() > threshold_bytes {
+                    self.cache_and_replace_string(value, path, count);
                 }
             }
             serde_json::Value::Object(map) => {
@@ -2157,27 +2492,630 @@ impl LargeDataCache {
                     } else {
                         format!("{}.{}", path, k)
                     };
-                    self.slim_value_recursive(v, &child_path, count);
+                    self.slim_value_recursive(v, &child_path, count, threshold_bytes);
                 }
             }
             serde_json::Value::Array(arr) => {
                 for (i, v) in arr.iter_mut().enumerate() {
                     let child_path = format!("{}[{}]", path, i);
-                    self.slim_value_recursive(v, &child_path, count);
+                    self.slim_value_recursive(v, &child_path, count, threshold_bytes);
                 }
             }
             _ => {}
         }
     }
 
-    /// Decide whether a string is large enough (or image-like enough) to
-    /// warrant slimming. Image data URLs always trigger (keeping base64 out
-    /// of the prompt is an invariant). Other strings must exceed the
-    /// `SLIM_THRESHOLD_BYTES` ceiling — kept higher than `CACHE_THRESHOLD_BYTES`
-    /// so legitimate large text (configs, compact logs) still reaches the LLM
-    /// while truly bloated values get cached.
-    fn should_slim_string(s: &str) -> bool {
-        s.starts_with("data:image/") || s.len() > SLIM_THRESHOLD_BYTES
+    fn cache_and_replace_string(
+        &mut self,
+        value: &mut serde_json::Value,
+        path: &str,
+        count: &mut usize,
+    ) {
+        let Some(s) = value.as_str() else {
+            return;
+        };
+        let key = Self::make_cache_key(path, s);
+        let (kind, mime) = Self::classify_string(s);
+        let bytes = s.len();
+        let size_str = Self::humanize_bytes(bytes);
+        let cached_ref = format!("$cached:{}", key);
+
+        let content_type = if mime.starts_with("image/") {
+            mime.clone()
+        } else {
+            let detected = Self::detect_content_type(s);
+            if detected == "text/plain" {
+                mime.clone()
+            } else {
+                detected
+            }
+        };
+
+        let summary = if mime.starts_with("image/") {
+            format!(
+                "{kind} data ({mime}, {size}) cached as {ref} — pass this reference to the `vision` tool's `image` argument to analyze the content.",
+                kind = kind,
+                mime = mime,
+                size = size_str,
+                ref = cached_ref
+            )
+        } else if mime == "application/octet-stream" {
+            format!(
+                "{kind} ({size}) cached as {ref} — read it back with file_read(path=\"{ref}\", char_offset=0) in char_offset/char_length windows.",
+                kind = kind,
+                size = size_str,
+                ref = cached_ref
+            )
+        } else {
+            let total_chars = s.chars().count();
+            let digest = Self::build_large_payload_digest(s, DIGEST_MAX_CHARS);
+            format!(
+                "{kind} ({size}, {total_chars} chars) cached as {ref} — search via file_read(path=\"{ref}\", query=\"<keyword>\") or paginate via file_read(path=\"{ref}\", char_offset=0).\nDigest: {digest}",
+                kind = kind,
+                size = size_str,
+                total_chars = total_chars,
+                ref = cached_ref,
+                digest = digest
+            )
+        };
+
+        let cached = CachedLargeResult {
+            content_type,
+            data: s.to_string(),
+            size_bytes: bytes,
+            cached_at: chrono::Utc::now().timestamp(),
+            seq: next_cache_seq(),
+        };
+        self.entries.insert(key, cached);
+        *value = serde_json::Value::String(summary);
+        *count += 1;
+    }
+
+    /// Build a compact, anomaly-first structural digest for a large text or
+    /// JSON payload so the model sees counts, anomalies, numeric extrema, and
+    /// head/tail samples immediately without spending extra blind reads.
+    pub fn build_large_payload_digest(data: &str, max_chars: usize) -> String {
+        if max_chars == 0 {
+            return String::new();
+        }
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(data) {
+            if let Some((array_label, arr)) = Self::collect_primary_records(&json) {
+                return Self::truncate_chars(
+                    &Self::build_json_array_digest(array_label, &arr),
+                    max_chars,
+                );
+            }
+            return Self::truncate_chars(&Self::generic_json_summary(&json), max_chars);
+        }
+
+        // Plain-text / log digest: line count + high-signal error lines + head/tail.
+        let mut total_lines = 0usize;
+        let mut signal_lines: Vec<String> = Vec::new();
+        let mut last_signal_line: Option<String> = None;
+        let mut char_pos = 0usize;
+        for (idx, line) in data.lines().enumerate() {
+            total_lines += 1;
+            let lower = line.to_lowercase();
+            let is_signal = [
+                "error",
+                "fatal",
+                "panic",
+                "exception",
+                "failed",
+                "critical",
+                "offline",
+                "alarm",
+                "fault",
+                "traceback",
+                "overheat",
+                "warn",
+            ]
+            .iter()
+            .any(|kw| lower.contains(kw));
+            if is_signal {
+                let formatted = format!(
+                    "L{}@char{}: {}",
+                    idx + 1,
+                    char_pos,
+                    Self::truncate_chars(line.trim(), 140)
+                );
+                if signal_lines.len() < 5 {
+                    signal_lines.push(formatted);
+                } else {
+                    last_signal_line = Some(formatted);
+                }
+            }
+            char_pos += line.chars().count() + 1;
+        }
+        if let Some(last) = last_signal_line {
+            if signal_lines.last() != Some(&last) {
+                signal_lines.push(last);
+            }
+        }
+        let total_chars = data.chars().count();
+        let mut parts = vec![format!(
+            "lines={}, chars={}",
+            total_lines.max(1),
+            total_chars
+        )];
+        if !signal_lines.is_empty() {
+            parts.push(format!("highlights=[{}]", signal_lines.join(" | ")));
+        }
+        parts.push(format!("head={:?}", Self::truncate_chars(data, 180)));
+        if total_chars > 220 {
+            parts.push(format!("tail={:?}", Self::tail_chars(data, 240)));
+        }
+        Self::truncate_chars(&parts.join("; "), max_chars)
+    }
+
+    fn collect_primary_records(
+        value: &serde_json::Value,
+    ) -> Option<(&'static str, Vec<&serde_json::Value>)> {
+        const KNOWN_KEYS: &[&str] = &[
+            "devices",
+            "agents",
+            "rules",
+            "messages",
+            "alerts",
+            "extensions",
+            "points",
+            "readings",
+            "history",
+            "values",
+            "items",
+            "records",
+            "logs",
+            "events",
+        ];
+
+        // 1. NeoMind `device list` grouped shape:
+        //    { types: [{ type, devices: { list: [...] } }], ungrouped: [...] }
+        let grouped_root = value
+            .get("data")
+            .filter(|d| d.get("types").is_some())
+            .unwrap_or(value);
+        if let Some(types) = grouped_root.get("types").and_then(|v| v.as_array()) {
+            let mut devices: Vec<&serde_json::Value> = Vec::new();
+            for group in types {
+                if let Some(list) = group
+                    .get("devices")
+                    .and_then(|d| d.get("list"))
+                    .and_then(|l| l.as_array())
+                {
+                    devices.extend(list.iter());
+                } else if let Some(arr) = group.get("devices").and_then(|d| d.as_array()) {
+                    devices.extend(arr.iter());
+                }
+            }
+            if let Some(ungrouped) = grouped_root.get("ungrouped").and_then(|v| v.as_array()) {
+                devices.extend(ungrouped.iter());
+            }
+            if !devices.is_empty() {
+                return Some(("devices", devices));
+            }
+        }
+
+        // 2. Direct array at root
+        if let Some(arr) = value.as_array() {
+            return Some(("items", arr.iter().collect()));
+        }
+
+        let obj = value.as_object()?;
+        // 3. Known array keys (direct or `<key>.list`) on root or `data`
+        for container in [Some(obj), obj.get("data").and_then(|v| v.as_object())]
+            .into_iter()
+            .flatten()
+        {
+            for key in KNOWN_KEYS {
+                if let Some(arr) = container.get(*key).and_then(|v| v.as_array()) {
+                    return Some((key, arr.iter().collect()));
+                }
+                if let Some(arr) = container
+                    .get(*key)
+                    .and_then(|v| v.get("list"))
+                    .and_then(|l| l.as_array())
+                {
+                    return Some((key, arr.iter().collect()));
+                }
+            }
+        }
+
+        // 4. Fallback: largest array recursively up to depth 3
+        Self::find_largest_array(value, 0).map(|a| ("items", a.iter().collect()))
+    }
+
+    fn find_largest_array(value: &serde_json::Value, depth: usize) -> Option<&[serde_json::Value]> {
+        if depth > 3 {
+            return None;
+        }
+        match value {
+            serde_json::Value::Array(arr) => Some(arr.as_slice()),
+            serde_json::Value::Object(map) => {
+                let mut best: Option<&[serde_json::Value]> = None;
+                for v in map.values() {
+                    if let Some(cand) = Self::find_largest_array(v, depth + 1) {
+                        if best.is_none_or(|b| cand.len() > b.len()) {
+                            best = Some(cand);
+                        }
+                    }
+                }
+                best
+            }
+            _ => None,
+        }
+    }
+
+    fn build_json_array_digest(label: &str, arr: &[&serde_json::Value]) -> String {
+        if arr.is_empty() {
+            return format!("{label}=0 []");
+        }
+        let mut status_counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        let mut num_min: Option<(f64, String)> = None;
+        let mut num_max: Option<(f64, String)> = None;
+        let mut first_val: Option<f64> = None;
+        let mut last_val: Option<f64> = None;
+        let mut abnormal_indices: Vec<usize> = Vec::new();
+
+        for (idx, item) in arr.iter().enumerate() {
+            if let Some(obj) = item.as_object() {
+                for key in ["status", "state", "level", "severity", "health"] {
+                    if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                        *status_counts.entry(s.to_string()).or_insert(0) += 1;
+                        break;
+                    }
+                }
+                if let Some(v) = obj
+                    .get("value")
+                    .or_else(|| obj.get("v"))
+                    .and_then(|n| n.as_f64())
+                {
+                    if first_val.is_none() {
+                        first_val = Some(v);
+                    }
+                    last_val = Some(v);
+                    let ts = obj
+                        .get("timestamp")
+                        .or_else(|| obj.get("ts"))
+                        .map(|t| t.to_string())
+                        .unwrap_or_default();
+                    if num_min.as_ref().is_none_or(|(m, _)| v < *m) {
+                        num_min = Some((v, ts.clone()));
+                    }
+                    if num_max.as_ref().is_none_or(|(m, _)| v > *m) {
+                        num_max = Some((v, ts));
+                    }
+                }
+            }
+            if Self::is_json_item_abnormal(item) {
+                abnormal_indices.push(idx);
+            }
+        }
+
+        let mut parts = vec![format!("{label}={}", arr.len())];
+        if !status_counts.is_empty() {
+            let mut sorted: Vec<(String, usize)> = status_counts.into_iter().collect();
+            sorted.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let dist: Vec<String> = sorted
+                .into_iter()
+                .take(6)
+                .map(|(k, c)| format!("{k}:{c}"))
+                .collect();
+            parts.push(format!("states=[{}]", dist.join(", ")));
+        }
+        if let (Some((min_v, min_ts)), Some((max_v, max_ts))) = (&num_min, &num_max) {
+            let first_s = first_val.map(|v| format!("{v}")).unwrap_or_default();
+            let last_s = last_val.map(|v| format!("{v}")).unwrap_or_default();
+            let max_note = if max_ts.is_empty() {
+                format!("{max_v}")
+            } else {
+                format!("{max_v}@{max_ts}")
+            };
+            let min_note = if min_ts.is_empty() {
+                format!("{min_v}")
+            } else {
+                format!("{min_v}@{min_ts}")
+            };
+            parts.push(format!(
+                "range=[min={min_note}, max={max_note}, first={first_s}, last={last_s}]"
+            ));
+        }
+        if !abnormal_indices.is_empty() {
+            let rendered: Vec<String> = abnormal_indices
+                .iter()
+                .take(8)
+                .map(|&idx| format!("[idx={idx}] {}", Self::render_compact_item(arr[idx], 110)))
+                .collect();
+            parts.push(format!(
+                "abnormal={}/{}: [{}]",
+                abnormal_indices.len(),
+                arr.len(),
+                rendered.join("; ")
+            ));
+        }
+
+        let mut sample_indices: Vec<usize> = Vec::new();
+        for idx in [
+            0,
+            1,
+            arr.len().saturating_sub(2),
+            arr.len().saturating_sub(1),
+        ] {
+            if idx < arr.len()
+                && !sample_indices.contains(&idx)
+                && !abnormal_indices.iter().take(8).any(|&a| a == idx)
+            {
+                sample_indices.push(idx);
+            }
+        }
+        if !sample_indices.is_empty() {
+            let samples: Vec<String> = sample_indices
+                .into_iter()
+                .map(|idx| format!("[idx={idx}] {}", Self::render_compact_item(arr[idx], 95)))
+                .collect();
+            parts.push(format!("head_tail=[{}]", samples.join("; ")));
+        }
+        parts.join(" | ")
+    }
+
+    fn is_json_item_abnormal(item: &serde_json::Value) -> bool {
+        let Some(obj) = item.as_object() else {
+            return false;
+        };
+        for key in ["status", "state", "health"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                let lower = s.to_lowercase();
+                if [
+                    "offline",
+                    "error",
+                    "fault",
+                    "failed",
+                    "critical",
+                    "alert",
+                    "alarm",
+                    "warning",
+                    "warn",
+                    "degraded",
+                    "unhealthy",
+                    "disconnected",
+                    "timeout",
+                    "triggered",
+                    "abnormal",
+                    "overheat",
+                ]
+                .iter()
+                .any(|kw| lower.contains(kw))
+                {
+                    return true;
+                }
+            }
+        }
+        for key in ["level", "severity"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                let lower = s.to_lowercase();
+                if ["error", "critical", "fatal", "warn", "warning", "alert"]
+                    .iter()
+                    .any(|kw| lower.contains(kw))
+                {
+                    return true;
+                }
+            }
+        }
+        for key in ["error", "fault", "alarm", "alert"] {
+            if let Some(v) = obj.get(key) {
+                match v {
+                    serde_json::Value::Bool(true) | serde_json::Value::Object(_) => return true,
+                    serde_json::Value::String(s) if !s.trim().is_empty() => return true,
+                    _ => {}
+                }
+            }
+        }
+        if obj.get("success").and_then(|v| v.as_bool()) == Some(false)
+            || obj.get("ok").and_then(|v| v.as_bool()) == Some(false)
+            || obj.get("anomaly").and_then(|v| v.as_bool()) == Some(true)
+        {
+            return true;
+        }
+        for key in ["name", "id", "message", "description", "reason", "summary"] {
+            if let Some(s) = obj.get(key).and_then(|v| v.as_str()) {
+                let lower = s.to_lowercase();
+                if [
+                    "critical",
+                    "fault",
+                    "overheat",
+                    "offline",
+                    "error",
+                    "alarm",
+                    "alert",
+                    "failed",
+                    "panic",
+                    "exception",
+                ]
+                .iter()
+                .any(|kw| lower.contains(kw))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    fn render_compact_item(item: &serde_json::Value, max_chars: usize) -> String {
+        if let Some(obj) = item.as_object() {
+            let mut fields = Vec::new();
+            for key in [
+                "id",
+                "device_id",
+                "name",
+                "status",
+                "state",
+                "level",
+                "severity",
+                "type",
+                "device_type",
+                "value",
+                "v",
+                "error",
+                "message",
+            ] {
+                if let Some(v) = obj.get(key) {
+                    let vs = match v {
+                        serde_json::Value::String(s) => Self::truncate_chars(s, 36),
+                        other => Self::truncate_chars(&other.to_string(), 24),
+                    };
+                    fields.push(format!("{key}={vs}"));
+                }
+            }
+            if !fields.is_empty() {
+                return Self::truncate_chars(&fields.join(", "), max_chars);
+            }
+        }
+        Self::truncate_chars(&item.to_string(), max_chars)
+    }
+
+    fn parse_search_terms(query: &str) -> Vec<String> {
+        if query.contains('|') {
+            query
+                .split('|')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect()
+        } else {
+            vec![query.trim().to_lowercase()]
+        }
+    }
+
+    fn text_matches_query(haystack_lower: &str, query: &str, and_tokens: bool) -> bool {
+        if query.contains('|') {
+            return query
+                .split('|')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .any(|term| haystack_lower.contains(&term));
+        }
+        if and_tokens {
+            return query
+                .split_whitespace()
+                .map(|t| t.to_lowercase())
+                .all(|tok| haystack_lower.contains(&tok));
+        }
+        haystack_lower.contains(&query.trim().to_lowercase())
+    }
+
+    fn match_json_array_indices(
+        arr: &[&serde_json::Value],
+        query: &str,
+        and_tokens: bool,
+    ) -> Vec<usize> {
+        arr.iter()
+            .enumerate()
+            .filter_map(|(idx, item)| {
+                let s = item.to_string().to_lowercase();
+                Self::text_matches_query(&s, query, and_tokens).then_some(idx)
+            })
+            .collect()
+    }
+
+    fn match_text_lines<'a>(
+        lines: &'a [(usize, &'a str)],
+        query: &str,
+        and_tokens: bool,
+    ) -> Vec<(usize, usize, &'a str)> {
+        lines
+            .iter()
+            .enumerate()
+            .filter_map(|(line_idx, (char_offset, line))| {
+                let lower = line.to_lowercase();
+                Self::text_matches_query(&lower, query, and_tokens).then_some((
+                    line_idx,
+                    *char_offset,
+                    *line,
+                ))
+            })
+            .collect()
+    }
+
+    fn collect_single_line_match_spans(
+        data: &str,
+        data_lower: &str,
+        terms: &[String],
+    ) -> Vec<(usize, String)> {
+        let mut byte_positions: Vec<usize> = Vec::new();
+        for term in terms {
+            if term.is_empty() {
+                continue;
+            }
+            for (pos, _) in data_lower.match_indices(term.as_str()) {
+                byte_positions.push(pos);
+            }
+        }
+        if byte_positions.is_empty() {
+            return Vec::new();
+        }
+        byte_positions.sort_unstable();
+        byte_positions.dedup();
+
+        // Map `data_lower` byte positions back to original character indices in
+        // a single O(N) pass so Unicode case-expansion (`'İ'` 2→3 bytes,
+        // `'K'` 3→1 byte) never shifts match spans and many hits remain O(N).
+        let mut orig_char_bytes = Vec::with_capacity(data.len() / 2 + 2);
+        let mut matched_orig_chars = Vec::with_capacity(byte_positions.len());
+        let mut cur_lower_byte = 0usize;
+        let mut pos_idx = 0usize;
+
+        for (orig_char_idx, (orig_byte, ch)) in data.char_indices().enumerate() {
+            orig_char_bytes.push(orig_byte);
+            let lower_char_bytes: usize = ch.to_lowercase().map(|lc| lc.len_utf8()).sum();
+            let lower_char_end = cur_lower_byte + lower_char_bytes;
+            while pos_idx < byte_positions.len() && byte_positions[pos_idx] < lower_char_end {
+                matched_orig_chars.push(orig_char_idx);
+                pos_idx += 1;
+            }
+            cur_lower_byte = lower_char_end;
+        }
+        let total_chars = orig_char_bytes.len();
+        orig_char_bytes.push(data.len());
+        while pos_idx < byte_positions.len() && total_chars > 0 {
+            matched_orig_chars.push(total_chars - 1);
+            pos_idx += 1;
+        }
+
+        let mut snippets = Vec::new();
+        let mut last_end_char: Option<usize> = None;
+        for match_char in matched_orig_chars {
+            if last_end_char.is_some_and(|prev_end| match_char < prev_end) {
+                continue;
+            }
+            let win_start_char = match_char.saturating_sub(160);
+            let win_end_char = (win_start_char + 320).min(total_chars);
+            let snippet =
+                data[orig_char_bytes[win_start_char]..orig_char_bytes[win_end_char]].to_string();
+            last_end_char = Some(win_end_char);
+            snippets.push((win_start_char, snippet));
+        }
+        snippets
+    }
+
+    fn truncate_chars(s: &str, max_chars: usize) -> String {
+        if s.chars().count() <= max_chars {
+            return s.to_string();
+        }
+        if max_chars <= 3 {
+            return s.chars().take(max_chars).collect();
+        }
+        let mut out: String = s.chars().take(max_chars - 3).collect();
+        out.push_str("...");
+        out
+    }
+
+    fn tail_chars(s: &str, max_chars: usize) -> String {
+        let total = s.chars().count();
+        if total <= max_chars {
+            return s.to_string();
+        }
+        let skip = total - max_chars;
+        s.chars().skip(skip).collect()
     }
 
     /// Classify a large string into (kind, mime) for the summary.
@@ -3865,6 +4803,291 @@ mod tests {
             .resolve_reference(&format!("$cached:{}", ref2))
             .is_some());
     }
+
+    #[test]
+    fn slim_threshold_scales_with_context_window() {
+        assert_eq!(LargeDataCache::slim_threshold_for_context(8_192), 12 * 1024);
+        assert_eq!(
+            LargeDataCache::slim_threshold_for_context(16_384),
+            12 * 1024
+        );
+        assert_eq!(
+            LargeDataCache::slim_threshold_for_context(32_768),
+            24 * 1024
+        );
+        assert_eq!(
+            LargeDataCache::slim_threshold_for_context(65_536),
+            40 * 1024
+        );
+        assert_eq!(
+            LargeDataCache::slim_threshold_for_context(131_072),
+            SLIM_THRESHOLD_BYTES
+        );
+        assert_eq!(
+            LargeDataCache::slim_threshold_for_context(262_144),
+            SLIM_THRESHOLD_BYTES
+        );
+    }
+
+    #[test]
+    fn slim_tool_result_for_context_slims_160_device_stdout_and_surfaces_tail_anomalies() {
+        let mut devices = Vec::with_capacity(160);
+        for i in 0..160usize {
+            let (id, name, status) = if i == 145 {
+                ("chiller-145", "Chiller-145-CRITICAL-OVERHEAT", "online")
+            } else if i == 152 {
+                ("valve-152", "Valve-152-FAULT-OFFLINE", "offline")
+            } else {
+                ("normal", "常规节点", "online")
+            };
+            let real_id = if id == "normal" {
+                format!("node-{i:03}")
+            } else {
+                id.to_string()
+            };
+            devices.push(serde_json::json!({
+                "device_id": real_id,
+                "name": format!("{name}-{i:03}"),
+                "status": status,
+                "device_type": "env-sensor",
+                "adapter_type": "mqtt",
+            }));
+        }
+        let stdout =
+            serde_json::json!({ "success": true, "data": { "devices": devices } }).to_string();
+        assert!(
+            stdout.len() > 14 * 1024 && stdout.len() < 40 * 1024,
+            "test fixture size={} bytes should sit between 12KB and 40KB",
+            stdout.len()
+        );
+
+        let mut cache = LargeDataCache::new();
+        let mut val = serde_json::json!({
+            "exit_code": 0,
+            "stdout": stdout,
+            "stderr": "",
+            "command": "neomind device list",
+            "timed_out": false
+        });
+        let slimmed = cache.slim_tool_result_for_context(&mut val, "shell", 16_384);
+        assert_eq!(slimmed, 1, "16K window must slim >12KB stdout");
+        let summary = val["stdout"].as_str().expect("stdout stays a string");
+        assert!(summary.contains("$cached:"), "{summary}");
+        assert!(summary.contains("devices=160"), "{summary}");
+        assert!(summary.contains("chiller-145"), "tail anomaly 1: {summary}");
+        assert!(summary.contains("valve-152"), "tail anomaly 2: {summary}");
+        assert!(summary.contains("query="), "search hint present: {summary}");
+        assert!(
+            summary.len() < 2_200,
+            "digest bounded: {} bytes",
+            summary.len()
+        );
+    }
+
+    #[test]
+    fn slim_tool_result_for_context_slims_direct_large_json_array_and_preserves_metadata() {
+        let mut items = Vec::with_capacity(260);
+        for i in 0..260usize {
+            items.push(serde_json::json!({
+                "id": format!("sensor-{i:03}"),
+                "status": if i == 171 { "critical" } else { "online" },
+                "value": if i == 171 { 99.5 } else { 22.0 },
+                "unit": "C"
+            }));
+        }
+        let mut val = serde_json::json!({
+            "success": true,
+            "total": 260,
+            "items": items
+        });
+        let mut cache = LargeDataCache::new();
+        let slimmed = cache.slim_tool_result_for_context(&mut val, "sensor_dump", 16_384);
+        assert_eq!(slimmed, 1);
+        assert_eq!(val["success"], serde_json::json!(true));
+        assert_eq!(val["total"], serde_json::json!(260));
+        let cref = val["_cached_ref"].as_str().expect("_cached_ref present");
+        assert!(cref.starts_with("$cached:sensor_dump#"));
+        let digest = val["_digest"].as_str().expect("_digest present");
+        assert!(digest.contains("sensor-171"), "{digest}");
+        assert!(digest.contains("max=99.5"), "{digest}");
+
+        // And searching the cached payload finds sensor-171 directly!
+        let found = cache.file_read_cached_search(cref, "critical", None);
+        assert!(found.success);
+        assert_eq!(found.data["match_count"], serde_json::json!(1));
+        let matches = found.data["matches"].as_array().unwrap();
+        assert!(matches[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("sensor-171"));
+    }
+
+    #[test]
+    fn slim_tool_result_for_context_skips_file_read_cached_windows() {
+        let mut cache = LargeDataCache::new();
+        let mut read_back = serde_json::json!({
+            "reference": "$cached:shell.stdout#12345678",
+            "content": "a".repeat(20_000),
+            "total_chars": 20_000,
+        });
+        let n = cache.slim_tool_result_for_context(&mut read_back, "file_read", 16_384);
+        assert_eq!(n, 0, "file_read $cached windows must never be re-cached");
+        assert_eq!(read_back["content"].as_str().unwrap().len(), 20_000);
+    }
+
+    #[test]
+    fn search_cached_matches_single_line_json_records_and_or_queries() {
+        let mut cache = LargeDataCache::new();
+        let mut items = Vec::with_capacity(420);
+        for i in 0..420usize {
+            items.push(serde_json::json!({
+                "id": format!("dev-{i:03}"),
+                "status": match i {
+                    140 => "offline",
+                    188 => "fault",
+                    _ => "online"
+                }
+            }));
+        }
+        let payload = serde_json::json!({ "devices": items }).to_string();
+        assert!(payload.len() > 12 * 1024, "len={}", payload.len());
+        // Directly populate via slimming or store:
+        let mut val = serde_json::json!({ "stdout": payload });
+        cache.slim_tool_result_for_context(&mut val, "shell", 16_384);
+        let key = val["stdout"]
+            .as_str()
+            .unwrap()
+            .split("$cached:")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string();
+        let res = cache
+            .search_cached(&format!("$cached:{key}"), "offline|fault", Some(10))
+            .expect("search should succeed");
+        assert_eq!(res.total_matches, 2);
+        assert_eq!(res.returned_matches, 2);
+        assert_eq!(res.matches[0].index, Some(140));
+        assert_eq!(res.matches[1].index, Some(188));
+    }
+
+    #[test]
+    fn search_cached_matches_multiline_logs_with_offsets() {
+        let mut cache = LargeDataCache::new();
+        let mut log = String::new();
+        for i in 1..=2_500usize {
+            if i == 2_410 {
+                log.push_str("2026-12-05T04:00:00Z ERROR pump-09 pressure critical\n");
+            } else {
+                log.push_str(&format!("2026-12-05T03:00:00Z INFO heartbeat ok #{i:04}\n"));
+            }
+        }
+        let mut val = serde_json::json!({ "log": log });
+        cache.slim_tool_result_for_context(&mut val, "shell", 16_384);
+        let summary = val["log"].as_str().unwrap();
+        assert!(
+            summary.contains("L2410@"),
+            "digest must surface error line: {summary}"
+        );
+        let key = summary
+            .split("$cached:")
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .to_string();
+        let out =
+            cache.file_read_cached_search(&format!("$cached:{key}"), "pump-09 critical", None);
+        assert!(out.success);
+        assert_eq!(out.data["match_count"], serde_json::json!(1));
+        assert_eq!(out.data["matches"][0]["line"], serde_json::json!(2410));
+    }
+
+    #[test]
+    fn slim_tool_result_for_context_handles_grouped_device_list_types_shape() {
+        let mut list = Vec::with_capacity(220);
+        for i in 0..218usize {
+            list.push(serde_json::json!({
+                "id": format!("batch-sensor-{i:03}"),
+                "name": format!("园区批产传感节点-{i:03}"),
+                "status": "online",
+                "online": true,
+                "transport_connected": true
+            }));
+        }
+        list.push(serde_json::json!({
+            "id": "chiller-168",
+            "name": "Chiller-168-CRITICAL-OVERHEAT",
+            "status": "online",
+            "online": true,
+            "transport_connected": true
+        }));
+        list.push(serde_json::json!({
+            "id": "valve-174",
+            "name": "Valve-174-FAULT-OFFLINE",
+            "status": "offline",
+            "online": false,
+            "transport_connected": false
+        }));
+        let cli_resp = serde_json::json!({
+            "success": true,
+            "data": {
+                "summary": { "total": 220, "returned": 220, "online": 219, "offline": 1, "type_count": 1 },
+                "types": [
+                    {
+                        "type": "env-sensor",
+                        "online": 219,
+                        "offline": 1,
+                        "devices": { "list": list }
+                    }
+                ],
+                "ungrouped": []
+            }
+        });
+        let stdout = cli_resp.to_string();
+        assert!(stdout.len() > 26_000, "fixture len={}", stdout.len());
+
+        for max_ctx in [16_384usize, 32_768usize] {
+            let mut cache = LargeDataCache::new();
+            let mut val = serde_json::json!({
+                "exit_code": 0,
+                "stdout": stdout.clone(),
+                "stderr": "",
+                "command": "neomind device list",
+                "timed_out": false
+            });
+            let slimmed = cache.slim_tool_result_for_context(&mut val, "shell", max_ctx);
+            assert_eq!(slimmed, 1, "ctx={max_ctx} must slim grouped device list");
+            let summary = val["stdout"].as_str().expect("stdout stays a string");
+            assert!(summary.contains("devices=220"), "{summary}");
+            assert!(
+                summary.contains("chiller-168"),
+                "digest must surface chiller-168: {summary}"
+            );
+            assert!(
+                summary.contains("valve-174"),
+                "digest must surface valve-174: {summary}"
+            );
+
+            let key = summary
+                .split("$cached:")
+                .nth(1)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap();
+            let found = cache.file_read_cached_search(
+                &format!("$cached:{key}"),
+                "chiller-168|valve-174",
+                None,
+            );
+            assert!(found.success);
+            assert_eq!(found.data["match_count"], serde_json::json!(2));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -4005,5 +5228,36 @@ mod image_reference_tests {
             other => panic!("expected parts, got {:?}", other),
         };
         assert_eq!(parts.len(), 2, "text + one image part");
+    }
+
+    #[test]
+    fn search_cached_single_line_handles_unicode_case_expansion_and_many_matches() {
+        // Prepend many Turkish dotted capital 'İ' (2 UTF-8 bytes -> 3 lowercased
+        // bytes "i\u{0307}") to verify `data_lower` byte growth never shifts the
+        // extracted window away from the target hit.
+        let prefix = "İ".repeat(400);
+        let tail_hits = " hitme".repeat(1200);
+        let single_line = format!(
+            "{} {} TARGET_CANARY_TOKEN {}",
+            prefix,
+            "pad_".repeat(120),
+            tail_hits
+        );
+        let lower = single_line.to_lowercase();
+        let snippets = LargeDataCache::collect_single_line_match_spans(
+            &single_line,
+            &lower,
+            &["target_canary_token".to_string(), "hitme".to_string()],
+        );
+        assert!(
+            snippets
+                .iter()
+                .any(|(_, s)| s.contains("TARGET_CANARY_TOKEN")),
+            "window must contain exact matched token despite heavy Unicode case expansion: {snippets:?}"
+        );
+        assert!(
+            snippets.len() >= 2,
+            "multiple distant hits should produce multiple non-overlapping windows"
+        );
     }
 }

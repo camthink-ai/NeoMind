@@ -395,18 +395,28 @@ impl Agent {
                                 );
                             }
                         }
+                        let env_cap = std::env::var("NEOMIND_MAX_CONTEXT")
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(usize::MAX);
+                        let max_ctx =
+                            crate::llm_backends::instance_manager::resolve_probed_max_context(
+                                stored.as_ref().and_then(|c| c.max_context).unwrap_or(0),
+                                d.max_context,
+                                env_cap,
+                            );
                         tracing::info!(
                             multimodal,
                             thinking,
                             tools = d.supports_tools,
-                            max_ctx = d.max_context,
+                            max_ctx,
                             "OllamaRuntime capabilities resolved from /api/show"
                         );
                         runtime = runtime.with_capabilities_override(
                             multimodal,
                             thinking,
                             d.supports_tools,
-                            d.max_context,
+                            max_ctx,
                         );
                     }
                     (None, Some(caps)) => {
@@ -686,18 +696,28 @@ impl Agent {
                                 );
                             }
                         }
+                        let env_cap = std::env::var("NEOMIND_MAX_CONTEXT")
+                            .ok()
+                            .and_then(|v| v.parse::<usize>().ok())
+                            .unwrap_or(usize::MAX);
+                        let max_ctx =
+                            crate::llm_backends::instance_manager::resolve_probed_max_context(
+                                stored.as_ref().and_then(|c| c.max_context).unwrap_or(0),
+                                d.max_context,
+                                env_cap,
+                            );
                         tracing::info!(
                             multimodal,
                             thinking,
                             tools = d.supports_tools,
-                            max_ctx = d.max_context,
+                            max_ctx,
                             "LlamaCppRuntime capabilities resolved from /props"
                         );
                         runtime = runtime.with_capabilities_override(
                             multimodal,
                             thinking,
                             d.supports_tools,
-                            d.max_context,
+                            max_ctx,
                         );
                     }
                     (None, Some(caps)) => {

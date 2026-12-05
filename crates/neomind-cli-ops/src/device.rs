@@ -7,8 +7,9 @@ use std::collections::BTreeMap;
 
 /// Maximum devices before skipping metric enrichment (token budget protection).
 const MAX_DEVICES_FOR_ENRICHMENT: usize = 50;
-/// Maximum devices shown per type group before truncation.
-const MAX_DEVICES_PER_TYPE: usize = 20;
+/// Maximum devices shown per type group before truncation (large payloads
+/// are safely slimmed into `$cached:` digests downstream by the agent).
+const MAX_DEVICES_PER_TYPE: usize = 500;
 
 /// List devices grouped by type with metric schema and example values.
 ///
@@ -24,7 +25,7 @@ pub async fn list_devices(
     status: Option<&str>,
     summary: bool,
 ) -> Result<CliResponse> {
-    let mut path = "/devices?limit=100".to_string();
+    let mut path = "/devices?limit=500".to_string();
     if let Some(dt) = device_type {
         path.push_str(&format!("&device_type={}", dt));
     }
@@ -707,11 +708,37 @@ fn build_example(current_data: &serde_json::Value) -> (serde_json::Value, serde_
     (json!(field_names), json!(command_names))
 }
 
-/// Build device list for a type group, truncated to MAX_DEVICES_PER_TYPE.
+fn is_priority_anomaly_device(d: &serde_json::Value) -> bool {
+    if !device_is_online(d) {
+        return true;
+    }
+    for key in ["name", "status"] {
+        if let Some(s) = d.get(key).and_then(|v| v.as_str()) {
+            let lower = s.to_lowercase();
+            if [
+                "offline", "error", "fault", "critical", "overheat", "alarm", "alert", "warn",
+            ]
+            .iter()
+            .any(|kw| lower.contains(kw))
+            {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Build device list for a type group, prioritizing abnormal/offline devices
+/// first and capping at MAX_DEVICES_PER_TYPE.
 fn build_device_list(devs: &[serde_json::Value]) -> serde_json::Value {
     let total = devs.len();
-    let list: Vec<serde_json::Value> = devs
+    let mut prioritized: Vec<&serde_json::Value> = devs
         .iter()
+        .filter(|d| is_priority_anomaly_device(d))
+        .collect();
+    prioritized.extend(devs.iter().filter(|d| !is_priority_anomaly_device(d)));
+    let list: Vec<serde_json::Value> = prioritized
+        .into_iter()
         .take(MAX_DEVICES_PER_TYPE)
         .map(compact_device_entry)
         .collect();
@@ -3077,5 +3104,44 @@ mod tests {
             join_history_metrics(&["vibration_mm_s".into(), " temp_c , vibration_mm_s ".into()]),
             Some("vibration_mm_s,temp_c".to_string())
         );
+    }
+
+    #[test]
+    fn build_device_list_retains_large_fleet_and_prioritizes_anomalies() {
+        let mut devs = Vec::with_capacity(180);
+        for i in 0..178usize {
+            devs.push(json!({
+                "id": format!("node-{i:03}"),
+                "name": format!("Normal-{i:03}"),
+                "status": "online",
+                "online": true
+            }));
+        }
+        devs.push(json!({
+            "id": "chiller-168",
+            "name": "Chiller-168-CRITICAL-OVERHEAT",
+            "status": "online",
+            "online": true
+        }));
+        devs.push(json!({
+            "id": "valve-174",
+            "name": "Valve-174-FAULT-OFFLINE",
+            "status": "offline",
+            "online": false
+        }));
+
+        let built = build_device_list(&devs);
+        let list = built["list"].as_array().unwrap();
+        assert_eq!(
+            list.len(),
+            180,
+            "all 180 devices must be retained (no silent cap at 20)"
+        );
+        assert!(built.get("truncated").is_none());
+        let first_two: Vec<&str> = list[..2]
+            .iter()
+            .map(|d| d["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(first_two, vec!["chiller-168", "valve-174"]);
     }
 }

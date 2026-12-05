@@ -90,19 +90,40 @@ pub(crate) fn build_context_window_with_summary_marked(
     // Recent user instructions stay verbatim even when their surrounding
     // tool history is summarized. They still count against the window budget.
     let protected_users = protected_user_indices(messages);
+    let latest_user_idx = messages.iter().rposition(|m| m.role == "user");
+    let covered_protected_token_cap = covered_protected_user_token_cap(history_budget);
 
     // Filter out summarized messages if summary exists
-    let filtered: Vec<AgentMessage> =
+    let raw_filtered: Vec<AgentMessage> =
         if let (Some(_summary), Some(up_to)) = (summary, summary_up_to_index) {
             messages
                 .iter()
                 .enumerate()
-                .filter(|(i, _)| (*i as u64) > up_to || protected_users.contains(i))
+                .filter(|(i, msg)| {
+                    (*i as u64) > up_to
+                        || (protected_users.contains(i)
+                            && (Some(*i) == latest_user_idx
+                                || estimate_message_tokens(msg) <= covered_protected_token_cap))
+                })
                 .map(|(_, msg)| msg.clone())
                 .collect()
         } else {
             messages.to_vec()
         };
+    // Defensive guard: never emit an orphan `role == "tool"` message without
+    // a preceding `role == "assistant"` in its contiguous tool block.
+    let mut filtered = Vec::with_capacity(raw_filtered.len());
+    let mut prev_allows_tool = false;
+    for msg in raw_filtered {
+        if msg.role == "tool" {
+            if prev_allows_tool {
+                filtered.push(msg);
+            }
+            continue;
+        }
+        prev_allows_tool = msg.role == "assistant";
+        filtered.push(msg);
+    }
 
     let filtered_tokens: usize = filtered.iter().map(estimate_message_tokens).sum();
     let estimated_before = filtered_tokens.saturating_add(summary_tokens);
@@ -118,12 +139,11 @@ pub(crate) fn build_context_window_with_summary_marked(
     // Inject summary as a system message at the beginning (after any existing system messages)
     if let Some(summary_text) = summary {
         if !summary_text.is_empty() {
-            // Drop verbatim entries still present as live protected users so
-            // the same wording is not billed twice (store keeps them; inject
-            // is the polish point).
-            let live_user_bodies: Vec<String> = protected_users
+            // Drop verbatim entries still present as live messages in `result`
+            // (never check pre-trim `messages`, which kept stripped/reclaimed
+            // bulky protected users from recovering their verbatim anchor).
+            let live_user_bodies: Vec<String> = result
                 .iter()
-                .filter_map(|&i| messages.get(i))
                 .filter(|m| m.role == "user")
                 .map(|m| m.content.trim().replace('\n', " "))
                 .filter(|s| !s.is_empty())
@@ -189,12 +209,26 @@ fn agent_group_is_complete_tool_interaction(group: &[AgentMessage]) -> bool {
 }
 
 /// Latest complete tool result plus its absolute index in `messages`.
+///
+/// Protects tool feedback from the active loop (`0` subsequent user messages)
+/// or an immediate follow-up turn (`1` subsequent user message, e.g. retry).
+/// Ancient tool results buried `>= 2` user turns back no longer trigger
+/// `force_budget_recover` or strip tools on unrelated newer turns.
 fn latest_complete_tool_result_indexed(
     messages: &[AgentMessage],
 ) -> Option<(usize, &AgentMessage)> {
     let mut i = messages.len();
+    let mut subsequent_users = 0usize;
     while i > 0 {
         let end = i - 1;
+        if messages[end].role == "user" {
+            subsequent_users += 1;
+            if subsequent_users >= 2 {
+                return None;
+            }
+            i = end;
+            continue;
+        }
         if messages[end].role != "tool" {
             i = end;
             continue;
@@ -356,6 +390,31 @@ fn compress_agent_tool_group(
         }
     }
     let cost: usize = out.iter().map(estimate_message_tokens).sum();
+    if cost > max_tokens {
+        for msg in &mut out {
+            if msg.role == "assistant" {
+                if let Some(calls) = msg.tool_calls.as_mut() {
+                    for call in calls {
+                        let arg_chars = serde_json::to_string(&call.arguments)
+                            .map(|s| s.chars().count())
+                            .unwrap_or(0);
+                        if arg_chars > 240 {
+                            call.arguments = serde_json::json!({
+                                "_compacted_args": true,
+                                "orig_chars": arg_chars,
+                            });
+                        }
+                        call.result = None;
+                    }
+                }
+                if msg.content.chars().count() > 160 {
+                    let preview: String = msg.content.chars().take(160).collect();
+                    msg.content = format!("{preview}… [compacted for hard budget]").into();
+                }
+            }
+        }
+    }
+    let cost: usize = out.iter().map(estimate_message_tokens).sum();
     (cost <= max_tokens).then(|| stamp_group_by_call_position(out, group_start))
 }
 
@@ -383,8 +442,12 @@ fn digest_older_group(group: &[AgentMessage]) -> Vec<AgentMessage> {
                         "write_status=unknown — do not claim sent/displayed"
                     }
                 };
+                let cached_note =
+                    crate::agent::history_select::extract_cached_data_ref(msg.content.as_ref())
+                        .map(|r| format!(" cached_ref={r}."))
+                        .unwrap_or_default();
                 let stub = format!(
-                    "[compacted older tool] Previously called {name}. {status}. Full body omitted for hard budget; do not repeat or replay writes."
+                    "[compacted older tool] Previously called {name}. {status}.{cached_note} Full body omitted for hard budget; do not repeat or replay writes."
                 );
                 out.push(AgentMessage {
                     content: stub.into(),
@@ -698,6 +761,16 @@ pub fn protected_user_indices(messages: &[AgentMessage]) -> std::collections::Ha
         .collect()
 }
 
+/// Maximum estimated tokens for a covered (`i <= up_to`, non-latest)
+/// protected user message to stay verbatim in the live context window.
+///
+/// Short user instructions/corrections remain verbatim; bulky pastes above
+/// this cap are reclaimed from live history and carried by the summary +
+/// verbatim anchor so multi-turn compaction monotonically frees budget.
+pub fn covered_protected_user_token_cap(history_budget: usize) -> usize {
+    (history_budget / 8).clamp(400, 1_000)
+}
+
 /// HTML markers wrapping the deterministic verbatim-user block in a stored
 /// summary (must stay in sync with `neomind-api` summarization handlers).
 const VERBATIM_USERS_START: &str = "<!-- neomind:verbatim-user-messages:start -->";
@@ -904,6 +977,33 @@ pub(crate) fn compact_skill_tool_reference(raw_content: &str) -> String {
     obj.to_string()
 }
 
+fn compact_tool_body_preview(body: &str, max_chars: usize) -> String {
+    let cached_ref = crate::agent::history_select::extract_cached_data_ref(body);
+    let total_chars = body.chars().count();
+    let core_preview = if total_chars <= max_chars || max_chars < 160 {
+        body.chars().take(max_chars).collect::<String>()
+    } else {
+        let marker_reserve = 32usize;
+        let usable = max_chars.saturating_sub(marker_reserve);
+        let head_len = (usable * 60) / 100;
+        let tail_len = usable.saturating_sub(head_len);
+        let omitted = total_chars.saturating_sub(head_len + tail_len);
+        if omitted == 0 || tail_len == 0 {
+            body.chars().take(max_chars).collect()
+        } else {
+            let head: String = body.chars().take(head_len).collect();
+            let tail: String = body.chars().skip(total_chars - tail_len).collect();
+            format!("{head} …[omitted {omitted} chars]… {tail}")
+        }
+    };
+    if let Some(cref) = cached_ref {
+        if !core_preview.contains(&cref) {
+            return format!("[cached_ref={cref}] {core_preview}");
+        }
+    }
+    core_preview
+}
+
 /// Compact tool results with custom configuration.
 fn compact_tool_results_stream_with_config(
     messages: &[AgentMessage],
@@ -940,7 +1040,7 @@ fn compact_tool_results_stream_with_config(
                     ..msg.clone()
                 });
             } else {
-                // Build descriptive summary preserving action + args + result preview
+                // Build descriptive summary preserving action + args + head/tail preview + $cached ref
                 let summary_content = if let Some(ref tool_calls) = msg.tool_calls {
                     let summaries: Vec<String> = tool_calls
                         .iter()
@@ -962,8 +1062,8 @@ fn compact_tool_results_stream_with_config(
                                     let is_data_action = args_summary.contains("list")
                                         || args_summary.contains("get")
                                         || args_summary.contains("history");
-                                    let preview_len = if is_data_action { 2048 } else { 80 };
-                                    s.chars().take(preview_len).collect::<String>()
+                                    let preview_len = if is_data_action { 2048 } else { 240 };
+                                    compact_tool_body_preview(&s, preview_len)
                                 })
                                 .unwrap_or_default();
                             if result_preview.is_empty() {
@@ -982,10 +1082,19 @@ fn compact_tool_results_stream_with_config(
                     )
                 } else {
                     let tool_name = msg.tool_call_name.as_deref().unwrap_or("tool");
-                    format!(
-                        "Previously called the {} tool. These are past results, do not repeat.",
-                        tool_name
-                    )
+                    let body = msg.content.as_ref();
+                    if body.trim().is_empty() {
+                        format!(
+                            "Previously called the {} tool. These are past results, do not repeat.",
+                            tool_name
+                        )
+                    } else {
+                        let preview = compact_tool_body_preview(body, 600);
+                        format!(
+                            "Previously called the {} tool and received: {}. These are past results, do not repeat.",
+                            tool_name, preview
+                        )
+                    }
                 };
 
                 let summary_msg = AgentMessage {
@@ -1043,15 +1152,26 @@ pub async fn estimate_post_summary_context_usage(
     let up_to = crate::agent::adjust_summary_index_after_drain(summary_up_to_index, drained);
     let max_context = llm.max_context_length().await;
     crate::agent::strip_stale_images(&mut history, Some(max_context));
+    let factor = llm.prompt_calibration_factor().await;
     let (system_prompt_tokens, tool_tokens) = llm.estimate_prompt_breakdown().await;
     let overhead = system_prompt_tokens + tool_tokens;
-    // Keep the same response reserve the live stream path uses
-    // (`stream_core::RESERVE_FOR_RESPONSE`).
-    let effective_max = max_context.saturating_sub(overhead).saturating_sub(1024);
+    // Align post-summary capacity with stream_core::prepare_turn so the
+    // reported post-compact meter never exceeds the prompt budget enforced on
+    // the next live model turn.
+    let hard_effective_max = super::stream_core::effective_history_budget(max_context, overhead);
+    let inner_prompt_budget = llm.prompt_budget_for_window(max_context).await;
+    let raw_effective_max = super::stream_core::calibrated_outer_history_budget(
+        hard_effective_max,
+        inner_prompt_budget,
+        overhead,
+        factor,
+    );
 
     let (window, _) =
-        build_context_window_with_summary_tracked(&history, effective_max, summary, up_to);
-    let history_tokens: usize = window.iter().map(estimate_message_tokens).sum();
+        build_context_window_with_summary_tracked(&history, raw_effective_max, summary, up_to);
+    let raw_history_tokens: usize = window.iter().map(estimate_message_tokens).sum();
+    let history_tokens =
+        crate::agent::token_calibration::apply_calibration(raw_history_tokens, factor);
     PostSummaryContextUsage {
         prompt_tokens: (overhead + history_tokens) as u32,
         system_prompt_tokens: system_prompt_tokens as u32,
@@ -1838,6 +1958,346 @@ mod tests {
             skill_msg.content.len() < 300,
             "compacted skill ref must be compact, got {} bytes",
             skill_msg.content.len()
+        );
+    }
+
+    #[tokio::test]
+    async fn post_summary_context_usage_applies_ewma_calibration_factor() {
+        let llm = crate::llm::LlmInterface::default();
+        let history = vec![
+            AgentMessage::user("列出所有设备"),
+            AgentMessage::assistant("ok"),
+            AgentMessage::user("继续统计每个设备的历史数据并分析趋势"),
+            AgentMessage::assistant("已统计 ".repeat(800)),
+        ];
+        // Baseline (EWMA factor = 1.0)
+        let baseline = estimate_post_summary_context_usage(&history, None, None, &llm).await;
+
+        // Observe measured prompt_eval (~0.70x of raw estimate) across rounds so factor drops < 0.85.
+        for _ in 0..10 {
+            llm.note_raw_prompt_estimate(10_000).await;
+            llm.observe_prompt_calibration(7_000).await;
+        }
+        let factor = llm.prompt_calibration_factor().await;
+        assert!(factor < 0.85, "factor must track below 0.85, got {factor}");
+
+        let calibrated = estimate_post_summary_context_usage(&history, None, None, &llm).await;
+        assert!(
+            calibrated.prompt_tokens < baseline.prompt_tokens,
+            "calibrated post-summary usage ({}) must be strictly lower than uncalibrated ({})",
+            calibrated.prompt_tokens,
+            baseline.prompt_tokens
+        );
+    }
+
+    #[cfg(feature = "test-utils")]
+    #[tokio::test]
+    async fn post_summary_context_usage_respects_prompt_budget_ceiling() {
+        let llm = crate::llm::LlmInterface::default();
+        let mock = std::sync::Arc::new(
+            crate::testing_helpers::mock_llm::MockLlmRuntime::new(vec![]).with_max_context(16_384),
+        );
+        llm.set_llm(mock).await;
+        llm.update_model("sparkx2.6-1.7b".to_string()).await;
+
+        let mut history = Vec::new();
+        for i in 0..8 {
+            history.push(AgentMessage::user(format!("继续检查第 {i} 批区域设备")));
+            history.push(AgentMessage::assistant("ok ".repeat(600)));
+        }
+        let usage = estimate_post_summary_context_usage(
+            &history,
+            Some("## 任务与目标\n继续巡检"),
+            Some(5),
+            &llm,
+        )
+        .await;
+        let prompt_budget = llm.prompt_budget_for_window(16_384).await;
+        assert!(
+            (usage.prompt_tokens as usize) <= prompt_budget,
+            "post-summary usage ({}) must stay within prompt budget ({prompt_budget})",
+            usage.prompt_tokens
+        );
+    }
+
+    #[test]
+    fn compact_tool_results_preserves_cached_ref_and_preview_on_role_tool_messages() {
+        let huge_body = format!(
+            "Large string data (48.0KB) cached as $cached:shell.stdout#deadbeef — read via file_read.\n{}\nTAIL_FAULT_99C",
+            "steady normal telemetry line\n".repeat(120)
+        );
+        let messages = vec![
+            AgentMessage::user("audit fleet"),
+            AgentMessage::assistant("calling device list"),
+            AgentMessage::tool_result("shell", &huge_body),
+            AgentMessage::assistant("checking another device"),
+            AgentMessage::tool_result("shell", r#"{"exit_code":0,"stdout":"ok"}"#),
+        ];
+        let mut cfg = CompactionConfig::for_context_size(16_384);
+        cfg.keep_recent_tool_results = 1;
+        let compacted = compact_tool_results_stream_with_config(&messages, &cfg);
+        let summary_msg = compacted
+            .iter()
+            .find(|m| m.content.contains("TAIL_FAULT_99C"))
+            .expect("compacted older role=tool message must preserve tail preview");
+        assert!(
+            summary_msg
+                .content
+                .contains("$cached:shell.stdout#deadbeef"),
+            "compacted older tool message must preserve $cached ref: {}",
+            summary_msg.content
+        );
+    }
+
+    #[test]
+    fn hard_budget_auto_recover_compacts_huge_assistant_tool_call_args() {
+        let mut huge_assistant_call = AgentMessage::assistant("writing archive report");
+        huge_assistant_call.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            name: "file_write".into(),
+            id: "call_big_write_1".into(),
+            arguments: serde_json::json!({
+                "path": "/archive/shift-001.md",
+                "content": "shift log entry\n".repeat(700),
+            }),
+            result: None,
+            round: Some(1),
+        }]);
+        let messages = vec![
+            AgentMessage::user("保留第1轮规则约束"),
+            huge_assistant_call,
+            AgentMessage::tool_result("file_write", r#"{"success":false,"error":"read-only"}"#),
+        ];
+        let config = CompactionConfig::for_context_size(8_000);
+        let budget = 600usize;
+        let built = build_context_window_with_config_build(&messages, budget, &config);
+        assert!(
+            !built.latest_tool_feedback_dropped,
+            "oversized assistant tool_call args must compact cleanly without dropping latest feedback"
+        );
+        let total_tokens: usize = built.messages.iter().map(estimate_message_tokens).sum();
+        assert!(
+            total_tokens <= budget,
+            "recovered window ({total_tokens}) must fit within budget ({budget})"
+        );
+        assert!(
+            built.messages.iter().any(|m| {
+                m.role == "assistant"
+                    && m.tool_calls.as_ref().is_some_and(|calls| {
+                        calls
+                            .iter()
+                            .any(|c| c.arguments.get("_compacted_args").is_some())
+                    })
+            }),
+            "oversized tool_call arguments should be replaced with compact placeholder"
+        );
+
+        // Also exercise the second-chance auto_recover path when Phase 1 group <= budget
+        // individually (~420 tok) but user + group exceeds budget (600 tok).
+        let mut medium_assistant_call = AgentMessage::assistant("checking devices");
+        medium_assistant_call.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            name: "file_write".into(),
+            id: "call_med_write_2".into(),
+            arguments: serde_json::json!({
+                "path": "/archive/shift-002.md",
+                "content": "telemetry reading ".repeat(75),
+            }),
+            result: None,
+            round: Some(1),
+        }]);
+        let recover_msgs = vec![
+            AgentMessage::user("请保留全部设备约束与报警阈值规则。".repeat(10)),
+            medium_assistant_call,
+            AgentMessage::tool_result("file_write", r#"{"success":false,"error":"read-only"}"#),
+        ];
+        let recovered = build_context_window_with_config_build(&recover_msgs, budget, &config);
+        assert!(
+            recovered.auto_recover_attempted,
+            "user + group overflow must trigger hard_budget_auto_recover"
+        );
+        assert!(
+            !recovered.latest_tool_feedback_dropped,
+            "auto_recover must preserve latest tool feedback by compacting assistant args"
+        );
+        let rec_tokens: usize = recovered.messages.iter().map(estimate_message_tokens).sum();
+        assert!(
+            rec_tokens <= budget,
+            "auto-recovered window ({rec_tokens}) must fit within budget ({budget})"
+        );
+    }
+
+    #[test]
+    fn stale_tool_from_earlier_turns_does_not_strip_tools_on_new_turn() {
+        let messages = vec![
+            AgentMessage::user("第1轮扫描设备"),
+            AgentMessage::assistant("calling device list"),
+            AgentMessage::tool_result("shell", r#"{"devices":["a","b"]}"#),
+            AgentMessage::user("第2轮核对"),
+            AgentMessage::assistant("核对摘要 ".repeat(120)),
+            AgentMessage::user("第3轮巡检"),
+            AgentMessage::assistant("巡检结果 ".repeat(120)),
+            AgentMessage::user("第4轮执行规则创建"),
+        ];
+        let config = CompactionConfig::for_context_size(8_000);
+        let budget = 550usize;
+        let built = build_context_window_with_config_build(&messages, budget, &config);
+        assert!(
+            !built.latest_tool_feedback_dropped,
+            "stale Turn-1 tool result (>= 2 user turns back) must not cause latest_tool_feedback_dropped"
+        );
+        assert!(
+            !built.auto_recover_attempted,
+            "stale Turn-1 tool result must not trigger auto_recover"
+        );
+    }
+
+    #[test]
+    fn covered_bulky_user_paste_reclaimed_while_short_correction_stays_verbatim() {
+        let bulky_paste = format!("班次背景记录：{}", "巡检点正常无告警。".repeat(350));
+        assert!(estimate_message_tokens(&AgentMessage::user(&bulky_paste)) > 1_600);
+        let short_correction = "阈值改成29.2，不要碰cold-room-12";
+        let latest_user = "现在开始创建两条规则";
+        let messages = vec![
+            AgentMessage::user(bulky_paste.clone()),
+            AgentMessage::assistant("已归档第1班"),
+            AgentMessage::user(short_correction),
+            AgentMessage::assistant("已确认中期调整"),
+            AgentMessage::user(latest_user),
+        ];
+        let built = build_context_window_with_summary_marked(
+            &messages,
+            6_000,
+            Some("## 任务与目标\n已处理第1班背景记录与29.2调整"),
+            Some(3),
+        );
+        assert!(
+            !built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains("巡检点正常无告警")),
+            "covered oversized user paste must be reclaimed from verbatim re-injection"
+        );
+        assert!(
+            built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains(short_correction)),
+            "short covered correction must stay verbatim"
+        );
+        assert!(
+            built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains(latest_user)),
+            "latest user message must always stay verbatim"
+        );
+    }
+
+    #[test]
+    fn reclaimed_bulky_user_keeps_its_verbatim_summary_entry() {
+        let bulky_paste = format!("班次背景记录：{}", "巡检点正常无告警。".repeat(350));
+        let clean_verbatim: String =
+            format!("{}...", bulky_paste.chars().take(120).collect::<String>());
+        let latest_user = "现在开始创建两条规则";
+        let messages = vec![
+            AgentMessage::user(bulky_paste),
+            AgentMessage::assistant("已归档第1班"),
+            AgentMessage::user("阈值改成29.2"),
+            AgentMessage::assistant("已确认中期调整"),
+            AgentMessage::user(latest_user),
+        ];
+        let summary_with_verbatim = format!(
+            "## 任务与目标\n已处理第1班背景记录\n\n{VERBATIM_USERS_START}\n- {clean_verbatim}\n- 阈值改成29.2\n{VERBATIM_USERS_END}"
+        );
+        let built = build_context_window_with_summary_marked(
+            &messages,
+            6_000,
+            Some(&summary_with_verbatim),
+            Some(3),
+        );
+        // Bulky paste was reclaimed from live user messages...
+        assert!(
+            !built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains("巡检点正常无告警")),
+            "bulky covered user paste should be reclaimed from live messages"
+        );
+        // ...so its verbatim anchor MUST remain inside the injected summary,
+        // while the live-kept short correction ("阈值改成29.2") is deduplicated.
+        let summary_msg = built
+            .messages
+            .iter()
+            .find(|m| m.role == "system")
+            .expect("summary system message must be injected");
+        assert!(
+            summary_msg.content.contains("巡检点正常无告警"),
+            "reclaimed bulky user must retain its verbatim summary entry: {}",
+            summary_msg.content
+        );
+        assert!(
+            !summary_msg.content.contains("阈值改成29.2"),
+            "live protected short user should still be deduped from summary: {}",
+            summary_msg.content
+        );
+    }
+
+    #[test]
+    fn covered_protected_user_token_cap_scales_and_reclaims_16k_paste() {
+        assert_eq!(covered_protected_user_token_cap(2_000), 400);
+        assert_eq!(covered_protected_user_token_cap(4_096), 512);
+        assert_eq!(covered_protected_user_token_cap(8_192), 1_000);
+        assert_eq!(covered_protected_user_token_cap(16_384), 1_000);
+        assert_eq!(covered_protected_user_token_cap(131_072), 1_000);
+        assert_eq!(covered_protected_user_token_cap(262_144), 1_000);
+
+        // ~1,500-token covered paste at 16K (budget=12_000) must be reclaimed
+        // while a ~150-token covered instruction stays verbatim.
+        let medium_bulky_paste = format!("班次长记录：{}", "常规巡检正常。".repeat(130));
+        let paste_tokens = estimate_message_tokens(&AgentMessage::user(&medium_bulky_paste));
+        assert!(
+            paste_tokens > 1_000 && paste_tokens < 2_500,
+            "unexpected paste tokens: {paste_tokens}"
+        );
+        let short_instruction = format!("只读约束提醒：{}", "不碰cold-room-12。".repeat(12));
+        let short_tokens = estimate_message_tokens(&AgentMessage::user(&short_instruction));
+        assert!(
+            short_tokens < 400,
+            "unexpected short tokens: {short_tokens}"
+        );
+        let latest_user = "执行最终规则创建";
+        let messages = vec![
+            AgentMessage::user(medium_bulky_paste),
+            AgentMessage::assistant("第1班已归档"),
+            AgentMessage::user(short_instruction.clone()),
+            AgentMessage::assistant("约束已确认"),
+            AgentMessage::user(latest_user),
+        ];
+        let built = build_context_window_with_summary_marked(
+            &messages,
+            12_000,
+            Some("## 任务与目标\n已处理第1班背景"),
+            Some(3),
+        );
+        assert!(
+            !built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains("常规巡检正常")),
+            "16K covered ~1500-token paste must be reclaimed"
+        );
+        assert!(
+            built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains(&short_instruction)),
+            "covered short instruction must stay verbatim"
+        );
+        assert!(
+            built
+                .messages
+                .iter()
+                .any(|m| m.role == "user" && m.content.contains(latest_user)),
+            "latest user message must stay verbatim"
         );
     }
 }

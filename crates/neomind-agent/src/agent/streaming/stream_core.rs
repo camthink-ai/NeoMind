@@ -231,13 +231,24 @@ pub(super) async fn prepare_turn_history_and_budget(
     // (≤16K windows keep 1; larger keep 2). Annotates durable handles before hydrate.
     crate::agent::strip_stale_images(&mut history_messages, Some(max_context));
     let prompt_overhead = llm_interface.estimate_prompt_overhead_tokens().await;
-    let effective_max = effective_history_budget(max_context, prompt_overhead);
+    let hard_effective_max = effective_history_budget(max_context, prompt_overhead);
+    let inner_prompt_budget = llm_interface.prompt_budget_for_window(max_context).await;
+    let calibration_factor = llm_interface.prompt_calibration_factor().await;
+    let effective_max = calibrated_outer_history_budget(
+        hard_effective_max,
+        inner_prompt_budget,
+        prompt_overhead,
+        calibration_factor,
+    );
 
     tracing::debug!(
-        "Context window: model_capacity={}, prompt_overhead={}, reserve={}, effective_max={} for history",
+        "Context window: model_capacity={}, prompt_overhead={}, reserve={}, hard_max={}, inner_budget={}, calibration_factor={:.3}, effective_max={} for history",
         max_context,
         prompt_overhead,
         RESERVE_FOR_RESPONSE,
+        hard_effective_max,
+        inner_prompt_budget,
+        calibration_factor,
         effective_max
     );
 
@@ -1808,16 +1819,18 @@ pub(super) fn drive_react_stream(
                     // detector's ping-pong pattern needs chronological action order.
                     // The 4th element is the `$cached:` read-back short-circuit:
                     // file_read with a $cached path is served from the cache itself.
+                    let max_context = llm_interface.max_context_length().await;
                     let tool_inputs: Vec<(usize, String, serde_json::Value, Option<crate::toolkit::ToolOutput>)> =
                         tool_calls_to_execute
                             .iter()
                             .enumerate()
                             .map(|(i, tc)| {
-                                let cached_read = super::resolve::try_cached_file_read(
+                                let cached_read = super::resolve::try_cached_file_read_with_context(
                                     &tools,
                                     &tc.name,
                                     &tc.arguments,
                                     &large_cache,
+                                    Some(max_context),
                                 );
                                 let mut resolved_args =
                                     resolve_cached_arguments(&tc.arguments, &large_cache, &tc.name);
@@ -2749,23 +2762,26 @@ pub(super) fn drive_react_stream(
                                 }
                                 let result_str = result_value.to_string();
 
-                                // Slim large strings (image data URLs, big base64) inline:
-                                // walk the JSON tree, store each large value into cache
-                                // under a deterministic key, and replace the value with a
-                                // one-line summary. This keeps the JSON payload small,
-                                // preserves all sibling fields, lets multiple images
-                                // coexist, and gives the LLM a concrete `$cached:` ref +
-                                // action hint pointing at the `vision` tool.
+                                // Slim large strings and oversized structured payloads using the
+                                // active context-window threshold: walk the JSON tree, store
+                                // large values / big JSON arrays into cache under deterministic
+                                // keys, and replace with `$cached:` ref + anomaly-first digest.
                                 let slimmed_str = {
+                                    let max_context = llm_interface.max_context_length().await;
                                     let mut state = internal_state.write().await;
                                     match serde_json::from_str::<serde_json::Value>(&result_str) {
                                         Ok(mut v) => {
-                                            let n = state.large_data_cache.slim_large_strings_in_json(&mut v, &name);
+                                            let n = state.large_data_cache.slim_tool_result_for_context(
+                                                &mut v,
+                                                &name,
+                                                max_context,
+                                            );
                                             if n > 0 {
                                                 tracing::debug!(
                                                     tool = %name,
+                                                    max_context = max_context,
                                                     slimmed_values = n,
-                                                    "Slimmed large strings from tool result into cache"
+                                                    "Slimmed large tool payload into cache"
                                                 );
                                             }
                                             serde_json::to_string(&v)
@@ -4212,6 +4228,30 @@ pub(crate) fn effective_history_budget(max_context: usize, prompt_overhead: usiz
     effective
 }
 
+/// Align the outer streaming context builder's raw-token history cap with the
+/// inner prompt budget and the active EWMA calibration factor so outer tool-result
+/// slimming fires BEFORE inner group eviction kicks in.
+pub(crate) fn calibrated_outer_history_budget(
+    hard_effective_max: usize,
+    inner_prompt_budget: usize,
+    prompt_overhead: usize,
+    calibration_factor: f64,
+) -> usize {
+    let inner_history_cap = inner_prompt_budget
+        .saturating_sub(prompt_overhead)
+        .saturating_sub(200);
+    let calibrated_cap = if inner_history_cap > 0 {
+        hard_effective_max.min(inner_history_cap)
+    } else {
+        hard_effective_max
+    };
+    let factor = calibration_factor.clamp(
+        crate::agent::token_calibration::FACTOR_MIN,
+        crate::agent::token_calibration::FACTOR_MAX,
+    );
+    ((calibrated_cap as f64) / factor).floor() as usize
+}
+
 /// A new filename is not progress when the image operation still fails.
 /// Keep the detailed error in history; only the loop fingerprint is normalized.
 fn image_failure_progress(
@@ -4658,5 +4698,21 @@ mod history_budget_tests {
         let b = effective_history_budget(8192, 3000);
         assert_eq!(b, 8192 - 3000 - RESERVE_FOR_RESPONSE);
         assert!(b >= (8192 * 20) / 100);
+    }
+
+    #[test]
+    fn calibrated_outer_history_budget_aligns_with_inner_and_ewma() {
+        // 64K window, thinking prompt budget 51,119, overhead 2,000, EWMA 0.80:
+        // hard_max = 65536 - 2000 - 1024 = 62,512;
+        // inner_cap = 51119 - 2000 - 200 = 48,919;
+        // calibrated raw budget = floor(48919 / 0.80) = 61,148 (< hard_max 62,512).
+        let outer = calibrated_outer_history_budget(62_512, 51_119, 2_000, 0.80);
+        assert_eq!(outer, 61_148);
+        assert!(outer < 62_512);
+
+        // At cold start (factor=1.0), outer aligns cleanly to inner_cap (48,919)
+        // instead of waiting until 92% (62,512) so tool-result slimming fires first.
+        let cold = calibrated_outer_history_budget(62_512, 51_119, 2_000, 1.0);
+        assert_eq!(cold, 48_919);
     }
 }

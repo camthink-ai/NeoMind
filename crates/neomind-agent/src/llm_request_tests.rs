@@ -859,10 +859,75 @@ fn thinking_instance(integral: bool) -> neomind_storage::LlmBackendInstance {
 
 #[test]
 fn large_prompt_guard_scales_with_context_window() {
-    assert_eq!(long_prompt_thinking_threshold(32_768), 18_000);
-    assert_eq!(long_prompt_thinking_threshold(131_072), 65_536);
+    for ctx in [8_192usize, 16_384, 32_768, 65_536, 131_072, 262_144] {
+        let thinking_budget = prompt_budget_tokens(ctx, true);
+        let guard = long_prompt_thinking_threshold(ctx);
+        assert!(
+            thinking_budget <= guard,
+            "prompt_budget ({thinking_budget}) must stay <= thinking guard ({guard}) at ctx={ctx}"
+        );
+    }
+    // Small windows keep the 18K floor; 64K / 128K / 256K use capped 16K generation reserve.
+    assert_eq!(long_prompt_thinking_threshold(8_192), 18_000);
+    assert_eq!(long_prompt_thinking_threshold(16_384), 18_000);
+    assert_eq!(long_prompt_thinking_threshold(32_768), 25_231);
+    assert_eq!(prompt_budget_tokens(65_536, true), 51_119);
+    assert_eq!(long_prompt_thinking_threshold(65_536), 52_429);
+    assert_eq!(prompt_budget_tokens(131_072, true), 114_688);
+    assert!(long_prompt_thinking_threshold(131_072) > 114_688);
     assert!(25_363 <= long_prompt_thinking_threshold(131_072));
     assert!(25_363 > long_prompt_thinking_threshold(32_768));
+    assert_eq!(prompt_budget_tokens(262_144, true), 262_144 - 16_384);
+    assert!(long_prompt_thinking_threshold(262_144) >= 245_760);
+}
+
+#[tokio::test]
+async fn dynamic_thinking_stays_enabled_on_64k_multi_turn_history() {
+    let (iface, requests) = harness_with_ctx(vec![MockResponse::text("done"); 2], 65_536).await;
+    iface
+        .set_backend_defaults(BackendRequestDefaults::from(&thinking_instance(false)))
+        .await;
+
+    // ~34K–40K token multi-turn history (matching T4's 34K-44K conversation)
+    // must keep thinking enabled on a 64K backend instead of getting disabled at 32K.
+    let history_40k = vec![
+        Message::user("列出所有设备并核对状态"),
+        Message::assistant("measured value context ".repeat(6_000)),
+    ];
+    drain(
+        iface
+            .chat_stream_with_history("继续核对剩下的设备", &history_40k)
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // >55K-token raw history exceeds 75% of 64K pre-trim, but after group-aware
+    // history trimming to prompt_budget (~45.8K) the dispatched prompt still fits
+    // under the 49,152 threshold — thinking must stay enabled post-trim too.
+    let history_55k = vec![
+        Message::user("第一轮查询"),
+        Message::assistant("measured value context ".repeat(9_000)),
+        Message::user("第二轮查询"),
+        Message::assistant("measured value context ".repeat(2_000)),
+    ];
+    drain(
+        iface
+            .chat_stream_with_history("给我最终汇总", &history_55k)
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let r = requests.lock().unwrap();
+    assert_eq!(r.len(), 2);
+    for req in r.iter() {
+        assert_eq!(req["thinking"], true);
+        assert_ne!(
+            req["effort"],
+            serde_json::json!(neomind_core::ThinkingEffort::None)
+        );
+    }
 }
 
 #[tokio::test]
@@ -2035,4 +2100,85 @@ async fn multi_turn_keeps_system_prompt_byte_identical_across_turns() {
         turn2_user, turn2_prompt,
         "user prompt must stay verbatim with zero wrapper injection"
     );
+}
+
+#[tokio::test]
+async fn ewma_calibration_prevents_false_history_truncation_and_scales_post_summary() {
+    let (iface, requests) = harness_with_ctx(vec![MockResponse::text("done"); 2], 65_536).await;
+    // Build a 10-turn history whose raw heuristic count sits just above the 65K thinking
+    // history budget (~47K-50K raw tokens) while real BPE is ~0.70x (~34K).
+    let mut history = Vec::new();
+    for i in 0..8 {
+        history.push(Message::user(format!("请检查第 {i} 组传感器设备状态")));
+        history.push(Message::assistant("measured value context ".repeat(900)));
+    }
+
+    // Before EWMA calibration (factor = 1.0): raw estimate truncates early groups.
+    drain(
+        iface
+            .chat_stream_with_history("继续检查", &history)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let first_len = requests.lock().unwrap()[0]["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+
+    // Teach EWMA that measured prompt_tokens is 0.70x of raw estimate.
+    for _ in 0..10 {
+        iface.note_raw_prompt_estimate(40_000).await;
+        iface.observe_prompt_calibration(28_000).await;
+    }
+    let factor = iface.prompt_calibration_factor().await;
+    assert!(factor < 0.85, "expected EWMA factor < 0.85, got {factor}");
+
+    drain(
+        iface
+            .chat_stream_with_history("继续检查", &history)
+            .await
+            .unwrap(),
+    )
+    .await;
+    let second_len = requests.lock().unwrap()[1]["messages"]
+        .as_array()
+        .unwrap()
+        .len();
+    assert!(
+        second_len >= first_len && second_len == history.len() + 2,
+        "after EWMA calibration (factor={factor}), all {} history messages must fit (before={first_len}, after={second_len})",
+        history.len()
+    );
+}
+
+#[tokio::test]
+async fn chat_plain_with_thinking_strips_tools_and_agent_system_prompt() {
+    use neomind_core::llm::backend::ToolDefinition;
+    let (iface, requests) = harness(vec![MockResponse::text("## 任务与目标\n已完成压缩")]).await;
+    iface
+        .set_tool_definitions(vec![ToolDefinition {
+            name: "shell".into(),
+            description: "Run NeoMind CLI".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }])
+        .await;
+
+    let resp = iface
+        .chat_plain_with_thinking("专职摘要系统提示。", "请总结这段历史", Some(false))
+        .await
+        .expect("plain chat ok");
+    assert!(resp.text.contains("已完成压缩"));
+
+    let req = &requests.lock().unwrap()[0];
+    assert_eq!(req["tools_count"].as_u64(), Some(0));
+    assert!(
+        req["tools"].is_null(),
+        "tools must be None on plain call: {req}"
+    );
+    let msgs = req["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 2);
+    assert_eq!(msgs[0]["content"].as_str(), Some("专职摘要系统提示。"));
+    assert_eq!(msgs[1]["content"].as_str(), Some("请总结这段历史"));
+    assert_eq!(req["thinking"].as_bool(), Some(false));
 }

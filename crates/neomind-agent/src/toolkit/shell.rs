@@ -2729,7 +2729,8 @@ fn should_hint_split_path(parse_error: &str, argv: &[String]) -> bool {
     })
 }
 
-/// Truncate stdout + stderr to fit within max_total chars, with truncation notices.
+/// Truncate stdout + stderr to fit within max_total bytes, preserving head + tail
+/// when budget allows so trailing anomalies/exit diagnostics are not lost.
 fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, String) {
     let stdout_len = stdout.len();
     let stderr_len = stderr.len();
@@ -2753,29 +2754,39 @@ fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, Str
     };
     let stderr_budget = usable.saturating_sub(stdout_budget).min(stderr_len);
 
-    let truncated_stdout = if stdout_len > stdout_budget {
-        let safe_end = find_safe_truncation_point(stdout, stdout_budget);
-        format!(
-            "{}\n... [truncated, {} chars omitted]",
-            &stdout[..safe_end],
-            stdout_len - safe_end
-        )
-    } else {
-        stdout.to_string()
-    };
-
-    let truncated_stderr = if stderr_len > stderr_budget {
-        let safe_end = find_safe_truncation_point(stderr, stderr_budget);
-        format!(
-            "{}\n... [truncated, {} chars omitted]",
-            &stderr[..safe_end],
-            stderr_len - safe_end
-        )
-    } else {
-        stderr.to_string()
-    };
+    let truncated_stdout = truncate_stream_head_tail(stdout, stdout_budget);
+    let truncated_stderr = truncate_stream_head_tail(stderr, stderr_budget);
 
     (truncated_stdout, truncated_stderr)
+}
+
+fn truncate_stream_head_tail(s: &str, budget: usize) -> String {
+    let len = s.len();
+    if len <= budget {
+        return s.to_string();
+    }
+    if budget >= 160 {
+        let head_budget = (budget * 45) / 100;
+        let tail_budget = budget.saturating_sub(head_budget);
+        let safe_head_end = find_safe_truncation_point(s, head_budget);
+        let safe_tail_start = find_safe_tail_start(s, len.saturating_sub(tail_budget));
+        if safe_tail_start > safe_head_end {
+            let omitted_chars = s[safe_head_end..safe_tail_start].chars().count();
+            return format!(
+                "{}\n... [truncated, {} chars omitted] ...\n{}",
+                &s[..safe_head_end],
+                omitted_chars,
+                &s[safe_tail_start..]
+            );
+        }
+    }
+    let safe_end = find_safe_truncation_point(s, budget);
+    let omitted_chars = s[safe_end..].chars().count();
+    format!(
+        "{}\n... [truncated, {} chars omitted]",
+        &s[..safe_end],
+        omitted_chars
+    )
 }
 
 /// Find a safe byte position to truncate at (don't split multi-byte UTF-8 chars).
@@ -2786,6 +2797,18 @@ fn find_safe_truncation_point(s: &str, max_bytes: usize) -> usize {
     let mut pos = max_bytes;
     while pos > 0 && !s.is_char_boundary(pos) {
         pos -= 1;
+    }
+    pos
+}
+
+/// Find a safe UTF-8 char boundary >= `min_bytes` when slicing the tail.
+fn find_safe_tail_start(s: &str, min_bytes: usize) -> usize {
+    if min_bytes >= s.len() {
+        return s.len();
+    }
+    let mut pos = min_bytes;
+    while pos < s.len() && !s.is_char_boundary(pos) {
+        pos += 1;
     }
     pos
 }
@@ -4591,6 +4614,21 @@ mod dispatch_edge_tests {
         assert_eq!(find_safe_truncation_point(s, 6), 6);
         assert_eq!(find_safe_truncation_point(s, 999), s.len());
         assert_eq!(find_safe_truncation_point("", 10), 0);
+    }
+
+    #[test]
+    fn truncation_preserves_head_and_tail_errors_safely() {
+        let mut stdout = String::from("HEAD_START_MARKER\n");
+        stdout.push_str(&"常规遥测日志正常\n".repeat(400));
+        stdout.push_str("\nTAIL_FATAL_ERROR_CODE_942\n");
+        let (out, err) = truncate_output(&stdout, "", 600);
+        assert!(err.is_empty());
+        assert!(out.contains("HEAD_START_MARKER"), "must keep head: {out}");
+        assert!(
+            out.contains("TAIL_FATAL_ERROR_CODE_942"),
+            "must keep tail error: {out}"
+        );
+        assert!(out.contains("chars omitted"), "{out}");
     }
 
     /// The domain index in the tool description must match the CLI it describes.

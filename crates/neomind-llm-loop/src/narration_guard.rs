@@ -225,6 +225,16 @@ const ACTION_PROMISE_PATTERNS: &[&str] = &[
     "我将修改",
     "我会修改",
     "让我修改",
+    "我来核对",
+    "我将核对",
+    "我会核对",
+    "让我核对",
+    "我先列出",
+    "我先获取",
+    "我先查询",
+    "我先核对",
+    "我先查看",
+    "我先检查",
     "我来列出",
     "我将列出",
     "我会列出",
@@ -602,7 +612,7 @@ pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::user_requested_no_execution;
+    use super::{is_narration_without_action, user_requested_no_execution};
 
     #[test]
     fn no_execution_catches_consulting_and_no_tool_prompts_without_blocking_actions() {
@@ -623,6 +633,25 @@ mod tests {
         ));
         assert!(!user_requested_no_execution(
             "neomind agent create --name sentinel --no-tools"
+        ));
+    }
+
+    #[test]
+    fn detects_t4_incident_verify_and_list_promises() {
+        // Exact phrases observed in T4 21:49:55 narration collapse without tool calls.
+        assert!(is_narration_without_action(
+            "对的！之前的回复中存在部分信息需要进一步核实，我来核对之前遗漏的设备并获取准确列表："
+        ));
+        assert!(is_narration_without_action(
+            "我先列出所有在线设备的详细状态。"
+        ));
+        assert!(is_narration_without_action(
+            "我先查询一下该设备的最新指标。"
+        ));
+        assert!(is_narration_without_action("让我核对刚才漏掉的三个设备。"));
+        // Complete bullet-list response with many items must NOT be misclassified.
+        assert!(!is_narration_without_action(
+            "已完成核对，共找到 3 台设备：\n- dev-01: 在线（温度 24.5°C）\n- dev-02: 离线\n- dev-03: 在线（电量 92%）"
         ));
     }
 }
