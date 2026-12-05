@@ -7,9 +7,13 @@ use crate::models::{ComparisonOperator, CompiledRule, ExecuteTarget, RuleAction,
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
+/// Built-in edge-triggered virtual metric for live connectivity transitions
+/// (`1.0` when `DeviceOnline`, `0.0` when `DeviceOffline`).
+pub const DEVICE_ONLINE_METRIC: &str = "__online";
+
 /// Virtual metrics emitted by the rule engine itself (not by devices).
 /// These bypass the strict device-metric-existence check in [`validate_simple_condition`].
-pub const VIRTUAL_METRICS: &[&str] = &["__last_seen_age_secs"];
+pub const VIRTUAL_METRICS: &[&str] = &["__last_seen_age_secs", DEVICE_ONLINE_METRIC];
 
 /// Result type for validation operations.
 pub type ValidationResult<T> = Result<T, ValidationError>;
@@ -338,21 +342,17 @@ impl RuleValidator {
         Ok(issues)
     }
 
-    /// Validate a condition that references a virtual metric (e.g. `__last_seen_age_secs`).
+    /// Validate a condition that references a virtual metric (`__last_seen_age_secs`
+    /// or `__online`).
     ///
     /// Virtual metrics bypass the strict device-metric-existence check because they
     /// are emitted by the rule engine itself, not by the device. The device must
     /// still exist (otherwise [`ValidationError::DeviceNotFound`] is returned).
-    ///
-    /// Operators other than `>` / `>=` (and the equality forms `==` / `!=`) are
-    /// semantically meaningless for a monotonically-increasing age counter, so a
-    /// [`ValidationIssue`] with code `VIRTUAL_METRIC_BAD_OPERATOR` is emitted as a
-    /// warning. The rule remains valid — the user may have a legitimate reason.
     fn validate_virtual_metric_condition(
         device_id: &str,
-        _metric: &str,
+        metric: &str,
         operator: &ComparisonOperator,
-        _threshold: &f64,
+        threshold: &f64,
         context: &ValidationContext,
     ) -> ValidationResult<Vec<ValidationIssue>> {
         if context.get_device(device_id).is_none() {
@@ -362,6 +362,29 @@ impl RuleValidator {
         }
 
         let mut issues = Vec::new();
+        if metric == DEVICE_ONLINE_METRIC {
+            let valid_op = matches!(
+                operator,
+                ComparisonOperator::Equal | ComparisonOperator::NotEqual
+            );
+            let valid_threshold = (*threshold - 0.0).abs() <= f64::EPSILON
+                || (*threshold - 1.0).abs() <= f64::EPSILON;
+            if !valid_op || !valid_threshold {
+                issues.push(ValidationIssue {
+                    code: "VIRTUAL_METRIC_BAD_OPERATOR".to_string(),
+                    message: format!(
+                        "For '{}', use operator '==' or '!=' with threshold 1 (online) or 0 (offline) (got '{}' {})",
+                        DEVICE_ONLINE_METRIC,
+                        operator.symbol(),
+                        threshold
+                    ),
+                    field: Some("condition.comparison.operator".to_string()),
+                    severity: ValidationSeverity::Warning,
+                });
+            }
+            return Ok(issues);
+        }
+
         let bad_op = matches!(
             operator,
             ComparisonOperator::LessThan
@@ -498,9 +521,23 @@ impl RuleValidator {
                     }
                 }
                 Err(e) => {
+                    let message = match &e {
+                        ValidationError::MetricNotSupported { metric, .. }
+                            if matches!(
+                                metric.to_ascii_lowercase().as_str(),
+                                "online" | "offline" | "status" | "connected" | "connectivity"
+                            ) =>
+                        {
+                            format!(
+                                "{e}. Use virtual metric '__online' (equal 1 for online, 0 for offline) \
+                                 or '__last_seen_age_secs' (> seconds for offline duration)"
+                            )
+                        }
+                        _ => e.to_string(),
+                    };
                     errors.push(ValidationIssue {
                         code: e.code().to_string(),
-                        message: e.to_string(),
+                        message,
                         field: Some("condition".to_string()),
                         severity: ValidationSeverity::Error,
                     });
@@ -940,5 +977,53 @@ mod tests {
         }];
         rule.cooldown = std::time::Duration::from_secs(0);
         assert!(RuleValidator::validate_virtual_metric_cooldown(&rule).is_ok());
+    }
+
+    #[test]
+    fn test_virtual_online_metric_bypasses_metric_check_and_accepts_equal() {
+        let context = make_ctx_with_temp_device();
+        let condition = RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", DEVICE_ONLINE_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 1.0,
+            threshold_value: None,
+        };
+        let issues = RuleValidator::validate_condition(&condition, &context)
+            .expect("__online virtual metric should bypass metric-existence check");
+        assert!(issues.is_empty(), "expected no warnings, got: {issues:?}");
+    }
+
+    #[test]
+    fn test_virtual_online_metric_bad_operator_warns() {
+        let context = make_ctx_with_temp_device();
+        let condition = RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", DEVICE_ONLINE_METRIC),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 1.0,
+            threshold_value: None,
+        };
+        let issues = RuleValidator::validate_condition(&condition, &context)
+            .expect("bad operator on __online warns without hard error");
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].code, "VIRTUAL_METRIC_BAD_OPERATOR");
+    }
+
+    #[test]
+    fn test_metric_online_error_hints_virtual_online_metric() {
+        let context = make_ctx_with_temp_device();
+        let condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", "online"),
+            operator: ComparisonOperator::Equal,
+            threshold: 1.0,
+            threshold_value: None,
+        });
+        let result = RuleValidator::validate_rule(&condition, &[], &context);
+        assert!(!result.is_valid);
+        assert_eq!(result.errors[0].code, "METRIC_NOT_SUPPORTED");
+        assert!(
+            result.errors[0].message.contains("__online"),
+            "error message should suggest __online: {}",
+            result.errors[0].message
+        );
     }
 }

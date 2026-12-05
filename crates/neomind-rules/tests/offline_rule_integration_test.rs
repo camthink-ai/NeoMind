@@ -260,3 +260,115 @@ async fn test_offline_rule_never_connected_device_never_fires() {
         "never-connected device must never fire the rule (emitter skip path)"
     );
 }
+
+#[tokio::test]
+async fn test_virtual_online_metric_fires_on_1_and_0() {
+    let service = setup_service().await;
+    let device_id = "edge-online-dev-01";
+    service
+        .register_device(make_device_config(device_id))
+        .await
+        .expect("register_device must succeed");
+
+    let provider = Arc::new(UnifiedValueProvider::new());
+    let engine = Arc::new(RuleEngine::new(provider.clone() as Arc<dyn ValueProvider>));
+
+    let mut online_rule = CompiledRule::new("Device Online Rule");
+    online_rule.condition = Some(RuleCondition::Comparison {
+        source: DataSourceId::device(device_id, neomind_rules::DEVICE_ONLINE_METRIC),
+        operator: ComparisonOperator::Equal,
+        threshold: 1.0,
+        threshold_value: None,
+    });
+    online_rule.trigger = RuleTrigger::from_condition(&online_rule.condition);
+    online_rule.actions = vec![RuleAction::Notify {
+        message: "Device online: {value}".into(),
+        severity: NotifySeverity::Info,
+    }];
+    online_rule.cooldown = Duration::from_secs(60);
+    online_rule.finalize();
+    let online_rule_id = online_rule.id.clone();
+    engine
+        .add_rule(online_rule)
+        .await
+        .expect("online rule must register");
+
+    let mut offline_rule = CompiledRule::new("Device Offline Transition Rule");
+    offline_rule.condition = Some(RuleCondition::Comparison {
+        source: DataSourceId::device(device_id, neomind_rules::DEVICE_ONLINE_METRIC),
+        operator: ComparisonOperator::Equal,
+        threshold: 0.0,
+        threshold_value: None,
+    });
+    offline_rule.trigger = RuleTrigger::from_condition(&offline_rule.condition);
+    offline_rule.actions = vec![RuleAction::Notify {
+        message: "Device offline: {value}".into(),
+        severity: NotifySeverity::Warning,
+    }];
+    offline_rule.cooldown = Duration::from_secs(60);
+    offline_rule.finalize();
+    let offline_rule_id = offline_rule.id.clone();
+    engine
+        .add_rule(offline_rule)
+        .await
+        .expect("offline rule must register");
+
+    let ds = DataSourceId::device(device_id, neomind_rules::DEVICE_ONLINE_METRIC);
+    provider
+        .update_value(
+            "device",
+            device_id,
+            neomind_rules::DEVICE_ONLINE_METRIC,
+            1.0,
+        )
+        .await;
+    engine.on_data_update(&ds, RuleValue::Number(1.0)).await;
+
+    assert_eq!(
+        engine
+            .get_rule(&online_rule_id)
+            .await
+            .unwrap()
+            .state
+            .trigger_count,
+        1
+    );
+    assert_eq!(
+        engine
+            .get_rule(&offline_rule_id)
+            .await
+            .unwrap()
+            .state
+            .trigger_count,
+        0
+    );
+
+    provider
+        .update_value(
+            "device",
+            device_id,
+            neomind_rules::DEVICE_ONLINE_METRIC,
+            0.0,
+        )
+        .await;
+    engine.on_data_update(&ds, RuleValue::Number(0.0)).await;
+
+    assert_eq!(
+        engine
+            .get_rule(&online_rule_id)
+            .await
+            .unwrap()
+            .state
+            .trigger_count,
+        1
+    );
+    assert_eq!(
+        engine
+            .get_rule(&offline_rule_id)
+            .await
+            .unwrap()
+            .state
+            .trigger_count,
+        1
+    );
+}

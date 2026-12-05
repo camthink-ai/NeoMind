@@ -1464,7 +1464,10 @@ pub enum RuleCommand {
         /// Device whose metric the rule watches. Builds source `device:<ID>:<metric>`.
         #[arg(long, requires = "metric")]
         trigger_device: Option<String>,
-        /// Metric name on the trigger device (must match `device get` metric_fields).
+        /// Metric name on the trigger device (must match `device get` metric_fields,
+        /// or a built-in connectivity virtual metric: `__online` with `equal 1`/`0` for
+        /// online/offline edge notifications, or `__last_seen_age_secs` with `greater_than`
+        /// seconds for offline duration alerts).
         #[arg(long, requires = "trigger_device")]
         metric: Option<String>,
         /// Full source form when the metric is not device-based:

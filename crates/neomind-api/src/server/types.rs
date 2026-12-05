@@ -2577,153 +2577,203 @@ impl ServerState {
             use neomind_core::{MetricValue, NeoMindEvent};
 
             tracing::info!("Starting value provider update task for rule engine");
+            let mut last_online_state: std::collections::HashMap<String, bool> =
+                std::collections::HashMap::new();
 
             while let Some((event, _metadata)) = rx.recv().await {
-                if let NeoMindEvent::DeviceMetric {
-                    device_id,
-                    metric,
-                    value,
-                    ..
-                } = event
-                {
-                    // Skip pre-namespaced / transform-derived events — VirtualMetricPublisher
-                    // already updates UnifiedValueProvider and triggers the rule engine for
-                    // canonical `ai:*` / `transform:*` sources directly, while its `device:*`
-                    // alias is only for telemetry/DataPush discovery.
-                    // Note: do NOT skip `is_virtual: Some(true)` on plain device IDs because
-                    // extension-managed devices (`device_metrics_write` capability) set
-                    // `is_virtual: Some(true)` solely to stop extension feedback loops and
-                    // rely on this listener to update UnifiedValueProvider and fire rules.
-                    if device_id.starts_with("ai:")
-                        || device_id.starts_with("transform:")
-                        || device_id.starts_with("device:")
-                        || device_id.starts_with("extension:")
-                        || device_id.starts_with("system:")
-                        || metric.starts_with("transform.")
-                    {
-                        continue;
+                match event {
+                    NeoMindEvent::DeviceOnline { device_id, .. } => {
+                        if last_online_state.insert(device_id.clone(), true) != Some(true) {
+                            value_provider
+                                .update_value(
+                                    "device",
+                                    &device_id,
+                                    neomind_rules::DEVICE_ONLINE_METRIC,
+                                    1.0,
+                                )
+                                .await;
+                            let ds = neomind_core::datasource::DataSourceId::device(
+                                &device_id,
+                                neomind_rules::DEVICE_ONLINE_METRIC,
+                            );
+                            rule_engine_for_update
+                                .on_data_update(&ds, neomind_rules::RuleValue::Number(1.0))
+                                .await;
+                        }
                     }
-                    tracing::debug!(
-                        "Received device metric: {} {} = {:?}",
+                    NeoMindEvent::DeviceOffline { device_id, .. } => {
+                        if last_online_state.insert(device_id.clone(), false) != Some(false) {
+                            value_provider
+                                .update_value(
+                                    "device",
+                                    &device_id,
+                                    neomind_rules::DEVICE_ONLINE_METRIC,
+                                    0.0,
+                                )
+                                .await;
+                            let ds = neomind_core::datasource::DataSourceId::device(
+                                &device_id,
+                                neomind_rules::DEVICE_ONLINE_METRIC,
+                            );
+                            rule_engine_for_update
+                                .on_data_update(&ds, neomind_rules::RuleValue::Number(0.0))
+                                .await;
+                        }
+                    }
+                    NeoMindEvent::DeviceMetric {
                         device_id,
                         metric,
-                        value
-                    );
-
-                    // Extract value for rule evaluation (numeric or string)
-                    let rule_value = match &value {
-                        MetricValue::Float(v) => Some(neomind_rules::RuleValue::Number(*v)),
-                        MetricValue::Integer(v) => {
-                            Some(neomind_rules::RuleValue::Number(*v as f64))
-                        }
-                        MetricValue::Boolean(v) => {
-                            Some(neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 }))
-                        }
-                        MetricValue::String(s) => Some(neomind_rules::RuleValue::Text(s.clone())),
-                        MetricValue::Json(v) => Some(neomind_rules::RuleValue::Text(v.to_string())),
-                    };
-
-                    if let Some(rv) = rule_value {
-                        // Update the UnifiedValueProvider with the new value
+                        value,
+                        ..
+                    } => {
+                        // Skip pre-namespaced / transform-derived events — VirtualMetricPublisher
+                        // already updates UnifiedValueProvider and triggers the rule engine for
+                        // canonical `ai:*` / `transform:*` sources directly, while its `device:*`
+                        // alias is only for telemetry/DataPush discovery.
+                        // Note: do NOT skip `is_virtual: Some(true)` on plain device IDs because
+                        // extension-managed devices (`device_metrics_write` capability) set
+                        // `is_virtual: Some(true)` solely to stop extension feedback loops and
+                        // rely on this listener to update UnifiedValueProvider and fire rules.
+                        if device_id.starts_with("ai:")
+                            || device_id.starts_with("transform:")
+                            || device_id.starts_with("device:")
+                            || device_id.starts_with("extension:")
+                            || device_id.starts_with("system:")
+                            || metric.starts_with("transform.")
                         {
-                            match &rv {
-                                neomind_rules::RuleValue::Number(num_value) => {
-                                    // Store with original metric key
-                                    value_provider
-                                        .update_value("device", &device_id, &metric, *num_value)
-                                        .await;
+                            continue;
+                        }
+                        tracing::debug!(
+                            "Received device metric: {} {} = {:?}",
+                            device_id,
+                            metric,
+                            value
+                        );
 
-                                    // Also store with common prefixes stripped for rule matching
-                                    let common_prefixes = [
-                                        "values.",
-                                        "value.",
-                                        "data.",
-                                        "telemetry.",
-                                        "metrics.",
-                                        "state.",
-                                    ];
-                                    for prefix in &common_prefixes {
-                                        if let Some(stripped_metric) = metric.strip_prefix(prefix) {
-                                            value_provider
-                                                .update_value(
-                                                    "device",
-                                                    &device_id,
-                                                    stripped_metric,
-                                                    *num_value,
-                                                )
-                                                .await;
-                                            break;
+                        // Extract value for rule evaluation (numeric or string)
+                        let rule_value = match &value {
+                            MetricValue::Float(v) => Some(neomind_rules::RuleValue::Number(*v)),
+                            MetricValue::Integer(v) => {
+                                Some(neomind_rules::RuleValue::Number(*v as f64))
+                            }
+                            MetricValue::Boolean(v) => {
+                                Some(neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 }))
+                            }
+                            MetricValue::String(s) => {
+                                Some(neomind_rules::RuleValue::Text(s.clone()))
+                            }
+                            MetricValue::Json(v) => {
+                                Some(neomind_rules::RuleValue::Text(v.to_string()))
+                            }
+                        };
+
+                        if let Some(rv) = rule_value {
+                            // Update the UnifiedValueProvider with the new value
+                            {
+                                match &rv {
+                                    neomind_rules::RuleValue::Number(num_value) => {
+                                        // Store with original metric key
+                                        value_provider
+                                            .update_value("device", &device_id, &metric, *num_value)
+                                            .await;
+
+                                        // Also store with common prefixes stripped for rule matching
+                                        let common_prefixes = [
+                                            "values.",
+                                            "value.",
+                                            "data.",
+                                            "telemetry.",
+                                            "metrics.",
+                                            "state.",
+                                        ];
+                                        for prefix in &common_prefixes {
+                                            if let Some(stripped_metric) =
+                                                metric.strip_prefix(prefix)
+                                            {
+                                                value_provider
+                                                    .update_value(
+                                                        "device",
+                                                        &device_id,
+                                                        stripped_metric,
+                                                        *num_value,
+                                                    )
+                                                    .await;
+                                                break;
+                                            }
                                         }
                                     }
-                                }
-                                neomind_rules::RuleValue::Text(text_value) => {
-                                    // Store with original metric key
-                                    value_provider
-                                        .update_string_value(
-                                            "device", &device_id, &metric, text_value,
-                                        )
-                                        .await;
+                                    neomind_rules::RuleValue::Text(text_value) => {
+                                        // Store with original metric key
+                                        value_provider
+                                            .update_string_value(
+                                                "device", &device_id, &metric, text_value,
+                                            )
+                                            .await;
 
-                                    // Also store with common prefixes stripped for rule matching
-                                    let common_prefixes = [
-                                        "values.",
-                                        "value.",
-                                        "data.",
-                                        "telemetry.",
-                                        "metrics.",
-                                        "state.",
-                                    ];
-                                    for prefix in &common_prefixes {
-                                        if let Some(stripped_metric) = metric.strip_prefix(prefix) {
-                                            value_provider
-                                                .update_string_value(
-                                                    "device",
-                                                    &device_id,
-                                                    stripped_metric,
-                                                    text_value,
-                                                )
-                                                .await;
-                                            break;
+                                        // Also store with common prefixes stripped for rule matching
+                                        let common_prefixes = [
+                                            "values.",
+                                            "value.",
+                                            "data.",
+                                            "telemetry.",
+                                            "metrics.",
+                                            "state.",
+                                        ];
+                                        for prefix in &common_prefixes {
+                                            if let Some(stripped_metric) =
+                                                metric.strip_prefix(prefix)
+                                            {
+                                                value_provider
+                                                    .update_string_value(
+                                                        "device",
+                                                        &device_id,
+                                                        stripped_metric,
+                                                        text_value,
+                                                    )
+                                                    .await;
+                                                break;
+                                            }
                                         }
                                     }
                                 }
                             }
-                        }
 
-                        // Event-driven rule evaluation: notify engine of data change.
-                        // Mirror the prefix-stripping logic used for value_provider
-                        // above: rules authored against the stripped field name
-                        // (e.g. "temperature") must still trigger when the device
-                        // publishes with a common prefix (e.g. "values.temperature"),
-                        // otherwise the subscription index never matches.
-                        let data_source =
-                            neomind_core::datasource::DataSourceId::device(&device_id, &metric);
-                        rule_engine_for_update
-                            .on_data_update(&data_source, rv.clone())
-                            .await;
+                            // Event-driven rule evaluation: notify engine of data change.
+                            // Mirror the prefix-stripping logic used for value_provider
+                            // above: rules authored against the stripped field name
+                            // (e.g. "temperature") must still trigger when the device
+                            // publishes with a common prefix (e.g. "values.temperature"),
+                            // otherwise the subscription index never matches.
+                            let data_source =
+                                neomind_core::datasource::DataSourceId::device(&device_id, &metric);
+                            rule_engine_for_update
+                                .on_data_update(&data_source, rv.clone())
+                                .await;
 
-                        let common_prefixes = [
-                            "values.",
-                            "value.",
-                            "data.",
-                            "telemetry.",
-                            "metrics.",
-                            "state.",
-                        ];
-                        for prefix in &common_prefixes {
-                            if let Some(stripped_metric) = metric.strip_prefix(prefix) {
-                                let stripped_source =
-                                    neomind_core::datasource::DataSourceId::device(
-                                        &device_id,
-                                        stripped_metric,
-                                    );
-                                rule_engine_for_update
-                                    .on_data_update(&stripped_source, rv.clone())
-                                    .await;
-                                break;
+                            let common_prefixes = [
+                                "values.",
+                                "value.",
+                                "data.",
+                                "telemetry.",
+                                "metrics.",
+                                "state.",
+                            ];
+                            for prefix in &common_prefixes {
+                                if let Some(stripped_metric) = metric.strip_prefix(prefix) {
+                                    let stripped_source =
+                                        neomind_core::datasource::DataSourceId::device(
+                                            &device_id,
+                                            stripped_metric,
+                                        );
+                                    rule_engine_for_update
+                                        .on_data_update(&stripped_source, rv.clone())
+                                        .await;
+                                    break;
+                                }
                             }
                         }
                     }
+                    _ => {}
                 }
             }
 

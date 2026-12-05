@@ -1040,40 +1040,53 @@ pub async fn test_rule_handler(
     if current_value.is_none()
         && query_source.source_type == neomind_core::datasource::DataSourceType::Device
         && neomind_rules::VIRTUAL_METRICS.contains(&query_source.field_path.as_str())
-        && query_source.field_path == "__last_seen_age_secs"
     {
-        let last_seen = state
-            .devices
-            .service
-            .get_device_last_seen(&query_source.source_id)
-            .await;
-        if last_seen > 0 {
-            let age = (chrono::Utc::now().timestamp() - last_seen).max(0) as f64;
-            let offline_timeout = state
+        if query_source.field_path == neomind_rules::DEVICE_ONLINE_METRIC {
+            let status = state
                 .devices
                 .service
-                .effective_offline_timeout(&query_source.source_id)
-                as f64;
-            let metric_value = if age >= offline_timeout { age } else { 0.0 };
-            tracing::debug!(
-                device_id = %query_source.source_id,
-                age,
-                offline_timeout,
-                metric_value,
-                "Virtual metric computed on-demand for rule test"
-            );
-            current_value = Some(neomind_rules::RuleValue::Number(metric_value));
-        } else {
-            return Err(ErrorResponse::bad_request(format!(
-                "Cannot test rule: device '{}' has never reported data (last_seen=0), \
-                 so `__last_seen_age_secs` is undefined. Wait for the device to publish \
-                 at least one telemetry point, then retry.",
-                query_source.source_id
-            )).with_hint(
-                "1. Verify the device is online and publishing: neomind device get <ID>\n\
-                 2. Send a test data point: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
-                 3. Then retry the rule test."
-            ));
+                .get_device_connection_status(&query_source.source_id)
+                .await;
+            let val = if matches!(status, neomind_devices::ConnectionStatus::Connected) {
+                1.0
+            } else {
+                0.0
+            };
+            current_value = Some(neomind_rules::RuleValue::Number(val));
+        } else if query_source.field_path == "__last_seen_age_secs" {
+            let last_seen = state
+                .devices
+                .service
+                .get_device_last_seen(&query_source.source_id)
+                .await;
+            if last_seen > 0 {
+                let age = (chrono::Utc::now().timestamp() - last_seen).max(0) as f64;
+                let offline_timeout = state
+                    .devices
+                    .service
+                    .effective_offline_timeout(&query_source.source_id)
+                    as f64;
+                let metric_value = if age >= offline_timeout { age } else { 0.0 };
+                tracing::debug!(
+                    device_id = %query_source.source_id,
+                    age,
+                    offline_timeout,
+                    metric_value,
+                    "Virtual metric computed on-demand for rule test"
+                );
+                current_value = Some(neomind_rules::RuleValue::Number(metric_value));
+            } else {
+                return Err(ErrorResponse::bad_request(format!(
+                    "Cannot test rule: device '{}' has never reported data (last_seen=0), \
+                     so `__last_seen_age_secs` is undefined. Wait for the device to publish \
+                     at least one telemetry point, then retry.",
+                    query_source.source_id
+                )).with_hint(
+                    "1. Verify the device is online and publishing: neomind device get <ID>\n\
+                     2. Send a test data point: neomind device write-metric <ID> --metric <METRIC> --value <VALUE>\n\
+                     3. Then retry the rule test."
+                ));
+            }
         }
     }
 
@@ -1911,9 +1924,9 @@ fn validate_virtual_metric_policy(rule: &CompiledRule) -> Result<(), ErrorRespon
             "Set 'cooldown' to at least 60000 ms (60 seconds) when a rule reads AI agent \
              outputs (ai:*) and triggers an agent, to prevent Agent ↔ Rule execution storms."
         } else {
-            "Set 'cooldown' to at least 60000 ms (60 seconds) when using \
-             __last_seen_age_secs in the condition. Production deployments typically \
-             use 5 min – 1 h to avoid alert fatigue."
+            "Set 'cooldown' to at least 60000 ms (60 seconds) when using virtual connectivity \
+             metrics (`__online` or `__last_seen_age_secs`) in the condition. Production \
+             deployments typically use 5 min – 1 h to avoid alert fatigue."
         };
         return Err(ErrorResponse::bad_request(msg).with_hint(hint.to_string()));
     }

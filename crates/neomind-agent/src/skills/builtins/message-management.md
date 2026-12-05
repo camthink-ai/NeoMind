@@ -21,7 +21,7 @@ anti_triggers:
 # message-management
 
 Platform notification center (create / query / ack) plus delivery channels — not device text or device control.
-Separate messages from channels. Discover channel types and configuration schema before creating an unfamiliar channel; use --param key=value or --config JSON.
+Separate messages from channels. Discover channel types and configuration schema before creating an unfamiliar channel; use `--param key=value` or `--config` JSON. Never invent or fabricate placeholder webhook URLs, `hook_id`, tokens, or secrets in `channel-create` — if no suitable channel exists in `channel-list` and the user has not provided credentials, ask the user before creating a channel.
 A rule notify action creates a platform message. Channels receive messages according to their filters; an empty filter accepts all. Do not invent channel IDs inside rule actions.
 Test delivery when requested, then inspect the result. Message stored, delivery queued and recipient received are distinct outcomes. Avoid repeated sends after an unknown result.
 Read/update/delete only the intended message or channel. Preserve credentials and filters unless the user requested changes. Load type-specific examples and routing sections as needed.
