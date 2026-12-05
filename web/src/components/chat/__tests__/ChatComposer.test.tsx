@@ -276,4 +276,41 @@ describe('ChatComposer context actions', () => {
     // Ring stays for hover/a11y; no "-", "—", or "…" label beside it.
     expect(trigger.textContent?.replace(/\s+/g, '')).toBe('')
   })
+
+  it('locks input, send button, and clear/compact actions while compacting', async () => {
+    const onSend = vi.fn()
+    const onCompact = vi.fn()
+    const onClearContext = vi.fn()
+    render(
+      <ChatComposer
+        value="draft message"
+        onChange={vi.fn()}
+        onSend={onSend}
+        compacting={true}
+        onCompact={onCompact}
+        onClearContext={onClearContext}
+        contextUsage={usage}
+      />,
+    )
+    const textbox = screen.getByRole('textbox') as HTMLTextAreaElement
+    expect(textbox).toBeDisabled()
+    expect(textbox.placeholder).toMatch(/compact|压缩/i)
+
+    // Send button is disabled while compacting and cannot trigger onSend.
+    const allButtons = screen.getAllByRole('button')
+    const sendBtn = allButtons[allButtons.length - 1]
+    expect(sendBtn).toBeDisabled()
+    sendBtn.click()
+    expect(onSend).not.toHaveBeenCalled()
+
+    // Compact & Clear inside usage card are both disabled while compacting.
+    const compactButtons = await openCard()
+    for (const b of compactButtons) {
+      expect(b).toBeDisabled()
+    }
+    const clearButtons = await screen.findAllByText(/clear|清空对话/i)
+    for (const el of clearButtons) {
+      expect(el.closest('button')).toBeDisabled()
+    }
+  })
 })

@@ -134,7 +134,8 @@ export interface StreamEndResult {
 }
 
 export interface UseChatStreamOptions {
-  onContextCompacted?: (count: number, sessionId: string) => void
+  onContextCompacting?: (sessionId: string) => void
+  onContextCompacted?: (count: number, sessionId: string, failed?: boolean) => void
   /** Session this surface is currently bound to. Events tagged with a
    *  DIFFERENT sessionId are dropped — the chat page and the side panel
    *  share one WebSocket, so without this filter a turn streaming in the
@@ -463,14 +464,27 @@ export function useChatStream(options: UseChatStreamOptions) {
     ) errorAtRef.current = null
 
     switch (data.type) {
+      case "ContextCompacting":
+        optionsRef.current.onContextCompacting?.(data.sessionId)
+        break
+
       case "ContextCompacted":
-        if (data.summarizedMessages > 0) {
+        if (data.summarizedMessages > 0 && data.tokenUsage) {
           // Prefer the post-compact estimate so the meter refreshes without
           // waiting for the next chat turn (and without flashing pending).
-          if (data.tokenUsage) {
-            optionsRef.current.onTokenUsage?.(data.tokenUsage, data.sessionId)
-          }
-          optionsRef.current.onContextCompacted?.(data.summarizedMessages, data.sessionId)
+          optionsRef.current.onTokenUsage?.(data.tokenUsage, data.sessionId)
+        }
+        if (data.failed !== undefined) {
+          optionsRef.current.onContextCompacted?.(
+            data.summarizedMessages,
+            data.sessionId,
+            data.failed,
+          )
+        } else {
+          optionsRef.current.onContextCompacted?.(
+            data.summarizedMessages,
+            data.sessionId,
+          )
         }
         break
 

@@ -245,7 +245,8 @@ export type ServerMessage =
   // Error occurred - sessionId is always included when sent from backend
   | { type: 'Error'; message: string; sessionId: string }
   // Stream ended
-  | { type: 'ContextCompacted'; sessionId: string; summarizedMessages: number; fallbackUsed?: boolean; tokenUsage?: {
+  | { type: 'ContextCompacting'; sessionId: string }
+  | { type: 'ContextCompacted'; sessionId: string; summarizedMessages: number; fallbackUsed?: boolean; failed?: boolean; tokenUsage?: {
       promptTokens: number
       systemPromptTokens?: number
       toolTokens?: number

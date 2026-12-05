@@ -276,7 +276,12 @@ export function ChatComposer({
   } | null>(null)
   const canMention = !!onReferencesChange
   const canAttach = !!onAttachmentsChange
-  const inputDisabled = disabled || isStreaming
+  const inputDisabled = disabled || isStreaming || compacting
+  const effectivePlaceholder = compacting
+    ? t('chat:context.compacting', 'Compacting…')
+    : isStreaming && streamingPlaceholder
+      ? streamingPlaceholder
+      : placeholder
 
   // Auto-grow: desktop always; mobile while expanded (collapsed stays one row).
   // Cap ~4–6 lines then the field scrolls internally (TipTap host / textarea).
@@ -1100,7 +1105,7 @@ export function ChatComposer({
           <InlineMentionEditor
             value={value}
             contentNodes={contentNodes}
-            placeholder={isStreaming && streamingPlaceholder ? streamingPlaceholder : placeholder}
+            placeholder={effectivePlaceholder}
             disabled={inputDisabled}
             minHeight={growMinHeight}
             maxHeight={growMaxHeight}
@@ -1156,7 +1161,7 @@ export function ChatComposer({
             }}
             onKeyDown={handleKeyDownInternal}
             role="textbox"
-            placeholder={isStreaming && streamingPlaceholder ? streamingPlaceholder : placeholder}
+            placeholder={effectivePlaceholder}
             rows={1}
             disabled={inputDisabled}
             className={cn(
@@ -1451,7 +1456,7 @@ export function ChatComposer({
                             variant="outline"
                             size="xs"
                             onClick={confirmCompact}
-                            disabled={compacting}
+                            disabled={compacting || isStreaming}
                             className="h-8 flex-1 gap-1.5 rounded-lg"
                           >
                             {compacting
@@ -1468,6 +1473,7 @@ export function ChatComposer({
                             variant="outline"
                             size="xs"
                             onClick={confirmClear}
+                            disabled={compacting || isStreaming}
                             className="h-8 flex-1 gap-1.5 rounded-lg text-muted-foreground hover:bg-destructive-light hover:text-destructive"
                           >
                             <Trash2 className="h-3.5 w-3.5" />

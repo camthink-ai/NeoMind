@@ -336,16 +336,40 @@ async fn process_stream_to_channel(
                             let summary_tx = tx.clone();
                             let force_summarize = force_budget_recover;
                             tokio::spawn(async move {
-                                match crate::handlers::summarization::trigger_summarization(
+                                let (started_tx, started_rx) =
+                                    tokio::sync::oneshot::channel::<()>();
+                                let notify_session_id = sum_session_id.clone();
+                                let notify_tx = summary_tx.clone();
+                                let notify_task = tokio::spawn(async move {
+                                    if started_rx.await.is_ok() {
+                                        let event = json!({
+                                            "type": "ContextCompacting",
+                                            "sessionId": notify_session_id,
+                                        });
+                                        let _ = notify_tx
+                                            .send(StreamEvent {
+                                                json: event.to_string(),
+                                            })
+                                            .await;
+                                        true
+                                    } else {
+                                        false
+                                    }
+                                });
+                                let result = crate::handlers::summarization::trigger_summarization_with_start_notify(
                                     &sum_session_id,
                                     &sum_state,
                                     meter,
                                     force_summarize,
                                     history_truncated || force_summarize,
+                                    Some(started_tx),
                                 )
-                                .await
-                                {
-                                    Ok(outcome) if outcome.summarized_messages > 0 => {
+                                .await;
+                                let started_sent = notify_task.await.unwrap_or(false);
+                                match result {
+                                    Ok(outcome)
+                                        if outcome.summarized_messages > 0 || started_sent =>
+                                    {
                                         let mut event = json!({
                                             "type": "ContextCompacted",
                                             "sessionId": sum_session_id,
@@ -363,7 +387,20 @@ async fn process_stream_to_channel(
                                     }
                                     Ok(_) => {}
                                     Err(e) => {
-                                        tracing::warn!("Background summarization failed: {}", e)
+                                        tracing::warn!("Background summarization failed: {}", e);
+                                        if started_sent {
+                                            let event = json!({
+                                                "type": "ContextCompacted",
+                                                "sessionId": sum_session_id,
+                                                "summarizedMessages": 0,
+                                                "failed": true,
+                                            });
+                                            let _ = summary_tx
+                                                .send(StreamEvent {
+                                                    json: event.to_string(),
+                                                })
+                                                .await;
+                                        }
                                     }
                                 }
                             });
@@ -934,6 +971,7 @@ pub async fn get_session_handler(
     Ok(Json(ApiResponse::success(json!({
         "sessionId": id,
         "state": agent.state().await,
+        "isCompacting": state.agents.session_manager.is_compacting(&id),
     }))))
 }
 
@@ -1161,13 +1199,30 @@ pub async fn compact_session_handler(
             axum::http::StatusCode::FORBIDDEN,
         ));
     }
+    if state.agents.session_manager.is_streaming(&id).await {
+        return Err(ErrorResponse::new(
+            "SESSION_STREAMING",
+            "Session is currently streaming — wait for the response to finish before compacting",
+            axum::http::StatusCode::CONFLICT,
+        ));
+    }
     // Force mode: threshold and min-message gates bypassed. Do NOT pass
     // u32::MAX as a fake meter — that value poisoned auto-compact logs and
     // was treated as a real occupancy on T4 (2026-11-13).
     let outcome =
         crate::handlers::summarization::trigger_summarization(&id, &state, None, true, false)
             .await
-            .map_err(ErrorResponse::with_message)?;
+            .map_err(|e| {
+                if e == "SESSION_COMPACTING" {
+                    ErrorResponse::new(
+                        "SESSION_COMPACTING",
+                        "Session compaction is already in progress",
+                        axum::http::StatusCode::CONFLICT,
+                    )
+                } else {
+                    ErrorResponse::with_message(e)
+                }
+            })?;
 
     let mut data = json!({
         "sessionId": id,
@@ -1860,6 +1915,8 @@ fn receive_ack_reject_reason(err: &dyn std::fmt::Display) -> &'static str {
         "session_busy"
     } else if s.contains("being cleared") || s.contains("cleared during turn") {
         "session_clearing"
+    } else if s.contains("compacting") {
+        "session_compacting"
     } else if s.contains("failed to save user message") || s.contains("storage error") {
         "save_failed"
     } else {
@@ -1913,6 +1970,12 @@ mod receive_ack_reason_tests {
                 &"Session history is being cleared — wait for clear to finish"
             ),
             "session_clearing"
+        );
+        assert_eq!(
+            receive_ack_reject_reason(
+                &"Session context is currently compacting — wait for compaction to finish"
+            ),
+            "session_compacting"
         );
         assert_eq!(
             receive_ack_reject_reason(&"Storage error: Failed to save user message: disk full"),
@@ -3584,8 +3647,8 @@ mod compact_clear_tests {
             history.push(AgentMessage::assistant("tool evidence ".repeat(100)));
         }
         agent.restore_history(history).await;
-        // Truncation bypass requires a plausible meter at ≥35% of the window
-        // (bill-first; not a 1-token stand-in that looks like the T4 0.5% spam).
+        // Truncation bypass requires a plausible meter at the context-scaled
+        // truncation floor (bill-first; not a 1-token stand-in that looks like T4 0.5% spam).
         let max_ctx = state
             .agents
             .session_manager
@@ -3595,7 +3658,8 @@ mod compact_clear_tests {
             .max_context_length()
             .await
             .max(1);
-        let pt = ((max_ctx as f64) * 0.35).ceil() as u32;
+        let floor = crate::handlers::summarization::auto_summarize_truncation_floor(max_ctx);
+        let pt = ((max_ctx as f64) * floor).ceil() as u32;
         let out = crate::handlers::summarization::trigger_summarization(
             &sid,
             &state,
@@ -3699,6 +3763,75 @@ mod compact_clear_tests {
             "stored summary must be reset with the history"
         );
 
+        manager.remove_session(&sid).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compact_returns_409_conflict_when_session_compacting() {
+        let (state, sid) = seeded_state().await;
+        let manager = state.agents.session_manager.clone();
+        let _guard = manager
+            .try_begin_compacting(&sid)
+            .expect("must acquire compacting lock");
+
+        let (status, body) =
+            post_json(state.clone(), format!("/api/sessions/{}/compact", sid)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("SESSION_COMPACTING")
+        );
+
+        drop(_guard);
+        let (status_after, _) = post_json(state, format!("/api/sessions/{}/compact", sid)).await;
+        assert_eq!(status_after, StatusCode::OK);
+        manager.remove_session(&sid).await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn compact_returns_409_conflict_when_session_streaming_and_get_exposes_is_compacting() {
+        let (state, sid) = seeded_state().await;
+        let manager = state.agents.session_manager.clone();
+
+        let (tx, _rx) = tokio::sync::watch::channel(false);
+        let token = manager
+            .register_cancel_sender(&sid, tx)
+            .await
+            .expect("must register cancel sender");
+
+        let (status, body) =
+            post_json(state.clone(), format!("/api/sessions/{}/compact", sid)).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert_eq!(
+            body["error"]["code"],
+            serde_json::json!("SESSION_STREAMING")
+        );
+
+        manager.remove_cancel_sender(&sid, token).await;
+
+        let _compact_guard = manager
+            .try_begin_compacting(&sid)
+            .expect("must acquire compacting lock");
+        let app = axum::Router::new()
+            .route(
+                "/api/sessions/:id",
+                axum::routing::get(super::get_session_handler),
+            )
+            .with_state(state);
+        let req = axum::http::Request::builder()
+            .method("GET")
+            .uri(format!("/api/sessions/{}", sid))
+            .body(axum::body::Body::empty())
+            .unwrap();
+        let resp = app.oneshot(req).await.unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let get_body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(get_body["data"]["isCompacting"], serde_json::json!(true));
+
+        drop(_compact_guard);
         manager.remove_session(&sid).await.unwrap();
     }
 }

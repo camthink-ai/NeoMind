@@ -17,24 +17,77 @@ struct ClearingGuard {
 }
 
 impl ClearingGuard {
-    fn arm(
+    /// Atomically acquire the clearing mark iff no compaction is active.
+    ///
+    /// Lock order is fixed (`compacting_sessions` → `clearing_sessions`) across
+    /// both guards so concurrent clear/compact callers cannot deadlock or pass
+    /// each other's checks.
+    fn try_arm(
         clearing_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
+        compacting_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
         session_id: &str,
-    ) -> Self {
+    ) -> Option<Self> {
+        let compacting = compacting_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if compacting.contains_key(session_id) {
+            return None;
+        }
         clearing_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(session_id.to_string(), ());
-        Self {
+        Some(Self {
             clearing_sessions,
             session_id: session_id.to_string(),
-        }
+        })
     }
 }
 
 impl Drop for ClearingGuard {
     fn drop(&mut self) {
         self.clearing_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&self.session_id);
+    }
+}
+
+/// Drop-safe mid-compaction lock: prevents overlapping auto/manual compactions
+/// and concurrent chat/clear requests while a session's summary is updating.
+pub struct CompactingGuard {
+    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
+    session_id: String,
+}
+
+impl CompactingGuard {
+    fn try_arm(
+        compacting_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
+        clearing_sessions: &Arc<std::sync::Mutex<HashMap<String, ()>>>,
+        session_id: &str,
+    ) -> Option<Self> {
+        // Same lock order (`compacting_sessions` → `clearing_sessions`) as `ClearingGuard::try_arm`.
+        let mut map = compacting_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let clearing = clearing_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id);
+        if clearing || map.contains_key(session_id) {
+            return None;
+        }
+        map.insert(session_id.to_string(), ());
+        Some(Self {
+            compacting_sessions: compacting_sessions.clone(),
+            session_id: session_id.to_string(),
+        })
+    }
+}
+
+impl Drop for CompactingGuard {
+    fn drop(&mut self) {
+        self.compacting_sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&self.session_id);
@@ -419,6 +472,9 @@ pub struct SessionManager {
     /// `std::sync::Mutex` (not tokio) so [`ClearingGuard`] can release the mark
     /// from `Drop` when a clear Future is cancelled mid-flight.
     clearing_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
+    /// Sessions mid-compaction: serializes overlapping auto/manual summaries
+    /// and blocks concurrent chat/clear mutations until summary persistence completes.
+    compacting_sessions: Arc<std::sync::Mutex<HashMap<String, ()>>>,
     /// Serializes durable history IO: `persist_history` (generation recheck →
     /// `save_history`) and `clear_history` (generation bump → store clear /
     /// ledger delete). Closes the generation-check → unlock → save race with
@@ -694,6 +750,7 @@ impl SessionManager {
             skill_registry: crate::skills::create_shared_registry(None),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
@@ -717,6 +774,7 @@ impl SessionManager {
             skill_registry: crate::skills::create_shared_registry(Some(data_dir)),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
@@ -2923,11 +2981,39 @@ Assistant: {ar}\n"
             .contains_key(session_id)
     }
 
-    /// Refuse new turns while `clear_history` is in flight.
+    /// Whether this session is currently compacting history.
+    pub fn is_compacting(&self, session_id: &str) -> bool {
+        self.compacting_sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(session_id)
+    }
+
+    /// Whether a streaming turn is currently registered for this session.
+    pub async fn is_streaming(&self, session_id: &str) -> bool {
+        self.cancel_senders.read().await.contains_key(session_id)
+    }
+
+    /// Try to acquire the per-session compaction lock. Returns `None` if this
+    /// session is already compacting or being cleared.
+    pub fn try_begin_compacting(&self, session_id: &str) -> Option<CompactingGuard> {
+        CompactingGuard::try_arm(
+            &self.compacting_sessions,
+            &self.clearing_sessions,
+            session_id,
+        )
+    }
+
+    /// Refuse new turns while `clear_history` or compaction is in flight.
     async fn refuse_if_clearing(&self, session_id: &str) -> Result<()> {
         if self.is_clearing(session_id) {
             return Err(NeoMindError::validation(
                 "Session history is being cleared — wait for clear to finish before sending a new message",
+            ));
+        }
+        if self.is_compacting(session_id) {
+            return Err(NeoMindError::validation(
+                "Session context is currently compacting — wait for compaction to finish before sending a new message",
             ));
         }
         Ok(())
@@ -2973,10 +3059,25 @@ Assistant: {ar}\n"
     /// session stuck. Stale stream persists that observed a pre-clear
     /// generation are no-ops under `history_io`.
     pub async fn clear_history(&self, session_id: &str) -> Result<()> {
+        if self.is_compacting(session_id) {
+            return Err(NeoMindError::validation(
+                "Session context is currently compacting — wait for compaction to finish before clearing history",
+            ));
+        }
         let agent = self.get_session(session_id).await?;
 
-        // Armed for the whole Future — Drop releases even on abort/cancel.
-        let _clearing = ClearingGuard::arm(self.clearing_sessions.clone(), session_id);
+        // Atomically acquire the clearing mark iff no compaction is running.
+        // Drop releases even on abort/cancel.
+        let _clearing = ClearingGuard::try_arm(
+            self.clearing_sessions.clone(),
+            &self.compacting_sessions,
+            session_id,
+        )
+        .ok_or_else(|| {
+            NeoMindError::validation(
+                "Session context is currently compacting — wait for compaction to finish before clearing history",
+            )
+        })?;
 
         self.cancel_and_await_stream(session_id).await;
 
@@ -3342,6 +3443,7 @@ impl Default for SessionManager {
                 skill_registry: crate::skills::create_shared_registry(None),
                 cancel_senders: Arc::new(RwLock::new(HashMap::new())),
                 clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+                compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
                 history_io: Arc::new(tokio::sync::Mutex::new(())),
                 persist_clear_hooks: Arc::new(PersistClearHooks::default()),
                 event_subscribers: Arc::new(RwLock::new(HashMap::new())),
@@ -3578,6 +3680,7 @@ mod tests {
             skill_registry: crate::skills::create_shared_registry(None),
             cancel_senders: Arc::new(RwLock::new(HashMap::new())),
             clearing_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            compacting_sessions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             history_io: Arc::new(tokio::sync::Mutex::new(())),
             persist_clear_hooks: Arc::new(PersistClearHooks::default()),
             event_subscribers: Arc::new(RwLock::new(HashMap::new())),
@@ -4504,6 +4607,7 @@ mod tests {
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
+            compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
@@ -4585,6 +4689,7 @@ mod tests {
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
+            compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
@@ -4637,6 +4742,7 @@ mod tests {
             skill_registry: manager.skill_registry.clone(),
             cancel_senders: manager.cancel_senders.clone(),
             clearing_sessions: manager.clearing_sessions.clone(),
+            compacting_sessions: manager.compacting_sessions.clone(),
             history_io: manager.history_io.clone(),
             persist_clear_hooks: manager.persist_clear_hooks.clone(),
             event_subscribers: manager.event_subscribers.clone(),
@@ -5346,5 +5452,60 @@ mod on_demand_memory_tests {
         let infos = manager.list_sessions_with_info().await;
         assert_eq!(infos[0].message_count, 9);
         assert_eq!(infos[0].preview.as_deref(), Some("第九条才是用户的话"));
+    }
+
+    #[tokio::test]
+    async fn compacting_guard_blocks_overlap_chat_and_clear_until_drop() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+
+        let guard = manager
+            .try_begin_compacting(&session_id)
+            .expect("first compacting lock must succeed");
+        assert!(manager.is_compacting(&session_id));
+        // Concurrent compaction must be rejected.
+        assert!(manager.try_begin_compacting(&session_id).is_none());
+
+        // Sending a new chat turn or clearing history must fail while compacting.
+        let chat_err = manager.refuse_if_clearing(&session_id).await.unwrap_err();
+        assert!(
+            chat_err.to_string().to_lowercase().contains("compacting"),
+            "unexpected refuse error: {chat_err}"
+        );
+        let clear_err = manager.clear_history(&session_id).await.unwrap_err();
+        assert!(
+            clear_err.to_string().to_lowercase().contains("compacting"),
+            "unexpected clear error: {clear_err}"
+        );
+
+        drop(guard);
+        assert!(!manager.is_compacting(&session_id));
+        assert!(manager.refuse_if_clearing(&session_id).await.is_ok());
+        assert!(manager.try_begin_compacting(&session_id).is_some());
+    }
+
+    #[test]
+    fn clearing_and_compacting_guards_are_mutually_exclusive() {
+        let manager = SessionManager::memory();
+        let sid = "guard-mutex-test";
+        let clearing = ClearingGuard::try_arm(
+            manager.clearing_sessions.clone(),
+            &manager.compacting_sessions,
+            sid,
+        )
+        .expect("clearing guard must acquire when idle");
+        assert!(manager.try_begin_compacting(sid).is_none());
+        drop(clearing);
+
+        let compacting = manager
+            .try_begin_compacting(sid)
+            .expect("compacting guard must acquire after clear finishes");
+        assert!(ClearingGuard::try_arm(
+            manager.clearing_sessions.clone(),
+            &manager.compacting_sessions,
+            sid,
+        )
+        .is_none());
+        drop(compacting);
     }
 }

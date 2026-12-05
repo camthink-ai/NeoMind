@@ -41,12 +41,26 @@ function Harness(props: Partial<UseChatStreamOptions>) {
 
 describe('useChatStream', () => {
   it('reports compaction without reviving a completed turn', () => {
+    const onContextCompacting = vi.fn()
     const onContextCompacted = vi.fn()
-    render(<Harness sessionId="s1" onContextCompacted={onContextCompacted} />)
+    render(
+      <Harness
+        sessionId="s1"
+        onContextCompacting={onContextCompacting}
+        onContextCompacted={onContextCompacted}
+      />,
+    )
+    act(() => emit({ type: 'ContextCompacting', sessionId: 's2' }))
+    expect(onContextCompacting).not.toHaveBeenCalled()
+    act(() => emit({ type: 'ContextCompacting', sessionId: 's1' }))
+    expect(onContextCompacting).toHaveBeenCalledWith('s1')
+
     act(() => emit({ type: 'ContextCompacted', sessionId: 's2', summarizedMessages: 12 }))
     expect(onContextCompacted).not.toHaveBeenCalled()
     act(() => emit({ type: 'ContextCompacted', sessionId: 's1', summarizedMessages: 12 }))
     expect(onContextCompacted).toHaveBeenCalledWith(12, 's1')
+    act(() => emit({ type: 'ContextCompacted', sessionId: 's1', summarizedMessages: 0, failed: true }))
+    expect(onContextCompacted).toHaveBeenLastCalledWith(0, 's1', true)
     expect(latest.isStreaming).toBe(false)
   })
 

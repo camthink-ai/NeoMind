@@ -129,6 +129,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   // persistence (seconds-precision timestamps), reset-on-error, and the
   // post-end reconciliation against the server's canonical history.
   const [contextTokens, setContextTokens] = useState<ContextTokenUsage | null>(null)
+  const [isCompacting, setIsCompacting] = useState(false)
+  const isCompactingRef = useRef(false)
+  isCompactingRef.current = isCompacting
   const [contextAction, setContextAction] = useState<{
     phase: "running" | "done" | "failed"
     summarizedCount?: number
@@ -160,9 +163,20 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
   } = useChatStream({
-    onContextCompacted: (count) => {
+    onContextCompacting: () => {
+      setIsCompacting(true)
+      setContextAction({ phase: "running" })
+    },
+    onContextCompacted: (count, _sid, failed) => {
       // Post-compact tokenUsage is applied via onTokenUsage when present.
-      setContextAction({ phase: "done", summarizedCount: count })
+      setIsCompacting(false)
+      if (failed) {
+        setContextAction({ phase: "failed" })
+      } else if (count > 0) {
+        setContextAction({ phase: "done", summarizedCount: count })
+      } else {
+        setContextAction(null)
+      }
     },
     onTokenUsage: (usage) => setContextTokens(usage),
     // Drop events from other sessions — the chat page shares this socket.
@@ -490,6 +504,8 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     isPinnedRef.current = true
     setShowScrollPill(false)
     setPanelMessages([])
+    setIsCompacting(false)
+    setContextAction(null)
     setIsHistoryLoading(true)
     setResumedPendingPanel(null)
     hardReset()
@@ -597,16 +613,18 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
   // New conversation handler — resets the CURRENT page's bucket
   const handleNewConversation = useCallback(async () => {
-    if (isStreaming || sendInProgressRef.current) return
+    if (isStreaming || isCompacting || sendInProgressRef.current) return
     localStorage.removeItem(panelSessionKey(currentPageKeyRef.current))
     panelSessionIdRef.current = null
         setContextTokens(null)
     isPinnedRef.current = true
     setShowScrollPill(false)
     setPanelMessages([])
+    setIsCompacting(false)
+    setContextAction(null)
     hardReset()
     await createPanelSession()
-  }, [isStreaming, createPanelSession, hardReset])
+  }, [isStreaming, isCompacting, createPanelSession, hardReset])
 
   // Surface connection failures that would otherwise leave the streaming
   // bubble spinning forever. With server-side detached delivery the turn
@@ -656,6 +674,62 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     }
   }, [addPanelMessage, t, hardReset, isStreamingRef])
 
+  // Recovery & safety guard for panel `isCompacting`: clear via 90s cap or
+  // `GET /api/sessions/:id` when WS reconnects or stays disconnected.
+  useEffect(() => {
+    if (!isCompacting) return
+    let cancelled = false
+    const safetyTimer = window.setTimeout(() => {
+      if (cancelled) return
+      setIsCompacting(false)
+      setContextAction((prev) => (prev?.phase === "running" ? { phase: "failed" } : prev))
+    }, 90_000)
+
+    const reconcile = () => {
+      const sid = panelSessionIdRef.current
+      if (!sid || cancelled || !isCompactingRef.current) return
+      api.getSession(sid).then((res) => {
+        if (cancelled) return
+        if (res && res.isCompacting === false) {
+          setIsCompacting(false)
+          setContextAction((prev) => (prev?.phase === "running" ? null : prev))
+          api.getSessionHistory(sid, undefined, { skipErrorToast: true }).then(r => {
+            if (!cancelled && !isStreamingRef.current && panelSessionIdRef.current === sid) {
+              setPanelMessages(mergeAssistantMessages(r.messages || []))
+            }
+          }).catch(() => {})
+        }
+      }).catch(() => {})
+    }
+
+    let firstInvocation = true
+    let pollTimer: number | null = null
+    const unsubscribe = ws.onStateChange((state) => {
+      if (firstInvocation) {
+        firstInvocation = false
+        if (state.status !== 'connected') {
+          if (pollTimer === null) pollTimer = window.setInterval(reconcile, 4000)
+        }
+        return
+      }
+      if (state.status === 'connected') {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer)
+          pollTimer = null
+        }
+        reconcile()
+      } else if (pollTimer === null) {
+        pollTimer = window.setInterval(reconcile, 4000)
+      }
+    })
+    return () => {
+      cancelled = true
+      window.clearTimeout(safetyTimer)
+      if (pollTimer !== null) window.clearInterval(pollTimer)
+      void unsubscribe()
+    }
+  }, [isCompacting, isStreamingRef])
+
   // Multimodal gate — mirrors the chat page's composer input
   const activeBackend = llmBackends.find(b => b.id === activeBackendId)
   const supportsMultimodal = activeBackend?.capabilities?.supports_multimodal ?? false
@@ -694,7 +768,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     authorizeNewOperation?: AuthorizeNewOperationRequest
   }) => {
     const text = (overrides?.message ?? input).trim()
-    if ((!text && attachedImages.length === 0) || isStreaming || sendInProgressRef.current || isHistoryLoading) return
+    if ((!text && attachedImages.length === 0) || isStreaming || isCompacting || sendInProgressRef.current || isHistoryLoading) return
 
     // Authorize-confirm sends (E16) ride ONLY the phrase text + the
     // authorizeNewOperation payload: no staged images / references / inline
@@ -930,11 +1004,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
   // Manual context compaction / clear — same contract as the chat page's
   // usage-card actions (the panel shares ChatComposer).
-  const [isCompacting, setIsCompacting] = useState(false)
-
   const handleCompact = useCallback(async () => {
     const sid = panelSessionIdRef.current
-    if (!sid || isCompacting) return
+    if (!sid || isCompacting || isStreaming) return
     setIsCompacting(true)
     setContextAction({ phase: "running" })
     try {
@@ -954,11 +1026,11 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     } finally {
       setIsCompacting(false)
     }
-  }, [isCompacting])
+  }, [isCompacting, isStreaming])
 
   const handleClearContext = useCallback(async () => {
     const sid = panelSessionIdRef.current
-    if (!sid) return
+    if (!sid || isCompacting || isStreaming) return
     try {
       await api.clearSessionHistory(sid)
       setPanelMessages([])

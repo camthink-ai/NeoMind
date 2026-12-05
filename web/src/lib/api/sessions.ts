@@ -19,7 +19,7 @@ export const sessionsApi = {
       method: 'POST',
       body: sessionConfig ? JSON.stringify({ sessionConfig }) : undefined,
     }),
-  getSession: (id: string) => fetchAPI<{ sessionId: string; state: { id: string; created_at: number; last_activity: number; message_count: number } }>(`/sessions/${id}`),
+  getSession: (id: string) => fetchAPI<{ sessionId: string; state: { id: string; created_at: number; last_activity: number; message_count: number }; isCompacting?: boolean }>(`/sessions/${id}`),
   updateSession: (id: string, title?: string) =>
     fetchAPI<{ sessionId: string; updated: boolean }>(`/sessions/${id}`, {
       method: 'PUT',

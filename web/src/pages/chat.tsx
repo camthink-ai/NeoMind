@@ -1,4 +1,8 @@
 import { contextUsageSnapshot } from '@/lib/contextUsage'
+import {
+  shouldPruneTokenUsageCache,
+  shouldRedirectMissingSession,
+} from '@/lib/sessionRedirect'
 import { useEffect, useRef, useState, useCallback, useMemo } from "react"
 import { createPortal } from "react-dom"
 import { usePageSidebarSlot, PageSidebarColumn } from "@/components/layout/PageSidebarSlot"
@@ -242,11 +246,22 @@ export function ChatPage() {
     dismissAuthorizeConfirm,
     dismissBulkDeleteConfirm,
   } = useChatStream({
-    onContextCompacted: (count, _sid) => {
+    onContextCompacting: (_sid) => {
+      setIsCompacting(true)
+      setContextAction({ phase: "running" })
+    },
+    onContextCompacted: (count, _sid, failed) => {
       // tokenUsage (if any) already applied via onTokenUsage from the WS
       // ContextCompacted frame — do not clear the meter to pending.
       // In-thread status instead of a toast popup.
-      setContextAction({ phase: "done", summarizedCount: count })
+      setIsCompacting(false)
+      if (failed) {
+        setContextAction({ phase: "failed" })
+      } else if (count > 0) {
+        setContextAction({ phase: "done", summarizedCount: count })
+      } else {
+        setContextAction(null)
+      }
     },
     // Drop events from other sessions — the side panel shares this socket.
     // Welcome mode binds a sentinel matching NO session: navigating to bare
@@ -456,12 +471,13 @@ export function ChatPage() {
 
   // Get sessions from store for navigation logic
   const sessions = useStore((state) => state.sessions)
+  const sessionsHasMore = useStore((state) => state.sessionsHasMore)
 
   // Prune per-session token-usage keys whose session no longer exists —
   // deleting a session never removed its key, so entries accumulated for
   // the life of the browser profile.
   useEffect(() => {
-    if (sessions.length === 0) return
+    if (!shouldPruneTokenUsageCache(sessions, sessionsHasMore)) return
     const live = new Set(sessions.map(s => s.sessionId))
     try {
       const stale: string[] = []
@@ -474,7 +490,7 @@ export function ChatPage() {
       }
       stale.forEach(k => localStorage.removeItem(k))
     } catch { /* storage unavailable */ }
-  }, [sessions])
+  }, [sessions, sessionsHasMore])
 
   // Load session from URL parameter (only when on /chat/:sessionId)
   // This effect handles all session switches triggered by URL changes:
@@ -547,6 +563,7 @@ export function ChatPage() {
       setInput("")
       setChatReferences([])
       setChatContentNodes([])
+      setIsCompacting(false)
     }
     // ?q= onboarding prefill wins over a restored draft.
     if (searchParams.get("q")) return
@@ -599,15 +616,16 @@ export function ChatPage() {
 
     const currentPath = window.location.pathname
 
-    // If current sessionId in URL is not in sessions list (session was deleted)
-    // redirect to /chat (welcome mode)
-    if (urlSessionId && sessions.length > 0 && !sessions.find(s => s.sessionId === urlSessionId)) {
-      navigate('/chat', { replace: true })
-      return
-    }
-
-    // If sessions become empty, redirect to /chat
-    if (urlSessionId && sessions.length === 0) {
+    // If current sessionId in URL is not in the loaded sessions list (and no
+    // further pages remain to load), redirect to /chat (welcome mode).
+    if (
+      shouldRedirectMissingSession({
+        urlSessionId,
+        sessionsLoaded,
+        sessions,
+        sessionsHasMore,
+      })
+    ) {
       navigate('/chat', { replace: true })
       return
     }
@@ -616,7 +634,7 @@ export function ChatPage() {
     if (currentPath === '/') {
       navigate('/chat', { replace: true })
     }
-  }, [urlSessionId, sessions, navigate, sessionsLoaded])
+  }, [urlSessionId, sessions, sessionsHasMore, navigate, sessionsLoaded])
 
   // Sync WebSocket sessionId when store sessionId changes
   useEffect(() => {
@@ -899,6 +917,59 @@ export function ChatPage() {
     setResumedPendingStream(sessionId)
   }, [connectionState.status, isStreaming, sessionId, urlSessionId])
 
+  // Recovery & safety guard for `isCompacting`: if the WebSocket drops while
+  // background auto-compaction runs (or reconnects after `ContextCompacted`
+  // fired offline), reconcile against `GET /api/sessions/:id` and cap the
+  // lock at 90s so the composer can never stay wedged.
+  useEffect(() => {
+    if (!isCompacting) return
+    let cancelled = false
+    const safetyTimer = window.setTimeout(() => {
+      if (cancelled) return
+      setIsCompacting(false)
+      setContextAction((prev) => (prev?.phase === "running" ? { phase: "failed" } : prev))
+    }, 90_000)
+
+    const reconcile = () => {
+      if (!sessionId || cancelled) return
+      api.getSession(sessionId).then((res) => {
+        if (cancelled) return
+        if (res && res.isCompacting === false) {
+          setIsCompacting(false)
+          setContextAction((prev) => (prev?.phase === "running" ? null : prev))
+          void refreshCurrentSession()
+        }
+      }).catch(() => { /* network unavailable; safetyTimer or reconnect handles it */ })
+    }
+
+    let firstInvocation = true
+    let pollTimer: number | null = null
+    const unsubscribe = ws.onStateChange((state) => {
+      if (firstInvocation) {
+        firstInvocation = false
+        if (state.status !== 'connected' && pollTimer === null) {
+          pollTimer = window.setInterval(reconcile, 4000)
+        }
+        return
+      }
+      if (state.status === 'connected') {
+        if (pollTimer !== null) {
+          window.clearInterval(pollTimer)
+          pollTimer = null
+        }
+        reconcile()
+      } else if (pollTimer === null) {
+        pollTimer = window.setInterval(reconcile, 4000)
+      }
+    })
+    return () => {
+      cancelled = true
+      window.clearTimeout(safetyTimer)
+      if (pollTimer !== null) window.clearInterval(pollTimer)
+      void unsubscribe()
+    }
+  }, [isCompacting, sessionId, refreshCurrentSession])
+
   // Send message - in welcome mode, create session and navigate
   const handleSend = async (
     _e?: React.MouseEvent | React.KeyboardEvent,
@@ -908,7 +979,7 @@ export function ChatPage() {
     },
   ) => {
     const trimmedInput = (overrides?.message ?? input).trim()
-    if ((!trimmedInput && attachedImages.length === 0) || isStreaming || isLoadingSession) return
+    if ((!trimmedInput && attachedImages.length === 0) || isStreaming || isLoadingSession || isCompacting) return
 
     // Authorize-confirm sends (E16) ride ONLY the phrase text + the
     // authorizeNewOperation payload: no staged images / references / inline
@@ -1382,7 +1453,7 @@ export function ChatPage() {
   // ring updates immediately. If the API omits tokenUsage, KEEP the previous
   // meter (clearing it paints an empty pending ring that looks broken).
   const handleCompact = async () => {
-    if (!sessionId || isCompacting) return
+    if (!sessionId || isCompacting || isStreaming) return
     setIsCompacting(true)
     setContextAction({ phase: "running" })
     try {
@@ -1474,7 +1545,7 @@ export function ChatPage() {
 
   // Clear this session's history (server + local view), keep the session.
   const handleClearContext = async () => {
-    if (!sessionId) return
+    if (!sessionId || isCompacting || isStreaming) return
     try {
       await api.clearSessionHistory(sessionId)
       clearMessages()

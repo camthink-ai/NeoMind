@@ -231,6 +231,7 @@ export const createSessionSlice: StateCreator<
           if (sessions.length > 0) {
             set((state) => ({
               sessions,
+              sessionsHasMore: sessions.length >= 100,
               // Keep current session if it still exists, otherwise use first session
               sessionId: sessions.some(s => s.sessionId === sessionId)
                 ? state.sessionId
