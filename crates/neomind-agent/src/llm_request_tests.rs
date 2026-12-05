@@ -26,6 +26,7 @@ impl CaptureRuntime {
             "temperature": input.params.temperature,
             "top_p": input.params.top_p,
             "top_k": input.params.top_k,
+            "cache_prompt": input.params.cache_prompt,
         }));
     }
 }
@@ -2176,9 +2177,165 @@ async fn chat_plain_with_thinking_strips_tools_and_agent_system_prompt() {
         req["tools"].is_null(),
         "tools must be None on plain call: {req}"
     );
+    assert_eq!(
+        req["cache_prompt"].as_bool(),
+        Some(false),
+        "chat_plain_with_thinking must disable cache_prompt to protect active Slot 0 KV"
+    );
     let msgs = req["messages"].as_array().unwrap();
     assert_eq!(msgs.len(), 2);
     assert_eq!(msgs[0]["content"].as_str(), Some("专职摘要系统提示。"));
     assert_eq!(msgs[1]["content"].as_str(), Some("请总结这段历史"));
     assert_eq!(req["thinking"].as_bool(), Some(false));
+}
+
+#[tokio::test]
+async fn kv_prefix_stays_identical_through_summary_when_task_state_or_intent_changes() {
+    let (iface, requests) = harness(vec![
+        MockResponse::text("device checked"),
+        MockResponse::text("rule checked"),
+    ])
+    .await;
+
+    let fixed = chrono::DateTime::parse_from_rfc3339("2026-11-19T12:34:56Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    iface.set_turn_timestamp_for_test(Some(fixed)).await;
+    iface
+        .set_system_prompt_suffix(Some("## Focus\nEdge fleet audit".into()))
+        .await;
+
+    let summary_text = format!(
+        "{}## 任务与目标\n已盘点 12 台传感器，保持只读验证。",
+        crate::agent::types::CONVERSATION_SUMMARY_PREFIX
+    );
+    let summary_msg = neomind_core::Message::system(&summary_text);
+
+    // Turn 1: device intent + TaskState A
+    iface
+        .set_task_state_prompt(Some(
+            "## Active Task State\n- Status: Active\n- Goal: Check sensor-01".into(),
+        ))
+        .await;
+    drain(
+        iface
+            .chat_stream_with_history("List devices", std::slice::from_ref(&summary_msg))
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    // Turn 2: rule intent + updated TaskState B (same summary in history)
+    iface
+        .set_task_state_prompt(Some(
+            "## Active Task State\n- Status: Active\n- Goal: Inspect rules".into(),
+        ))
+        .await;
+    let history = vec![
+        summary_msg,
+        neomind_core::Message::user("List devices"),
+        neomind_core::Message::assistant("device checked"),
+    ];
+    drain(
+        iface
+            .chat_stream_with_history("Show automation rules", &history)
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    let sys0 = captured[0]["messages"][0]["content"]
+        .as_str()
+        .expect("turn 1 system prompt");
+    let sys1 = captured[1]["messages"][0]["content"]
+        .as_str()
+        .expect("turn 2 system prompt");
+
+    let summary_anchor = "保持只读验证。";
+    let end0 = sys0.find(summary_anchor).expect("summary in turn 1") + summary_anchor.len();
+    let end1 = sys1.find(summary_anchor).expect("summary in turn 2") + summary_anchor.len();
+    assert_eq!(
+        &sys0[..end0],
+        &sys1[..end1],
+        "static + suffix + summary prefix must be byte-identical across turns even when TaskState/intent change"
+    );
+    let time_pos1 = sys1
+        .find("## Current time")
+        .expect("## Current time must be present");
+    let task_pos1 = sys1
+        .find("## Active Task State")
+        .expect("TaskState must follow summary");
+    assert!(task_pos1 > end1);
+    assert!(time_pos1 > task_pos1);
+}
+
+#[tokio::test]
+async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
+    use neomind_core::llm::backend::ToolDefinition;
+    let (iface, requests) = harness(vec![
+        MockResponse::text("calling tool"),
+        MockResponse::text("final answer"),
+    ])
+    .await;
+    iface
+        .set_tool_definitions(vec![ToolDefinition {
+            name: "shell".into(),
+            description: "Run NeoMind CLI".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+        }])
+        .await;
+
+    let fixed = chrono::DateTime::parse_from_rfc3339("2026-11-19T12:34:56Z")
+        .unwrap()
+        .with_timezone(&chrono::Utc);
+    iface.set_turn_timestamp_for_test(Some(fixed)).await;
+
+    let summary_msg = neomind_core::Message::system(format!(
+        "{}Prior audit kept intact.",
+        crate::agent::types::CONVERSATION_SUMMARY_PREFIX
+    ));
+    let original_req = "Check devices and telemetry";
+    let round1_history = vec![summary_msg.clone()];
+
+    drain(
+        iface
+            .chat_stream_with_history(original_req, &round1_history)
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let round2_history = vec![
+        summary_msg,
+        neomind_core::Message::user(original_req),
+        neomind_core::Message::assistant("calling tool"),
+        neomind_core::Message::user("[Tool: shell returned]\n{\"devices\":[\"s1\"]}"),
+    ];
+    drain(
+        iface
+            .chat_stream_tool_followup(
+                original_req,
+                "Round 2 of processing.",
+                &round2_history,
+                None,
+            )
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[0]["messages"][0], captured[1]["messages"][0],
+        "system prompt must stay byte-identical across ReAct rounds"
+    );
+    assert_eq!(
+        captured[0]["tools"], captured[1]["tools"],
+        "tool schemas must stay byte-identical across ReAct rounds"
+    );
+    // Append-only history prefix: turn 1 messages[1] (original user message) matches turn 2 messages[1].
+    assert_eq!(captured[0]["messages"][1], captured[1]["messages"][1]);
 }

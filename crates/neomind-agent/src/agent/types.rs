@@ -1232,7 +1232,7 @@ const CACHE_THRESHOLD_BYTES: usize = 32 * 1024;
 const SLIM_THRESHOLD_BYTES: usize = 64 * 1024;
 
 /// Maximum number of cache entries. Oldest entries are evicted when exceeded.
-const MAX_CACHE_ENTRIES: usize = 20;
+const MAX_CACHE_ENTRIES: usize = 64;
 
 /// Maximum total cache size in bytes (50MB). Oldest entries are evicted when exceeded.
 const MAX_CACHE_TOTAL_BYTES: usize = 50 * 1024 * 1024;
@@ -1256,18 +1256,25 @@ impl LargeDataCache {
         keys.into_iter().map(|(k, _)| k).collect()
     }
 
+    fn is_pinned_image_key(key: &str) -> bool {
+        key == "user_image" || key.starts_with("user_image_") || key == "agent_image"
+    }
+
     /// Evict oldest entries if cache exceeds limits. FIFO by insertion
     /// `seq` — deterministic regardless of HashMap iteration order or
-    /// same-second timestamps.
+    /// same-second timestamps. Pinned multimodal images (`user_image*`,
+    /// `agent_image`) are only evicted after all non-pinned entries.
     fn evict_if_needed(&mut self) {
-        // Evict by count
+        // Evict by count (prefer non-pinned entries first)
         while self.entries.len() > MAX_CACHE_ENTRIES {
-            if let Some(oldest_key) = self
+            let victim = self
                 .entries
                 .iter()
+                .filter(|(k, _)| !Self::is_pinned_image_key(k))
                 .min_by_key(|(_, v)| v.seq)
-                .map(|(k, _)| k.clone())
-            {
+                .or_else(|| self.entries.iter().min_by_key(|(_, v)| v.seq))
+                .map(|(k, _)| k.clone());
+            if let Some(oldest_key) = victim {
                 tracing::debug!("Evicting cache entry '{}' (count limit)", oldest_key);
                 self.entries.remove(&oldest_key);
             } else {
@@ -1275,19 +1282,18 @@ impl LargeDataCache {
             }
         }
 
-        // Evict by total size
+        // Evict by total size (prefer non-pinned entries first, oldest seq first)
         let total_size: usize = self.entries.values().map(|e| e.size_bytes).sum();
         if total_size > MAX_CACHE_TOTAL_BYTES {
-            // Sort by insertion age (oldest first) and evict until under budget
-            let mut sorted: Vec<(String, u64)> = self
+            let mut sorted: Vec<(String, bool, u64)> = self
                 .entries
                 .iter()
-                .map(|(k, v)| (k.clone(), v.seq))
+                .map(|(k, v)| (k.clone(), Self::is_pinned_image_key(k), v.seq))
                 .collect();
-            sorted.sort_by_key(|(_, seq)| *seq);
+            sorted.sort_by_key(|(_, pinned, seq)| (*pinned, *seq));
 
             let mut current_size = total_size;
-            for (key, _) in sorted {
+            for (key, _, _) in sorted {
                 if current_size <= MAX_CACHE_TOTAL_BYTES {
                     break;
                 }
@@ -1301,6 +1307,30 @@ impl LargeDataCache {
                 }
             }
         }
+    }
+
+    /// Archive an older tool observation under a deterministic `obs_<tool>#<hash>`
+    /// key so reversible observation masking can shrink the active context window
+    /// while preserving full read-back via `file_read(path="$cached:...")`.
+    /// No-ops on repeated archival of the same `(tool_name, body)` without
+    /// churning insertion `seq` or triggering eviction.
+    pub fn store_masked_observation(&mut self, tool_name: &str, body: &str) -> String {
+        let safe_tool = tool_name.replace(':', "_");
+        let key = Self::make_cache_key(&format!("obs_{safe_tool}"), body);
+        if self.entries.contains_key(&key) {
+            return format!("$cached:{key}");
+        }
+        let size_bytes = body.len();
+        let cached = CachedLargeResult {
+            content_type: Self::detect_content_type(body),
+            data: body.to_string(),
+            size_bytes,
+            cached_at: chrono::Utc::now().timestamp(),
+            seq: next_cache_seq(),
+        };
+        self.entries.insert(key.clone(), cached);
+        self.evict_if_needed();
+        format!("$cached:{key}")
     }
 
     /// Store an Operation body under key `op:<operation_id>` and return
@@ -3142,7 +3172,7 @@ impl LargeDataCache {
         use std::hash::{Hash, Hasher};
         let mut hasher = DefaultHasher::new();
         data.hash(&mut hasher);
-        let hash = format!("{:x}", hasher.finish());
+        let hash = format!("{:016x}", hasher.finish());
         // Sanitize path — replace characters that would mangle `$cached:` parsing.
         // The resolver splits on `:` so any `:` in path must be replaced.
         let safe_path = path.replace(':', "_");
@@ -3172,6 +3202,11 @@ pub struct AgentInternalState {
     /// Cached compaction: (message_count_at_cache_time, max_tokens, compacted_messages)
     /// Invalidated when messages change or max_tokens differs.
     pub compaction_cache: Option<(usize, usize, Vec<AgentMessage>)>,
+    /// Exclusive upper bound (in full `memory` index space) of the prefix whose
+    /// older tool observations are currently frozen under reversible masking.
+    /// Advanced strictly in batches on >65% history budget watermarks so the
+    /// active prompt prefix stays byte-identical between watermarks.
+    pub observation_mask_up_to: usize,
     /// Cross-turn task continuity (G2): goal/object/evidence steps; Continue
     /// must not replay completed writes. Loop halts (G3) mark Halted, never Completed.
     pub task_state: super::task_continuity::TaskState,
@@ -3207,6 +3242,7 @@ impl std::fmt::Debug for AgentInternalState {
             .field("recent_response_hashes", &self.recent_response_hashes)
             .field("large_data_cache", &self.large_data_cache)
             .field("compaction_cache_is_some", &self.compaction_cache.is_some())
+            .field("observation_mask_up_to", &self.observation_mask_up_to)
             .field("task_state", &self.task_state)
             .field("op_ledger_untrusted", &self.op_ledger_untrusted)
             .field("op_ledger_version", &self.op_ledger_version)
@@ -3267,6 +3303,7 @@ impl AgentInternalState {
                 super::streaming::ToolResultCache::new(std::time::Duration::from_secs(300)),
             )),
             compaction_cache: None,
+            observation_mask_up_to: 0,
             task_state: super::task_continuity::TaskState::default(),
             op_ledger_untrusted: false,
             op_ledger_version: 0,
@@ -3676,6 +3713,7 @@ impl AgentInternalState {
     /// Running leases become Unknown (no auto re-side-effect).
     pub fn restore_memory(&mut self, messages: Vec<AgentMessage>) {
         self.memory = messages;
+        self.observation_mask_up_to = 0;
     }
 
     /// Restore the persisted Operation + write ledger (no auth / leases).
@@ -3701,6 +3739,7 @@ impl AgentInternalState {
         self.history_generation = self.history_generation.saturating_add(1);
         self.pending_accept_rollback = None;
         self.memory.clear();
+        self.observation_mask_up_to = 0;
         self.task_state = super::task_continuity::TaskState::default();
         // Fresh empty ledger after explicit clear is authoritative again.
         self.op_ledger_untrusted = false;
@@ -4560,7 +4599,7 @@ mod tests {
     }
 
     /// Eviction is DETERMINISTIC FIFO by insertion sequence (2026-11-09
-    /// review fix): 21 stores into 20 slots evict EXACTLY the oldest
+    /// review fix): `MAX_CACHE_ENTRIES + 1` stores evict EXACTLY the oldest
     /// entry — not "some same-second entry picked by HashMap order" — and
     /// the evicted read is an EXPLICIT error, never a silent empty
     /// success.
@@ -4568,8 +4607,9 @@ mod tests {
     fn cached_read_eviction_is_deterministic_fifo() {
         let mut cache = LargeDataCache::new();
         let payload = "x".repeat(33_000); // over the 32KB store() threshold
-        for i in 0..21 {
-            // MAX_CACHE_ENTRIES = 20 → exactly one entry was evicted.
+        let total_stores = MAX_CACHE_ENTRIES + 1;
+        for i in 0..total_stores {
+            // Exactly one entry beyond MAX_CACHE_ENTRIES was evicted.
             cache.store(&format!("t{i}"), &payload);
         }
         // Exactly t0 (the oldest) is gone, with an explicit error.
@@ -4584,7 +4624,7 @@ mod tests {
             "evicted read says so explicitly"
         );
         // Everything else survives — including all same-second siblings.
-        for i in 1..21 {
+        for i in 1..total_stores {
             let out = cache.file_read_cached(&format!("$cached:t{i}"), 0, Some(10));
             assert!(out.success, "t{i} must survive FIFO eviction");
             assert_eq!(out.data["returned_chars"], serde_json::json!(10));
@@ -5258,6 +5298,75 @@ mod image_reference_tests {
         assert!(
             snippets.len() >= 2,
             "multiple distant hits should produce multiple non-overlapping windows"
+        );
+    }
+
+    #[test]
+    fn store_masked_observation_is_deterministic_and_readable_via_cached_door() {
+        let mut cache = LargeDataCache::new();
+        let body = format!(
+            "{{\"devices\":[{}, {{\"id\":\"CANARY_END_99\",\"temp\":42}}]}}",
+            (0..80)
+                .map(|i| format!("{{\"id\":\"dev-{i}\",\"temp\":{}}}", 20 + (i % 10)))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+
+        let r1 = cache.store_masked_observation("shell", &body);
+        let r2 = cache.store_masked_observation("shell", &body);
+        assert_eq!(
+            r1, r2,
+            "archival key must be deterministic for identical inputs"
+        );
+        assert!(r1.starts_with("$cached:obs_shell#"), "unexpected key: {r1}");
+
+        // `extract_cached_data_ref` must cleanly parse the stored reference.
+        let stub = format!("[masked observation: tool=shell, ref={r1}]");
+        assert_eq!(
+            crate::agent::history_select::extract_cached_data_ref(&stub).as_deref(),
+            Some(r1.as_str())
+        );
+
+        // Full raw payload must round-trip through read_cached_window & search.
+        let win = cache.read_cached_window(&r1, 0, None).expect("window ok");
+        assert_eq!(win.total_chars, body.chars().count());
+        let search = cache
+            .search_cached(&r1, "CANARY_END_99", None)
+            .expect("search ok");
+        assert!(search.returned_matches >= 1);
+    }
+
+    #[test]
+    fn evict_if_needed_protects_pinned_user_and_agent_images_under_observation_churn() {
+        let mut cache = LargeDataCache::new();
+        let tiny_img = "data:image/png;base64,iVBORw0KGgo=";
+        cache.store_user_image("user_image", tiny_img);
+        cache.store_user_image("user_image_2", tiny_img);
+        cache.seed_bound_image(tiny_img);
+
+        for i in 0..70 {
+            let body = format!("{{\"seq\":{i},\"payload\":\"{}\"}}", "x".repeat(400));
+            cache.store_masked_observation("shell", &body);
+        }
+
+        let keys = cache.entry_keys();
+        assert!(
+            keys.len() <= MAX_CACHE_ENTRIES,
+            "cache must cap at MAX_CACHE_ENTRIES ({}), got {}",
+            MAX_CACHE_ENTRIES,
+            keys.len()
+        );
+        assert!(
+            keys.iter().any(|k| k == "user_image"),
+            "user_image must survive observation churn: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| k == "user_image_2"),
+            "user_image_2 must survive observation churn: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| k == "agent_image"),
+            "agent_image must survive observation churn: {keys:?}"
         );
     }
 }

@@ -705,6 +705,18 @@ impl LlmRuntime for LlamaCppRuntime {
         let chat_response: ChatCompletionResponse =
             serde_json::from_str(&body).map_err(LlmError::Serialization)?;
 
+        if let Some((cached_tokens, prompt_tokens)) =
+            extract_kv_cache_hit(chat_response.usage.as_ref(), chat_response.timings.as_ref())
+        {
+            tracing::info!(
+                category = "kv_cache",
+                cached_tokens,
+                prompt_tokens,
+                hit_ratio = format!("{:.3}", cached_tokens as f64 / prompt_tokens as f64),
+                "kv_cache_hit"
+            );
+        }
+
         let choice = chat_response
             .choices
             .into_iter()
@@ -1118,6 +1130,26 @@ impl LlmRuntime for LlamaCppRuntime {
                                         if let Ok(evt) =
                                             serde_json::from_str::<StreamChunkEvent>(json)
                                         {
+                                            if evt.usage.is_some() || evt.timings.is_some() {
+                                                if let Some((cached_tokens, prompt_tokens)) =
+                                                    extract_kv_cache_hit(
+                                                        evt.usage.as_ref(),
+                                                        evt.timings.as_ref(),
+                                                    )
+                                                {
+                                                    tracing::info!(
+                                                        category = "kv_cache",
+                                                        cached_tokens,
+                                                        prompt_tokens,
+                                                        hit_ratio = format!(
+                                                            "{:.3}",
+                                                            cached_tokens as f64
+                                                                / prompt_tokens as f64
+                                                        ),
+                                                        "kv_cache_hit"
+                                                    );
+                                                }
+                                            }
                                             // Emit usage even when 0/MAX so End can
                                             // distinguish invalid meters from missing usage.
                                             if let Some(ref usage) = evt.usage {
@@ -1480,11 +1512,50 @@ impl From<neomind_core::llm::backend::ToolDefinition> for OpenAiTool {
 // Response types
 // ---------------------------------------------------------------------------
 
+#[derive(Debug, Default, Deserialize)]
+struct PromptTokensDetails {
+    #[serde(default)]
+    cached_tokens: Option<u32>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LlamaCppTimings {
+    #[serde(default)]
+    cache_n: Option<u32>,
+    #[serde(default)]
+    prompt_n: Option<u32>,
+}
+
+fn extract_kv_cache_hit(
+    usage: Option<&ChatUsage>,
+    timings: Option<&LlamaCppTimings>,
+) -> Option<(u32, u32)> {
+    let cached = timings.and_then(|t| t.cache_n).or_else(|| {
+        usage
+            .and_then(|u| u.prompt_tokens_details.as_ref())
+            .and_then(|d| d.cached_tokens)
+    })?;
+    let total_prompt = usage.map(|u| u.prompt_tokens).or_else(|| {
+        timings.map(|t| {
+            t.cache_n
+                .unwrap_or(0)
+                .saturating_add(t.prompt_n.unwrap_or(0))
+        })
+    })?;
+    if total_prompt > 0 {
+        Some((cached, total_prompt))
+    } else {
+        None
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct ChatCompletionResponse {
     choices: Vec<ChatChoice>,
     #[serde(default)]
     usage: Option<ChatUsage>,
+    #[serde(default)]
+    timings: Option<LlamaCppTimings>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1522,6 +1593,8 @@ struct ChatUsage {
     prompt_tokens: u32,
     completion_tokens: u32,
     total_tokens: u32,
+    #[serde(default)]
+    prompt_tokens_details: Option<PromptTokensDetails>,
 }
 
 /// Accumulated tool call from streaming chunks.
@@ -1543,6 +1616,8 @@ struct StreamChunkEvent {
     /// Usage data - only present in the final chunk when stream_options.include_usage=true
     #[serde(default)]
     usage: Option<ChatUsage>,
+    #[serde(default)]
+    timings: Option<LlamaCppTimings>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -2347,5 +2422,58 @@ mod per_slot_context_boundary_tests {
     fn non_dividing_pool_floors() {
         // Integer division floors — 32769/2 = 16384 (conservative, never over).
         assert_eq!(per_slot_context(32_769, Some(2)), 16_384);
+    }
+}
+
+#[cfg(test)]
+mod kv_cache_hit_telemetry_tests {
+    use super::*;
+
+    #[test]
+    fn extracts_kv_cache_hit_from_llamacpp_timings_and_usage_fallback() {
+        let with_timings: ChatCompletionResponse = serde_json::from_str(
+            r#"{
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 1000, "completion_tokens": 12, "total_tokens": 1012},
+                "timings": {"cache_n": 800, "prompt_n": 200}
+            }"#,
+        )
+        .expect("deserialize response with timings");
+        assert_eq!(
+            extract_kv_cache_hit(with_timings.usage.as_ref(), with_timings.timings.as_ref()),
+            Some((800, 1000))
+        );
+
+        let stream_details: StreamChunkEvent = serde_json::from_str(
+            r#"{
+                "choices": [],
+                "usage": {
+                    "prompt_tokens": 600,
+                    "completion_tokens": 8,
+                    "total_tokens": 608,
+                    "prompt_tokens_details": {"cached_tokens": 450}
+                }
+            }"#,
+        )
+        .expect("deserialize stream chunk with prompt_tokens_details");
+        assert_eq!(
+            extract_kv_cache_hit(
+                stream_details.usage.as_ref(),
+                stream_details.timings.as_ref()
+            ),
+            Some((450, 600))
+        );
+
+        let absent: ChatCompletionResponse = serde_json::from_str(
+            r#"{
+                "choices": [{"message": {"content": "ok"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 300, "completion_tokens": 5, "total_tokens": 305}
+            }"#,
+        )
+        .expect("deserialize response without cache telemetry");
+        assert_eq!(
+            extract_kv_cache_hit(absent.usage.as_ref(), absent.timings.as_ref()),
+            None
+        );
     }
 }

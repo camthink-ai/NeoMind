@@ -2184,13 +2184,29 @@ impl LlmInterface {
     }
 
     /// Assemble session/skill context without resolving volatile time fields.
-    /// All chat paths append `## Current time` LAST after all stable and
-    /// session sections so KV-prefix caches stay warm.
+    /// Thin wrapper delegating to [`Self::assemble_system_prompt_with_history`].
     async fn assemble_system_prompt(&self, user_message: Option<&str>) -> String {
+        self.assemble_system_prompt_with_history(user_message, None)
+            .await
+    }
+
+    /// Assemble session/skill/summary context without resolving volatile time
+    /// fields, strictly ordered from most-static to most-volatile for KV-cache
+    /// prefix stability:
+    ///   1. Static base prompt
+    ///   2. Session suffix & pinned skills
+    ///   3. Conversation summary (stable between compactions)
+    ///   4. Transient skill context & recent-usage note
+    ///   5. Task state (`## Active Task State`) & session album
+    ///   6. Per-turn intent addon (`## Current Task: ...`)
+    ///
+    /// `inject_time_placeholders` then appends `## Current time` strictly last.
+    async fn assemble_system_prompt_with_history(
+        &self,
+        user_message: Option<&str>,
+        history: Option<&[Message]>,
+    ) -> String {
         // Start from the static base prompt (no volatile time block).
-        // `inject_time_placeholders` appends `## Current time` strictly at the
-        // tail after suffix, pinned/transient skills, task state, intent addon,
-        // and any history summary.
         let mut prompt = self.build_base_system_prompt().await;
 
         // Session-scoped suffix (page-scoped focus). This is the ONLY place
@@ -2206,9 +2222,11 @@ impl LlmInterface {
         }
 
         // Pinned (user-selected) + transient skill-tool bodies share one total
-        // budget on this production assemble path. Per-skill metadata still
-        // caps individuals via body_within_budget. The eval-only no-skill
-        // mode skips every skill surface (see skills::disabled_by_env).
+        // budget on this production assemble path. Pinned skills belong in the
+        // session-stable prefix (before history summary), whereas transient
+        // skill bodies + usage notes are placed after the history summary.
+        let mut deferred_transient_skill_block: Option<String> = None;
+        let mut deferred_recent_skill_note: Option<String> = None;
         if !crate::skills::disabled_by_env() {
             let pinned = self.pinned_skills.read().await.clone();
             let mut pinned_chunks: Vec<(String, String)> = Vec::new();
@@ -2229,35 +2247,67 @@ impl LlmInterface {
                     }
                 }
             }
-            // Auto-load skill guides — DISABLED: the slim prompt (default) dropped the
-            // full CLI reference table, and the shell tool's Command Choice covers only
-            // a subset of domains. Skills are loaded on-demand via the skill tool
-            // (search/load) when the LLM needs domain-specific guidance beyond the
-            // always-present Command Choice (complex workflows, error troubleshooting).
-            // Re-enabling auto-load would re-add ~3000 tokens per turn.
             let transient = self.get_skill_context().await;
             let budget = skill_bodies_token_budget(self.max_context_length().await);
-            let skill_block =
-                build_skill_injection_block(&pinned_chunks, transient.as_deref(), budget);
-            if !skill_block.is_empty() {
+            let pinned_block = build_skill_injection_block(&pinned_chunks, None, budget);
+            if !pinned_block.is_empty() {
                 prompt.push('\n');
-                prompt.push_str(&skill_block);
+                prompt.push_str(&pinned_block);
                 prompt.push('\n');
+            }
+            if let Some(body) = transient.as_deref() {
+                if !body.trim().is_empty() {
+                    let chunk = format!(
+                        "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
+                    );
+                    let (outcome, piece) = plan_skill_body_append(&pinned_block, &chunk, budget);
+                    match outcome {
+                        SkillBodyAppendOutcome::Skipped => {
+                            tracing::warn!(
+                                budget_tokens = budget,
+                                "transient skill reference skipped: shared skill body budget exhausted"
+                            );
+                        }
+                        SkillBodyAppendOutcome::Truncated => {
+                            tracing::warn!(
+                                budget_tokens = budget,
+                                "transient skill reference truncated to fit shared skill body budget"
+                            );
+                            deferred_transient_skill_block = Some(piece);
+                        }
+                        SkillBodyAppendOutcome::Full => {
+                            deferred_transient_skill_block = Some(piece);
+                        }
+                        SkillBodyAppendOutcome::AlreadyPresent => {}
+                    }
+                }
             }
             // Cross-turn/within-turn usage note: ALWAYS rendered when any guide
             // was consulted — including while bodies are present, so a later load
             // the shared budget skipped is visible as "not in context" in the
             // very same request (review P1-2: state must reach the model, not
             // just the logs).
-            let recent = {
+            deferred_recent_skill_note = {
                 let guard = self.skill_context.read().await;
                 recent_skill_note(&guard.recent)
             };
-            if let Some(note) = recent {
+        }
+
+        // Compaction-stable summary block goes BEFORE turn-volatile sections so
+        // task-state transitions and intent shifts do not bust KV-cache on the summary.
+        prompt = Self::with_history_summary(prompt, history);
+
+        if let Some(skill_ref_block) = deferred_transient_skill_block {
+            if !skill_ref_block.is_empty() {
                 prompt.push('\n');
-                prompt.push_str(&note);
+                prompt.push_str(&skill_ref_block);
                 prompt.push('\n');
             }
+        }
+        if let Some(note) = deferred_recent_skill_note {
+            prompt.push('\n');
+            prompt.push_str(&note);
+            prompt.push('\n');
         }
 
         // G2 TaskState (goal / confirmed steps / next) — production path.
@@ -2479,7 +2529,7 @@ impl LlmInterface {
             thinking_effort,
             max_context: Some(max_context),
             json_mode: None,
-            cache_prompt: None,
+            cache_prompt: Some(false), // Keep active chat Slot 0 KV intact during plain auxiliary calls
             reasoning_budget: None,
         };
 
@@ -2579,8 +2629,9 @@ impl LlmInterface {
         let has_tools = !self.tool_definitions.read().await.is_empty();
 
         let system_prompt = if has_tools {
-            let assembled = self.assemble_system_prompt(Some(&user_message)).await;
-            let assembled = Self::with_history_summary(assembled, history);
+            let assembled = self
+                .assemble_system_prompt_with_history(Some(&user_message), history)
+                .await;
             self.inject_time_placeholders(assembled, None).await
         } else {
             Self::with_history_summary(self.system_prompt.read().await.clone(), history)
@@ -2792,8 +2843,9 @@ impl LlmInterface {
         let system_prompt = if has_tools {
             // Extract text from user message for system prompt
             let user_text = user_message.content.as_text();
-            let assembled = self.assemble_system_prompt(Some(&user_text)).await;
-            let assembled = Self::with_history_summary(assembled, history);
+            let assembled = self
+                .assemble_system_prompt_with_history(Some(&user_text), history)
+                .await;
             self.inject_time_placeholders(assembled, None).await
         } else {
             Self::with_history_summary(self.system_prompt.read().await.clone(), history)
@@ -3139,8 +3191,9 @@ impl LlmInterface {
             } else {
                 Some(user_text.as_str())
             };
-            let assembled = self.assemble_system_prompt(user_text_opt).await;
-            let assembled = Self::with_history_summary(assembled, history);
+            let assembled = self
+                .assemble_system_prompt_with_history(user_text_opt, history)
+                .await;
             self.inject_time_placeholders(assembled, None).await
         } else {
             // Simple system prompt for non-tool calls
@@ -3425,9 +3478,11 @@ impl LlmInterface {
                 compact
             } else {
                 let mut assembled = self
-                    .assemble_system_prompt(Some(task_message.unwrap_or(&user_message)))
+                    .assemble_system_prompt_with_history(
+                        Some(task_message.unwrap_or(&user_message)),
+                        history,
+                    )
                     .await;
-                assembled = Self::with_history_summary(assembled, history);
                 if exclude_skill {
                     assembled.push_str("\nFor this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed.");
                 }

@@ -274,6 +274,18 @@ pub(super) async fn prepare_turn_history_and_budget(
         }));
     }
 
+    {
+        let mut state_guard = internal_state.write().await;
+        super::context::apply_turn_observation_masking(
+            &mut history_messages,
+            drained,
+            conversation_summary,
+            summary_up_to_index,
+            effective_max,
+            &mut state_guard,
+        );
+    }
+
     let built = super::context::build_context_window_with_summary_marked(
         &history_messages,
         effective_max,
@@ -868,14 +880,14 @@ pub(super) fn drive_react_stream(
 
                     // For subsequent rounds, we need a new LLM call with tools enabled.
                     // Use the same budget-managed context builder as the initial call.
-                    let state_guard = internal_state.read().await;
+                    let mut state_guard = internal_state.write().await;
                     let mut pending_budget_note: Option<String> = None;
 
                     let history_for_llm: Vec<neomind_core::Message> = {
                         // Build context with the same budget-managed context
                         // builder as the initial call. Outer builder may
                         // auto-recover once before marking drop.
-                        let (compacted, outer_feedback_dropped) = turn_context.build_for_llm(&state_guard.memory, effective_max, &llm_interface);
+                        let (compacted, outer_feedback_dropped) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                         if outer_feedback_dropped {
                             // Tool-capable request follows: feed the assemble gate so tools
                             // are refused when the newest tool feedback was evicted (the inner
@@ -1182,8 +1194,8 @@ pub(super) fn drive_react_stream(
                                 };
 
                                 let summary_history: Vec<neomind_core::Message> = {
-                                    let state_guard = internal_state.read().await;
-                                    let (compacted, _) = turn_context.build_for_llm(&state_guard.memory, effective_max, &llm_interface);
+                                    let mut state_guard = internal_state.write().await;
+                                    let (compacted, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                                     compacted.iter().map(|msg| msg.to_core()).collect()
                                 };
 
@@ -3310,8 +3322,8 @@ pub(super) fn drive_react_stream(
                             llm_interface.clear_skill_context().await;
                             Vec::new()
                         } else {
-                            let state_guard = internal_state.read().await;
-                            let (compacted, _) = turn_context.build_for_llm(&state_guard.memory, effective_max, &llm_interface);
+                            let mut state_guard = internal_state.write().await;
+                            let (compacted, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                             compacted.iter().map(|msg| msg.to_core()).collect()
                         };
 
@@ -3880,8 +3892,8 @@ pub(super) fn drive_react_stream(
                         );
 
                         let summary_history: Vec<neomind_core::Message> = {
-                            let state_guard = internal_state.read().await;
-                            let (compacted, _) = turn_context.build_for_llm(&state_guard.memory, effective_max, &llm_interface);
+                            let mut state_guard = internal_state.write().await;
+                            let (compacted, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                             compacted.iter().map(|msg| msg.to_core()).collect()
                         };
 
@@ -3956,9 +3968,9 @@ pub(super) fn drive_react_stream(
 
                         // Build a compact history for the tool-free summary retry
                         // (keep last few messages so the prompt stays small).
-                        let state_guard = internal_state.read().await;
+                        let mut state_guard = internal_state.write().await;
                         let retry_history: Vec<neomind_core::Message> = {
-                            let (context, _) = turn_context.build_for_llm(&state_guard.memory, effective_max, &llm_interface);
+                            let (context, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                             let non_system: Vec<&AgentMessage> = context.iter().collect();
                             // Keep at most last 6 messages to reduce prompt size
                             let keep = non_system.len().saturating_sub(6);

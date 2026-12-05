@@ -1,7 +1,234 @@
 use super::super::types::{
-    feedback_src_marker, message_carries_feedback_src, stamp_feedback_src_id, AgentMessage,
+    feedback_src_marker, message_carries_feedback_src, stamp_feedback_src_id, AgentInternalState,
+    AgentMessage, LargeDataCache,
 };
 use crate::agent::streaming::{CompactionConfig, MessagePriority};
+
+/// Soft occupancy watermark (% of history budget) above which an older batch of
+/// bulky tool observations is archived & masked before invoking LLM summarization.
+pub(crate) const OBS_MASK_SOFT_WATERMARK_PCT: usize = 65;
+/// Minimum raw byte size before a normal `role == "tool"` observation is masked.
+pub(crate) const OBS_MASK_MIN_BYTES: usize = 1_500;
+/// Minimum raw byte size before a `skill` tool result is masked to `already_loaded`.
+pub(crate) const OBS_MASK_SKILL_MIN_BYTES: usize = 400;
+/// Bounded structural digest kept inline inside each masked observation placeholder.
+pub(crate) const OBS_MASK_DIGEST_MAX_CHARS: usize = 280;
+const MASKED_OBSERVATION_PREFIX: &str = "[masked observation:";
+
+/// Tokens occupied by the injected conversation summary system message.
+pub(crate) fn summary_budget_tokens(summary: Option<&str>) -> usize {
+    summary
+        .map(|s| {
+            crate::agent::tokenizer::estimate_tokens(&format!(
+                "{}{}",
+                super::super::types::CONVERSATION_SUMMARY_PREFIX,
+                s
+            ))
+        })
+        .unwrap_or(0)
+}
+
+fn is_file_read_cached_window(msg: &AgentMessage) -> bool {
+    msg.role == "tool"
+        && msg.tool_call_name.as_deref() == Some("file_read")
+        && serde_json::from_str::<serde_json::Value>(msg.content.as_ref())
+            .ok()
+            .is_some_and(|v| {
+                v.get("reference")
+                    .and_then(|r| r.as_str())
+                    .is_some_and(|r| r.starts_with("$cached:"))
+                    && v.get("char_offset").is_some()
+            })
+}
+
+fn is_maskable_tool_observation(msg: &AgentMessage) -> bool {
+    if msg.role != "tool" {
+        return false;
+    }
+    let body = msg.content.as_ref();
+    if body.starts_with(MASKED_OBSERVATION_PREFIX) || body.starts_with("[stale cached window:") {
+        return false;
+    }
+    if msg.tool_call_name.as_deref() == Some("skill") {
+        return body.len() >= OBS_MASK_SKILL_MIN_BYTES && !body.contains("\"already_loaded\":true");
+    }
+    if is_file_read_cached_window(msg) {
+        return false;
+    }
+    body.len() >= OBS_MASK_MIN_BYTES
+}
+
+fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCache) -> bool {
+    if !is_maskable_tool_observation(msg) {
+        return false;
+    }
+    if msg.tool_call_name.as_deref() == Some("skill") {
+        msg.content = compact_skill_tool_reference(msg.content.as_ref()).into();
+        return true;
+    }
+
+    let tool_name = msg.tool_call_name.as_deref().unwrap_or("tool");
+    let body = msg.content.as_ref();
+    let cached_ref = crate::agent::history_select::extract_cached_data_ref(body)
+        .unwrap_or_else(|| cache.store_masked_observation(tool_name, body));
+    let status = match crate::agent::history_select::tool_outcome_honesty(body) {
+        crate::agent::history_select::ToolOutcomeHonesty::Success => "ok",
+        crate::agent::history_select::ToolOutcomeHonesty::Failed => "failed",
+        crate::agent::history_select::ToolOutcomeHonesty::Unknown => "status=unknown",
+    };
+    let digest = LargeDataCache::build_large_payload_digest(body, OBS_MASK_DIGEST_MAX_CHARS);
+    let masked = if digest.is_empty() {
+        format!(
+            "{MASKED_OBSERVATION_PREFIX} tool={tool_name}, {}B ({} chars), {status}, ref={cached_ref} — read back via file_read(path=\"{cached_ref}\", query=\"<keyword>\") or file_read(path=\"{cached_ref}\", char_offset=0)]",
+            body.len(),
+            body.chars().count(),
+        )
+    } else {
+        format!(
+            "{MASKED_OBSERVATION_PREFIX} tool={tool_name}, {}B ({} chars), {status}, ref={cached_ref} — read back via file_read(path=\"{cached_ref}\", query=\"<keyword>\") or file_read(path=\"{cached_ref}\", char_offset=0)]\nDigest: {digest}",
+            body.len(),
+            body.chars().count(),
+        )
+    };
+    msg.content = masked.into();
+    true
+}
+
+/// Apply hysteresis-gated, deterministic reversible observation masking on a
+/// cloned LLM request window without mutating persisted `state.memory`.
+///
+/// Messages in `unsummarized_start..*mask_up_to` are deterministically re-masked
+/// so the prompt prefix stays byte-identical across turns. Only when the masked
+/// unsummarized window exceeds [`OBS_MASK_SOFT_WATERMARK_PCT`] of `history_budget`
+/// does `*mask_up_to` advance in one atomic batch up to `protect_from` (keeping
+/// `keep_recent_tools.max(2)` recent tool outputs and the latest complete tool
+/// interaction verbatim).
+pub(crate) fn apply_reversible_observation_masking(
+    messages: &mut [AgentMessage],
+    unsummarized_start: usize,
+    mask_up_to: &mut usize,
+    history_budget: usize,
+    keep_recent_tools: usize,
+    cache: &mut LargeDataCache,
+) -> usize {
+    if messages.is_empty() {
+        *mask_up_to = 0;
+        return 0;
+    }
+    let keep_n = keep_recent_tools.max(2);
+    let mut seen_tools = 0usize;
+    let mut raw_protect_from = 0usize;
+    for (idx, msg) in messages.iter().enumerate().rev() {
+        if msg.role == "tool" {
+            seen_tools += 1;
+            if seen_tools == keep_n {
+                raw_protect_from = idx;
+                break;
+            }
+        }
+    }
+    if seen_tools < keep_n {
+        raw_protect_from = 0;
+    }
+
+    if let Some((latest_idx, _)) = latest_complete_tool_result_indexed(messages) {
+        let groups = partition_agent_groups(messages);
+        if let Some((latest_group_start, _)) = groups
+            .iter()
+            .find(|(start, g)| latest_idx >= *start && latest_idx < *start + g.len())
+        {
+            raw_protect_from = raw_protect_from.min(*latest_group_start);
+        }
+    }
+
+    let protect_from = align_end_to_tool_group_boundary(messages, raw_protect_from);
+    *mask_up_to = (*mask_up_to).min(protect_from);
+
+    let clamped_start = unsummarized_start.min(messages.len());
+    let mut total_masked = 0usize;
+    if *mask_up_to > clamped_start {
+        for msg in &mut messages[clamped_start..*mask_up_to] {
+            if mask_single_tool_observation(msg, cache) {
+                total_masked += 1;
+            }
+        }
+    }
+
+    let tokens_after_existing: usize = messages[clamped_start..]
+        .iter()
+        .map(estimate_message_tokens)
+        .sum();
+    let watermark = (history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT)) / 100;
+    let batch_start = (*mask_up_to).max(clamped_start);
+
+    if history_budget > 0
+        && tokens_after_existing > watermark
+        && protect_from > batch_start
+        && messages[batch_start..protect_from]
+            .iter()
+            .any(is_maskable_tool_observation)
+    {
+        let old_up_to = *mask_up_to;
+        *mask_up_to = protect_from;
+        let mut newly_masked = 0usize;
+        for msg in &mut messages[batch_start..protect_from] {
+            if mask_single_tool_observation(msg, cache) {
+                newly_masked += 1;
+            }
+        }
+        total_masked += newly_masked;
+        let tokens_after: usize = messages[clamped_start..]
+            .iter()
+            .map(estimate_message_tokens)
+            .sum();
+        tracing::info!(
+            category = "context",
+            old_up_to,
+            new_up_to = *mask_up_to,
+            newly_masked,
+            tokens_before = tokens_after_existing,
+            tokens_after,
+            watermark,
+            "reversible_observation_mask_batch"
+        );
+    }
+
+    total_masked
+}
+
+/// Shared wrapper called by both `prepare_turn_history_and_budget` and
+/// `TurnContext::build_for_llm_with_masking` to apply reversible masking on a
+/// drained history window and persist only the watermark + archived payloads on
+/// `AgentInternalState` (never mutating `state.memory`).
+pub(crate) fn apply_turn_observation_masking(
+    messages: &mut [AgentMessage],
+    drained: usize,
+    summary: Option<&str>,
+    adjusted_up_to: Option<u64>,
+    budget: usize,
+    state: &mut AgentInternalState,
+) -> usize {
+    let summary_tokens = summary_budget_tokens(summary);
+    let history_budget = budget.saturating_sub(summary_tokens);
+    let config = CompactionConfig::for_context_size(history_budget);
+    let unsummarized_start = adjusted_up_to
+        .map(|u| (u as usize).saturating_add(1))
+        .unwrap_or(0)
+        .min(messages.len());
+    let mut local_mask_up_to = state.observation_mask_up_to.saturating_sub(drained);
+    let masked = apply_reversible_observation_masking(
+        messages,
+        unsummarized_start,
+        &mut local_mask_up_to,
+        history_budget,
+        config.keep_recent_tool_results,
+        &mut state.large_data_cache,
+    );
+    state.observation_mask_up_to = state
+        .observation_mask_up_to
+        .max(local_mask_up_to.saturating_add(drained));
+    masked
+}
 
 /// Result of a single tool execution with metadata
 pub(crate) struct ToolExecutionResult {
@@ -73,15 +300,7 @@ pub(crate) fn build_context_window_with_summary_marked(
     // was enforced (and system messages are exempt from the hard-budget
     // eviction below), so a long summary chain could push the final context
     // past the window it was derived from. Reserve its tokens up front.
-    let summary_tokens = summary
-        .map(|s| {
-            crate::agent::tokenizer::estimate_tokens(&format!(
-                "{}{}",
-                super::super::types::CONVERSATION_SUMMARY_PREFIX,
-                s
-            ))
-        })
-        .unwrap_or(0);
+    let summary_tokens = summary_budget_tokens(summary);
     let history_budget = max_tokens.saturating_sub(summary_tokens);
 
     // Adapt compaction to model capacity — larger contexts get gentler treatment
@@ -1198,6 +1417,7 @@ impl TurnContext {
     /// so the assemble gate refuses tools — the inner history selector sees
     /// only this already-trimmed window and would vacuously pass. Summary-only
     /// consumers may ignore it.
+    #[cfg(test)]
     pub(crate) fn build_for_llm(
         &self,
         messages: &[AgentMessage],
@@ -1205,12 +1425,49 @@ impl TurnContext {
         llm: &crate::llm::LlmInterface,
     ) -> (Vec<AgentMessage>, bool) {
         let built = self.build_marked(messages, budget);
+        Self::record_build_outcome(built, llm)
+    }
+
+    pub(crate) fn build_for_llm_with_masking(
+        &self,
+        state: &mut AgentInternalState,
+        budget: usize,
+        llm: &crate::llm::LlmInterface,
+    ) -> (Vec<AgentMessage>, bool) {
+        let mut messages = state.memory.clone();
+        let drained = crate::agent::apply_chat_history_depth(&mut messages);
+        let up_to = crate::agent::adjust_summary_index_after_drain(self.up_to, drained);
+        let max_ctx_hint = if budget <= 8_000 { Some(8_192) } else { None };
+        crate::agent::strip_stale_images(&mut messages, max_ctx_hint);
+        apply_turn_observation_masking(
+            &mut messages,
+            drained,
+            self.summary.as_deref(),
+            up_to,
+            budget,
+            state,
+        );
+        let built = build_context_window_with_summary_marked(
+            &messages,
+            budget,
+            self.summary.as_deref(),
+            up_to,
+        );
+        Self::record_build_outcome(built, llm)
+    }
+
+    fn record_build_outcome(
+        built: ContextWindowBuild,
+        llm: &crate::llm::LlmInterface,
+    ) -> (Vec<AgentMessage>, bool) {
         llm.record_outer_truncation(built.outer_dropped, built.estimated_before);
         if built.auto_recover_attempted && built.latest_tool_feedback_dropped {
             llm.mark_hard_budget_auto_recover_exhausted();
         }
         (built.messages, built.latest_tool_feedback_dropped)
     }
+
+    #[cfg(test)]
     fn build_marked(&self, messages: &[AgentMessage], budget: usize) -> ContextWindowBuild {
         let mut messages = messages.to_vec();
         let drained = crate::agent::apply_chat_history_depth(&mut messages);
@@ -2299,5 +2556,265 @@ mod tests {
                 .any(|m| m.role == "user" && m.content.contains(latest_user)),
             "latest user message must stay verbatim"
         );
+    }
+
+    #[test]
+    fn reversible_masking_hysteresis_freezes_prefix_until_next_watermark() {
+        let mut cache = LargeDataCache::new();
+        let big_payload = format!(
+            "{{\"items\":[{}]}}",
+            (0..40)
+                .map(|i| format!("{{\"id\":\"dev-{i}\",\"status\":\"online\",\"temp\":22.{i}}}"))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(big_payload.len() > OBS_MASK_MIN_BYTES);
+
+        // Under 65% of a generous 20_000-token history budget: zero masking occurs.
+        let mut msgs = vec![
+            AgentMessage::user("round 1"),
+            AgentMessage::assistant("calling shell"),
+            AgentMessage::tool_result("shell", &big_payload),
+            AgentMessage::assistant("calling shell 2"),
+            AgentMessage::tool_result("shell", &big_payload),
+            AgentMessage::assistant("calling shell 3"),
+            AgentMessage::tool_result("shell", &big_payload),
+            AgentMessage::assistant("calling shell 4"),
+            AgentMessage::tool_result("shell", &big_payload),
+        ];
+        let mut mask_up_to = 0usize;
+        let masked_under = apply_reversible_observation_masking(
+            &mut msgs,
+            0,
+            &mut mask_up_to,
+            20_000,
+            2,
+            &mut cache,
+        );
+        assert_eq!(masked_under, 0);
+        assert_eq!(mask_up_to, 0);
+
+        // Now use a tight budget (e.g. 2_800 tokens -> 65% watermark = 1_820 tokens)
+        // so the 4 bulky tool outputs exceed the 65% watermark and trigger one batch.
+        let total_before: usize = msgs.iter().map(estimate_message_tokens).sum();
+        assert!(total_before > (2_800 * OBS_MASK_SOFT_WATERMARK_PCT) / 100);
+        let mut batch1 = msgs.clone();
+        let masked_batch1 = apply_reversible_observation_masking(
+            &mut batch1,
+            0,
+            &mut mask_up_to,
+            2_800,
+            2,
+            &mut cache,
+        );
+        assert!(
+            masked_batch1 >= 2,
+            "expected older batch to mask: {masked_batch1}"
+        );
+        let watermark_w = mask_up_to;
+        assert!(watermark_w > 0 && watermark_w < batch1.len());
+
+        // Append 2 tiny follow-up messages that keep the masked total under the 65%
+        // watermark of a 4_000-token budget; watermark MUST stay frozen at `watermark_w`
+        // and messages[0..watermark_w] MUST be byte-identical.
+        let mut batch2 = msgs.clone();
+        batch2.push(AgentMessage::user("ok noted"));
+        batch2.push(AgentMessage::assistant("ready for next step"));
+        let mut frozen_up_to = watermark_w;
+        apply_reversible_observation_masking(
+            &mut batch2,
+            0,
+            &mut frozen_up_to,
+            4_000,
+            2,
+            &mut cache,
+        );
+        assert_eq!(
+            frozen_up_to, watermark_w,
+            "hysteresis must freeze mask_up_to between watermarks"
+        );
+        for idx in 0..watermark_w {
+            assert_eq!(
+                batch1[idx].content.as_ref(),
+                batch2[idx].content.as_ref(),
+                "frozen prefix at index {idx} must remain byte-identical across turns"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn reversible_masking_preserves_role_tool_and_roundtrips_via_file_read_cached() {
+        let mut state = AgentInternalState::new("mask-roundtrip".into());
+        let huge_devices = format!(
+            "{{\"devices\":[{}],\"sentinel\":\"COLD_ROOM_ALPHA_7\"}}",
+            (0..90)
+                .map(|i| format!(
+                    "{{\"device_id\":\"sensor-{i}\",\"online\":true,\"temp\":{}}}",
+                    18 + (i % 15)
+                ))
+                .collect::<Vec<_>>()
+                .join(",")
+        );
+        assert!(huge_devices.len() > 4_000);
+        let raw_tokens = crate::agent::tokenizer::estimate_tokens(&huge_devices);
+
+        state.memory = vec![
+            AgentMessage::user("list fleet"),
+            AgentMessage::assistant("running device list"),
+            AgentMessage::tool_result("shell", &huge_devices),
+            AgentMessage::assistant("checking status"),
+            AgentMessage::tool_result("shell", "{\"ok\":true,\"count\":90}"),
+            AgentMessage::assistant("checking alerts"),
+            AgentMessage::tool_result("shell", "{\"alerts\":0}"),
+        ];
+        let mut cloned = state.memory.clone();
+        let mut mask_up_to = 0usize;
+        let masked_count = apply_reversible_observation_masking(
+            &mut cloned,
+            0,
+            &mut mask_up_to,
+            1_200,
+            2,
+            &mut state.large_data_cache,
+        );
+        assert_eq!(masked_count, 1);
+        // Stored memory must NEVER be mutated in place.
+        assert_eq!(state.memory[2].content.as_ref(), huge_devices);
+
+        let masked_msg = &cloned[2];
+        assert_eq!(masked_msg.role, "tool");
+        assert_eq!(masked_msg.tool_call_name.as_deref(), Some("shell"));
+        let masked_tokens = estimate_message_tokens(masked_msg);
+        assert!(
+            masked_tokens * 10 < raw_tokens * 4,
+            "expected >60% token reduction (raw={raw_tokens}, masked={masked_tokens})"
+        );
+
+        let cached_ref =
+            crate::agent::history_select::extract_cached_data_ref(masked_msg.content.as_ref())
+                .expect("masked observation must embed $cached: ref");
+        assert!(cached_ref.starts_with("$cached:obs_shell#"));
+
+        let mut registry = crate::toolkit::ToolRegistry::new();
+        registry.register(std::sync::Arc::new(
+            crate::toolkit::file_read::FileReadTool::new(std::env::temp_dir()),
+        ));
+
+        let search_out = super::super::resolve::try_cached_file_read_with_context(
+            &registry,
+            "file_read",
+            &serde_json::json!({"path": cached_ref, "query": "COLD_ROOM_ALPHA_7"}),
+            &state.large_data_cache,
+            None,
+        )
+        .expect("cached search handled by door");
+        assert!(search_out.data.to_string().contains("COLD_ROOM_ALPHA_7"));
+
+        let page_out = super::super::resolve::try_cached_file_read_with_context(
+            &registry,
+            "file_read",
+            &serde_json::json!({"path": cached_ref, "char_offset": 0}),
+            &state.large_data_cache,
+            None,
+        )
+        .expect("cached read_window handled by door");
+        assert!(page_out.data["content"]
+            .as_str()
+            .unwrap()
+            .contains("sensor-0"));
+    }
+
+    #[test]
+    fn reversible_masking_protects_recent_tools_tiny_outputs_and_summarized_prefix() {
+        let mut cache = LargeDataCache::new();
+        let big_old_summarized = "SUMMARIZED_BODY_DO_NOT_ARCHIVE ".repeat(80);
+        let big_skill = serde_json::json!({
+            "id": "rule-management",
+            "section": "Triggers",
+            "guide": "## Triggers\n".to_string() + &"Use __online == 1 for connect rules. ".repeat(30),
+        })
+        .to_string();
+        let tiny_tool = "{\"exit_code\":0,\"ok\":true}".to_string();
+        let recent_big = "RECENT_PROTECTED_TOOL_BODY ".repeat(80);
+
+        let mut messages = vec![
+            AgentMessage::user("u0"),
+            AgentMessage::assistant("a0"),
+            AgentMessage::tool_result("shell", &big_old_summarized),
+            AgentMessage::user("u1"),
+            AgentMessage::assistant("loading skill"),
+            AgentMessage::tool_result("skill", &big_skill),
+            AgentMessage::assistant("running tiny"),
+            AgentMessage::tool_result("shell", &tiny_tool),
+            AgentMessage::assistant("running recent big 1"),
+            AgentMessage::tool_result("shell", &recent_big),
+            AgentMessage::assistant("running recent big 2"),
+            AgentMessage::tool_result("shell", &recent_big),
+        ];
+
+        // Index 0..=2 are already covered by summary (`unsummarized_start = 3`).
+        let mut mask_up_to = 0usize;
+        let count = apply_reversible_observation_masking(
+            &mut messages,
+            3,
+            &mut mask_up_to,
+            600,
+            2,
+            &mut cache,
+        );
+        assert_eq!(
+            count, 1,
+            "only the eligible unsummarized skill should be masked"
+        );
+        assert!(
+            cache.entry_keys().is_empty(),
+            "summarized prefix must not be archived into LargeDataCache"
+        );
+        assert_eq!(messages[2].content.as_ref(), big_old_summarized);
+        assert!(messages[5].content.contains("\"already_loaded\":true"));
+        assert_eq!(messages[7].content.as_ref(), tiny_tool);
+        assert_eq!(messages[9].content.as_ref(), recent_big);
+        assert_eq!(messages[11].content.as_ref(), recent_big);
+    }
+
+    #[test]
+    fn turn_context_masking_aligns_watermark_across_depth_drain() {
+        let mut state = AgentInternalState::new("depth-align".into());
+        let big = "DEVICE_TELEMETRY_ROW ".repeat(140);
+        // Simulate 4 turns -> chat_history_depth=2 drains turns 0 and 1.
+        state.memory = vec![
+            AgentMessage::user("u0"),
+            AgentMessage::assistant("a0"),
+            AgentMessage::user("u1"),
+            AgentMessage::assistant("a1"),
+            AgentMessage::user("u2"),
+            AgentMessage::assistant("a2"),
+            AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a2b"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::assistant("a2c"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::assistant("a2d"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::user("u3"),
+            AgentMessage::assistant("a3"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+        ];
+        // Test helper `apply_turn_observation_masking` with drained=4 (representing turns 0+1 dropped).
+        let mut drained_window = state.memory[4..].to_vec();
+        let masked =
+            apply_turn_observation_masking(&mut drained_window, 4, None, None, 600, &mut state);
+        assert_eq!(masked, 1);
+        assert!(
+            state.observation_mask_up_to > 4,
+            "stored full-memory watermark ({}) must include drained offset 4",
+            state.observation_mask_up_to
+        );
+        let expected_masked = drained_window[2].content.clone();
+
+        // Subsequent turn with same drained=4 and shifted watermark must freeze & reproduce identical text.
+        let mut next_window = state.memory[4..].to_vec();
+        apply_turn_observation_masking(&mut next_window, 4, None, None, 1_500, &mut state);
+        assert_eq!(next_window[2].content, expected_masked);
     }
 }
