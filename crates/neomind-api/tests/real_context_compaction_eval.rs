@@ -117,6 +117,7 @@ async fn build_live_runtime() -> Arc<dyn LlmRuntime> {
                 timeout_secs: 240,
                 api_key: None,
                 cache_prompt: true,
+                replay_reasoning_content: false,
             })
             .expect("llamacpp runtime")
             .with_capabilities_override(false, thinking, true, ctx);

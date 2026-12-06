@@ -749,6 +749,7 @@ impl SemanticInference {
             params: GenerationParams {
                 temperature: Some(0.1),
                 max_tokens: Some(300),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,
@@ -843,6 +844,7 @@ impl SemanticInference {
             params: GenerationParams {
                 temperature: Some(0.1),
                 max_tokens: Some(800),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,
@@ -957,6 +959,7 @@ impl SemanticInference {
             params: GenerationParams {
                 temperature: Some(0.1),
                 max_tokens: Some(1500),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,

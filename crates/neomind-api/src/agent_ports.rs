@@ -426,6 +426,9 @@ impl HostLlmPort {
             };
 
             let mut round_params = params.clone();
+            if max_rounds == 1 {
+                round_params.cache_prompt = Some(false);
+            }
             if request.expect_json && round_tools.is_none() {
                 round_params.json_mode = Some(true);
             }
@@ -551,6 +554,7 @@ impl HostLlmPort {
                         Message::new(MessageRole::User, Content::Parts(parts))
                     };
                     let mut retry_params = params.clone();
+                    retry_params.cache_prompt = Some(false);
                     if request.expect_json {
                         retry_params.json_mode = Some(true);
                     }
@@ -610,6 +614,7 @@ impl HostLlmPort {
                         "Tool execution is finished and no more tools are available. Do NOT output tool calls, JSON tool invocations, or raw parameter lines like `command: ...`. Write a clear, concise final answer based strictly on the tool results already collected above.",
                     ));
                     let mut synth_params = params.clone();
+                    synth_params.cache_prompt = Some(false);
                     if request.expect_json {
                         synth_params.json_mode = Some(true);
                     }
@@ -673,6 +678,7 @@ impl HostLlmPort {
                         "Now output ONLY the requested JSON object summarizing your findings above.",
                     ));
                     let mut json_params = params.clone();
+                    json_params.cache_prompt = Some(false);
                     json_params.json_mode = Some(true);
                     let json_input = LlmInput {
                         messages: messages.clone(),

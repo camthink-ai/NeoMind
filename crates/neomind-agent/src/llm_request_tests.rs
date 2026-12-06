@@ -130,9 +130,22 @@ async fn streaming_keeps_time_and_session_context_in_system_and_user_text_unchan
     assert!(!prompt.contains("{{CURRENT_TIME}}"));
     assert!(!prompt.contains("{{LOCAL_TIME}}"));
     assert!(!prompt.contains("{{TIMEZONE}}"));
-    for marker in ["SESSION_SUFFIX", "CURRENT_SKILL"] {
-        assert!(prompt.contains(marker), "lost {marker}");
-    }
+    assert!(prompt.contains("SESSION_SUFFIX"), "lost SESSION_SUFFIX");
+    assert!(
+        !prompt.contains("CURRENT_SKILL"),
+        "transient skill must stay out of static messages[0] system prefix"
+    );
+    assert!(
+        messages.len() >= 3,
+        "expected trailing [Turn Context] user msg before user prompt"
+    );
+    let turn_ctx = &messages[messages.len() - 2];
+    assert_eq!(turn_ctx["role"], "user");
+    let turn_ctx_text = turn_ctx["content"].as_str().unwrap_or("");
+    assert!(
+        turn_ctx_text.starts_with("[Turn Context]\n") && turn_ctx_text.contains("CURRENT_SKILL"),
+        "expected CURRENT_SKILL in trailing [Turn Context] msg: {turn_ctx_text}"
+    );
     let current = messages.last().unwrap();
     assert_eq!(current["role"], "user");
     assert_eq!(current["content"], user);
@@ -153,9 +166,9 @@ async fn tool_followup_keeps_original_goal_and_does_not_reclassify_tool_context(
     .await;
     let requests = requests.lock().unwrap();
     let messages = requests[0]["messages"].as_array().unwrap();
-    let system = messages[0].to_string();
-    assert!(!system.contains("## Current Task: Device Management"));
-    assert!(!system.contains("## Current Task: Data Analysis"));
+    let all_messages = requests[0]["messages"].to_string();
+    assert!(!all_messages.contains("## Current Task: Device Management"));
+    assert!(!all_messages.contains("## Current Task: Data Analysis"));
     let current = messages.last().unwrap().to_string();
     assert!(current.contains(original));
     assert!(current.contains(context));
@@ -672,13 +685,30 @@ async fn task_guidance_requires_unambiguous_domain_evidence() {
     }
     let requests = requests.lock().unwrap();
     for (request, (message, expected)) in requests.iter().zip(cases) {
-        let system = request["messages"][0].to_string();
+        let messages = request["messages"].as_array().unwrap();
+        let system = messages[0].to_string();
+        assert!(
+            !system.contains("## Current Task:"),
+            "intent addon must stay out of static messages[0] for: {message}"
+        );
+        let all_messages = request["messages"].to_string();
         match expected {
-            Some(task) => assert!(
-                system.contains(&format!("## Current Task: {task}")),
-                "{message}"
-            ),
-            None => assert!(!system.contains("## Current Task:"), "{message}"),
+            Some(task) => {
+                assert!(
+                    messages.len() >= 3,
+                    "expected [Turn Context] msg for: {message}"
+                );
+                let turn_ctx = &messages[messages.len() - 2];
+                assert_eq!(turn_ctx["role"], "user");
+                let turn_ctx_text = turn_ctx["content"].as_str().unwrap_or("");
+                assert!(
+                    turn_ctx_text.starts_with("[Turn Context]\n")
+                        && turn_ctx_text.contains(&format!("## Current Task: {task}")),
+                    "expected ## Current Task: {task} in [Turn Context] for: {message}, got: {turn_ctx_text}"
+                );
+                assert_eq!(messages.last().unwrap()["content"], *message);
+            }
+            None => assert!(!all_messages.contains("## Current Task:"), "{message}"),
         }
     }
 }
@@ -1429,11 +1459,26 @@ async fn task_state_prompt_injected_into_system_on_stream_request() {
         .await;
     drain(iface.chat_stream_with_history("继续", &[]).await.unwrap()).await;
     let captured = requests.lock().unwrap();
-    let system = captured[0]["messages"].as_array().unwrap()[0].to_string();
+    let messages = captured[0]["messages"].as_array().unwrap();
+    let system = messages[0].to_string();
     assert!(
-        system.contains("Active Task State") && system.contains("写天气到 EK410"),
-        "TaskState must reach the model context: {system}"
+        !system.contains("Active Task State"),
+        "TaskState must stay out of static messages[0]: {system}"
     );
+    assert!(
+        messages.len() >= 3,
+        "expected trailing [Turn Context] user msg"
+    );
+    let turn_ctx = messages[messages.len() - 2]["content"]
+        .as_str()
+        .unwrap_or("");
+    assert!(
+        turn_ctx.starts_with("[Turn Context]\n")
+            && turn_ctx.contains("Active Task State")
+            && turn_ctx.contains("写天气到 EK410"),
+        "TaskState must reach the model context via [Turn Context]: {turn_ctx}"
+    );
+    assert_eq!(messages.last().unwrap()["content"], "继续");
 }
 
 // =========================================================================
@@ -2253,22 +2298,33 @@ async fn kv_prefix_stays_identical_through_summary_when_task_state_or_intent_cha
         .as_str()
         .expect("turn 2 system prompt");
 
-    let summary_anchor = "保持只读验证。";
-    let end0 = sys0.find(summary_anchor).expect("summary in turn 1") + summary_anchor.len();
-    let end1 = sys1.find(summary_anchor).expect("summary in turn 2") + summary_anchor.len();
     assert_eq!(
-        &sys0[..end0],
-        &sys1[..end1],
-        "static + suffix + summary prefix must be byte-identical across turns even when TaskState/intent change"
+        sys0, sys1,
+        "entire messages[0] must be 100% byte-identical across turns even when TaskState/intent change"
     );
+    let summary_anchor = "保持只读验证。";
+    let end1 = sys1.find(summary_anchor).expect("summary in turn 2") + summary_anchor.len();
     let time_pos1 = sys1
         .find("## Current time")
         .expect("## Current time must be present");
-    let task_pos1 = sys1
-        .find("## Active Task State")
-        .expect("TaskState must follow summary");
-    assert!(task_pos1 > end1);
-    assert!(time_pos1 > task_pos1);
+    assert!(time_pos1 > end1);
+    assert!(!sys1.contains("## Active Task State"));
+    assert!(!sys1.contains("## Current Task:"));
+
+    let msgs1 = captured[1]["messages"].as_array().unwrap();
+    assert_eq!(msgs1.len(), 5);
+    assert_eq!(msgs1[1]["role"], "user");
+    assert_eq!(msgs1[1]["content"], "List devices");
+    assert_eq!(msgs1[2]["role"], "assistant");
+    assert_eq!(msgs1[2]["content"], "device checked");
+    assert_eq!(msgs1[3]["role"], "user");
+    let turn_ctx1 = msgs1[3]["content"].as_str().unwrap_or("");
+    assert!(turn_ctx1.starts_with("[Turn Context]\n"));
+    assert!(turn_ctx1.contains("## Active Task State"));
+    assert!(turn_ctx1.contains("Inspect rules"));
+    assert!(turn_ctx1.contains("## Current Task: Rule Management"));
+    assert_eq!(msgs1[4]["role"], "user");
+    assert_eq!(msgs1[4]["content"], "Show automation rules");
 }
 
 #[tokio::test]
@@ -2296,8 +2352,14 @@ async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
         "{}Prior audit kept intact.",
         crate::agent::types::CONVERSATION_SUMMARY_PREFIX
     ));
+    let prior_user = neomind_core::Message::user("prior question");
+    let prior_assistant = neomind_core::Message::assistant("prior answer");
     let original_req = "Check devices and telemetry";
-    let round1_history = vec![summary_msg.clone()];
+    let round1_history = vec![
+        summary_msg.clone(),
+        prior_user.clone(),
+        prior_assistant.clone(),
+    ];
 
     drain(
         iface
@@ -2309,6 +2371,8 @@ async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
 
     let round2_history = vec![
         summary_msg,
+        prior_user,
+        prior_assistant,
         neomind_core::Message::user(original_req),
         neomind_core::Message::assistant("calling tool"),
         neomind_core::Message::user("[Tool: shell returned]\n{\"devices\":[\"s1\"]}"),
@@ -2328,14 +2392,29 @@ async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
 
     let captured = requests.lock().unwrap();
     assert_eq!(captured.len(), 2);
+    fn role_and_content(m: &serde_json::Value) -> (&serde_json::Value, &serde_json::Value) {
+        (&m["role"], &m["content"])
+    }
     assert_eq!(
-        captured[0]["messages"][0], captured[1]["messages"][0],
+        role_and_content(&captured[0]["messages"][0]),
+        role_and_content(&captured[1]["messages"][0]),
         "system prompt must stay byte-identical across ReAct rounds"
     );
     assert_eq!(
         captured[0]["tools"], captured[1]["tools"],
         "tool schemas must stay byte-identical across ReAct rounds"
     );
-    // Append-only history prefix: turn 1 messages[1] (original user message) matches turn 2 messages[1].
-    assert_eq!(captured[0]["messages"][1], captured[1]["messages"][1]);
+    // Append-only persisted history prefix stays byte-identical across ReAct rounds.
+    assert_eq!(
+        role_and_content(&captured[0]["messages"][1]),
+        role_and_content(&captured[1]["messages"][1])
+    );
+    assert_eq!(
+        role_and_content(&captured[0]["messages"][2]),
+        role_and_content(&captured[1]["messages"][2])
+    );
+    assert_eq!(
+        role_and_content(captured[0]["messages"].as_array().unwrap().last().unwrap()),
+        role_and_content(&captured[1]["messages"][3])
+    );
 }

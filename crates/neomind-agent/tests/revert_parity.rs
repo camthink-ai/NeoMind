@@ -57,6 +57,7 @@ fn msg(role: MessageRole, text: String) -> Message {
         role,
         content: Content::Text(text),
         tool_name: None,
+        reasoning_content: None,
         timestamp: None,
         compress_evidence: None,
     }

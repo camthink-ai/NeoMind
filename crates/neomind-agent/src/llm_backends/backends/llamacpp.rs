@@ -54,6 +54,12 @@ pub struct LlamaCppConfig {
     /// Enable KV cache reuse via `cache_prompt` (default: true).
     #[serde(default = "default_true")]
     pub cache_prompt: bool,
+
+    /// Opt-in: replay bounded active-turn `reasoning_content` on outbound
+    /// assistant messages (needed for RK1828 `tail` continuation, disabled by
+    /// default so standard `llama.cpp`/cloud contexts keep compact history).
+    #[serde(default)]
+    pub replay_reasoning_content: bool,
 }
 
 /// llama-server answers 503 {"error":{"message":"Loading model",...}} while
@@ -159,6 +165,7 @@ impl LlamaCppConfig {
             timeout_secs: DEFAULT_TIMEOUT_SECS,
             api_key: None,
             cache_prompt: true,
+            replay_reasoning_content: false,
         }
     }
 
@@ -183,6 +190,12 @@ impl LlamaCppConfig {
     /// Set cache_prompt option.
     pub fn with_cache_prompt(mut self, cache: bool) -> Self {
         self.cache_prompt = cache;
+        self
+    }
+
+    /// Enable or disable bounded active-turn `reasoning_content` replay.
+    pub fn with_replay_reasoning_content(mut self, replay: bool) -> Self {
+        self.replay_reasoning_content = replay;
         self
     }
 
@@ -366,6 +379,34 @@ impl LlamaCppRuntime {
         !has_image
     }
 
+    /// Check environment opt-in for bounded active-turn `reasoning_content`
+    /// replay (`NEOMIND_LLAMACPP_REPLAY_REASONING=1|true|yes`).
+    fn env_replay_reasoning_content() -> bool {
+        std::env::var("NEOMIND_LLAMACPP_REPLAY_REASONING")
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
+            .unwrap_or(false)
+    }
+
+    /// Return the index from which outbound assistant messages belong to the
+    /// single most recent active turn, so `reasoning_content` is replayed ONLY
+    /// on that turn (bounding token cost while preserving RK1828 `tail`
+    /// continuation across tool rounds and into the next turn).
+    fn reasoning_replay_start_index(messages: &[Message]) -> Option<usize> {
+        let last_assistant = messages
+            .iter()
+            .rposition(|m| m.role == MessageRole::Assistant)?;
+        for idx in (0..last_assistant).rev() {
+            let msg = &messages[idx];
+            if msg.role == MessageRole::User {
+                let text = msg.content.as_text();
+                if !text.starts_with("[Tool: ") && !text.starts_with("[Turn Context]") {
+                    return Some(idx + 1);
+                }
+            }
+        }
+        Some(0)
+    }
+
     /// Convert messages to OpenAI-compatible format.
     ///
     /// Text-only primaries (Spark / no mmproj) must never receive `image_url`
@@ -375,10 +416,17 @@ impl LlamaCppRuntime {
     /// 500 with `image input is not supported`.
     fn messages_to_api(&self, messages: &[Message]) -> Vec<ApiMessage> {
         let can_multimodal = self.supports_multimodal();
+        let replay_start =
+            if self.config.replay_reasoning_content || Self::env_replay_reasoning_content() {
+                Self::reasoning_replay_start_index(messages)
+            } else {
+                None
+            };
 
         messages
             .iter()
-            .map(|msg| {
+            .enumerate()
+            .map(|(idx, msg)| {
                 let content = match &msg.content {
                     Content::Text(text) => ApiContent::Text(text.clone()),
                     Content::Parts(parts) => {
@@ -478,10 +526,24 @@ impl LlamaCppRuntime {
                     MessageRole::Tool => "tool",
                 };
 
+                let reasoning_content =
+                    if msg.role == MessageRole::Assistant
+                        && replay_start.is_some_and(|start| idx >= start)
+                    {
+                        msg.reasoning_content
+                            .as_deref()
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty())
+                            .map(str::to_string)
+                    } else {
+                        None
+                    };
+
                 ApiMessage {
                     role: role.to_string(),
                     content,
                     tool_name: msg.tool_name.clone(),
+                    reasoning_content,
                 }
             })
             .collect()
@@ -1452,6 +1514,8 @@ struct ApiMessage {
     content: ApiContent,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_content: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1734,6 +1798,7 @@ mod tests {
             role: "user".to_string(),
             content: ApiContent::Text("hi".to_string()),
             tool_name: None,
+            reasoning_content: None,
         }];
         assert!(runtime.cache_prompt_for(&text_msgs, None));
         assert!(!runtime.cache_prompt_for(&text_msgs, Some(false)));
@@ -2474,6 +2539,62 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(
             extract_kv_cache_hit(absent.usage.as_ref(), absent.timings.as_ref()),
             None
+        );
+    }
+
+    #[test]
+    fn reasoning_content_replay_is_opt_in_and_bounded_to_active_turn() {
+        let messages = vec![
+            Message::system("system"),
+            Message::user("turn 1"),
+            Message::assistant("answer 1").with_reasoning_content("old turn thinking"),
+            Message::user("turn 2"),
+            Message::assistant("tool call 1").with_reasoning_content("active turn thinking 1"),
+            Message::user("[Tool: shell returned]\n{\"ok\":true}"),
+            Message::assistant("answer 2").with_reasoning_content("active turn thinking 2"),
+            Message::user("[Turn Context]\n## Active Task State"),
+            Message::user("turn 3"),
+        ];
+
+        // Default config: `reasoning_content` is omitted everywhere on wire.
+        let default_rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b")).unwrap();
+        let default_api = default_rt.messages_to_api(&messages);
+        assert!(default_api.iter().all(|m| m.reasoning_content.is_none()));
+
+        // Opt-in config: ONLY the latest active turn's assistant messages replay
+        // `reasoning_content` (both ReAct rounds), while turn 1 stays omitted.
+        let replay_rt = LlamaCppRuntime::new(
+            LlamaCppConfig::new("sparkx2.6-1.7b").with_replay_reasoning_content(true),
+        )
+        .unwrap();
+        let replay_api = replay_rt.messages_to_api(&messages);
+        assert_eq!(replay_api[2].reasoning_content, None);
+        assert_eq!(
+            replay_api[4].reasoning_content.as_deref(),
+            Some("active turn thinking 1")
+        );
+        assert_eq!(
+            replay_api[6].reasoning_content.as_deref(),
+            Some("active turn thinking 2")
+        );
+        assert_eq!(replay_api[8].reasoning_content, None);
+
+        // Intra-turn tool-followup shape: prior turn omitted, active tool-call round replayed.
+        let followup_msgs = vec![
+            Message::system("system"),
+            Message::user("turn 1"),
+            Message::assistant("answer 1").with_reasoning_content("old turn thinking"),
+            Message::user("turn 2"),
+            Message::assistant("calling shell").with_reasoning_content("round 1 thinking"),
+            Message::user("[Tool: shell returned]\n{\"ok\":true}"),
+            Message::user("[Turn Context]\n## Active Task State"),
+            Message::user("Original user request:\nturn 2\n\nTool-round context:\nnext step"),
+        ];
+        let followup_api = replay_rt.messages_to_api(&followup_msgs);
+        assert_eq!(followup_api[2].reasoning_content, None);
+        assert_eq!(
+            followup_api[4].reasoning_content.as_deref(),
+            Some("round 1 thinking")
         );
     }
 }

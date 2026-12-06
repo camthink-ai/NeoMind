@@ -270,6 +270,7 @@ async fn llamacpp_llm() -> Arc<dyn LlmRuntime> {
         timeout_secs: 240,
         api_key: None,
         cache_prompt: true,
+        replay_reasoning_content: false,
     })
     .unwrap();
     let runtime = match runtime.detect_capabilities().await {

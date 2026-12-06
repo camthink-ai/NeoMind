@@ -329,6 +329,7 @@ pub fn compact_messages(
                             summary
                         )),
                         tool_name: msg.tool_name.clone(),
+                        reasoning_content: None,
                         timestamp: msg.timestamp,
                         compress_evidence: msg.compress_evidence.clone(),
                     };
@@ -864,6 +865,7 @@ mod protection_cap_tests {
             role: MessageRole::Tool,
             content: Content::Text("知".repeat(8_000)),
             tool_name: Some("shell".to_string()),
+            reasoning_content: None,
             timestamp: None,
             compress_evidence: None,
         };
@@ -906,6 +908,7 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text(big.clone()),
                 tool_name: Some(format!("t{i}")),
+                reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
             })
@@ -953,6 +956,7 @@ mod protection_cap_tests {
             role: MessageRole::Tool,
             content: Content::Text("知".repeat(20_000)),
             tool_name: Some("shell".to_string()),
+            reasoning_content: None,
             timestamp: None,
             compress_evidence: None,
         }];
@@ -990,6 +994,7 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text("知".repeat(4_000)),
                 tool_name: Some(format!("t{i}")),
+                reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
             })
@@ -1034,6 +1039,7 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text("知".repeat(4_000)),
                 tool_name: Some(format!("t{i}")),
+                reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
             });

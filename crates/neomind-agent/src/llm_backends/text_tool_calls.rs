@@ -130,6 +130,7 @@ mod tests {
             role: MessageRole::System,
             content: Content::Parts(vec![ContentPart::image_url("http://x/img.png")]),
             tool_name: None,
+            reasoning_content: None,
             timestamp: None,
             compress_evidence: None,
         }];

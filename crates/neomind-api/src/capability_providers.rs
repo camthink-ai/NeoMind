@@ -2134,6 +2134,7 @@ impl LlmCompleteCapabilityProvider {
                 // style models do not burn the 512-token cap on a chain of
                 // thought (same rule as memory extract / compression).
                 thinking_enabled: Some(false),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,

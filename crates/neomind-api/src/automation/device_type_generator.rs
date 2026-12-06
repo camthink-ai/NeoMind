@@ -188,6 +188,7 @@ Respond with a JSON object:
             params: GenerationParams {
                 temperature: Some(0.2),
                 max_tokens: Some(300),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,

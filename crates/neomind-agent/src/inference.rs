@@ -252,6 +252,7 @@ impl InferenceClient {
             // (llama.cpp/Ollama). Small models intermittently emit
             // `[key]: value` pseudo-lists without this.
             json_mode: Some(true),
+            cache_prompt: Some(false),
             ..GenerationParams::default()
         }
     }

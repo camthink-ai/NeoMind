@@ -762,8 +762,9 @@ impl LlmBackendInstanceManager {
         // Try to create runtime and test with a simple request
         match self.create_runtime(&instance).await {
             Ok(runtime) => {
-                // Test with a minimal input using the new() helper
-                let test_input = LlmInput::new("OK");
+                // Test with a minimal input using the new() helper; disable prompt caching so health checks never clobber Slot 0 KV.
+                let mut test_input = LlmInput::new("OK");
+                test_input.params.cache_prompt = Some(false);
 
                 match runtime.generate(test_input).await {
                     Ok(_) => {

@@ -859,7 +859,14 @@ impl AgentMessage {
                         content = format!("In a previous turn I called {}. These results are from earlier and should not be repeated.", summaries.join(", then "));
                     }
                 }
-                Message::assistant(&content)
+                let mut msg = Message::assistant(&content);
+                if let Some(ref thinking) = self.thinking {
+                    let trimmed = thinking.trim();
+                    if !trimmed.is_empty() {
+                        msg.reasoning_content = Some(trimmed.to_string());
+                    }
+                }
+                msg
             }
             "system" => Message::system(self.content.as_ref()),
             "tool" => {

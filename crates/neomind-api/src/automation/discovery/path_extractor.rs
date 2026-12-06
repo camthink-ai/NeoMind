@@ -373,6 +373,7 @@ impl DataPathExtractor {
             params: GenerationParams {
                 temperature: Some(0.1),
                 max_tokens: Some(1000),
+                cache_prompt: Some(false),
                 ..Default::default()
             },
             model: None,

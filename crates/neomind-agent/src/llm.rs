@@ -2183,36 +2183,69 @@ impl LlmInterface {
         self.inject_time_placeholders(prompt, None).await
     }
 
-    /// Assemble session/skill context without resolving volatile time fields.
-    /// Thin wrapper delegating to [`Self::assemble_system_prompt_with_history`].
-    async fn assemble_system_prompt(&self, user_message: Option<&str>) -> String {
-        self.assemble_system_prompt_with_history(user_message, None)
-            .await
+    /// Subtract the calibrated token cost of an optional `[Turn Context]` user
+    /// message from the available conversation history budget.
+    async fn subtract_turn_context_budget(
+        &self,
+        available_tokens: usize,
+        turn_context: Option<&str>,
+    ) -> usize {
+        let Some(ctx) = turn_context else {
+            return available_tokens;
+        };
+        let factor = self.prompt_calibration_factor().await;
+        let cost = crate::agent::token_calibration::apply_calibration(estimate_tokens(ctx), factor)
+            .saturating_add(10); // ~10 tokens for extra user-message role markers
+        available_tokens.saturating_sub(cost)
     }
 
-    /// Assemble session/skill/summary context without resolving volatile time
-    /// fields, strictly ordered from most-static to most-volatile for KV-cache
-    /// prefix stability:
+    /// Assemble session-pinned skill blocks under the shared skill-body budget.
+    async fn assemble_pinned_skill_block(&self) -> String {
+        if crate::skills::disabled_by_env() {
+            return String::new();
+        }
+        let pinned = self.pinned_skills.read().await.clone();
+        let mut pinned_chunks: Vec<(String, String)> = Vec::new();
+        if !pinned.is_empty() {
+            if let Some(registry) = self.skill_registry.read().await.clone() {
+                let registry_guard = registry.read().await;
+                for skill_id in &pinned {
+                    if let Some(skill) = registry_guard.get(skill_id) {
+                        pinned_chunks.push((
+                            skill_id.clone(),
+                            format!(
+                                "## Pinned Skill: {}\n{}",
+                                skill.metadata.name,
+                                skill.body_within_budget()
+                            ),
+                        ));
+                    }
+                }
+            }
+        }
+        let budget = skill_bodies_token_budget(self.max_context_length().await);
+        build_skill_injection_block(&pinned_chunks, None, budget)
+    }
+
+    /// Assemble the session-static `messages[0]` system prefix without resolving
+    /// volatile time placeholders or injecting per-turn dynamic state:
     ///   1. Static base prompt
-    ///   2. Session suffix & pinned skills
-    ///   3. Conversation summary (stable between compactions)
-    ///   4. Transient skill context & recent-usage note
-    ///   5. Task state (`## Active Task State`) & session album
-    ///   6. Per-turn intent addon (`## Current Task: ...`)
+    ///   2. Session suffix (`system_prompt_suffix`)
+    ///   3. Pinned skills (`pinned_block`)
+    ///   4. Conversation summary (`with_history_summary`, stable between compactions)
     ///
-    /// `inject_time_placeholders` then appends `## Current time` strictly last.
-    async fn assemble_system_prompt_with_history(
+    /// Keeping turn-volatile blocks (`## Skill Reference`, `## Active Task State`,
+    /// session album, `## Current Task:`) OUT of `messages[0]` keeps `messages[0]`
+    /// and all subsequent prior-turn history byte-identical across turns, preserving
+    /// both token-level KV prefixes (`llama.cpp`) and message-boundary KV caches
+    /// (RK1828). `inject_time_placeholders` then appends sticky `## Current time`.
+    async fn assemble_static_system_prompt(
         &self,
-        user_message: Option<&str>,
         history: Option<&[Message]>,
+        pinned_block: &str,
     ) -> String {
-        // Start from the static base prompt (no volatile time block).
         let mut prompt = self.build_base_system_prompt().await;
 
-        // Session-scoped suffix (page-scoped focus). This is the ONLY place
-        // the streaming path honors it — `system_prompt` (the legacy full
-        // prompt) is intentionally not appended here to avoid duplicating
-        // tools/capability sections the slim template already carries.
         if let Some(suffix) = self.system_prompt_suffix.read().await.clone() {
             if !suffix.trim().is_empty() {
                 prompt.push_str("\n\n");
@@ -2221,46 +2254,38 @@ impl LlmInterface {
             }
         }
 
-        // Pinned (user-selected) + transient skill-tool bodies share one total
-        // budget on this production assemble path. Pinned skills belong in the
-        // session-stable prefix (before history summary), whereas transient
-        // skill bodies + usage notes are placed after the history summary.
-        let mut deferred_transient_skill_block: Option<String> = None;
-        let mut deferred_recent_skill_note: Option<String> = None;
+        if !pinned_block.is_empty() {
+            prompt.push('\n');
+            prompt.push_str(pinned_block);
+            prompt.push('\n');
+        }
+
+        Self::with_history_summary(prompt, history)
+    }
+
+    /// Collect turn-volatile context sections in fixed order:
+    ///   1. Transient skill body (`## Skill Reference`) & recent-usage note
+    ///   2. Task state (`## Active Task State`)
+    ///   3. Session image album
+    ///   4. Per-turn intent addon (`## Current Task: ...`)
+    ///   5. Optional one-shot `exclude_skill` fallback notice
+    async fn assemble_turn_dynamic_sections(
+        &self,
+        user_message: Option<&str>,
+        exclude_skill: bool,
+        pinned_block: &str,
+    ) -> Vec<String> {
+        let mut sections: Vec<String> = Vec::new();
+
         if !crate::skills::disabled_by_env() {
-            let pinned = self.pinned_skills.read().await.clone();
-            let mut pinned_chunks: Vec<(String, String)> = Vec::new();
-            if !pinned.is_empty() {
-                if let Some(registry) = self.skill_registry.read().await.clone() {
-                    let registry_guard = registry.read().await;
-                    for skill_id in &pinned {
-                        if let Some(skill) = registry_guard.get(skill_id) {
-                            pinned_chunks.push((
-                                skill_id.clone(),
-                                format!(
-                                    "## Pinned Skill: {}\n{}",
-                                    skill.metadata.name,
-                                    skill.body_within_budget()
-                                ),
-                            ));
-                        }
-                    }
-                }
-            }
-            let transient = self.get_skill_context().await;
             let budget = skill_bodies_token_budget(self.max_context_length().await);
-            let pinned_block = build_skill_injection_block(&pinned_chunks, None, budget);
-            if !pinned_block.is_empty() {
-                prompt.push('\n');
-                prompt.push_str(&pinned_block);
-                prompt.push('\n');
-            }
+            let transient = self.get_skill_context().await;
             if let Some(body) = transient.as_deref() {
                 if !body.trim().is_empty() {
                     let chunk = format!(
                         "## Skill Reference\nCommands in this skill are canonical — use them exactly; don't guess subcommand names.\n\n{body}"
                     );
-                    let (outcome, piece) = plan_skill_body_append(&pinned_block, &chunk, budget);
+                    let (outcome, piece) = plan_skill_body_append(pinned_block, &chunk, budget);
                     match outcome {
                         SkillBodyAppendOutcome::Skipped => {
                             tracing::warn!(
@@ -2273,10 +2298,14 @@ impl LlmInterface {
                                 budget_tokens = budget,
                                 "transient skill reference truncated to fit shared skill body budget"
                             );
-                            deferred_transient_skill_block = Some(piece);
+                            if !piece.trim().is_empty() {
+                                sections.push(piece.trim().to_string());
+                            }
                         }
                         SkillBodyAppendOutcome::Full => {
-                            deferred_transient_skill_block = Some(piece);
+                            if !piece.trim().is_empty() {
+                                sections.push(piece.trim().to_string());
+                            }
                         }
                         SkillBodyAppendOutcome::AlreadyPresent => {}
                     }
@@ -2287,52 +2316,37 @@ impl LlmInterface {
             // the shared budget skipped is visible as "not in context" in the
             // very same request (review P1-2: state must reach the model, not
             // just the logs).
-            deferred_recent_skill_note = {
+            let recent_note = {
                 let guard = self.skill_context.read().await;
                 recent_skill_note(&guard.recent)
             };
-        }
-
-        // Compaction-stable summary block goes BEFORE turn-volatile sections so
-        // task-state transitions and intent shifts do not bust KV-cache on the summary.
-        prompt = Self::with_history_summary(prompt, history);
-
-        if let Some(skill_ref_block) = deferred_transient_skill_block {
-            if !skill_ref_block.is_empty() {
-                prompt.push('\n');
-                prompt.push_str(&skill_ref_block);
-                prompt.push('\n');
+            if let Some(note) = recent_note {
+                if !note.trim().is_empty() {
+                    sections.push(note.trim().to_string());
+                }
             }
-        }
-        if let Some(note) = deferred_recent_skill_note {
-            prompt.push('\n');
-            prompt.push_str(&note);
-            prompt.push('\n');
         }
 
         // G2 TaskState (goal / confirmed steps / next) — production path.
         if let Some(section) = self.task_state_prompt.read().await.clone() {
-            if !section.trim().is_empty() {
-                prompt.push('\n');
-                prompt.push_str(section.trim());
-                prompt.push('\n');
+            let trimmed = section.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
             }
         }
 
         // Session image album (durable /api/images/… handles + recent captions).
         if let Some(album) = self.session_album_prompt.read().await.clone() {
-            if !album.trim().is_empty() {
-                prompt.push('\n');
-                prompt.push_str(album.trim());
-                prompt.push('\n');
+            let trimmed = album.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
             }
         }
 
-        // Add intent-specific addon if we can classify the user's message
+        // Add intent-specific addon if we can classify the user's message.
         if let Some(msg) = user_message {
             let intent = self.intent_classifier.classify_for_prompt(msg);
 
-            // Get intent addon using legacy PromptBuilder
             use crate::prompts::PromptBuilder;
 
             let task_type = match intent {
@@ -2342,14 +2356,75 @@ impl LlmInterface {
                 _ => "general",
             };
 
-            // Get intent-specific addon from PromptBuilder
             let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
-
-            if !addon.is_empty() {
-                prompt.push_str(&addon);
+            let trimmed = addon.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
             }
         }
 
+        if exclude_skill {
+            sections.push(
+                "For this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed."
+                    .to_string(),
+            );
+        }
+
+        sections
+    }
+
+    /// Assemble the static `messages[0]` system prompt (with sticky time tail)
+    /// and the optional trailing `[Turn Context]` user message in a single pass
+    /// so `assemble_pinned_skill_block` is evaluated once per request.
+    async fn assemble_prompt_parts(
+        &self,
+        user_message: Option<&str>,
+        history: Option<&[Message]>,
+        exclude_skill: bool,
+    ) -> (String, Option<String>) {
+        let pinned_block = self.assemble_pinned_skill_block().await;
+        let assembled = self
+            .assemble_static_system_prompt(history, &pinned_block)
+            .await;
+        let system = self.inject_time_placeholders(assembled, None).await;
+        let sections = self
+            .assemble_turn_dynamic_sections(user_message, exclude_skill, &pinned_block)
+            .await;
+        let turn_context = if sections.is_empty() {
+            None
+        } else {
+            Some(format!("[Turn Context]\n{}", sections.join("\n\n")))
+        };
+        (system, turn_context)
+    }
+
+    /// Assemble session/skill context without resolving volatile time fields.
+    /// Thin wrapper delegating to [`Self::assemble_system_prompt_with_history`].
+    async fn assemble_system_prompt(&self, user_message: Option<&str>) -> String {
+        self.assemble_system_prompt_with_history(user_message, None)
+            .await
+    }
+
+    /// Assemble full single-string system prompt for budget probes and direct
+    /// unit helpers (`build_system_prompt_with_tools`). Production chat paths use
+    /// [`Self::assemble_prompt_parts`] so `messages[0]` stays static across turns.
+    async fn assemble_system_prompt_with_history(
+        &self,
+        user_message: Option<&str>,
+        history: Option<&[Message]>,
+    ) -> String {
+        let pinned_block = self.assemble_pinned_skill_block().await;
+        let mut prompt = self
+            .assemble_static_system_prompt(history, &pinned_block)
+            .await;
+        let dynamic = self
+            .assemble_turn_dynamic_sections(user_message, false, &pinned_block)
+            .await;
+        for section in dynamic {
+            prompt.push_str("\n\n");
+            prompt.push_str(&section);
+            prompt.push('\n');
+        }
         prompt
     }
 
@@ -2628,13 +2703,14 @@ impl LlmInterface {
         // Check if we have tools registered
         let has_tools = !self.tool_definitions.read().await.is_empty();
 
-        let system_prompt = if has_tools {
-            let assembled = self
-                .assemble_system_prompt_with_history(Some(&user_message), history)
-                .await;
-            self.inject_time_placeholders(assembled, None).await
+        let (system_prompt, turn_context) = if has_tools {
+            self.assemble_prompt_parts(Some(&user_message), history, false)
+                .await
         } else {
-            Self::with_history_summary(self.system_prompt.read().await.clone(), history)
+            (
+                Self::with_history_summary(self.system_prompt.read().await.clone(), history),
+                None,
+            )
         };
 
         // Build input outside the lock
@@ -2692,6 +2768,7 @@ impl LlmInterface {
         };
 
         let system_msg = Message::system(&system_prompt);
+        let turn_context_msg = turn_context.as_deref().map(Message::user);
         let user_msg = Message::user(&user_message);
 
         // Build messages with history if provided, truncated to fit context window
@@ -2719,6 +2796,9 @@ impl LlmInterface {
                     false,
                 )
                 .await;
+            let available_tokens = self
+                .subtract_turn_context_budget(available_tokens, turn_context.as_deref())
+                .await;
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
@@ -2732,10 +2812,18 @@ impl LlmInterface {
             selected_history = selected.messages.clone();
             msgs.extend(selected.messages);
 
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
             msgs.push(user_msg);
             msgs
         } else {
-            vec![system_msg, user_msg]
+            let mut msgs = vec![system_msg];
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
+            msgs.push(user_msg);
+            msgs
         };
 
         // Outer context window (streaming layer) may have evicted the newest
@@ -2840,15 +2928,21 @@ impl LlmInterface {
         // Check if we have tools registered
         let has_tools = !self.tool_definitions.read().await.is_empty();
 
-        let system_prompt = if has_tools {
-            // Extract text from user message for system prompt
+        let (system_prompt, turn_context) = if has_tools {
+            // Extract text from user message for dynamic intent/turn context
             let user_text = user_message.content.as_text();
-            let assembled = self
-                .assemble_system_prompt_with_history(Some(&user_text), history)
-                .await;
-            self.inject_time_placeholders(assembled, None).await
+            let user_text_opt = if user_text.trim().is_empty() {
+                None
+            } else {
+                Some(user_text.as_str())
+            };
+            self.assemble_prompt_parts(user_text_opt, history, false)
+                .await
         } else {
-            Self::with_history_summary(self.system_prompt.read().await.clone(), history)
+            (
+                Self::with_history_summary(self.system_prompt.read().await.clone(), history),
+                None,
+            )
         };
 
         // Build input outside the lock
@@ -2898,6 +2992,7 @@ impl LlmInterface {
         };
 
         let system_msg = Message::system(&system_prompt);
+        let turn_context_msg = turn_context.as_deref().map(Message::user);
 
         // Helper function to check if a message has empty content
         fn is_message_empty(msg: &Message) -> bool {
@@ -2934,6 +3029,9 @@ impl LlmInterface {
                     false,
                 )
                 .await;
+            let available_tokens = self
+                .subtract_turn_context_budget(available_tokens, turn_context.as_deref())
+                .await;
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
@@ -2947,12 +3045,20 @@ impl LlmInterface {
             selected_history = selected.messages.clone();
             msgs.extend(selected.messages);
 
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
             if !is_message_empty(&user_message) {
                 msgs.push(user_message);
             }
             msgs
         } else {
-            vec![system_msg, user_message]
+            let mut msgs = vec![system_msg];
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
+            msgs.push(user_message);
+            msgs
         };
 
         // Outer context window (streaming layer) may have evicted the newest
@@ -3176,14 +3282,14 @@ impl LlmInterface {
         // contract) rather than the platform tool catalog. The catalog is
         // what pushed MiniCPM image embeddings out of alignment.
         let tools_disabled = self.tool_definitions.read().await.is_empty();
-        let system_prompt = if has_user_images && tools_disabled {
+        let (system_prompt, turn_context) = if has_user_images && tools_disabled {
             let custom = self.system_prompt.read().await.clone();
             let base = if custom.trim().is_empty() {
                 self.build_base_system_prompt().await
             } else {
                 custom
             };
-            Self::with_history_summary(base, history)
+            (Self::with_history_summary(base, history), None)
         } else if include_tools {
             let user_text = user_message.content.as_text();
             let user_text_opt = if user_text.trim().is_empty() {
@@ -3191,16 +3297,17 @@ impl LlmInterface {
             } else {
                 Some(user_text.as_str())
             };
-            let assembled = self
-                .assemble_system_prompt_with_history(user_text_opt, history)
-                .await;
-            self.inject_time_placeholders(assembled, None).await
+            self.assemble_prompt_parts(user_text_opt, history, false)
+                .await
         } else {
             // Simple system prompt for non-tool calls
-            Self::with_history_summary(
-                "You are NeoMind, a helpful IoT assistant. Answer questions concisely and accurately."
-                    .to_string(),
-                history,
+            (
+                Self::with_history_summary(
+                    "You are NeoMind, a helpful IoT assistant. Answer questions concisely and accurately."
+                        .to_string(),
+                    history,
+                ),
+                None,
             )
         };
 
@@ -3258,6 +3365,7 @@ impl LlmInterface {
         };
 
         let system_msg = Message::system(&system_prompt);
+        let turn_context_msg = turn_context.as_deref().map(Message::user);
 
         // Helper function to check if a message has empty content
         fn is_message_empty(msg: &Message) -> bool {
@@ -3294,6 +3402,9 @@ impl LlmInterface {
                     false,
                 )
                 .await;
+            let available_tokens = self
+                .subtract_turn_context_budget(available_tokens, turn_context.as_deref())
+                .await;
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
@@ -3307,12 +3418,20 @@ impl LlmInterface {
             selected_history = selected.messages.clone();
             msgs.extend(selected.messages);
 
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
             if !is_message_empty(&user_message) {
                 msgs.push(user_message);
             }
             msgs
         } else {
-            vec![system_msg, user_message]
+            let mut msgs = vec![system_msg];
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
+            msgs.push(user_message);
+            msgs
         };
 
         // Outer context window (streaming layer) may have evicted the newest
@@ -3461,44 +3580,41 @@ impl LlmInterface {
             "Adaptive prompt sizing for chat_stream_internal"
         );
 
-        // Build system prompt (with or without tools based on phase)
-        let system_prompt = if include_tools {
+        let exclude_skill_turn_context = || {
+            exclude_skill.then(|| {
+                "[Turn Context]\nFor this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed."
+                    .to_string()
+            })
+        };
+
+        // Build system prompt (static prefix) and per-turn dynamic context
+        let (system_prompt, turn_context) = if include_tools {
             if use_compact_prompt {
                 // Compact prompt for small context models (< 4096)
-                let mut compact = Self::with_history_summary(
+                let compact = Self::with_history_summary(
                     "You are NeoMind, a helpful IoT assistant. Answer questions concisely. \
                      You can help with device management, data queries, and automation rules. \
                      Keep responses brief."
                         .to_string(),
                     history,
                 );
-                if exclude_skill {
-                    compact.push_str("\nFor this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed.");
-                }
-                compact
+                (compact, exclude_skill_turn_context())
             } else {
-                let mut assembled = self
-                    .assemble_system_prompt_with_history(
-                        Some(task_message.unwrap_or(&user_message)),
-                        history,
-                    )
-                    .await;
-                if exclude_skill {
-                    assembled.push_str("\nFor this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed.");
-                }
-                self.inject_time_placeholders(assembled, None).await
+                self.assemble_prompt_parts(
+                    Some(task_message.unwrap_or(&user_message)),
+                    history,
+                    exclude_skill,
+                )
+                .await
             }
         } else {
             // Simple system prompt for non-tool calls
-            let mut simple = Self::with_history_summary(
+            let simple = Self::with_history_summary(
                 "You are NeoMind, a helpful IoT assistant. Answer questions concisely and accurately."
                     .to_string(),
                 history,
             );
-            if exclude_skill {
-                simple.push_str("\nFor this request only, the skill tool is unavailable. Use remaining tools within the original user's scope, or answer from verified results. Do not invent missing prerequisites because guide lookup failed.");
-            }
-            simple
+            (simple, exclude_skill_turn_context())
         };
 
         // Build input outside the lock
@@ -3535,6 +3651,7 @@ impl LlmInterface {
         );
 
         let system_msg = Message::system(&system_prompt);
+        let turn_context_msg = turn_context.as_deref().map(Message::user);
         let user_msg = Message::user(&user_message);
 
         tracing::info!(
@@ -3604,6 +3721,9 @@ impl LlmInterface {
                     exclude_skill,
                 )
                 .await;
+            let available_tokens = self
+                .subtract_turn_context_budget(available_tokens, turn_context.as_deref())
+                .await;
             available_tokens_obs = available_tokens;
 
             // Group-aware selection: recent tool-call/result units stay
@@ -3621,16 +3741,25 @@ impl LlmInterface {
             selected_history = selected.messages.clone();
             msgs.extend(selected.messages);
 
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
             msgs.push(user_msg);
             msgs
         } else {
-            vec![system_msg, user_msg]
+            let mut msgs = vec![system_msg];
+            if let Some(ctx_msg) = turn_context_msg {
+                msgs.push(ctx_msg);
+            }
+            msgs.push(user_msg);
+            msgs
         };
 
         // Size the actually dispatched prompt (after group-aware history trimming)
         // for the large-prompt thinking-disable guard so raw evicted history does
         // not prematurely disable thinking on 64K multi-turn conversations.
         let calibration_factor = self.prompt_calibration_factor().await;
+        let turn_ctx_tokens = turn_context.as_deref().map(estimate_tokens).unwrap_or(0);
         let raw_estimated_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost(
             &selected_history,
             &system_prompt,
@@ -3640,7 +3769,8 @@ impl LlmInterface {
             // payloads 2×, exactly where two images eat a quarter of a
             // budget the guard believes is still roomy.
             crate::agent::tokenizer::image_token_estimate(max_ctx),
-        );
+        )
+        .saturating_add(turn_ctx_tokens);
         let estimated_tokens = crate::agent::token_calibration::apply_calibration(
             raw_estimated_tokens,
             calibration_factor,

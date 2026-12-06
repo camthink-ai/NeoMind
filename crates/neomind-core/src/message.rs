@@ -169,6 +169,11 @@ pub struct Message {
     /// Only meaningful when role == MessageRole::Tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// Optional reasoning/thinking trace produced alongside an assistant message.
+    /// Populated in-process from assistant thinking output and replayed only
+    /// when a backend explicitly opts in (e.g. RK1828 `tail` continuation).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_content: Option<String>,
     /// Optional timestamp.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub timestamp: Option<chrono::DateTime<chrono::Utc>>,
@@ -186,6 +191,7 @@ impl Message {
             role,
             content: content.into(),
             tool_name: None,
+            reasoning_content: None,
             timestamp: Some(chrono::Utc::now()),
             compress_evidence: None,
         }
@@ -197,9 +203,16 @@ impl Message {
             role: MessageRole::Tool,
             content: Content::text(content),
             tool_name: Some(tool_name.into()),
+            reasoning_content: None,
             timestamp: Some(chrono::Utc::now()),
             compress_evidence: None,
         }
+    }
+
+    /// Attach optional reasoning content (for assistant messages).
+    pub fn with_reasoning_content(mut self, reasoning: impl Into<String>) -> Self {
+        self.reasoning_content = Some(reasoning.into());
+        self
     }
 
     /// Create a system message.

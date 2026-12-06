@@ -381,6 +381,7 @@ impl VisionTool {
                 messages: vec![msg],
                 params: neomind_core::llm::GenerationParams {
                     max_tokens: Some(self.config.max_tokens as usize),
+                    cache_prompt: Some(false),
                     ..Default::default()
                 },
                 model: None,
