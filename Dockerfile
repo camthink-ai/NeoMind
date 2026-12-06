@@ -130,7 +130,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # curl+tarball (not git clone) — Docker build networks often block git; the
 # tarball is a plain HTTPS GET and is uniformly reliable.
 RUN curl -fsSL -o /tmp/llama.cpp.tar.gz \
-      https://github.com/ggml-org/llama.cpp/archive/refs/tags/b12774.tar.gz \
+      https://github.com/ggml-org/llama.cpp/archive/refs/tags/b12977.tar.gz \
     && mkdir -p /build/llama.cpp \
     && tar -xzf /tmp/llama.cpp.tar.gz -C /build/llama.cpp --strip-components=1 \
     && rm /tmp/llama.cpp.tar.gz
