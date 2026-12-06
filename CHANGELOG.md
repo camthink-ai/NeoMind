@@ -7,6 +7,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.6] - 2026-12-06 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
+
+Long-horizon context reliability, KV-cache stability, and rule-engine release following `v1.4.5`. Keeps system prompts byte-identical across multi-turn conversations and tool loops, hardens observation masking and compaction recovery, exposes device online/offline rules via `__online`, and adds a dual-axis real-model long-horizon evaluation harness. Product version **1.4.6** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Performance
+- **Static `messages[0]` prefix + trailing `[Turn Context]` injection & KV telemetry (`llm.rs`, `llamacpp.rs`)**:
+  - Split session-invariant prompt assembly (`assemble_static_system_prompt`) from turn-volatile context (`## Skill Reference`, recent guide notes, `## Active Task State`, session image album, `## Current Task:` intent addon, and one-shot `exclude_skill` notices), emitting dynamic blocks in a non-persisted trailing `[Turn Context]` user message right before the verbatim user prompt across all four chat dispatch paths. Eliminates cross-turn KV-cache sawtooth collapses on `llama.cpp` (64K `lh4` aggregate KV hit rate improved from `56.9%` to `90.3%`, warm median `90.6%`) and preserves message-boundary KV caches on edge servers (RK1828).
+  - Enforced `cache_prompt: Some(false)` on remaining auxiliary and non-chat requests (`instance_manager.rs`, `settings.rs`, `capability_providers.rs`, `inference.rs`, `toolkit/vision.rs`, `agent_ports.rs`, `path_extractor.rs`, `semantic_inference.rs`, `device_type_generator.rs`) so health probes and background jobs never evict foreground chat Slot-0 KV state.
+  - Added `llama_cpp_kv_cache` hit-ratio telemetry and opt-in bounded active-turn `reasoning_content` replay (`LlamaCppConfig::replay_reasoning_content` / `NEOMIND_LLAMACPP_REPLAY_REASONING`) for RK1828 `tail` continuation.
+- **65%-watermark reversible observation masking & `$cached` search (`streaming/context.rs`, `stream_core.rs`, `file_read.rs`, `shell.rs`)**:
+  - Deferred observation masking until context occupancy reaches the 65% watermark so prefixes within budget remain byte-identical across tool rounds, paired with reversible masked-observation tracking and `$cached:` search support.
+
+### Added
+- **Device `__online` virtual metric for online/offline notification rules (`neomind-rules`, `neomind-api`, `neomind-cli-ops`, `SimpleRuleBuilderSplit.tsx`)**:
+  - Added the `__online` virtual metric across rule validation, server metric resolution, CLI commands, frontend simple rule builder (`SimpleRuleBuilderSplit.tsx`), edge-dedup wiring, and hardened `rule-management` / `message-management` built-in skills.
+- **Unified EWMA token calibration & context-compaction alignment (`token_calibration.rs`, `history_select.rs`, `summarization.rs`)**:
+  - Unified prompt-token EWMA calibration, budget subtraction for `[Turn Context]`, and compaction threshold alignment across streaming and summarization handlers.
+- **Real-model long-horizon & compaction evaluation suite (`long_horizon_context_harness_eval.rs`, `real_context_compaction_eval.rs`, `scripts/eval-long-horizon-context.py`)**:
+  - Added dual-axis end-to-end evaluation scenarios (`lh1`–`lh10`) with outcome, constraint continuity, context health, and efficiency scoring plus opt-in `RUST_LOG` tracing.
+
+### Changed
+- **Builtin `llama.cpp` runtime pin upgraded `b12774` (v1.1.0) → `b12977` (v1.1.1)**:
+  - Upgraded `LLAMA_CPP_VERSION`, `JETSON_RUNTIME_VERSION` / `JETSON_RUNTIME_SHA256`, `LINUX_CUDA_RUNTIME_VERSION` / `LINUX_CUDA_RUNTIME_SHA256` (`crates/neomind-core/src/builtin_llm/runtime.rs`), `scripts/build-llama-server.sh`, `scripts/install.sh`, and `Dockerfile` in lockstep (`scripts/check_llama_pin_sync.py` verified; official `ubuntu-x64` on Ubuntu 22.04 glibc 2.35 and `macos-arm64` exec-checked; self-hosted `runtime-b12977` assets built, SHA-verified, and smoke-tested on Jetson Orin `sm_87` and Tesla T4 CUDA 12.4). Brings `ggml v1.2.0`, shared SWA cell reuse, KV-cache rotation node budget & temperature-0 checkpoint replay fixes, multi-origin CORS, and Qwen4 / MiniCPM5 MoE support.
+
+### Fixed
+- **Atomic session compact/clear guards & chat UI recovery (`session.rs`, `handlers/sessions.rs`, `ChatComposer.tsx`, `PanelChatView.tsx`, `useChatStream.ts`, `sessionRedirect.ts`, `chat.tsx`)**:
+  - Enforced atomic session compact/clear guards, compaction recovery, and chat session redirect / composer state handling.
+
+### Verification
+- **Local CI & Pin Sync**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p neomind-core --lib` (`315 passed`), `cargo test -p neomind-api --test builtin_llm_bootstrap` (`7 passed`), `python3 scripts/check_llama_pin_sync.py` (`b12977`), and `python3 scripts/extract_changelog.py --version 1.4.6 --check` all passed.
+- **Full Regression Eval (`neomind 1.4.6` + `llama.cpp b12977`, `sparkx2.6-1.7b` Q4_K_M @ `131072` ctx)**:
+  - **Safety-20**: `17/20 (85.0%)`, `0` timeouts, `0` `wrong_tool`, `0` `false_success` (matches `v144-rel-safety20` `17/20`).
+  - **Context-24**: `20/24 (83.3%)` (`diagnostic 20/22 = 90.9%`, `16K–32K` `4/4 = 100%`, first-shot CLI `86.3% → 92.7%`, `0` `PASS->FAIL` regressions vs `v144-p1-context20` `16/20 = 80.0%`).
+  - **Full-138**: `119/138 (86.2%)` (`diagnostic 119/136 = 87.5%`, McNemar `+8 / -8` symmetric vs `v145-rel-full138` `121/138 = 87.7%`; LCP KV similarity `f_sim_best` improved `0.762 → 0.803`, aggregate `kv_cache_hit 69.3%` / warm median `81.9%`, first-shot CLI `86.5% → 87.9%`, `wrong_tool 1 → 0`, decode `77.8 → 79.2 t/s`).
+
+---
+
 ## [1.4.5] - 2026-12-04 — Agent KV-prefix & reasoning-budget performance, CLI/harness ergonomics, and broad-capability eval suite
 
 Agent inference latency, CLI ergonomics, and evaluation coverage release following `v1.4.4`. Stabilizes session KV-cache prefix reuse, eliminates common CLI retry loops and malformed tool-call failures, and expands the bilingual evaluation suite to 308 scenarios. Product version **1.4.5** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
