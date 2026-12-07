@@ -1808,6 +1808,30 @@ pub(super) fn drive_react_stream(
                     }
                 }
 
+                let structured_stream_calls = llm_interface.take_last_stream_tool_calls().await;
+                if !structured_stream_calls.is_empty() {
+                    tool_calls_detected = true;
+                    for tc in structured_stream_calls {
+                        if !tool_calls.iter().any(|existing| {
+                            existing.id == tc.id
+                                && existing.name == tc.name
+                                && existing.arguments == tc.arguments
+                        }) {
+                            tool_calls.push(tc);
+                        }
+                    }
+                    if !buffer.is_empty() && yielded_up_to < buffer.len() {
+                        let remaining = buffer[yielded_up_to..].to_string();
+                        yielded_up_to = buffer.len();
+                        if !remaining.trim().is_empty() {
+                            content_before_tools.push_str(&remaining);
+                            yield AgentEvent::content(remaining);
+                        }
+                    } else if content_before_tools.is_empty() && !buffer.is_empty() {
+                        content_before_tools = buffer.clone();
+                    }
+                }
+
                 let saw_finish_length = matches!(
                     llm_interface.take_last_finish_reason().await,
                     Some(neomind_core::llm::backend::FinishReason::Length)
@@ -4495,11 +4519,34 @@ struct ChatLoopProgress {
     repeated_set_rounds: usize,
 }
 
+/// Detect clap CLI usage/flag-syntax errors (exit_code 2 or clap usage stderr)
+/// so retrying corrected CLI flags does not increment `HaltNoProgress` (`P2-2`).
+fn is_clap_usage_error_result(body: &str) -> bool {
+    let has_exit_2 = body.contains("\"exit_code\":2") || body.contains("\"exit_code\": 2");
+    let has_usage_marker = body.contains("Usage:")
+        || body.contains("unexpected argument")
+        || body.contains("unrecognized subcommand")
+        || body.contains("required arguments were not provided")
+        || body.contains("For more information, try '--help'");
+    has_exit_2 && has_usage_marker
+}
+
 impl ChatLoopProgress {
     /// Returns the consecutive count of "zero new calls AND this round's
     /// result-set already appeared within the recent ring" — i.e. pure
     /// re-exploration of already-seen state.
+    ///
+    /// Rounds where every result is a clap exit-2 usage error are excluded from
+    /// advancing `repeated_set_rounds` (`P2-2`) so flag correction can recover.
     fn observe(&mut self, new_calls: usize, results: &[(String, String)]) -> usize {
+        if !results.is_empty()
+            && results
+                .iter()
+                .all(|(_, result)| is_clap_usage_error_result(result))
+        {
+            self.repeated_set_rounds = 0;
+            return 0;
+        }
         let fingerprint = tool_round_fingerprint(results);
         let seen_before = new_calls == 0 && self.ring.contains(&fingerprint);
         self.repeated_set_rounds = if seen_before {
@@ -4900,5 +4947,31 @@ mod history_budget_tests {
         // instead of waiting until 92% (62,512) so tool-result slimming fires first.
         let cold = calibrated_outer_history_budget(62_512, 51_119, 2_000, 1.0);
         assert_eq!(cold, 48_919);
+    }
+
+    #[test]
+    fn clap_exit_2_usage_errors_do_not_advance_halt_no_progress() {
+        let mut progress = ChatLoopProgress::default();
+        let clap_err = vec![(
+            "shell:bad".to_string(),
+            serde_json::json!({
+                "exit_code": 2,
+                "stderr": "error: unexpected argument '--bad' found\n\nUsage: neomind device list"
+            })
+            .to_string(),
+        )];
+        // Repeating a clap exit-2 usage error must never trigger HaltNoProgress
+        assert_eq!(progress.observe(0, &clap_err), 0);
+        assert_eq!(progress.observe(0, &clap_err), 0);
+        assert_eq!(progress.observe(0, &clap_err), 0);
+
+        // Non-clap identical results still count normally
+        let ok_same = vec![(
+            "shell:ok".to_string(),
+            serde_json::json!({"exit_code": 0, "stdout": "[]"}).to_string(),
+        )];
+        assert_eq!(progress.observe(1, &ok_same), 0);
+        assert_eq!(progress.observe(0, &ok_same), 1);
+        assert_eq!(progress.observe(0, &ok_same), 2);
     }
 }

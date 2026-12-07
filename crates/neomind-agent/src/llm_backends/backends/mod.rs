@@ -60,7 +60,7 @@ where
 /// backend stopped with `finish_reason == "length"` (or dropped all malformed
 /// tool call arguments). Replaced by `StreamEvent::Finish` on the native event
 /// stream path.
-pub(crate) const FINISH_LENGTH_MARKER: &str = "\n__NEOMIND_FINISH:length__";
+pub(crate) use neomind_core::llm::backend::FINISH_LENGTH_MARKER;
 
 /// Default pre-body retry backoff schedule for streaming requests (1s, 3s).
 pub(crate) const DEFAULT_STREAM_RETRY_BACKOFFS: &[std::time::Duration] = &[
@@ -130,6 +130,36 @@ where
         }));
     }
     (valid, had_malformed)
+}
+
+/// Emit validated tool calls produced by [`collect_valid_tool_calls`] onto a
+/// [`neomind_core::llm::backend::EventStreamChunk`] channel.
+#[allow(dead_code)]
+pub(crate) async fn emit_collected_tool_events(
+    tx: &tokio::sync::mpsc::Sender<neomind_core::llm::backend::EventStreamChunk>,
+    tool_calls_json: &[serde_json::Value],
+) {
+    for tc in tool_calls_json {
+        let Some(name) = tc.get("name").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let id = tc
+            .get("id")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let arguments = tc
+            .get("arguments")
+            .cloned()
+            .unwrap_or_else(|| serde_json::json!({}));
+        let _ = tx
+            .send(Ok(neomind_core::llm::backend::StreamEvent::ToolCall {
+                id,
+                name: name.to_string(),
+                arguments,
+            }))
+            .await;
+    }
 }
 
 #[derive(Debug)]

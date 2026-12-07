@@ -169,13 +169,24 @@ impl LlmRuntime for CloudRuntime {
         &self,
         input: neomind_core::llm::backend::LlmInput,
     ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+        let events = self.generate_stream_events(input).await?;
+        Ok(neomind_core::llm::backend::adapt_event_stream_to_chunks(
+            events,
+        ))
+    }
+
+    async fn generate_stream_events(
+        &self,
+        input: neomind_core::llm::backend::LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = neomind_core::llm::backend::EventStreamChunk> + Send>>, LlmError>
+    {
         // Anthropic-native streaming path
         if self.config.provider == CloudProvider::Anthropic {
-            return self.generate_stream_anthropic(input);
+            return self.generate_stream_anthropic_events(input);
         }
 
         // OpenAI-compatible streaming path (default)
-        self.generate_stream_openai(input)
+        self.generate_stream_openai_events(input)
     }
 
     fn max_context_length(&self) -> usize {

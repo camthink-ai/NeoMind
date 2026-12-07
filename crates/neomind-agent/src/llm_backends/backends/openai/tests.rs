@@ -1182,3 +1182,52 @@ fn openai_and_anthropic_serialize_tool_choice_matrix_when_capable() {
         Some(serde_json::json!({"type": "tool", "name": "shell"}))
     );
 }
+
+#[tokio::test]
+async fn openai_generate_stream_events_emits_structured_events_and_preserves_json_text() {
+    use futures::StreamExt;
+    use neomind_core::llm::backend::{FinishReason, LlmInput, LlmRuntime, StreamEvent};
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 4096];
+        let _ = socket.read(&mut buf);
+        let sse = concat!(
+            "data: {\"choices\":[{\"delta\":{\"content\":\"```json\\n{\\\"a\\\":1}\\n```\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":19,\"completion_tokens\":7,\"total_tokens\":26}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+            sse.len(),
+            sse
+        );
+        let _ = socket.write_all(resp.as_bytes());
+    });
+
+    let cfg = CloudConfig::openai("test-key")
+        .with_model("gpt-4o-mini")
+        .with_base_url_opt(Some(format!("http://{}", addr)));
+    let rt = CloudRuntime::new(cfg).unwrap();
+    let events: Vec<_> = rt
+        .generate_stream_events(LlmInput::new("json sample"))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+
+    let text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            Ok(StreamEvent::Text(t)) => Some(t.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(text.contains("{\"a\":1}"), "JSON text dropped: {text}");
+    assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCall { .. }))));
+    assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Usage { prompt_tokens: 19, .. }))));
+    assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::Stop)))));
+}

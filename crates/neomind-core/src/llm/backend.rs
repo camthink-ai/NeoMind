@@ -367,6 +367,131 @@ pub fn plausible_prompt_token_meter(prompt_tokens: u32) -> bool {
 /// (e.g., qwen3-vl's thinking field vs actual content).
 pub type StreamChunk = Result<(String, bool), LlmError>;
 
+/// Structured streaming event emitted by modern LLM runtimes (`P2-1`).
+///
+/// Decouples token deltas, reasoning deltas, parsed tool calls, prompt usage,
+/// and finish reasons cleanly without in-band text markers or JSON-in-text
+/// re-serialization.
+#[derive(Debug, Clone, PartialEq)]
+pub enum StreamEvent {
+    /// Visible assistant text chunk.
+    Text(String),
+    /// Reasoning / thinking channel delta.
+    Thinking(String),
+    /// Fully parsed and validated tool call.
+    ToolCall {
+        id: String,
+        name: String,
+        arguments: serde_json::Value,
+    },
+    /// Prompt/completion token usage metadata.
+    Usage {
+        prompt_tokens: u32,
+        completion_tokens: Option<u32>,
+    },
+    /// Terminal finish reason reported by the backend.
+    Finish(FinishReason),
+}
+
+/// Result wrapper for a [`StreamEvent`] item.
+pub type EventStreamChunk = Result<StreamEvent, LlmError>;
+
+/// In-band finish-length marker emitted on legacy `(String, bool)` streams.
+pub const FINISH_LENGTH_MARKER: &str = "\n__NEOMIND_FINISH:length__";
+
+/// Compatibility adapter: convert a structured [`StreamEvent`] stream back
+/// into legacy [`StreamChunk`] items so callers that still call
+/// [`LlmRuntime::generate_stream`] reuse a backend's single native SSE loop.
+pub fn adapt_event_stream_to_chunks(
+    stream: Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>,
+) -> Pin<Box<dyn Stream<Item = StreamChunk> + Send>> {
+    use futures::StreamExt;
+    use std::collections::VecDeque;
+
+    struct AdapterState {
+        stream: Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>,
+        pending_calls: Vec<serde_json::Value>,
+        queued: VecDeque<StreamChunk>,
+        saw_length: bool,
+        done: bool,
+    }
+
+    let state = AdapterState {
+        stream,
+        pending_calls: Vec::new(),
+        queued: VecDeque::new(),
+        saw_length: false,
+        done: false,
+    };
+
+    Box::pin(futures::stream::unfold(state, |mut st| async move {
+        loop {
+            if let Some(next_chunk) = st.queued.pop_front() {
+                return Some((next_chunk, st));
+            }
+            if st.done {
+                return None;
+            }
+            match st.stream.next().await {
+                Some(Ok(StreamEvent::Text(text))) => {
+                    if !text.is_empty() {
+                        st.queued.push_back(Ok((text, false)));
+                    }
+                }
+                Some(Ok(StreamEvent::Thinking(th))) => {
+                    if !th.is_empty() {
+                        st.queued.push_back(Ok((th, true)));
+                    }
+                }
+                Some(Ok(StreamEvent::ToolCall {
+                    id,
+                    name,
+                    arguments,
+                })) => {
+                    st.pending_calls.push(serde_json::json!({
+                        "id": id,
+                        "name": name,
+                        "arguments": arguments,
+                    }));
+                }
+                Some(Ok(StreamEvent::Usage { prompt_tokens, .. })) => {
+                    st.queued.push_back(Ok((
+                        format!("\n__NEOMIND_TOKEN_PROMPT:{}__", prompt_tokens),
+                        false,
+                    )));
+                }
+                Some(Ok(StreamEvent::Finish(FinishReason::Length))) => {
+                    st.saw_length = true;
+                    st.pending_calls.clear();
+                    st.queued.push_back(Ok((FINISH_LENGTH_MARKER.to_string(), false)));
+                }
+                Some(Ok(StreamEvent::Finish(_))) => {
+                    if !st.pending_calls.is_empty() {
+                        let json_str = serde_json::to_string(&st.pending_calls).unwrap_or_default();
+                        st.pending_calls.clear();
+                        if !json_str.is_empty() {
+                            st.queued.push_back(Ok((json_str, false)));
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    st.queued.push_back(Err(e));
+                }
+                None => {
+                    st.done = true;
+                    if !st.saw_length && !st.pending_calls.is_empty() {
+                        let json_str = serde_json::to_string(&st.pending_calls).unwrap_or_default();
+                        st.pending_calls.clear();
+                        if !json_str.is_empty() {
+                            st.queued.push_back(Ok((json_str, false)));
+                        }
+                    }
+                }
+            }
+        }
+    }))
+}
+
 /// Strip a `__NEOMIND_TOKEN_PROMPT:N__` marker from a stream chunk and
 /// return `(clean_text, Some(N))`. Handles both standalone-chunk emission
 /// (markers are typically yielded alone as `Ok((marker, false))`) and the
@@ -663,6 +788,59 @@ pub trait LlmRuntime: Send + Sync {
         &self,
         input: LlmInput,
     ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>;
+
+    /// Generate a response as structured [`StreamEvent`] items (`P2-1`).
+    ///
+    /// Default implementation adapts [`Self::generate_stream`] by converting
+    /// in-band token/length markers into [`StreamEvent::Usage`] /
+    /// [`StreamEvent::Finish`]. Native backends override this method directly
+    /// and implement `generate_stream` via [`adapt_event_stream_to_chunks`].
+    async fn generate_stream_events(
+        &self,
+        input: LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>, LlmError> {
+        use futures::StreamExt;
+        use std::collections::VecDeque;
+        let raw = self.generate_stream(input).await?;
+        let state = (raw, VecDeque::<EventStreamChunk>::new());
+        Ok(Box::pin(futures::stream::unfold(
+            state,
+            |(mut raw, mut queued)| async move {
+                loop {
+                    if let Some(ev) = queued.pop_front() {
+                        return Some((ev, (raw, queued)));
+                    }
+                    match raw.next().await? {
+                        Ok((text, is_thinking)) => {
+                            if !is_thinking && text.contains(FINISH_LENGTH_MARKER) {
+                                let clean = text.replace(FINISH_LENGTH_MARKER, "");
+                                if !clean.is_empty() {
+                                    queued.push_back(Ok(StreamEvent::Text(clean)));
+                                }
+                                queued.push_back(Ok(StreamEvent::Finish(FinishReason::Length)));
+                                continue;
+                            }
+                            let (clean, prompt_tok) = strip_token_marker(&text);
+                            if let Some(tokens) = prompt_tok {
+                                queued.push_back(Ok(StreamEvent::Usage {
+                                    prompt_tokens: tokens,
+                                    completion_tokens: None,
+                                }));
+                            }
+                            if !clean.is_empty() {
+                                if is_thinking {
+                                    queued.push_back(Ok(StreamEvent::Thinking(clean)));
+                                } else {
+                                    queued.push_back(Ok(StreamEvent::Text(clean)));
+                                }
+                            }
+                        }
+                        Err(e) => queued.push_back(Err(e)),
+                    }
+                }
+            },
+        )))
+    }
 
     /// Generate a response by consuming the stream to completion and
     /// aggregating into a single `LlmOutput`.

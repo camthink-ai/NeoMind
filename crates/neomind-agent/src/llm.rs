@@ -621,6 +621,9 @@ pub struct LlmInterface {
     /// Last finish reason reported by the most recent stream response (e.g.
     /// `FinishReason::Length` on token-limit truncation).
     last_finish_reason: Arc<tokio::sync::Mutex<Option<neomind_core::llm::backend::FinishReason>>>,
+    /// Structured tool calls emitted directly via `StreamEvent::ToolCall`
+    /// during the most recent `generate_stream_events` call (`P2-1`).
+    last_stream_tool_calls: Arc<tokio::sync::Mutex<Vec<crate::agent::ToolCall>>>,
     /// Last *raw* (uncalibrated) full-prompt estimate paired with the next
     /// measured `prompt_eval` observation (S3-3 EWMA calibration).
     last_raw_prompt_estimate: Arc<tokio::sync::Mutex<Option<usize>>>,
@@ -807,6 +810,7 @@ impl LlmInterface {
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
             last_finish_reason: Arc::new(tokio::sync::Mutex::new(None)),
+            last_stream_tool_calls: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
             last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
@@ -863,6 +867,7 @@ impl LlmInterface {
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
             last_finish_reason: Arc::new(tokio::sync::Mutex::new(None)),
+            last_stream_tool_calls: Arc::new(tokio::sync::Mutex::new(Vec::new())),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
             last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
@@ -921,6 +926,11 @@ impl LlmInterface {
         &self,
     ) -> Option<neomind_core::llm::backend::FinishReason> {
         self.last_finish_reason.lock().await.take()
+    }
+
+    /// Take and clear structured tool calls collected from `StreamEvent::ToolCall` (`P2-1`).
+    pub async fn take_last_stream_tool_calls(&self) -> Vec<crate::agent::ToolCall> {
+        std::mem::take(&mut *self.last_stream_tool_calls.lock().await)
     }
 
     /// Whether the active runtime supports native tool/function calling
@@ -2645,6 +2655,7 @@ impl LlmInterface {
         thinking_override: Option<bool>,
     ) -> AgentResult<ChatResponse> {
         *self.last_finish_reason.lock().await = None;
+        self.last_stream_tool_calls.lock().await.clear();
         let user_message = user_message.into();
         let _permit = self.limiter.acquire().await;
         let _fg_guard = ForegroundChatGuard::acquire();
@@ -3702,6 +3713,7 @@ impl LlmInterface {
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         *self.last_finish_reason.lock().await = None;
+        self.last_stream_tool_calls.lock().await.clear();
         let user_message = user_message.into();
 
         let model_arc = Arc::clone(&self.model);
@@ -4039,7 +4051,7 @@ impl LlmInterface {
         let llm = self.get_runtime().await?;
 
         let stream = llm
-            .generate_stream(input)
+            .generate_stream_events(input)
             .await
             .map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
@@ -4054,6 +4066,7 @@ impl LlmInterface {
         let limiter_retry = self.limiter.clone();
         let token_tracker = self.last_prompt_tokens.clone();
         let finish_tracker = self.last_finish_reason.clone();
+        let stream_tool_tracker = self.last_stream_tool_calls.clone();
         let raw_estimate_tracker = self.last_raw_prompt_estimate.clone();
         let iface = self.clone();
         let initial_history_count = history_before_trim.len();
@@ -4066,20 +4079,34 @@ impl LlmInterface {
             let mut retry_stage: u8 = 0; // 0=initial, 1=compact retry, 2=minimal retry
             while let Some(result) = futures::StreamExt::next(&mut stream).await {
                 match result {
-                    Ok((content, is_thinking)) => {
-                        let (clean, saw_len) = extract_finish_length_marker(&content, is_thinking);
-                        if saw_len {
-                            *finish_tracker.lock().await =
-                                Some(neomind_core::llm::backend::FinishReason::Length);
+                    Ok(neomind_core::llm::backend::StreamEvent::Text(content)) => {
+                        if !content.is_empty() {
+                            yield Ok((content, false));
                         }
-                        let (clean, is_thinking, tokens) = extract_token_marker(&clean, is_thinking);
-                        if let Some(t) = tokens {
-                            *token_tracker.lock().await = Some(t);
-                            iface.bind_measured_prompt_tokens(t);
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::Thinking(thinking)) => {
+                        if !thinking.is_empty() {
+                            yield Ok((thinking, true));
                         }
-                        if !clean.is_empty() {
-                            yield Ok((clean, is_thinking));
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::Usage { prompt_tokens, .. }) => {
+                        *token_tracker.lock().await = Some(prompt_tokens);
+                        iface.bind_measured_prompt_tokens(prompt_tokens);
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::Finish(reason)) => {
+                        let mut guard = finish_tracker.lock().await;
+                        if guard.is_none() || reason == neomind_core::llm::backend::FinishReason::Length {
+                            *guard = Some(reason);
                         }
+                    }
+                    Ok(neomind_core::llm::backend::StreamEvent::ToolCall { id, name, arguments }) => {
+                        stream_tool_tracker.lock().await.push(crate::agent::ToolCall {
+                            id,
+                            name,
+                            arguments,
+                            result: None,
+                            round: None,
+                        });
                     }
                     Err(LlmError::ContextOverflow { prompt_tokens, max_context }) => {
                         retry_stage += 1;
@@ -4099,6 +4126,8 @@ impl LlmInterface {
                                 "Context overflow, retrying with {} strategy", retry_label
                             );
                             drop(stream);
+                            stream_tool_tracker.lock().await.clear();
+                            *finish_tracker.lock().await = None;
                             tracing::debug!(reason = "context_overflow_recovery",
                                 enabled = ?retry_thinking.0, effort = ?retry_thinking.1,
                                 "Applying recovery thinking policy");
@@ -4148,7 +4177,7 @@ impl LlmInterface {
                                 tool_choice: None,
                             };
                             let permit2 = limiter_retry.acquire().await;
-                            match llm_retry.generate_stream(retry_input).await {
+                            match llm_retry.generate_stream_events(retry_input).await {
                                 Ok(fallback_stream) => {
                                     stream = PermitStream::new(fallback_stream, permit2);
                                     continue;

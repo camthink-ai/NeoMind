@@ -13,8 +13,8 @@ use futures::{Stream, StreamExt};
 use reqwest::Client;
 
 use neomind_core::llm::backend::{
-    BackendMetrics, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime, StreamChunk,
-    ThinkingEffort, TokenUsage,
+    adapt_event_stream_to_chunks, BackendMetrics, EventStreamChunk, FinishReason, LlmError,
+    LlmInput, LlmOutput, LlmRuntime, StreamChunk, StreamEvent, ThinkingEffort, TokenUsage,
 };
 
 use neomind_core::message::{Content, ContentPart, ImageDetail, Message, MessageRole};
@@ -45,19 +45,19 @@ fn filter_content_with_grace(raw: &str, content_grace: usize) -> (String, String
 }
 
 async fn emit_filtered_pair(
-    tx: &tokio::sync::mpsc::Sender<StreamChunk>,
+    tx: &tokio::sync::mpsc::Sender<EventStreamChunk>,
     repaired: String,
     visible: String,
     mut acc_visible: Option<&mut String>,
 ) {
     if !repaired.is_empty() {
-        let _ = tx.send(Ok((repaired, true))).await;
+        let _ = tx.send(Ok(StreamEvent::Thinking(repaired))).await;
     }
     if !visible.is_empty() {
         if let Some(ref mut acc) = acc_visible {
             acc.push_str(&visible);
         }
-        let _ = tx.send(Ok((visible, false))).await;
+        let _ = tx.send(Ok(StreamEvent::Text(visible))).await;
     }
 }
 
@@ -1155,14 +1155,14 @@ impl CloudRuntime {
         result
     }
 
-    /// OpenAI-compatible streaming generation path.
-    pub(crate) fn generate_stream_openai(
+    /// OpenAI-compatible streaming generation path returning structured [`StreamEvent`]s (`P2-1`).
+    pub(crate) fn generate_stream_openai_events(
         &self,
         input: neomind_core::llm::backend::LlmInput,
-    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+    ) -> Result<Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>, LlmError> {
         use tokio::sync::mpsc;
 
-        let (tx, rx) = mpsc::channel(64);
+        let (tx, rx) = mpsc::channel::<EventStreamChunk>(64);
 
         let url = format!(
             "{}{}",
@@ -1288,16 +1288,21 @@ impl CloudRuntime {
                                                 );
                                             accumulated_tool_calls.clear();
                                             if !tool_calls_json.is_empty() {
-                                                let json_str = serde_json::to_string(&tool_calls_json)
-                                                    .unwrap_or_default();
-                                                let _ = tx.send(Ok((json_str, false))).await;
+                                                crate::llm_backends::backends::emit_collected_tool_events(
+                                                    &tx,
+                                                    &tool_calls_json,
+                                                )
+                                                .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::ToolCalls,
+                                                    )))
+                                                    .await;
                                             }
                                             if bad && tool_calls_json.is_empty() {
                                                 let _ = tx
-                                                    .send(Ok((
-                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                            .to_string(),
-                                                        false,
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Length,
                                                     )))
                                                     .await;
                                             }
@@ -1315,12 +1320,18 @@ impl CloudRuntime {
                                                     "OpenAI stream: recovered {} tool call(s) from content XML fallback",
                                                     parsed.len()
                                                 );
-                                                let json_str = serde_json::to_string(&parsed)
-                                                    .unwrap_or_default();
-                                                let _ = tx.send(Ok((json_str, false))).await;
+                                                crate::llm_backends::backends::emit_collected_tool_events(
+                                                    &tx,
+                                                    &parsed,
+                                                )
+                                                .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::ToolCalls,
+                                                    )))
+                                                    .await;
                                             }
                                         }
-                                        let _ = tx.send(Ok((String::new(), false))).await;
                                         continue;
                                     }
                                     if let Some(json) = line.strip_prefix("data: ") {
@@ -1331,13 +1342,12 @@ impl CloudRuntime {
                                             // distinguish invalid meters from missing usage.
                                             if let Some(ref usage) = evt.usage {
                                                 let _ = tx
-                                                    .send(Ok((
-                                                        format!(
-                                                            "\n__NEOMIND_TOKEN_PROMPT:{}__",
-                                                            usage.prompt_tokens
+                                                    .send(Ok(StreamEvent::Usage {
+                                                        prompt_tokens: usage.prompt_tokens,
+                                                        completion_tokens: Some(
+                                                            usage.completion_tokens,
                                                         ),
-                                                        false,
-                                                    )))
+                                                    }))
                                                     .await;
                                             }
 
@@ -1363,7 +1373,9 @@ impl CloudRuntime {
                                                 {
                                                     if !reasoning.is_empty() {
                                                         let _ = tx
-                                                            .send(Ok((reasoning.clone(), true)))
+                                                            .send(Ok(StreamEvent::Thinking(
+                                                                reasoning.clone(),
+                                                            )))
                                                             .await;
                                                     }
                                                 }
@@ -1407,10 +1419,8 @@ impl CloudRuntime {
                                                         accumulated_tool_calls.clear();
                                                     }
                                                     let _ = tx
-                                                        .send(Ok((
-                                                            crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                                .to_string(),
-                                                            false,
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Length,
                                                         )))
                                                         .await;
                                                 } else if finish == Some("tool_calls")
@@ -1431,21 +1441,29 @@ impl CloudRuntime {
                                                         );
                                                     accumulated_tool_calls.clear();
                                                     if !tool_calls_json.is_empty() {
-                                                        let json_str = serde_json::to_string(
+                                                        crate::llm_backends::backends::emit_collected_tool_events(
+                                                            &tx,
                                                             &tool_calls_json,
                                                         )
-                                                        .unwrap_or_default();
-                                                        let _ =
-                                                            tx.send(Ok((json_str, false))).await;
+                                                        .await;
+                                                        let _ = tx
+                                                            .send(Ok(StreamEvent::Finish(
+                                                                FinishReason::ToolCalls,
+                                                            )))
+                                                            .await;
                                                     } else if bad {
                                                         let _ = tx
-                                                            .send(Ok((
-                                                                crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                                    .to_string(),
-                                                                false,
+                                                            .send(Ok(StreamEvent::Finish(
+                                                                FinishReason::Length,
                                                             )))
                                                             .await;
                                                     }
+                                                } else if finish == Some("stop") {
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Stop,
+                                                        )))
+                                                        .await;
                                                 }
                                             }
                                         }
@@ -1474,14 +1492,14 @@ impl CloudRuntime {
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
     }
 
-    /// Anthropic-native streaming generation path.
-    pub(crate) fn generate_stream_anthropic(
+    /// Anthropic-native streaming generation path returning structured [`StreamEvent`]s (`P2-1`).
+    pub(crate) fn generate_stream_anthropic_events(
         &self,
         input: neomind_core::llm::backend::LlmInput,
-    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+    ) -> Result<Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>, LlmError> {
         use tokio::sync::mpsc;
 
-        let (tx, rx) = mpsc::channel(64);
+        let (tx, rx) = mpsc::channel::<EventStreamChunk>(64);
 
         let (request, url) = self.build_anthropic_request(&input, true);
         let content_grace = if matches!(request.thinking, Some(AnthropicThinking::Disabled)) {
@@ -1620,9 +1638,8 @@ impl CloudRuntime {
                                                             {
                                                                 if !thinking.is_empty() {
                                                                     let _ = tx
-                                                                        .send(Ok((
+                                                                        .send(Ok(StreamEvent::Thinking(
                                                                             thinking.clone(),
-                                                                            true,
                                                                         )))
                                                                         .await;
                                                                 }
@@ -1668,16 +1685,12 @@ impl CloudRuntime {
                                                     {
                                                         if name.is_some() {
                                                             if let Some(args) = crate::llm_backends::backends::parse_tool_arguments_strict(&args_json, false) {
-                                                                let tc_json = serde_json::json!([{
-                                                                    "id": id,
-                                                                    "name": name,
-                                                                    "arguments": args
-                                                                }]);
-                                                                let json_str =
-                                                                    serde_json::to_string(&tc_json)
-                                                                        .unwrap_or_default();
                                                                 let _ = tx
-                                                                    .send(Ok((json_str, false)))
+                                                                    .send(Ok(StreamEvent::ToolCall {
+                                                                        id: id.unwrap_or_default(),
+                                                                        name: name.unwrap_or_default(),
+                                                                        arguments: args,
+                                                                    }))
                                                                     .await;
                                                             } else {
                                                                 tracing::warn!(
@@ -1685,9 +1698,8 @@ impl CloudRuntime {
                                                                     "Anthropic stream: dropping malformed tool arguments instead of defaulting to {{}}"
                                                                 );
                                                                 let _ = tx
-                                                                    .send(Ok((
-                                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER.to_string(),
-                                                                        false,
+                                                                    .send(Ok(StreamEvent::Finish(
+                                                                        FinishReason::Length,
                                                                     )))
                                                                     .await;
                                                             }
@@ -1701,9 +1713,11 @@ impl CloudRuntime {
                                                         &tx, repaired, visible, None,
                                                     )
                                                     .await;
-                                                    // Signal end of stream
-                                                    let _ =
-                                                        tx.send(Ok((String::new(), false))).await;
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Stop,
+                                                        )))
+                                                        .await;
                                                 }
                                                 _ => {}
                                             }
@@ -1731,5 +1745,27 @@ impl CloudRuntime {
         });
 
         Ok(Box::pin(tokio_stream::wrappers::ReceiverStream::new(rx)))
+    }
+
+    /// OpenAI-compatible legacy `StreamChunk` adapter.
+    #[allow(dead_code)]
+    pub(crate) fn generate_stream_openai(
+        &self,
+        input: neomind_core::llm::backend::LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+        Ok(adapt_event_stream_to_chunks(
+            self.generate_stream_openai_events(input)?,
+        ))
+    }
+
+    /// Anthropic-native legacy `StreamChunk` adapter.
+    #[allow(dead_code)]
+    pub(crate) fn generate_stream_anthropic(
+        &self,
+        input: neomind_core::llm::backend::LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+        Ok(adapt_event_stream_to_chunks(
+            self.generate_stream_anthropic_events(input)?,
+        ))
     }
 }

@@ -17,8 +17,9 @@ use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use neomind_core::llm::backend::{
-    BackendCapabilities, BackendId, BackendMetrics, FinishReason, LlmError, LlmOutput, LlmRuntime,
-    ReasoningCapabilities, ReasoningControl, StreamChunk, ThinkingEffort, TokenUsage,
+    adapt_event_stream_to_chunks, BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk,
+    FinishReason, LlmError, LlmOutput, LlmRuntime, ReasoningCapabilities, ReasoningControl,
+    StreamChunk, StreamEvent, ThinkingEffort, TokenUsage,
 };
 use neomind_core::message::{Content, ContentPart, Message, MessageRole};
 
@@ -940,9 +941,17 @@ impl LlmRuntime for LlamaCppRuntime {
         &self,
         input: neomind_core::llm::backend::LlmInput,
     ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+        let events = self.generate_stream_events(input).await?;
+        Ok(adapt_event_stream_to_chunks(events))
+    }
+
+    async fn generate_stream_events(
+        &self,
+        input: neomind_core::llm::backend::LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>, LlmError> {
         use tokio::sync::mpsc;
 
-        let (tx, rx) = mpsc::channel(64);
+        let (tx, rx) = mpsc::channel::<EventStreamChunk>(64);
 
         let model = input.model.unwrap_or_else(|| self.model.clone());
         let url = format!("{}/v1/chat/completions", self.config.base_url());
@@ -1146,10 +1155,10 @@ impl LlmRuntime for LlamaCppRuntime {
                                         // Flush think-marker repair still held back
                                         let (repaired, visible) = content_filter.finish();
                                         if !repaired.is_empty() {
-                                            let _ = tx.send(Ok((repaired, true))).await;
+                                            let _ = tx.send(Ok(StreamEvent::Thinking(repaired))).await;
                                         }
                                         if !visible.is_empty() {
-                                            let _ = tx.send(Ok((visible, false))).await;
+                                            let _ = tx.send(Ok(StreamEvent::Text(visible))).await;
                                         }
                                         // Flush any accumulated tool calls ONLY when not truncated
                                         if !accumulated_tool_calls.is_empty() {
@@ -1166,21 +1175,25 @@ impl LlmRuntime for LlamaCppRuntime {
                                                 );
                                             accumulated_tool_calls.clear();
                                             if !tool_calls_json.is_empty() {
-                                                let json_str = serde_json::to_string(&tool_calls_json)
-                                                    .unwrap_or_default();
-                                                let _ = tx.send(Ok((json_str, false))).await;
+                                                crate::llm_backends::backends::emit_collected_tool_events(
+                                                    &tx,
+                                                    &tool_calls_json,
+                                                )
+                                                .await;
+                                                let _ = tx
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::ToolCalls,
+                                                    )))
+                                                    .await;
                                             }
                                             if bad && tool_calls_json.is_empty() {
                                                 let _ = tx
-                                                    .send(Ok((
-                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                            .to_string(),
-                                                        false,
+                                                    .send(Ok(StreamEvent::Finish(
+                                                        FinishReason::Length,
                                                     )))
                                                     .await;
                                             }
                                         }
-                                        let _ = tx.send(Ok((String::new(), false))).await;
                                         continue;
                                     }
                                     if let Some(json) = line.strip_prefix("data: ") {
@@ -1207,17 +1220,14 @@ impl LlmRuntime for LlamaCppRuntime {
                                                     );
                                                 }
                                             }
-                                            // Emit usage even when 0/MAX so End can
-                                            // distinguish invalid meters from missing usage.
                                             if let Some(ref usage) = evt.usage {
                                                 let _ = tx
-                                                    .send(Ok((
-                                                        format!(
-                                                            "\n__NEOMIND_TOKEN_PROMPT:{}__",
-                                                            usage.prompt_tokens
+                                                    .send(Ok(StreamEvent::Usage {
+                                                        prompt_tokens: usage.prompt_tokens,
+                                                        completion_tokens: Some(
+                                                            usage.completion_tokens,
                                                         ),
-                                                        false,
-                                                    )))
+                                                    }))
                                                     .await;
                                             }
 
@@ -1230,13 +1240,19 @@ impl LlmRuntime for LlamaCppRuntime {
                                                         if !repaired.is_empty() {
                                                             thinking_chars +=
                                                                 repaired.chars().count();
-                                                            let _ =
-                                                                tx.send(Ok((repaired, true))).await;
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Thinking(
+                                                                    repaired,
+                                                                )))
+                                                                .await;
                                                         }
                                                         if !visible.is_empty() {
                                                             has_visible_output = true;
-                                                            let _ =
-                                                                tx.send(Ok((visible, false))).await;
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Text(
+                                                                    visible,
+                                                                )))
+                                                                .await;
                                                         }
                                                     }
                                                 }
@@ -1248,7 +1264,9 @@ impl LlmRuntime for LlamaCppRuntime {
                                                     if !reasoning.is_empty() {
                                                         thinking_chars += reasoning.chars().count();
                                                         let _ = tx
-                                                            .send(Ok((reasoning.clone(), true)))
+                                                            .send(Ok(StreamEvent::Thinking(
+                                                                reasoning.clone(),
+                                                            )))
                                                             .await;
                                                     }
                                                 }
@@ -1306,10 +1324,8 @@ impl LlmRuntime for LlamaCppRuntime {
                                                         accumulated_tool_calls.clear();
                                                     }
                                                     let _ = tx
-                                                        .send(Ok((
-                                                            crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                                .to_string(),
-                                                            false,
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Length,
                                                         )))
                                                         .await;
                                                 } else if finish == Some("tool_calls")
@@ -1330,21 +1346,29 @@ impl LlmRuntime for LlamaCppRuntime {
                                                         );
                                                     accumulated_tool_calls.clear();
                                                     if !tool_calls_json.is_empty() {
-                                                        let json_str = serde_json::to_string(
+                                                        crate::llm_backends::backends::emit_collected_tool_events(
+                                                            &tx,
                                                             &tool_calls_json,
                                                         )
-                                                        .unwrap_or_default();
-                                                        let _ =
-                                                            tx.send(Ok((json_str, false))).await;
+                                                        .await;
+                                                        let _ = tx
+                                                            .send(Ok(StreamEvent::Finish(
+                                                                FinishReason::ToolCalls,
+                                                            )))
+                                                            .await;
                                                     } else if bad {
                                                         let _ = tx
-                                                            .send(Ok((
-                                                                crate::llm_backends::backends::FINISH_LENGTH_MARKER
-                                                                    .to_string(),
-                                                                false,
+                                                            .send(Ok(StreamEvent::Finish(
+                                                                FinishReason::Length,
                                                             )))
                                                             .await;
                                                     }
+                                                } else if finish == Some("stop") {
+                                                    let _ = tx
+                                                        .send(Ok(StreamEvent::Finish(
+                                                            FinishReason::Stop,
+                                                        )))
+                                                        .await;
                                                 }
                                             }
                                         }
@@ -1368,10 +1392,10 @@ impl LlmRuntime for LlamaCppRuntime {
                     if !abort_thinking_stall {
                         let (repaired, visible) = content_filter.finish();
                         if !repaired.is_empty() {
-                            let _ = tx.send(Ok((repaired, true))).await;
+                            let _ = tx.send(Ok(StreamEvent::Thinking(repaired))).await;
                         }
                         if !visible.is_empty() {
-                            let _ = tx.send(Ok((visible, false))).await;
+                            let _ = tx.send(Ok(StreamEvent::Text(visible))).await;
                         }
                     }
                     log_think_filter_stats(&content_filter);
@@ -2818,5 +2842,58 @@ mod kv_cache_hit_telemetry_tests {
             Some(&ToolChoice::Required),
         );
         assert!(body_no_fc.get("tool_choice").is_none());
+    }
+
+    #[tokio::test]
+    async fn llamacpp_generate_stream_events_separates_text_tool_calls_usage_and_finish() {
+        use futures::StreamExt;
+        use neomind_core::llm::backend::StreamEvent;
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let sse = concat!(
+                "data: {\"choices\":[{\"delta\":{\"content\":\"Example {\\\"a\\\":1} \"},\"finish_reason\":null}]}\n\n",
+                "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"neomind device list\\\"}\"}}]},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":42,\"completion_tokens\":9,\"total_tokens\":51}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                sse.len(),
+                sse
+            );
+            let _ = socket.write_all(resp.as_bytes());
+        });
+
+        let rt = LlamaCppRuntime::new(
+            LlamaCppConfig::new("test").with_endpoint(format!("http://{}", addr)),
+        )
+        .unwrap();
+        let events: Vec<_> = rt
+            .generate_stream_events(neomind_core::llm::backend::LlmInput::new("hi"))
+            .await
+            .unwrap()
+            .collect()
+            .await;
+
+        assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Text(t)) if t.contains("{\"a\":1}"))));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Ok(StreamEvent::ToolCall { id, name, arguments })
+            if id == "call_1" && name == "shell" && arguments["command"] == "neomind device list"
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Ok(StreamEvent::Usage { prompt_tokens: 42, .. })
+        )));
+        assert!(events.iter().any(|e| matches!(
+            e,
+            Ok(StreamEvent::Finish(FinishReason::ToolCalls))
+        )));
     }
 }

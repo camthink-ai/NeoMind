@@ -9,8 +9,9 @@ pub mod modality;
 pub mod registry;
 
 pub use backend::{
-    BackendCapabilities, BackendId, FinishReason, GenerationParams, LlmError, LlmInput, LlmOutput,
-    LlmRuntime, ReasoningCapabilities, ReasoningControl, StreamChunk, ThinkingEffort, TokenUsage,
+    adapt_event_stream_to_chunks, BackendCapabilities, BackendId, EventStreamChunk, FinishReason,
+    GenerationParams, LlmError, LlmInput, LlmOutput, LlmRuntime, ReasoningCapabilities,
+    ReasoningControl, StreamChunk, StreamEvent, ThinkingEffort, TokenUsage,
 };
 pub use capability::{detect_thinking, detect_tools_capability, detect_vision_capability};
 pub use compaction::{
