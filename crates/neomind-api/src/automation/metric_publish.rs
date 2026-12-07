@@ -162,6 +162,36 @@ impl VirtualMetricPublisher {
         rule_source: Option<(&str, &str)>,
         metadata: Option<serde_json::Value>,
     ) {
+        self.publish_virtual_metric_with_options(
+            primary_ns,
+            alias_ns,
+            metric,
+            value,
+            timestamp,
+            quality,
+            rule_source,
+            metadata,
+            true,
+        )
+        .await;
+    }
+
+    /// Publish one derived (virtual) metric with control over time-series
+    /// persistence. EventBus publication and `RuleEngine` / `UnifiedValueProvider`
+    /// updates remain active even when `persist_to_storage` is `false`.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn publish_virtual_metric_with_options(
+        &self,
+        primary_ns: &str,
+        alias_ns: Option<&str>,
+        metric: &str,
+        value: &CoreMetricValue,
+        timestamp: i64,
+        quality: Option<f32>,
+        rule_source: Option<(&str, &str)>,
+        metadata: Option<serde_json::Value>,
+        persist_to_storage: bool,
+    ) {
         // Events: primary namespace, then alias namespace.
         let _ = self
             .event_bus
@@ -189,32 +219,34 @@ impl VirtualMetricPublisher {
         }
 
         // Storage dual-write: primary (rules/explorer), alias (REST discovery).
-        let point = DataPoint {
-            timestamp,
-            value: core_to_devices(value),
-            quality,
-            metadata,
-        };
-        if let Err(e) = self
-            .time_series
-            .write(primary_ns, metric, point.clone())
-            .await
-        {
-            tracing::warn!(
-                device_id = %primary_ns,
-                metric = %metric,
-                error = %e,
-                "Failed to store derived metric to time series storage"
-            );
-        }
-        if let Some(alias) = alias_ns {
-            if let Err(e) = self.time_series.write(alias, metric, point).await {
-                tracing::debug!(
-                    device_id = %alias,
+        if persist_to_storage {
+            let point = DataPoint {
+                timestamp,
+                value: core_to_devices(value),
+                quality,
+                metadata,
+            };
+            if let Err(e) = self
+                .time_series
+                .write(primary_ns, metric, point.clone())
+                .await
+            {
+                tracing::warn!(
+                    device_id = %primary_ns,
                     metric = %metric,
                     error = %e,
-                    "Failed to store derived metric to alias namespace (non-critical)"
+                    "Failed to store derived metric to time series storage"
                 );
+            }
+            if let Some(alias) = alias_ns {
+                if let Err(e) = self.time_series.write(alias, metric, point).await {
+                    tracing::debug!(
+                        device_id = %alias,
+                        metric = %metric,
+                        error = %e,
+                        "Failed to store derived metric to alias namespace (non-critical)"
+                    );
+                }
             }
         }
 

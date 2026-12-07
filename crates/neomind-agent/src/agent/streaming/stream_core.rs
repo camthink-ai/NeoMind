@@ -274,23 +274,27 @@ pub(super) async fn prepare_turn_history_and_budget(
         }));
     }
 
+    let replay_reasoning = llm_interface.replays_reasoning().await;
     {
         let mut state_guard = internal_state.write().await;
-        super::context::apply_turn_observation_masking(
+        super::context::apply_turn_observation_masking_with_replay(
             &mut history_messages,
             drained,
             conversation_summary,
             summary_up_to_index,
             effective_max,
             &mut state_guard,
+            replay_reasoning,
         );
     }
 
-    let built = super::context::build_context_window_with_summary_marked(
+    let built = super::context::build_context_window_with_summary_marked_with_opts(
         &history_messages,
         effective_max,
         conversation_summary,
         summary_up_to_index,
+        Some((max_context * 2) / 3),
+        replay_reasoning,
     );
     llm_interface.record_outer_truncation(built.outer_dropped, built.estimated_before);
     if built.auto_recover_attempted && built.latest_tool_feedback_dropped {
@@ -343,8 +347,14 @@ pub async fn process_stream_events_with_safeguards(
             .set_new_operation_protocol_tools(new_op_tools)
             .await;
     }
-    let turn_context =
-        super::context::TurnContext::new(conversation_summary.clone(), summary_up_to_index);
+    let max_ctx_for_turn = llm_interface.max_context_length().await;
+    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
+    let turn_context = super::context::TurnContext::new_with_budget_opts(
+        conversation_summary.clone(),
+        summary_up_to_index,
+        Some((max_ctx_for_turn * 2) / 3),
+        replay_reasoning_for_turn,
+    );
     let user_message = user_message.to_string();
 
     // === INTENT RECOGNITION: Understand user intent before LLM call ===
@@ -1677,6 +1687,7 @@ pub(super) fn drive_react_stream(
                                     let partial_msg = if !thinking_content.is_empty() {
                                         let cleaned_thinking = cleanup_thinking_content(&thinking_content);
                                         AgentMessage::assistant_with_thinking(&partial_content, &cleaned_thinking)
+                                            .with_raw_thinking(&thinking_content)
                                     } else {
                                         AgentMessage::assistant(&partial_content)
                                     };
@@ -3212,6 +3223,7 @@ pub(super) fn drive_react_stream(
                             tool_calls_with_results.clone(),
                             &cleaned_thinking,
                         )
+                        .with_raw_thinking(&thinking_content)
                     } else {
                         AgentMessage::assistant_with_tools(&response_to_save, tool_calls_with_results.clone())
                     };
@@ -4125,6 +4137,7 @@ pub(super) fn drive_react_stream(
                     let mut initial_msg = if !thinking_content.is_empty() {
                         let cleaned_thinking = cleanup_thinking_content(&thinking_content);
                         AgentMessage::assistant_with_thinking(&response_to_save, &cleaned_thinking)
+                            .with_raw_thinking(&thinking_content)
                     } else {
                         AgentMessage::assistant(&response_to_save)
                     };

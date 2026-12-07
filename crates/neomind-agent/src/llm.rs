@@ -957,16 +957,27 @@ impl LlmInterface {
 
     /// Estimate total raw prompt tokens (messages + images + attached tools)
     /// for pairing against backend `prompt_eval` counts in S3-3 EWMA calibration.
+    #[allow(dead_code)]
     pub(crate) fn estimate_raw_prompt_tokens_with_tools(
         messages: &[Message],
         tools: Option<&[neomind_core::llm::backend::ToolDefinition]>,
         max_ctx: usize,
     ) -> usize {
-        let msg_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost(
+        Self::estimate_raw_prompt_tokens_with_tools_and_replay(messages, tools, max_ctx, false)
+    }
+
+    pub(crate) fn estimate_raw_prompt_tokens_with_tools_and_replay(
+        messages: &[Message],
+        tools: Option<&[neomind_core::llm::backend::ToolDefinition]>,
+        max_ctx: usize,
+        replay_reasoning: bool,
+    ) -> usize {
+        let msg_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost_and_replay(
             messages,
             "",
             "",
             crate::agent::tokenizer::image_token_estimate(max_ctx),
+            replay_reasoning,
         );
         msg_tokens.saturating_add(Self::estimate_tools_input_tokens(tools))
     }
@@ -1492,27 +1503,32 @@ impl LlmInterface {
     /// pass [`selected.reason`] through
     /// [`crate::agent::history_select::tools_allowed_after_history_select`]
     /// before attaching tools.
+    /// Select up to `available_tokens` of history messages, keeping tool groups
+    /// atomic and delegating to `select_messages_for_history_budget_calibrated_with_replay`.
     fn select_history_for_prompt(
         &self,
         history_msgs: &[&Message],
         available_tokens: usize,
         calibration_factor: f64,
+        replay_reasoning: bool,
         log_label: &str,
     ) -> crate::agent::history_select::HistorySelectResult {
         let owned: Vec<Message> = history_msgs.iter().map(|m| (*m).clone()).collect();
         let raw_total_history_tokens: usize = owned
             .iter()
-            .map(|m| estimate_tokens(&m.content.as_text()))
+            .map(|m| crate::agent::history_select::message_tokens_with_replay(m, replay_reasoning))
             .sum();
         let total_history_tokens = crate::agent::token_calibration::apply_calibration(
             raw_total_history_tokens,
             calibration_factor,
         );
-        let selected = crate::agent::history_select::select_messages_for_history_budget_calibrated(
-            &owned,
-            available_tokens,
-            calibration_factor,
-        );
+        let selected =
+            crate::agent::history_select::select_messages_for_history_budget_calibrated_with_replay(
+                &owned,
+                available_tokens,
+                calibration_factor,
+                replay_reasoning,
+            );
         let inner_dropped = owned.len().saturating_sub(selected.messages.len());
         self.record_request_truncation(inner_dropped, total_history_tokens);
         if inner_dropped > 0 {
@@ -1661,6 +1677,15 @@ impl LlmInterface {
             crate::agent::token_calibration::apply_calibration(raw_prompt_tokens, factor),
             crate::agent::token_calibration::apply_calibration(raw_tools_tokens, factor),
         )
+    }
+
+    /// Whether the active runtime replays `Message::reasoning_content` on
+    /// outbound requests (so prompt/history budgets include assistant reasoning).
+    pub async fn replays_reasoning(&self) -> bool {
+        self.get_runtime()
+            .await
+            .map(|rt| rt.replays_reasoning())
+            .unwrap_or(false)
     }
 
     /// Check if the current LLM backend supports multimodal (vision) input.
@@ -2011,9 +2036,10 @@ impl LlmInterface {
         *self.task_state_prompt.write().await = section;
     }
 
-    /// Update the subset of mutating tools whose schemas should expose the
-    /// `_new_operation` lifecycle parameter (only tools with a terminal write
-    /// operation in `TaskState`).
+    /// Record the subset of mutating tools that currently have a terminal write
+    /// operation in `TaskState` (used for TaskState protocol tracking; outbound
+    /// `tools` JSON keeps `_new_operation` static across turns for KV cache
+    /// stability).
     pub async fn set_new_operation_protocol_tools(&self, tools: std::collections::HashSet<String>) {
         *self.expose_new_operation_tools.write().await = tools;
     }
@@ -2034,8 +2060,9 @@ impl LlmInterface {
     }
 
     /// Build the request-scoped tool definition list, applying optional filters
-    /// and dynamically exposing `_new_operation` only on tools that have a
-    /// terminal write operation in `TaskState`.
+    /// and statically declaring `_new_operation` on mutating protocol tools so
+    /// outbound `tools` JSON stays byte-identical across clean and post-write
+    /// rounds (preserving KV-prefix cache).
     ///
     /// Adaptive gates (Stage 1 + S3-2 Dynamic Tool Profile):
     /// - Profile from `max_context`: Light (≤16K) / Balanced (<32K) / Standard.
@@ -2079,13 +2106,15 @@ impl LlmInterface {
         if available.is_empty() {
             return None;
         }
-        let active_new_op = self.expose_new_operation_tools.read().await;
-        if !active_new_op.is_empty() {
-            crate::agent::task_continuity::inject_new_operation_protocol_for_llm_tools(
-                &mut available,
-                &active_new_op,
-            );
-        }
+        // Statically advertise `_new_operation` on mutating protocol tools so
+        // the outbound `tools` JSON schema never mutates mid-turn or across
+        // sessions (mutating `tools` invalidates the system-prompt KV prefix at
+        // ~token 1404 on llama.cpp Jinja templates, while
+        // `additionalProperties: false` requires the property to be declared
+        // whenever the model invokes it).
+        crate::agent::task_continuity::inject_new_operation_protocol_for_all_llm_tools(
+            &mut available,
+        );
         Some(available)
     }
 
@@ -2802,10 +2831,12 @@ impl LlmInterface {
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
+            let replay_reasoning = self.replays_reasoning().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
                 calibration_factor,
+                replay_reasoning,
                 "Truncated conversation history to fit context window",
             );
             history_reason = selected.reason;
@@ -3035,10 +3066,12 @@ impl LlmInterface {
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
+            let replay_reasoning = self.replays_reasoning().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
                 calibration_factor,
+                replay_reasoning,
                 "Truncated conversation history to fit context window",
             );
             history_reason = selected.reason;
@@ -3408,10 +3441,12 @@ impl LlmInterface {
             available_tokens_obs = available_tokens;
 
             let calibration_factor = self.prompt_calibration_factor().await;
+            let replay_reasoning = self.replays_reasoning().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
                 calibration_factor,
+                replay_reasoning,
                 "Truncated conversation history to fit context window (multimodal stream)",
             );
             history_reason = selected.reason;
@@ -3459,8 +3494,8 @@ impl LlmInterface {
         }
 
         // Get tool definitions — filter out "vision" when the user message already
-        // contains images, and dynamically expose `_new_operation` only on tools
-        // that have a terminal write operation in TaskState.
+        // contains images; `_new_operation` is declared statically on mutating
+        // protocol tools (KV-prefix stable).
         let has_session_images = has_user_images
             || messages
                 .iter()
@@ -3469,8 +3504,13 @@ impl LlmInterface {
             .build_request_tools_input(attach_tools, false, has_user_images, has_session_images)
             .await;
 
-        let raw_prompt_est =
-            Self::estimate_raw_prompt_tokens_with_tools(&messages, tools_input.as_deref(), max_ctx);
+        let replay_reasoning = self.replays_reasoning().await;
+        let raw_prompt_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
+            &messages,
+            tools_input.as_deref(),
+            max_ctx,
+            replay_reasoning,
+        );
         self.note_raw_prompt_estimate(raw_prompt_est).await;
 
         self.observe_send_boundary(
@@ -3731,10 +3771,12 @@ impl LlmInterface {
             // the earliest user message — that produced message_count=3
             // re-query loops after large tool returns ate the soft budget).
             let calibration_factor = self.prompt_calibration_factor().await;
+            let replay_reasoning = self.replays_reasoning().await;
             let selected = self.select_history_for_prompt(
                 &history_msgs,
                 available_tokens,
                 calibration_factor,
+                replay_reasoning,
                 "Truncated conversation history to fit context window (group-aware)",
             );
             history_reason = selected.reason;
@@ -3758,19 +3800,22 @@ impl LlmInterface {
         // Size the actually dispatched prompt (after group-aware history trimming)
         // for the large-prompt thinking-disable guard so raw evicted history does
         // not prematurely disable thinking on 64K multi-turn conversations.
+        let replay_reasoning = self.replays_reasoning().await;
         let calibration_factor = self.prompt_calibration_factor().await;
         let turn_ctx_tokens = turn_context.as_deref().map(estimate_tokens).unwrap_or(0);
-        let raw_estimated_tokens = crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost(
-            &selected_history,
-            &system_prompt,
-            &user_message,
-            // Price images by the backend's REAL window: on an 8–16K
-            // model a 1024/image estimate under-counts 2K-token vision
-            // payloads 2×, exactly where two images eat a quarter of a
-            // budget the guard believes is still roomy.
-            crate::agent::tokenizer::image_token_estimate(max_ctx),
-        )
-        .saturating_add(turn_ctx_tokens);
+        let raw_estimated_tokens =
+            crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost_and_replay(
+                &selected_history,
+                &system_prompt,
+                &user_message,
+                // Price images by the backend's REAL window: on an 8–16K
+                // model a 1024/image estimate under-counts 2K-token vision
+                // payloads 2×, exactly where two images eat a quarter of a
+                // budget the guard believes is still roomy.
+                crate::agent::tokenizer::image_token_estimate(max_ctx),
+                replay_reasoning,
+            )
+            .saturating_add(turn_ctx_tokens);
         let estimated_tokens = crate::agent::token_calibration::apply_calibration(
             raw_estimated_tokens,
             calibration_factor,
@@ -3852,8 +3897,8 @@ impl LlmInterface {
             );
         }
 
-        // Get tool definitions, dynamically exposing `_new_operation` only on
-        // tools that have a terminal write operation in TaskState.
+        // Get tool definitions (`_new_operation` declared statically on mutating
+        // protocol tools for KV-prefix stability).
         let has_session_images = messages
             .iter()
             .any(|m| m.has_images() || m.content.as_text().contains("/api/images/"));
@@ -3861,8 +3906,12 @@ impl LlmInterface {
             .build_request_tools_input(attach_tools, exclude_skill, false, has_session_images)
             .await;
 
-        let raw_prompt_est =
-            Self::estimate_raw_prompt_tokens_with_tools(&messages, tools_input.as_deref(), max_ctx);
+        let raw_prompt_est = Self::estimate_raw_prompt_tokens_with_tools_and_replay(
+            &messages,
+            tools_input.as_deref(),
+            max_ctx,
+            replay_reasoning,
+        );
         self.note_raw_prompt_estimate(raw_prompt_est).await;
 
         self.observe_send_boundary(
@@ -3954,11 +4003,13 @@ impl LlmInterface {
                                 estimated_before: initial_est_before,
                                 measured_prompt_tokens: None,
                             });
-                            let retry_raw_est = Self::estimate_raw_prompt_tokens_with_tools(
-                                &retry_messages,
-                                None,
-                                max_ctx,
-                            );
+                            let retry_raw_est =
+                                Self::estimate_raw_prompt_tokens_with_tools_and_replay(
+                                    &retry_messages,
+                                    None,
+                                    max_ctx,
+                                    replay_reasoning,
+                                );
                             *raw_estimate_tracker.lock().await = Some(retry_raw_est);
                             let retry_input = LlmInput {
                                 messages: retry_messages,

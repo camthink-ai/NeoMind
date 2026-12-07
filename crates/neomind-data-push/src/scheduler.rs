@@ -353,6 +353,9 @@ impl PushScheduler {
                                     continue;
                                 }
                                 if let Some((source_id, mut value, ts, is_virtual)) = extract_event_data(&event) {
+                                    if !connectivity_allowed(&event, &source_id, Some(&event_types), &target.data_filter) {
+                                        continue;
+                                    }
                                     let value_str = value.to_string();
                                     if matcher.should_push(&source_id, &value_str) {
                                         if is_virtual
@@ -605,6 +608,9 @@ impl PushScheduler {
                         }
                         if let Some((event, _metadata)) = result {
                             if let Some((source_id, mut value, ts, is_virtual)) = extract_event_data(&event) {
+                                if !connectivity_allowed(&event, &source_id, None, &target.data_filter) {
+                                    continue;
+                                }
                                 let value_str = value.to_string();
                                 if matcher.should_push(&source_id, &value_str) {
                                     if is_virtual
@@ -679,6 +685,59 @@ impl PushScheduler {
     }
 }
 
+fn is_connectivity_event(event: &neomind_core::NeoMindEvent) -> bool {
+    matches!(
+        event,
+        neomind_core::NeoMindEvent::DeviceOnline { .. }
+            | neomind_core::NeoMindEvent::DeviceOffline { .. }
+            | neomind_core::NeoMindEvent::DeviceTransportOnline { .. }
+            | neomind_core::NeoMindEvent::DeviceTransportOffline { .. }
+    )
+}
+
+fn pattern_matches(pattern: &str, source_id: &str) -> bool {
+    if pattern == "*" {
+        return true;
+    }
+    if let Some(prefix) = pattern.strip_suffix('*') {
+        source_id.starts_with(prefix)
+    } else {
+        source_id.starts_with(pattern) || source_id == pattern
+    }
+}
+
+fn filter_explicitly_targets_connectivity(filter: &DataSourceFilter, source_id: &str) -> bool {
+    let required = if source_id.ends_with(":__online") {
+        "__online"
+    } else if source_id.ends_with(":__transport_connected") {
+        "__transport_connected"
+    } else {
+        return false;
+    };
+    filter
+        .source_patterns
+        .iter()
+        .any(|p| p.contains(required) && pattern_matches(p, source_id))
+}
+
+/// Connectivity lifecycle events (`__online`, `__transport_connected`) are opt-in
+/// so legacy targets using `event_types: []` or wildcard `device:*` do not
+/// unexpectedly receive status-transition payloads unless configured to.
+fn connectivity_allowed(
+    event: &neomind_core::NeoMindEvent,
+    source_id: &str,
+    event_types: Option<&[String]>,
+    filter: &DataSourceFilter,
+) -> bool {
+    if !is_connectivity_event(event) {
+        return true;
+    }
+    if event_types.is_some_and(|types| !types.is_empty()) {
+        return true;
+    }
+    filter_explicitly_targets_connectivity(filter, source_id)
+}
+
 /// Check if a NeoMindEvent matches any of the requested event types.
 fn matches_event_type(event: &neomind_core::NeoMindEvent, event_types: &[String]) -> bool {
     if event_types.is_empty() {
@@ -686,6 +745,10 @@ fn matches_event_type(event: &neomind_core::NeoMindEvent, event_types: &[String]
     }
     let type_name = match event {
         neomind_core::NeoMindEvent::DeviceMetric { .. } => "device_metric",
+        neomind_core::NeoMindEvent::DeviceOnline { .. } => "device_online",
+        neomind_core::NeoMindEvent::DeviceOffline { .. } => "device_offline",
+        neomind_core::NeoMindEvent::DeviceTransportOnline { .. } => "device_transport_online",
+        neomind_core::NeoMindEvent::DeviceTransportOffline { .. } => "device_transport_offline",
         neomind_core::NeoMindEvent::ExtensionOutput { .. } => "extension_output",
         neomind_core::NeoMindEvent::AlertCreated { .. } => "alert_created",
         _ => return false,
@@ -759,10 +822,12 @@ fn extract_event_data(
             ..
         } => {
             // Preserve canonical namespaces (`ai:{agent_id}`, `transform:{id}`, `extension:{id}`,
-            // `device:{id}` alias from VirtualMetricPublisher) instead of double-prefixing `device:`.
+            // `system:{scope}`, `device:{id}` alias from VirtualMetricPublisher) instead of
+            // double-prefixing `device:`.
             let source_id = if device_id.starts_with("ai:")
                 || device_id.starts_with("transform:")
                 || device_id.starts_with("extension:")
+                || device_id.starts_with("system:")
                 || device_id.starts_with("device:")
             {
                 format!("{}:{}", device_id, metric)
@@ -783,6 +848,46 @@ fn extract_event_data(
             let val = metric_to_json(value);
             Some((source_id, val, *timestamp, false))
         }
+        neomind_core::NeoMindEvent::DeviceOnline {
+            device_id,
+            timestamp,
+            ..
+        } => Some((
+            format!("device:{}:__online", device_id),
+            json!(1),
+            *timestamp,
+            false,
+        )),
+        neomind_core::NeoMindEvent::DeviceOffline {
+            device_id,
+            timestamp,
+            ..
+        } => Some((
+            format!("device:{}:__online", device_id),
+            json!(0),
+            *timestamp,
+            false,
+        )),
+        neomind_core::NeoMindEvent::DeviceTransportOnline {
+            device_id,
+            timestamp,
+            ..
+        } => Some((
+            format!("device:{}:__transport_connected", device_id),
+            json!(1),
+            *timestamp,
+            false,
+        )),
+        neomind_core::NeoMindEvent::DeviceTransportOffline {
+            device_id,
+            timestamp,
+            ..
+        } => Some((
+            format!("device:{}:__transport_connected", device_id),
+            json!(0),
+            *timestamp,
+            false,
+        )),
         _ => None,
     }
 }
@@ -1692,6 +1797,135 @@ mod tests {
             "device:sensor-3:temp",
             "21.0",
             1_700_000_002
+        ));
+    }
+
+    #[test]
+    fn matches_and_extracts_device_online_and_transport_events() {
+        let on_ev = neomind_core::NeoMindEvent::DeviceOnline {
+            device_id: "cam01".into(),
+            device_type: "cam".into(),
+            timestamp: 100,
+        };
+        let off_ev = neomind_core::NeoMindEvent::DeviceOffline {
+            device_id: "cam01".into(),
+            reason: None,
+            timestamp: 101,
+        };
+        let tr_on_ev = neomind_core::NeoMindEvent::DeviceTransportOnline {
+            device_id: "cam01".into(),
+            client_id: "c1".into(),
+            timestamp: 102,
+        };
+        let tr_off_ev = neomind_core::NeoMindEvent::DeviceTransportOffline {
+            device_id: "cam01".into(),
+            client_id: "c1".into(),
+            reason: None,
+            timestamp: 103,
+        };
+
+        assert!(matches_event_type(&on_ev, &["device_online".into()]));
+        assert!(matches_event_type(&off_ev, &["device_offline".into()]));
+        assert!(matches_event_type(
+            &tr_on_ev,
+            &["device_transport_online".into()]
+        ));
+        assert!(matches_event_type(
+            &tr_off_ev,
+            &["device_transport_offline".into()]
+        ));
+        assert!(!matches_event_type(&on_ev, &["device_metric".into()]));
+
+        let (s1, v1, t1, virt1) = extract_event_data(&on_ev).unwrap();
+        assert_eq!(
+            (s1.as_str(), v1, t1, virt1),
+            ("device:cam01:__online", json!(1), 100, false)
+        );
+
+        let (s2, v2, t2, virt2) = extract_event_data(&off_ev).unwrap();
+        assert_eq!(
+            (s2.as_str(), v2, t2, virt2),
+            ("device:cam01:__online", json!(0), 101, false)
+        );
+
+        let (s3, v3, t3, virt3) = extract_event_data(&tr_on_ev).unwrap();
+        assert_eq!(
+            (s3.as_str(), v3, t3, virt3),
+            ("device:cam01:__transport_connected", json!(1), 102, false)
+        );
+
+        let (s4, v4, t4, virt4) = extract_event_data(&tr_off_ev).unwrap();
+        assert_eq!(
+            (s4.as_str(), v4, t4, virt4),
+            ("device:cam01:__transport_connected", json!(0), 103, false)
+        );
+
+        let sys_ev = neomind_core::NeoMindEvent::DeviceMetric {
+            device_id: "system:host".into(),
+            metric: "cpu_usage".into(),
+            value: neomind_core::MetricValue::float(12.5),
+            timestamp: 104,
+            quality: None,
+            is_virtual: Some(true),
+        };
+        let (sys_src, _, _, _) = extract_event_data(&sys_ev).unwrap();
+        assert_eq!(sys_src, "system:host:cpu_usage");
+
+        let wildcard_filter = DataSourceFilter {
+            source_patterns: vec!["device:*".into()],
+            only_changes: false,
+        };
+        assert!(!connectivity_allowed(
+            &on_ev,
+            "device:cam01:__online",
+            Some(&[]),
+            &wildcard_filter
+        ));
+        assert!(!connectivity_allowed(
+            &on_ev,
+            "device:cam01:__online",
+            None,
+            &wildcard_filter
+        ));
+        assert!(connectivity_allowed(
+            &on_ev,
+            "device:cam01:__online",
+            Some(&["device_online".into()]),
+            &wildcard_filter
+        ));
+        let opt_in_filter = DataSourceFilter {
+            source_patterns: vec!["device:cam01:__online".into()],
+            only_changes: false,
+        };
+        assert!(connectivity_allowed(
+            &on_ev,
+            "device:cam01:__online",
+            Some(&[]),
+            &opt_in_filter
+        ));
+
+        // Cross-device leak guard: opting into cam01:__online must NOT leak cam02:__online
+        // via an unrelated `device:cam02:*` pattern.
+        let mixed_filter = DataSourceFilter {
+            source_patterns: vec!["device:cam01:__online".into(), "device:cam02:*".into()],
+            only_changes: false,
+        };
+        assert!(connectivity_allowed(
+            &on_ev,
+            "device:cam01:__online",
+            Some(&[]),
+            &mixed_filter
+        ));
+        let cam02_on_ev = neomind_core::NeoMindEvent::DeviceOnline {
+            device_id: "cam02".into(),
+            device_type: "cam".into(),
+            timestamp: 105,
+        };
+        assert!(!connectivity_allowed(
+            &cam02_on_ev,
+            "device:cam02:__online",
+            Some(&[]),
+            &mixed_filter
         ));
     }
 }

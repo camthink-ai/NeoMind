@@ -137,6 +137,8 @@
   "loading": "Loading...",
   "errors": {
     "sendMessage": "Failed to send message",
+    "sessionCompacting": "Context is compacting — please wait a moment and resend.",
+    "sessionStreaming": "Wait for the current response to finish before compacting.",
     "retry": "Retry",
     "llmError": "LLM Service Error",
     "dismiss": "Dismiss"

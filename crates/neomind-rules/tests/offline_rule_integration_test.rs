@@ -372,3 +372,75 @@ async fn test_virtual_online_metric_fires_on_1_and_0() {
         1
     );
 }
+
+#[tokio::test]
+async fn test_seed_initial_populates_last_seen_age_without_firing_rules() {
+    let registry = Arc::new(DeviceRegistry::new());
+    let first_boot = Arc::new(DeviceService::new(registry.clone(), EventBus::new()));
+    first_boot
+        .register_template(DeviceTypeTemplate::new("generic", "Generic Device"))
+        .await
+        .expect("register_template must succeed");
+
+    let online_dev = "seed-online-dev";
+    let offline_dev = "seed-offline-dev";
+
+    let mut online_cfg = make_device_config(online_dev);
+    online_cfg.offline_timeout_secs = Some(300);
+    first_boot
+        .register_device(online_cfg)
+        .await
+        .expect("register online dev");
+
+    let mut offline_cfg = make_device_config(offline_dev);
+    offline_cfg.offline_timeout_secs = Some(60);
+    first_boot
+        .register_device(offline_cfg)
+        .await
+        .expect("register offline dev");
+
+    let now = chrono::Utc::now().timestamp();
+    first_boot.update_last_seen(online_dev, now - 10).await;
+    first_boot.update_last_seen(offline_dev, now - 180).await;
+
+    // Fresh DeviceService over the persisted registry simulates restart (empty in-memory status map).
+    let service = Arc::new(DeviceService::new(registry, EventBus::new()));
+
+    let provider = Arc::new(UnifiedValueProvider::new());
+    let engine = Arc::new(RuleEngine::new(provider.clone() as Arc<dyn ValueProvider>));
+    let mut offline_rule = make_offline_rule(
+        "Seed Offline",
+        offline_dev,
+        ComparisonOperator::GreaterEqual,
+        60.0,
+        Duration::from_secs(60),
+    );
+    offline_rule.finalize();
+    let rule_id = offline_rule.id.clone();
+    engine
+        .add_rule(offline_rule)
+        .await
+        .expect("add offline rule");
+
+    let emitter = DeviceStatusEmitter::new(engine.clone(), provider.clone(), service.clone());
+    emitter.seed_initial().await;
+
+    assert_eq!(
+        provider.get_by_source(&DataSourceId::device(online_dev, VIRTUAL_METRIC)),
+        Some(RuleValue::Number(0.0)),
+        "online device must be seeded with 0.0"
+    );
+    let seeded_offline = provider.get_by_source(&DataSourceId::device(offline_dev, VIRTUAL_METRIC));
+    match seeded_offline {
+        Some(RuleValue::Number(v)) => assert!(
+            v >= 179.0,
+            "offline device should be seeded with actual age, got {v}"
+        ),
+        other => panic!("expected numeric seeded age, got {other:?}"),
+    }
+    assert_eq!(
+        engine.get_rule(&rule_id).await.unwrap().state.trigger_count,
+        0,
+        "seed_initial must not trigger rules before the emitter ticks"
+    );
+}

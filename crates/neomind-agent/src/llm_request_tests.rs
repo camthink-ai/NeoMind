@@ -1494,17 +1494,16 @@ fn tool_has_new_operation_prop(req: &serde_json::Value, tool_name: &str) -> bool
 }
 
 /// P1-2:
-/// - Clean turn schemas do NOT expose `_new_operation` noise;
-/// - Pre-submission `Rejected` (exit code 2) stays exempt from `PreferKnown`
-///   and does NOT expose `_new_operation`;
-/// - After a terminal `Succeeded` write on `shell`, ONLY `shell` exposes
-///   `_new_operation` while unrelated mutating tools (`run_now`) stay clean;
+/// - `tools` schema stays 100% byte-identical across clean rounds, Rejected exit-2
+///   rounds, and post-Succeeded write rounds (preventing mid-turn KV-prefix
+///   invalidation at ~token 1404), with `_new_operation` statically declared on
+///   mutating protocol tools (`shell`, `run_now`) and absent on read-only tools (`web_fetch`);
 /// - Repeating the same succeeded write returns `PreferKnown` (never preempted
 ///   by `failed_tool_signatures`);
 /// - Reordered JSON keys on read-only failing calls still trip the canonical
 ///   `failed_tool_signatures` loop break on the 3rd attempt.
 #[tokio::test]
-async fn p1_2_two_layer_gate_canonical_fingerprints_and_dynamic_new_operation_exposure() {
+async fn p1_2_two_layer_gate_canonical_fingerprints_and_static_new_operation_schema() {
     struct ScriptedShell {
         calls: Arc<std::sync::atomic::AtomicUsize>,
     }
@@ -1658,23 +1657,29 @@ async fn p1_2_two_layer_gate_canonical_fingerprints_and_dynamic_new_operation_ex
     );
 
     let captured = requests.lock().unwrap();
-    // Round 1 (clean session): neither shell nor run_now exposes `_new_operation`.
-    assert!(!tool_has_new_operation_prop(&captured[0], "shell"));
-    assert!(!tool_has_new_operation_prop(&captured[0], "run_now"));
-    // Round 2 (after exit-2 Rejected only): STILL no `_new_operation` noise!
-    assert!(
-        !tool_has_new_operation_prop(&captured[1], "shell"),
-        "Rejected pre-submission error must not expose _new_operation"
+    // Outbound `tools` schema must remain byte-identical across clean round 1,
+    // exit-2 Rejected round 2, and post-Succeeded write round 3 (no mid-turn KV wipeout).
+    assert_eq!(
+        captured[0]["tools"], captured[1]["tools"],
+        "tools schema must not mutate after Rejected pre-submission error"
     );
-    assert!(!tool_has_new_operation_prop(&captured[1], "run_now"));
-    // Round 3 (after Succeeded write on shell): ONLY `shell` exposes `_new_operation`; `run_now` stays clean.
+    assert_eq!(
+        captured[1]["tools"], captured[2]["tools"],
+        "tools schema must stay byte-identical after Succeeded write to preserve KV-prefix cache"
+    );
+    // Mutating protocol tools (`shell`, `run_now`) statically advertise `_new_operation`;
+    // read-only tools (`web_fetch`) stay clean.
     assert!(
-        tool_has_new_operation_prop(&captured[2], "shell"),
-        "terminal write on shell must expose _new_operation on shell schema"
+        tool_has_new_operation_prop(&captured[0], "shell"),
+        "mutating protocol tool `shell` must statically expose _new_operation"
     );
     assert!(
-        !tool_has_new_operation_prop(&captured[2], "run_now"),
-        "unrelated mutating tool must not expose _new_operation"
+        tool_has_new_operation_prop(&captured[0], "run_now"),
+        "mutating protocol tool `run_now` must statically expose _new_operation"
+    );
+    assert!(
+        !tool_has_new_operation_prop(&captured[0], "web_fetch"),
+        "read-only tool `web_fetch` must not expose _new_operation"
     );
 }
 

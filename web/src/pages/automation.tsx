@@ -40,7 +40,7 @@ import {
 
 
 } from "@/components/ui/dropdown-menu"
-import type { TransformAutomation, Rule, Extension, ExtensionDataSourceInfo, TransformDataSourceInfo } from "@/types"
+import type { TransformAutomation, Rule, Extension, ExtensionDataSourceInfo, TransformDataSourceInfo, UnifiedDataSourceInfo } from "@/types"
 
 // Import split-pane builder components
 import { SimpleRuleBuilderSplit } from "@/components/automation/SimpleRuleBuilderSplit"
@@ -121,6 +121,8 @@ export function AutomationPage() {
   const [extensions, setExtensions] = useState<Extension[]>([])
   const [extensionDataSources, setExtensionDataSources] = useState<ExtensionDataSourceInfo[]>([])
   const [transformDataSources, setTransformDataSources] = useState<TransformDataSourceInfo[]>([])
+  const [systemDataSources, setSystemDataSources] = useState<UnifiedDataSourceInfo[]>([])
+  const [aiDataSources, setAiDataSources] = useState<UnifiedDataSourceInfo[]>([])
   const [messageChannels, setMessageChannels] = useState<Array<{ name: string; type: string; enabled: boolean }>>([])
   const [agents, setAgents] = useState<Array<{ id: string; name: string }>>([])
   const [resourcesLoaded, setResourcesLoaded] = useState(false)
@@ -157,7 +159,7 @@ export function AutomationPage() {
     if (resourcesLoaded || resourcesLoading) return
     setResourcesLoading(true)
     try {
-      const [devicesData, typesResult, resourcesResult, extResult, channelsResult, agentsResult] = await Promise.all([
+      const [devicesData, typesResult, resourcesResult, extResult, channelsResult, agentsResult, systemDsResult, aiDsResult] = await Promise.all([
         api.getDevices().catch(() => ({ devices: [] as ResourceDevice[] })),
         api.getDeviceTypes().catch(() => ({ device_types: [] as DeviceType[] })),
         api.getRuleResources().catch(() => ({ devices: [] as ResourceDevice[] })),
@@ -167,6 +169,8 @@ export function AutomationPage() {
         ]),
         api.listMessageChannels().catch(() => ({ channels: [] as AlertChannel[] })),
         api.listAgentSummaries().catch(() => ({ agents: [] as Array<{ id: string; name: string }> })),
+        api.listUnifiedDataSources({ source_type: 'system', skip_telemetry: 'true', limit: 200 }).catch(() => ({ data: [] as UnifiedDataSourceInfo[] })),
+        api.listUnifiedDataSources({ source_type: 'ai', skip_telemetry: 'true', limit: 200 }).catch(() => ({ data: [] as UnifiedDataSourceInfo[] })),
       ])
 
       setDevices(devicesData.devices || [])
@@ -177,6 +181,8 @@ export function AutomationPage() {
       setExtensions(extData)
       setExtensionDataSources(dsData.filter((source): source is ExtensionDataSourceInfo => 'extension_id' in source))
       setTransformDataSources(dsData.filter((source): source is TransformDataSourceInfo => 'transform_id' in source))
+      setSystemDataSources(systemDsResult.data || [])
+      setAiDataSources(aiDsResult.data || [])
 
       setAgents(((agentsResult.agents) || []).map((a) => ({ id: a.id, name: a.name })))
       setMessageChannels(((channelsResult.channels) || []).map((ch) => ({
@@ -746,7 +752,7 @@ export function AutomationPage() {
         onOpenChange={setShowRuleDialog}
         rule={editingRule}
         onSave={handleSaveRule}
-        resources={{ devices: ruleDevices, deviceTypes, extensions, extensionDataSources, transformDataSources, messageChannels, agents }}
+        resources={{ devices: ruleDevices, deviceTypes, extensions, extensionDataSources, transformDataSources, systemDataSources, aiDataSources, messageChannels, agents }}
       />
 
       {/* Template picker + device-offline dialog */}

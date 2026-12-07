@@ -166,6 +166,23 @@ pub fn select_messages_for_history_budget_calibrated(
     available_tokens: usize,
     calibration_factor: f64,
 ) -> HistorySelectResult {
+    select_messages_for_history_budget_calibrated_with_replay(
+        history,
+        available_tokens,
+        calibration_factor,
+        false,
+    )
+}
+
+/// Like [`select_messages_for_history_budget_calibrated`], also accounting for
+/// `Message::reasoning_content` when `replay_reasoning` is enabled on the bound
+/// backend.
+pub fn select_messages_for_history_budget_calibrated_with_replay(
+    history: &[Message],
+    available_tokens: usize,
+    calibration_factor: f64,
+    replay_reasoning: bool,
+) -> HistorySelectResult {
     if history.is_empty() {
         return HistorySelectResult {
             messages: Vec::new(),
@@ -177,7 +194,7 @@ pub fn select_messages_for_history_budget_calibrated(
 
     let total: usize = history
         .iter()
-        .map(|m| calibrated_message_tokens(m, calibration_factor))
+        .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
         .sum();
     if total <= available_tokens {
         return HistorySelectResult {
@@ -204,7 +221,12 @@ pub fn select_messages_for_history_budget_calibrated(
 
     // No complete tool interaction — previous newest-first + compress-newest.
     let Some(tool_idx) = latest_tool_idx else {
-        return select_newest_first_compress_newest(&groups, available_tokens, calibration_factor);
+        return select_newest_first_compress_newest(
+            &groups,
+            available_tokens,
+            calibration_factor,
+            replay_reasoning,
+        );
     };
 
     let mut kept: Vec<Option<Vec<Message>>> = vec![None; groups.len()];
@@ -217,17 +239,22 @@ pub fn select_messages_for_history_budget_calibrated(
         let group = &groups[tool_idx];
         let cost: usize = group
             .iter()
-            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
         if cost <= available_tokens {
             kept[tool_idx] = Some(group.clone());
             cost
-        } else if let Some(compressed_group) =
-            compress_group(group, available_tokens, calibration_factor)
-        {
+        } else if let Some(compressed_group) = compress_group(
+            group,
+            available_tokens,
+            calibration_factor,
+            replay_reasoning,
+        ) {
             let c: usize = compressed_group
                 .iter()
-                .map(|m| calibrated_message_tokens(m, calibration_factor))
+                .map(|m| {
+                    calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning)
+                })
                 .sum();
             kept[tool_idx] = Some(compressed_group);
             compressed = true;
@@ -255,7 +282,7 @@ pub fn select_messages_for_history_budget_calibrated(
         }
         let cost: usize = group
             .iter()
-            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
         if used + cost <= available_tokens {
             used += cost;
@@ -293,6 +320,7 @@ fn select_newest_first_compress_newest(
     groups: &[Vec<Message>],
     available_tokens: usize,
     calibration_factor: f64,
+    replay_reasoning: bool,
 ) -> HistorySelectResult {
     let mut used = 0usize;
     let mut kept_rev: Vec<Vec<Message>> = Vec::new();
@@ -303,7 +331,7 @@ fn select_newest_first_compress_newest(
     for group in groups.iter().rev() {
         let cost: usize = group
             .iter()
-            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
         if used + cost <= available_tokens {
             used += cost;
@@ -314,10 +342,18 @@ fn select_newest_first_compress_newest(
         truncated = true;
         if kept_rev.is_empty() {
             let remaining = available_tokens.saturating_sub(used);
-            if let Some(compressed_group) = compress_group(group, remaining, calibration_factor) {
+            if let Some(compressed_group) =
+                compress_group(group, remaining, calibration_factor, replay_reasoning)
+            {
                 let c: usize = compressed_group
                     .iter()
-                    .map(|m| calibrated_message_tokens(m, calibration_factor))
+                    .map(|m| {
+                        calibrated_message_tokens_with_replay(
+                            m,
+                            calibration_factor,
+                            replay_reasoning,
+                        )
+                    })
                     .sum();
                 used += c;
                 kept_rev.push(compressed_group);
@@ -397,12 +433,32 @@ pub fn select_messages_legacy_preserve_first_user(
     kept
 }
 
-fn message_tokens(msg: &Message) -> usize {
-    estimate_tokens(&msg.content.as_text())
+pub(crate) fn message_tokens_with_replay(msg: &Message, replay_reasoning: bool) -> usize {
+    let mut tokens = estimate_tokens(&msg.content.as_text());
+    if replay_reasoning && msg.role == MessageRole::Assistant {
+        if let Some(r) = msg.reasoning_content.as_deref() {
+            if !r.trim().is_empty() {
+                tokens += estimate_tokens(r);
+            }
+        }
+    }
+    tokens
 }
 
-fn calibrated_message_tokens(msg: &Message, calibration_factor: f64) -> usize {
-    crate::agent::token_calibration::apply_calibration(message_tokens(msg), calibration_factor)
+#[cfg(test)]
+fn message_tokens(msg: &Message) -> usize {
+    message_tokens_with_replay(msg, false)
+}
+
+fn calibrated_message_tokens_with_replay(
+    msg: &Message,
+    calibration_factor: f64,
+    replay_reasoning: bool,
+) -> usize {
+    crate::agent::token_calibration::apply_calibration(
+        message_tokens_with_replay(msg, replay_reasoning),
+        calibration_factor,
+    )
 }
 
 /// Tool results as they appear after `AgentMessage::to_core()` (role often
@@ -527,6 +583,7 @@ fn compress_group(
     group: &[Message],
     max_tokens: usize,
     calibration_factor: f64,
+    replay_reasoning: bool,
 ) -> Option<Vec<Message>> {
     if max_tokens == 0 {
         return None;
@@ -536,7 +593,7 @@ fn compress_group(
     for _ in 0..8 {
         let cost: usize = out
             .iter()
-            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
         if cost <= max_tokens {
             return Some(out);
@@ -545,7 +602,9 @@ fn compress_group(
             .iter()
             .enumerate()
             .filter(|(_, m)| is_tool_result_message(m))
-            .max_by_key(|(_, m)| calibrated_message_tokens(m, calibration_factor))
+            .max_by_key(|(_, m)| {
+                calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning)
+            })
             .map(|(i, _)| i)
         else {
             break;
@@ -559,7 +618,7 @@ fn compress_group(
     }
     let cost: usize = out
         .iter()
-        .map(|m| calibrated_message_tokens(m, calibration_factor))
+        .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
         .sum();
     if cost <= max_tokens {
         Some(out)
@@ -572,7 +631,7 @@ fn compress_group(
         }
         let cost: usize = out
             .iter()
-            .map(|m| calibrated_message_tokens(m, calibration_factor))
+            .map(|m| calibrated_message_tokens_with_replay(m, calibration_factor, replay_reasoning))
             .sum();
         if cost <= max_tokens {
             Some(out)
@@ -696,6 +755,40 @@ fn extract_details_ref_stub(text: &str) -> Option<String> {
             .find(|c: char| c == '"' || c == ',' || c.is_whitespace() || c == '}')
             .unwrap_or(rest.len());
         return Some(rest[..end].to_string());
+    }
+    None
+}
+
+/// Extracts a `$cached:<key>` handle ONLY when `text` itself is a slim cache
+/// placeholder (not an arbitrary live tool output merely echoing a prior
+/// `$cached:...` token alongside new data).
+pub(crate) fn extract_own_slim_cached_ref(text: &str) -> Option<String> {
+    let trimmed = text.trim_start();
+    if trimmed.starts_with("[Data: ")
+        || trimmed.starts_with("[Image data, ")
+        || trimmed.starts_with("[Masked observation")
+    {
+        return extract_cached_data_ref(trimmed);
+    }
+    if trimmed.starts_with('{') {
+        if let Ok(serde_json::Value::Object(map)) =
+            serde_json::from_str::<serde_json::Value>(trimmed)
+        {
+            let is_slim = map.get("truncated").and_then(|v| v.as_bool()) == Some(true)
+                || map.get("slim").and_then(|v| v.as_bool()) == Some(true);
+            if is_slim {
+                for field in ["cached_ref", "reference"] {
+                    if let Some(val) = map.get(field).and_then(|v| v.as_str()) {
+                        if val.starts_with("$cached:")
+                            && !val.starts_with("$cached:op:")
+                            && val.len() > "$cached:".len()
+                        {
+                            return Some(val.to_string());
+                        }
+                    }
+                }
+            }
+        }
     }
     None
 }
@@ -1891,6 +1984,41 @@ mod tests {
         assert!(
             msgs.iter().all(|m| m.role != "tool"),
             "no orphan tool results may remain: {msgs:?}"
+        );
+    }
+
+    #[test]
+    fn inner_history_selection_accounts_for_reasoning_when_replay_enabled() {
+        let history = vec![
+            user("turn 1"),
+            assistant("old answer").with_reasoning_content("t".repeat(1200)),
+            user("turn 2"),
+            assistant("calling shell"),
+            tool_as_user("shell", r#"{"ok":true}"#),
+        ];
+        // Tight budget fits content-only, but overflows once old answer's 1200-char reasoning is counted.
+        let content_only_budget = history.iter().map(message_tokens).sum::<usize>() + 10;
+
+        let no_replay = select_messages_for_history_budget_calibrated_with_replay(
+            &history,
+            content_only_budget,
+            1.0,
+            false,
+        );
+        assert!(!no_replay.truncated);
+        assert_eq!(no_replay.messages.len(), history.len());
+
+        let with_replay = select_messages_for_history_budget_calibrated_with_replay(
+            &history,
+            content_only_budget,
+            1.0,
+            true,
+        );
+        assert!(with_replay.truncated);
+        assert!(with_replay.used_tokens <= content_only_budget);
+        assert!(
+            with_replay.messages.len() < history.len(),
+            "old turn with long reasoning must be trimmed when replay=true"
         );
     }
 

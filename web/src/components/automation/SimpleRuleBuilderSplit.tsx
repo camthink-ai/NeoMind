@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { useIsMobile } from '@/hooks/useMobile'
-import type { Rule, RuleTrigger, RuleCondition, RuleAction, DeviceType, Extension, ExtensionDataSourceInfo, ExtensionCommandDescriptor, TransformDataSourceInfo, ParameterDefinition, ParameterGroup } from '@/types'
+import type { Rule, RuleTrigger, RuleCondition, RuleAction, DeviceType, Extension, ExtensionDataSourceInfo, ExtensionCommandDescriptor, TransformDataSourceInfo, UnifiedDataSourceInfo, ParameterDefinition, ParameterGroup } from '@/types'
 // Unified dialog components
 import { BuilderShell } from './dialog/BuilderShell'
 import { WorkspaceSegmentedControl } from './dialog/WorkspaceSegmentedControl'
@@ -182,8 +182,8 @@ function getMetricDataTypeForResource(
   extensionDataSources?: ExtensionDataSourceInfo[]
 ): string {
   // Virtual metrics emitted by the rule engine itself — numeric (`__last_seen_age_secs` in seconds,
-  // `__online` as 1/0).
-  if (metricName === '__last_seen_age_secs' || metricName === '__online') return 'float'
+  // `__online` / `__transport_connected` as 1/0).
+  if (metricName === '__last_seen_age_secs' || metricName === '__online' || metricName === '__transport_connected') return 'float'
 
   if (isExtensionId(resourceId)) {
     const extId = getExtensionId(resourceId)
@@ -232,6 +232,8 @@ interface RuleBuilderProps {
     extensions?: Extension[]
     extensionDataSources?: ExtensionDataSourceInfo[]
     transformDataSources?: TransformDataSourceInfo[]
+    systemDataSources?: UnifiedDataSourceInfo[]
+    aiDataSources?: UnifiedDataSourceInfo[]
     messageChannels?: Array<{ name: string; type: string; enabled: boolean }>
     agents?: Array<{ id: string; name: string }>
   }
@@ -242,16 +244,18 @@ interface RuleBuilderProps {
 // ============================================================================
 
 type ConditionType = 'simple' | 'range' | 'and' | 'or' | 'not'
-type DataSourceType = 'device' | 'extension' | 'transform'
+type DataSourceType = 'device' | 'extension' | 'transform' | 'system' | 'ai'
 
 interface UICondition {
   id: string
   type: ConditionType
-  source_type?: DataSourceType  // 'device', 'extension', or 'transform'
+  source_type?: DataSourceType  // 'device', 'extension', 'transform', 'system', or 'ai'
   device_id?: string  // Device ID only
   extension_id?: string  // Extension ID only
   transform_id?: string  // Transform ID only
-  metric?: string  // Metric name (for both devices and extensions)
+  system_id?: string  // System scope ID (e.g. 'host' | 'neomind')
+  ai_id?: string  // AI Agent ID
+  metric?: string  // Metric name
   operator?: string
   threshold?: number
   threshold_value?: string
@@ -349,11 +353,12 @@ function getNextExecutionTime(cronExpression: string): Date | null {
 // Helper Functions
 // ============================================================================
 
-/** True if the condition tree references a system virtual metric (`__last_seen_age_secs`
- *  or `__online`) anywhere. Used to surface the stricter cooldown hint in the UI. */
+/** True if the condition tree references the periodic-poll virtual metric
+ *  (`__last_seen_age_secs`). Event-driven `__online` does not enforce the 60s
+ *  cooldown floor. */
 function conditionUsesVirtualMetric(condition: UICondition | null): boolean {
   if (!condition) return false
-  if (condition.metric === '__last_seen_age_secs' || condition.metric === '__online') return true
+  if (condition.metric === '__last_seen_age_secs') return true
   return (condition.conditions || []).some(c => conditionUsesVirtualMetric(c))
 }
 
@@ -520,19 +525,54 @@ function _getExtensionCommands(
   return ext?.commands || []
 }
 
+function getUnifiedSourceMetrics(
+  sourceId: string,
+  dataSources: UnifiedDataSourceInfo[]
+): Array<{ name: string; display_name?: string; data_type?: string; unit?: string }> {
+  return dataSources
+    .filter(ds => ds.source_name === sourceId)
+    .map(ds => ({
+      name: ds.field,
+      display_name: ds.field_display_name || ds.field,
+      data_type: ds.data_type,
+      unit: ds.unit,
+    }))
+}
+
+function getConditionEntityId(cond: Pick<UICondition, 'source_type' | 'device_id' | 'extension_id' | 'transform_id' | 'system_id' | 'ai_id'>): string | undefined {
+  switch (cond.source_type) {
+    case 'extension': return cond.extension_id
+    case 'transform': return cond.transform_id
+    case 'system': return cond.system_id
+    case 'ai': return cond.ai_id
+    default: return cond.device_id
+  }
+}
+
+function buildConditionSourceId(cond: UICondition): string {
+  const st = cond.source_type || 'device'
+  const id = getConditionEntityId(cond) || ''
+  return `${st}:${id}:${cond.metric || 'value'}`
+}
+
+function withConditionEntityId(sourceType: DataSourceType, entityId?: string): Partial<UICondition> {
+  return {
+    source_type: sourceType,
+    device_id: sourceType === 'device' ? entityId : undefined,
+    extension_id: sourceType === 'extension' ? entityId : undefined,
+    transform_id: sourceType === 'transform' ? entityId : undefined,
+    system_id: sourceType === 'system' ? entityId : undefined,
+    ai_id: sourceType === 'ai' ? entityId : undefined,
+  }
+}
+
 function uiConditionToRuleCondition(cond: UICondition): RuleCondition {
   switch (cond.type) {
     case 'simple': {
       const op = cond.operator || '>'
       const stringOnlyOps = ['contains', 'starts_with', 'ends_with', 'regex']
       const isStringOp = stringOnlyOps.includes(op)
-
-      // Build source from source_type, id, and metric
-      const sourceId = cond.source_type === 'extension'
-        ? `extension:${cond.extension_id || ''}:${cond.metric || 'value'}`
-        : cond.source_type === 'transform'
-        ? `transform:${cond.transform_id || ''}:${cond.metric || 'value'}`
-        : `device:${cond.device_id || ''}:${cond.metric || 'value'}`
+      const sourceId = buildConditionSourceId(cond)
 
       // For string-only operators, always use threshold_value
       // For ==/!=, use threshold_value if the value is a non-numeric string
@@ -574,13 +614,7 @@ function uiConditionToRuleCondition(cond: UICondition): RuleCondition {
       }
     }
     case 'range': {
-      // Build source from source_type, id, and metric
-      const sourceId = cond.source_type === 'extension'
-        ? `extension:${cond.extension_id || ''}:${cond.metric || 'value'}`
-        : cond.source_type === 'transform'
-        ? `transform:${cond.transform_id || ''}:${cond.metric || 'value'}`
-        : `device:${cond.device_id || ''}:${cond.metric || 'value'}`
-
+      const sourceId = buildConditionSourceId(cond)
       return {
         condition_type: 'range',
         source: sourceId,
@@ -654,10 +688,14 @@ function ruleConditionToUiCondition(
     }
   }
 
-  // Parse source field "device:sensor1:temperature" or "extension:weather:temp" or "transform:t1:field"
+  // Parse source field "type:id:field" (device / extension / transform / system / ai)
   const sourceStr = ruleCond.source || ''
   const sourceParts = sourceStr.split(':')
-  const sourceType: DataSourceType = sourceParts[0] === 'extension' ? 'extension' : sourceParts[0] === 'transform' ? 'transform' : 'device'
+  const rawType = sourceParts[0]
+  const sourceType: DataSourceType =
+    rawType === 'extension' || rawType === 'transform' || rawType === 'system' || rawType === 'ai'
+      ? rawType
+      : 'device'
   const sourceId = sourceParts[1] || ''
   const sourceField = sourceParts.length >= 3 ? sourceParts.slice(2).join(':') : 'value'
 
@@ -666,12 +704,7 @@ function ruleConditionToUiCondition(
     return {
       id: generateId(),
       type: 'range',
-      source_type: sourceType,
-      ...(sourceType === 'extension'
-        ? { extension_id: sourceId }
-        : sourceType === 'transform'
-        ? { transform_id: sourceId }
-        : { device_id: sourceId }),
+      ...withConditionEntityId(sourceType, sourceId),
       metric: sourceField,
       range_min: ruleCond.min,
       range_max: ruleCond.max,
@@ -686,12 +719,7 @@ function ruleConditionToUiCondition(
   return {
     id: generateId(),
     type: 'simple',
-    source_type: sourceType,
-    ...(sourceType === 'extension'
-      ? { extension_id: sourceId }
-      : sourceType === 'transform'
-      ? { transform_id: sourceId }
-      : { device_id: sourceId }),
+    ...withConditionEntityId(sourceType, sourceId),
     metric: sourceField,
     operator: ruleCond.operator || '>',
     threshold: isStringThreshold ? undefined : typeof thresholdValue === 'number' ? thresholdValue : 0,
@@ -794,6 +822,8 @@ interface ConditionCanvasProps {
   extensions?: Extension[]
   extensionDataSources?: ExtensionDataSourceInfo[]
   transformDataSources?: TransformDataSourceInfo[]
+  systemDataSources?: UnifiedDataSourceInfo[]
+  aiDataSources?: UnifiedDataSourceInfo[]
   forDuration: number
   onForDurationChange: (v: number) => void
   forUnit: 'seconds' | 'minutes' | 'hours'
@@ -817,6 +847,8 @@ function ConditionCanvas({
   extensions,
   extensionDataSources,
   transformDataSources,
+  systemDataSources,
+  aiDataSources,
   forDuration,
   onForDurationChange,
   forUnit,
@@ -918,6 +950,8 @@ function ConditionCanvas({
                 extensions={extensions}
                 extensionDataSources={extensionDataSources}
                 transformDataSources={transformDataSources}
+                systemDataSources={systemDataSources}
+                aiDataSources={aiDataSources}
                 t={t}
                 tBuilder={tBuilder}
               />
@@ -1447,8 +1481,16 @@ export function SimpleRuleBuilderSplit({
         const validateCondition = (cond: UICondition): string[] => {
           const errs: string[] = []
           if (cond.type === 'simple' || cond.type === 'range') {
-            const hasSourceId = cond.source_type === 'extension' ? !!cond.extension_id : !!cond.device_id
-            if (!hasSourceId) errs.push(cond.source_type === 'extension' ? (tBuilder('selectExtension') || 'Select extension') : tBuilder('selectDevice'))
+            const hasSourceId = !!getConditionEntityId(cond)
+            if (!hasSourceId) {
+              const selectKey =
+                cond.source_type === 'extension' ? (tBuilder('selectExtension') || 'Select extension')
+                : cond.source_type === 'transform' ? tBuilder('selectTransform')
+                : cond.source_type === 'system' ? tBuilder('selectSystem')
+                : cond.source_type === 'ai' ? tBuilder('selectAiAgent')
+                : tBuilder('selectDevice')
+              errs.push(selectKey)
+            }
             if (!cond.metric) errs.push(tBuilder('selectMetric'))
             if (cond.type === 'simple') {
               const stringOnlyOps = ['contains', 'starts_with', 'ends_with', 'regex']
@@ -1610,6 +1652,8 @@ export function SimpleRuleBuilderSplit({
               extensions={resources.extensions}
               extensionDataSources={resources.extensionDataSources}
               transformDataSources={resources.transformDataSources}
+              systemDataSources={resources.systemDataSources}
+              aiDataSources={resources.aiDataSources}
               forDuration={forDuration}
               onForDurationChange={setForDuration}
               forUnit={forUnit}
@@ -1799,11 +1843,13 @@ interface ConditionEditorProps {
   extensions?: Extension[]
   extensionDataSources?: ExtensionDataSourceInfo[]
   transformDataSources?: TransformDataSourceInfo[]
+  systemDataSources?: UnifiedDataSourceInfo[]
+  aiDataSources?: UnifiedDataSourceInfo[]
   t: (key: string) => string
   tBuilder: (key: string) => string
 }
 
-function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions, extensionDataSources, transformDataSources, t, tBuilder }: ConditionEditorProps) {
+function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions, extensionDataSources, transformDataSources, systemDataSources, aiDataSources, t, tBuilder }: ConditionEditorProps) {
   const updateField = <K extends keyof UICondition>(field: K, value: UICondition[K]) => {
     onChange({ ...condition, [field]: value })
   }
@@ -1846,19 +1892,150 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
     }))
   })()
 
+  // Build system options - unique scopes (host / neomind) from systemDataSources
+  const systemOptions = (() => {
+    const seen = new Map<string, string>()
+    for (const ds of systemDataSources || []) {
+      if (!seen.has(ds.source_name)) {
+        seen.set(ds.source_name, ds.source_display_name || ds.source_name)
+      }
+    }
+    return Array.from(seen.entries()).map(([id, label]) => ({
+      value: id,
+      label,
+      type: 'system' as const,
+    }))
+  })()
+
+  // Build AI agent options - unique agents from aiDataSources
+  const aiOptions = (() => {
+    const seen = new Map<string, string>()
+    for (const ds of aiDataSources || []) {
+      if (!seen.has(ds.source_name)) {
+        seen.set(ds.source_name, ds.source_display_name || ds.source_name)
+      }
+    }
+    return Array.from(seen.entries()).map(([id, label]) => ({
+      value: id,
+      label,
+      type: 'ai' as const,
+    }))
+  })()
+
+  // Shared helpers across simple and range condition editors
+  const getMetricsForCondition = (cond: UICondition) => {
+    const st = cond.source_type || 'device'
+    if (st === 'extension' && cond.extension_id) {
+      return getExtensionMetrics(cond.extension_id, extensions || [], extensionDataSources || [])
+    }
+    if (st === 'transform' && cond.transform_id) {
+      return getTransformMetrics(cond.transform_id, transformDataSources || [])
+    }
+    if (st === 'system' && cond.system_id) {
+      return getUnifiedSourceMetrics(cond.system_id, systemDataSources || [])
+    }
+    if (st === 'ai' && cond.ai_id) {
+      return getUnifiedSourceMetrics(cond.ai_id, aiDataSources || [])
+    }
+    if (st === 'device' && cond.device_id) {
+      return getDeviceMetrics(cond.device_id, devices, deviceTypes)
+    }
+    return []
+  }
+
+  const getMetricsForTypeAndEntity = (st: DataSourceType, entityId: string) => {
+    if (st === 'extension') return getExtensionMetrics(entityId, extensions || [], extensionDataSources || [])
+    if (st === 'transform') return getTransformMetrics(entityId, transformDataSources || [])
+    if (st === 'system') return getUnifiedSourceMetrics(entityId, systemDataSources || [])
+    if (st === 'ai') return getUnifiedSourceMetrics(entityId, aiDataSources || [])
+    return getDeviceMetrics(entityId, devices, deviceTypes)
+  }
+
+  const getOptionsForType = (st?: DataSourceType) => {
+    if (st === 'extension') return extensionOptions
+    if (st === 'transform') return transformOptions
+    if (st === 'system') return systemOptions
+    if (st === 'ai') return aiOptions
+    return deviceOptions
+  }
+
+  const getSourceLabel = (st?: DataSourceType) => {
+    if (st === 'extension') return tBuilder('extension')
+    if (st === 'transform') return tBuilder('transform') || 'Transform'
+    if (st === 'system') return tBuilder('system') || 'System'
+    if (st === 'ai') return tBuilder('aiAgent') || 'AI Agent'
+    return tBuilder('device')
+  }
+
+  const getSelectPlaceholder = (st?: DataSourceType) => {
+    if (st === 'extension') return tBuilder('selectExtension')
+    if (st === 'transform') return tBuilder('selectTransform')
+    if (st === 'system') return tBuilder('selectSystem')
+    if (st === 'ai') return tBuilder('selectAiAgent')
+    return tBuilder('selectDevice')
+  }
+
+  const getSelectFirstPlaceholder = (st?: DataSourceType) => {
+    if (st === 'extension') return tBuilder('selectExtensionFirst')
+    if (st === 'transform') return tBuilder('selectTransformFirst')
+    if (st === 'system') return tBuilder('selectSystemFirst')
+    if (st === 'ai') return tBuilder('selectAiAgentFirst')
+    return tBuilder('selectDeviceFirst')
+  }
+
+  const isBinaryStatusMetric = (metricName?: string) =>
+    metricName === '__online' || metricName === '__transport_connected'
+
+  const getOptionsWithFallback = (st: DataSourceType | undefined, currentId?: string) => {
+    const base = getOptionsForType(st)
+    if (currentId && !base.some(d => d.value === currentId)) {
+      return [...base, { value: currentId, label: currentId, type: st || ('device' as const) }]
+    }
+    return base
+  }
+
+  const getMetricsWithFallback = (
+    metrics: Array<{ name: string; display_name?: string; data_type?: string; unit?: string }>,
+    st: DataSourceType,
+    currentMetric: string | undefined,
+    mode: 'simple' | 'range',
+  ) => {
+    if (!currentMetric || metrics.some(m => m.name === currentMetric)) return metrics
+    const hasBuiltinItem =
+      (mode === 'simple' && st === 'device' && (currentMetric === '__online' || currentMetric === '__transport_connected' || currentMetric === '__last_seen_age_secs')) ||
+      (mode === 'simple' && st === 'extension' && currentMetric === '__online') ||
+      (mode === 'range' && st === 'device' && currentMetric === '__last_seen_age_secs')
+    if (hasBuiltinItem) return metrics
+    return [...metrics, { name: currentMetric, display_name: currentMetric }]
+  }
+
+  const renderSourceTypeItems = (st: DataSourceType) => (
+    <SelectContent>
+      <SelectItem value="device">{tBuilder('device') || 'Device'}</SelectItem>
+      <SelectItem value="extension">{tBuilder('extension') || 'Extension'}</SelectItem>
+      {(transformOptions.length > 0 || st === 'transform') && (
+        <SelectItem value="transform">{tBuilder('transform') || 'Transform'}</SelectItem>
+      )}
+      {(systemOptions.length > 0 || st === 'system') && (
+        <SelectItem value="system">{tBuilder('system') || 'System'}</SelectItem>
+      )}
+      {(aiOptions.length > 0 || st === 'ai') && (
+        <SelectItem value="ai">{tBuilder('aiAgent') || 'AI Agent'}</SelectItem>
+      )}
+    </SelectContent>
+  )
+
   // Get current source type (default to device if not set)
   const _currentSourceType = condition.source_type || 'device'
 
   // Render simple condition
   const renderSimpleCondition = (cond: UICondition) => {
-    // Get metrics based on source type
-    const metrics = cond.source_type === 'extension' && cond.extension_id
-      ? getExtensionMetrics(cond.extension_id, extensions || [], extensionDataSources || [])
-      : cond.source_type === 'transform' && cond.transform_id
-      ? getTransformMetrics(cond.transform_id, transformDataSources || [])
-      : cond.source_type === 'device' && cond.device_id
-      ? getDeviceMetrics(cond.device_id, devices, deviceTypes)
-      : []
+    const rawMetrics = getMetricsForCondition(cond)
+    const entityId = getConditionEntityId(cond)
+    const hasValidId = !!entityId
+    const st = cond.source_type || 'device'
+    const metrics = getMetricsWithFallback(rawMetrics, st, cond.metric, 'simple')
+    const entityOptions = getOptionsWithFallback(st, entityId)
 
     // Resolve the data type for a given metric name under the current source selection.
     // Used both for rendering the operator set and for validating the operator when
@@ -1866,23 +2043,40 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
     // is invalid after switching to a numeric metric).
     const resolveMetricDataType = (metricName: string | undefined): string => {
       if (!metricName) return 'float'
-      if (cond.source_type === 'extension' && cond.extension_id) {
+      if (metricName === '__online' || metricName === '__transport_connected' || metricName === '__last_seen_age_secs') {
+        return 'float'
+      }
+      if (st === 'extension' && cond.extension_id) {
         return extensionDataSources?.find((ds: ExtensionDataSourceInfo) =>
           ds.extension_id === cond.extension_id && ds.field === metricName
         )?.data_type || 'float'
       }
-      if (cond.source_type === 'transform' && cond.transform_id) {
+      if (st === 'transform' && cond.transform_id) {
         return transformDataSources?.find(ds =>
           ds.transform_id === cond.transform_id && ds.metric_name === metricName
         )?.data_type || 'float'
       }
-      if (cond.source_type === 'device' && cond.device_id) {
+      if (st === 'system' && cond.system_id) {
+        return systemDataSources?.find(ds =>
+          ds.source_name === cond.system_id && ds.field === metricName
+        )?.data_type || 'float'
+      }
+      if (st === 'ai' && cond.ai_id) {
+        return aiDataSources?.find(ds =>
+          ds.source_name === cond.ai_id && ds.field === metricName
+        )?.data_type || 'string'
+      }
+      if (st === 'device' && cond.device_id) {
         return getMetricDataTypeForResource(cond.device_id, metricName, devices, deviceTypes, extensions, extensionDataSources)
       }
       return 'float'
     }
 
     const metricDataType = resolveMetricDataType(cond.metric)
+    const isBinaryMetric = isBinaryStatusMetric(cond.metric)
+    const availableOperators = isBinaryMetric
+      ? getBooleanOperators(t)
+      : getComparisonOperators(t, metricDataType)
 
     const isStringType = metricDataType === 'string'
     const isBooleanType = metricDataType === 'boolean'
@@ -1917,7 +2111,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
               updateField('threshold_value', e.target.value)
             }}
             className="w-full"
-            disabled={!(cond.source_type === 'extension' ? cond.extension_id : cond.device_id)}
+            disabled={!hasValidId}
           />
         )
       }
@@ -1926,18 +2120,16 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
         <Input
           type="number"
           value={cond.threshold ?? ''}
-          onChange={e => updateField('threshold', parseFloat(e.target.value) || 0)}
+          onChange={e => onChange({ ...condition, threshold: parseFloat(e.target.value) || 0, threshold_value: undefined })}
           className="w-full"
-          disabled={!(cond.source_type === 'extension' ? cond.extension_id : cond.device_id)}
+          disabled={!hasValidId}
         />
       )
     }
 
-    const sourceLabel = cond.source_type === 'extension'
-      ? tBuilder('extension')
-      : cond.source_type === 'transform'
-        ? (tBuilder('transform') || 'Transform')
-        : tBuilder('device')
+    const sourceLabel = getSourceLabel(cond.source_type)
+    const canSelectMetric =
+      hasValidId && (metrics.length > 0 || st === 'device' || st === 'extension' || !!cond.metric)
 
     return (
       <div className="rounded-lg border border-border bg-card p-4">
@@ -1951,54 +2143,47 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
           <Field>
             <FieldLabel>{t('common:type')}</FieldLabel>
           <Select
-            value={cond.source_type || 'device'}
-            onValueChange={(v: 'device' | 'extension' | 'transform') => {
-              onChange({ ...condition, source_type: v, device_id: undefined, extension_id: undefined, transform_id: undefined, metric: undefined })
+            value={st}
+            onValueChange={(v: DataSourceType) => {
+              onChange({ ...condition, ...withConditionEntityId(v, undefined), metric: undefined, threshold_value: undefined })
             }}
           >
             <SelectTrigger>
               <SelectValue />
             </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="device">{tBuilder('device') || 'Device'}</SelectItem>
-              <SelectItem value="extension">{tBuilder('extension') || 'Extension'}</SelectItem>
-              {transformOptions.length > 0 && (
-                <SelectItem value="transform">{tBuilder('transform') || 'Transform'}</SelectItem>
-              )}
-            </SelectContent>
+            {renderSourceTypeItems(st)}
           </Select>
           </Field>
 
           <Field>
             <FieldLabel>{sourceLabel}</FieldLabel>
           <Select
-            value={cond.source_type === 'extension' ? cond.extension_id : cond.source_type === 'transform' ? cond.transform_id : cond.device_id}
+            value={entityId}
             onValueChange={(v) => {
-              const st = cond.source_type || 'device'
-              const newMetrics = st === 'extension'
-                ? getExtensionMetrics(v, extensions || [], extensionDataSources || [])
-                : st === 'transform'
-                ? getTransformMetrics(v, transformDataSources || [])
-                : getDeviceMetrics(v, devices, deviceTypes)
-
-              if (st === 'extension') {
-                onChange({ ...condition, extension_id: v, device_id: undefined, transform_id: undefined, metric: newMetrics[0]?.name || 'value' })
-              } else if (st === 'transform') {
-                onChange({ ...condition, transform_id: v, device_id: undefined, extension_id: undefined, metric: newMetrics[0]?.name || 'value' })
-              } else {
-                onChange({ ...condition, device_id: v, extension_id: undefined, transform_id: undefined, metric: newMetrics[0]?.name || 'value' })
-              }
+              const newMetrics = getMetricsForTypeAndEntity(st, v)
+              const nextMetric = newMetrics[0]?.name || (st === 'device' || st === 'extension' ? '__online' : 'value')
+              const binaryNext = isBinaryStatusMetric(nextMetric)
+              const nextOperator = binaryNext
+                ? (cond.operator === '==' || cond.operator === '!=' ? cond.operator : '==')
+                : cond.operator
+              const nextThreshold = binaryNext && cond.threshold !== 0 && cond.threshold !== 1 ? 0 : cond.threshold
+              const newDataType = resolveMetricDataType(nextMetric)
+              const isNumOrBinary = binaryNext || ['integer', 'float'].includes(newDataType)
+              onChange({
+                ...condition,
+                ...withConditionEntityId(st, v),
+                metric: nextMetric,
+                operator: nextOperator,
+                threshold: nextThreshold,
+                ...(isNumOrBinary ? { threshold_value: undefined } : {}),
+              })
             }}
           >
             <SelectTrigger>
-              <SelectValue placeholder={
-                cond.source_type === 'extension' ? tBuilder('selectExtension')
-                : cond.source_type === 'transform' ? tBuilder('selectTransform')
-                : tBuilder('selectDevice')
-              } />
+              <SelectValue placeholder={getSelectPlaceholder(cond.source_type)} />
             </SelectTrigger>
             <SelectContent>
-              {(cond.source_type === 'extension' ? extensionOptions : cond.source_type === 'transform' ? transformOptions : deviceOptions).map(d => (
+              {entityOptions.map(d => (
                 <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>
               ))}
             </SelectContent>
@@ -2007,14 +2192,20 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
 
           <Field>
             <FieldLabel>{t('automation:metric')}</FieldLabel>
-          {((cond.source_type === 'extension' && cond.extension_id) || (cond.source_type === 'device' && cond.device_id) || (cond.source_type === 'transform' && cond.transform_id)) && metrics.length > 0 ? (
+          {canSelectMetric ? (
             <Select value={cond.metric} onValueChange={(v) => {
               const newDataType = resolveMetricDataType(v)
-              const allowedOps = getComparisonOperators(t, newDataType).map(o => o.value)
+              const binaryNext = isBinaryStatusMetric(v)
+              const allowedOps = (binaryNext ? getBooleanOperators(t) : getComparisonOperators(t, newDataType)).map(o => o.value)
+              const nextOperator = (cond.operator && allowedOps.includes(cond.operator) ? cond.operator : allowedOps[0])!
+              const nextThreshold = binaryNext && cond.threshold !== 0 && cond.threshold !== 1 ? 0 : cond.threshold
+              const isNumOrBinary = binaryNext || ['integer', 'float'].includes(newDataType)
               onChange({
                 ...condition,
                 metric: v,
-                operator: (cond.operator && allowedOps.includes(cond.operator) ? cond.operator : allowedOps[0])!,
+                operator: nextOperator,
+                threshold: nextThreshold,
+                ...(isNumOrBinary ? { threshold_value: undefined } : {}),
               })
             }}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -2024,20 +2215,25 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
                     {m.display_name || m.name}
                   </SelectItem>
                 ))}
-                {cond.source_type === 'device' && (
+                {st === 'device' && (
                   <SelectGroup>
                     <SelectLabel className="text-muted-foreground">{tBuilder('systemMetrics')}</SelectLabel>
-                    <SelectItem value="__online">Online status (1=online, 0=offline)</SelectItem>
-                    <SelectItem value="__last_seen_age_secs">Seconds since last data</SelectItem>
+                    <SelectItem value="__online">{tBuilder('virtualOnlineStatus')}</SelectItem>
+                    <SelectItem value="__transport_connected">{tBuilder('virtualTransportConnected')}</SelectItem>
+                    <SelectItem value="__last_seen_age_secs">{tBuilder('virtualLastSeenAge')}</SelectItem>
+                  </SelectGroup>
+                )}
+                {st === 'extension' && (
+                  <SelectGroup>
+                    <SelectLabel className="text-muted-foreground">{tBuilder('systemMetrics')}</SelectLabel>
+                    <SelectItem value="__online">{tBuilder('virtualOnlineStatus')}</SelectItem>
                   </SelectGroup>
                 )}
               </SelectContent>
             </Select>
           ) : (
             <p className="flex h-10 items-center text-sm text-muted-foreground">
-              {cond.source_type === 'extension' ? tBuilder('selectExtensionFirst')
-                : cond.source_type === 'transform' ? tBuilder('selectTransformFirst')
-                : tBuilder('selectDeviceFirst')}
+              {getSelectFirstPlaceholder(cond.source_type)}
             </p>
           )}
           </Field>
@@ -2047,11 +2243,11 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
           <Select
             value={cond.operator}
             onValueChange={(v) => updateField('operator', v)}
-            disabled={!((cond.source_type === 'extension' && cond.extension_id) || (cond.source_type === 'transform' && cond.transform_id) || (cond.source_type === 'device' && cond.device_id))}
+            disabled={!hasValidId}
           >
             <SelectTrigger><SelectValue /></SelectTrigger>
             <SelectContent>
-              {getComparisonOperators(t, metricDataType).map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
+              {availableOperators.map(o => <SelectItem key={o.value} value={o.value}>{o.label}</SelectItem>)}
             </SelectContent>
           </Select>
           </Field>
@@ -2067,21 +2263,13 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
 
   // Render range condition
   const renderRangeCondition = (cond: UICondition) => {
-    // Get metrics based on source type
-    const metrics = cond.source_type === 'extension' && cond.extension_id
-      ? getExtensionMetrics(cond.extension_id, extensions || [], extensionDataSources || [])
-      : cond.source_type === 'transform' && cond.transform_id
-      ? getTransformMetrics(cond.transform_id, transformDataSources || [])
-      : cond.source_type === 'device' && cond.device_id
-      ? getDeviceMetrics(cond.device_id, devices, deviceTypes)
-      : []
-
-    const hasValidId = (cond.source_type === 'extension' && cond.extension_id) || (cond.source_type === 'device' && cond.device_id) || (cond.source_type === 'transform' && cond.transform_id)
-    const sourceLabel = cond.source_type === 'extension'
-      ? tBuilder('extension')
-      : cond.source_type === 'transform'
-        ? (tBuilder('transform') || 'Transform')
-        : tBuilder('device')
+    const rawMetrics = getMetricsForCondition(cond)
+    const entityId = getConditionEntityId(cond)
+    const hasValidId = !!entityId
+    const st = cond.source_type || 'device'
+    const metrics = getMetricsWithFallback(rawMetrics, st, cond.metric, 'range')
+    const entityOptions = getOptionsWithFallback(st, entityId)
+    const sourceLabel = getSourceLabel(cond.source_type)
 
     return (
       <div className="rounded-lg border border-border bg-card p-4">
@@ -2095,54 +2283,36 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
           <Field>
             <FieldLabel>{t('common:type')}</FieldLabel>
             <Select
-              value={cond.source_type || 'device'}
-              onValueChange={(v: 'device' | 'extension' | 'transform') => {
-                onChange({ ...condition, source_type: v, device_id: undefined, extension_id: undefined, transform_id: undefined, metric: undefined })
+              value={st}
+              onValueChange={(v: DataSourceType) => {
+                onChange({ ...condition, ...withConditionEntityId(v, undefined), metric: undefined })
               }}
             >
               <SelectTrigger>
                 <SelectValue />
               </SelectTrigger>
-              <SelectContent>
-                <SelectItem value="device">{tBuilder('device') || 'Device'}</SelectItem>
-                <SelectItem value="extension">{tBuilder('extension') || 'Extension'}</SelectItem>
-                {transformOptions.length > 0 && (
-                  <SelectItem value="transform">{tBuilder('transform') || 'Transform'}</SelectItem>
-                )}
-              </SelectContent>
+              {renderSourceTypeItems(st)}
             </Select>
           </Field>
 
           <Field>
             <FieldLabel>{sourceLabel}</FieldLabel>
             <Select
-              value={cond.source_type === 'extension' ? cond.extension_id : cond.source_type === 'transform' ? cond.transform_id : cond.device_id}
+              value={entityId}
               onValueChange={(v) => {
-                const st = cond.source_type || 'device'
-                const newMetrics = st === 'extension'
-                  ? getExtensionMetrics(v, extensions || [], extensionDataSources || [])
-                  : st === 'transform'
-                  ? getTransformMetrics(v, transformDataSources || [])
-                  : getDeviceMetrics(v, devices, deviceTypes)
-
-                if (st === 'extension') {
-                  onChange({ ...condition, extension_id: v, device_id: undefined, transform_id: undefined, metric: newMetrics[0]?.name || 'value' })
-                } else if (st === 'transform') {
-                  onChange({ ...condition, transform_id: v, device_id: undefined, extension_id: undefined, metric: newMetrics[0]?.name || 'value' })
-                } else {
-                  onChange({ ...condition, device_id: v, extension_id: undefined, transform_id: undefined, metric: newMetrics[0]?.name || 'value' })
-                }
+                const newMetrics = getMetricsForTypeAndEntity(st, v)
+                onChange({
+                  ...condition,
+                  ...withConditionEntityId(st, v),
+                  metric: newMetrics[0]?.name || 'value',
+                })
               }}
             >
               <SelectTrigger>
-                <SelectValue placeholder={
-                  cond.source_type === 'extension' ? tBuilder('selectExtension')
-                  : cond.source_type === 'transform' ? tBuilder('selectTransform')
-                  : tBuilder('selectDevice')
-                } />
+                <SelectValue placeholder={getSelectPlaceholder(cond.source_type)} />
               </SelectTrigger>
               <SelectContent>
-                {(cond.source_type === 'extension' ? extensionOptions : cond.source_type === 'transform' ? transformOptions : deviceOptions).map(d => (
+                {entityOptions.map(d => (
                   <SelectItem key={d.value} value={d.value}>{d.label}</SelectItem>
                 ))}
               </SelectContent>
@@ -2151,7 +2321,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
 
           <Field className="sm:col-span-2">
             <FieldLabel>{t('automation:metric')}</FieldLabel>
-            {hasValidId && metrics.length > 0 ? (
+            {hasValidId && (metrics.length > 0 || st === 'device' || !!cond.metric) ? (
               <Select value={cond.metric} onValueChange={(v) => {
                 onChange({
                   ...condition,
@@ -2161,7 +2331,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
                 <SelectTrigger><SelectValue /></SelectTrigger>
                 <SelectContent>
                   {metrics.map(m => <SelectItem key={m.name} value={m.name}>{m.display_name || m.name}</SelectItem>)}
-                  {cond.source_type === 'device' && (
+                  {st === 'device' && (
                     <SelectGroup>
                       <SelectLabel className="text-muted-foreground">{tBuilder('systemMetrics')}</SelectLabel>
                       <SelectItem value="__last_seen_age_secs">Seconds since last data</SelectItem>
@@ -2171,9 +2341,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
               </Select>
             ) : (
               <p className="flex h-10 items-center text-sm text-muted-foreground">
-                {cond.source_type === 'extension' ? tBuilder('selectExtensionFirst')
-                  : cond.source_type === 'transform' ? tBuilder('selectTransformFirst')
-                  : tBuilder('selectDeviceFirst')}
+                {getSelectFirstPlaceholder(cond.source_type)}
               </p>
             )}
           </Field>
@@ -2237,6 +2405,8 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
                 extensions={extensions}
                 extensionDataSources={extensionDataSources}
                 transformDataSources={transformDataSources}
+                systemDataSources={systemDataSources}
+                aiDataSources={aiDataSources}
                 t={t}
                 tBuilder={tBuilder}
               />

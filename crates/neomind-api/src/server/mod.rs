@@ -664,19 +664,69 @@ pub async fn run_with_shutdown(
                 "Extension orphan cleanup done"
             );
 
-            // Initialize extensions from persistent storage
+            // Initialize extensions from persistent storage, suppressing
+            // startup `ExtensionLifecycle` rule triggers until baseline loading settles.
+            bg_state
+                .suppress_extension_lifecycle_triggers
+                .store(true, std::sync::atomic::Ordering::Release);
             bg_state.init_extensions().await;
+
+            // Seed `extension:<id>:__online` after extensions finish loading
+            // (`init_rule_engine_events` ran earlier before background loading),
+            // without firing `on_data_update`.
+            for ext in bg_state.extensions.runtime.list().await {
+                bg_state
+                    .automation
+                    .value_provider
+                    .update_value(
+                        "extension",
+                        &ext.metadata.id,
+                        neomind_rules::EXTENSION_ONLINE_METRIC,
+                        if ext.is_running { 1.0 } else { 0.0 },
+                    )
+                    .await;
+            }
+            tokio::task::yield_now().await;
+            bg_state
+                .suppress_extension_lifecycle_triggers
+                .store(false, std::sync::atomic::Ordering::Release);
 
             // Refresh tool registry now that extensions are loaded
             bg_state.refresh_extension_tools().await;
 
+            // Publish `ExtensionLifecycle` when death monitoring sees an isolated runner exit.
+            {
+                let death_bus = bg_state.core.event_bus.clone();
+                bg_state.extensions.runtime.set_on_extension_died(Arc::new(
+                    move |extension_id: &str, reason: Option<&str>| {
+                        if let Some(ref bus) = death_bus {
+                            let ext_id = extension_id.to_string();
+                            let msg = reason.map(|s| s.to_string());
+                            let bus = bus.clone();
+                            tokio::spawn(async move {
+                                let _ = bus
+                                    .publish(neomind_core::NeoMindEvent::ExtensionLifecycle {
+                                        extension_id: ext_id,
+                                        state: "crashed".to_string(),
+                                        message: msg,
+                                        timestamp: chrono::Utc::now().timestamp(),
+                                    })
+                                    .await;
+                            });
+                        }
+                    },
+                ));
+            }
+
             // Start extension death monitoring for auto-restart
             {
                 let runtime = bg_state.extensions.runtime.clone();
+                let restart_bus = bg_state.core.event_bus.clone();
                 bg_state.extensions.runtime.set_on_crash_recovery_restart(Arc::new(
                     move |extension_id: &str, _path: &std::path::Path| {
                         let ext_id = extension_id.to_string();
                         let rt = runtime.clone();
+                        let bus = restart_bus.clone();
                         tokio::spawn(async move {
                             // The manager's crash-restart rebuilt its own map;
                             // swap the proxy registry to the fresh instance
@@ -690,6 +740,16 @@ pub async fn run_with_shutdown(
                                     error = %e,
                                     "Failed to refresh proxy after crash recovery"
                                 );
+                            }
+                            if let Some(ref bus) = bus {
+                                let _ = bus
+                                    .publish(neomind_core::NeoMindEvent::ExtensionLifecycle {
+                                        extension_id: ext_id.clone(),
+                                        state: "started".to_string(),
+                                        message: Some("Extension restarted after crash".to_string()),
+                                        timestamp: chrono::Utc::now().timestamp(),
+                                    })
+                                    .await;
                             }
                             if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path()) {
                                 // Clear error status after successful crash recovery
@@ -739,6 +799,16 @@ pub async fn run_with_shutdown(
                         let err_msg = error.to_string();
                         let notify = crash_notify_state.clone();
                         tokio::spawn(async move {
+                            if let Some(ref bus) = notify.core.event_bus {
+                                let _ = bus
+                                    .publish(neomind_core::NeoMindEvent::ExtensionLifecycle {
+                                        extension_id: ext_id.clone(),
+                                        state: "error".to_string(),
+                                        message: Some(err_msg.clone()),
+                                        timestamp: chrono::Utc::now().timestamp(),
+                                    })
+                                    .await;
+                            }
                             if let Ok(store) = ExtensionStore::open(crate::server::paths::extension_store_path()) {
                                 let _ = store.update_error_status(&ext_id, &err_msg);
                             }

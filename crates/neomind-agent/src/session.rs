@@ -1027,6 +1027,7 @@ impl SessionManager {
                     tool_call_id: sm.tool_call_id,
                     tool_call_name: sm.tool_call_name,
                     thinking: sm.thinking,
+                    raw_thinking: None,
                     images,
                     round_contents: sm.round_contents,
                     round_thinking: sm.round_thinking,

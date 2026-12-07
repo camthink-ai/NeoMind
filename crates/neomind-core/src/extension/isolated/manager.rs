@@ -123,6 +123,10 @@ pub struct IsolatedExtensionManager {
     /// Parameters: (extension_id, error_message)
     #[allow(clippy::type_complexity)]
     on_crash_recovery_failed: std::sync::RwLock<Option<Arc<dyn Fn(&str, &str) + Send + Sync>>>,
+    /// Optional callback invoked as soon as death monitoring detects a dead extension process.
+    /// Parameters: (extension_id, crash_reason)
+    #[allow(clippy::type_complexity)]
+    on_extension_died: std::sync::RwLock<Option<Arc<dyn Fn(&str, Option<&str>) + Send + Sync>>>,
     /// Per-extension loading locks to prevent race conditions during concurrent loads
     /// Maps extension ID to a mutex that must be held during loading
     loading_locks: AsyncRwLock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
@@ -155,6 +159,7 @@ impl IsolatedExtensionManager {
             loading_locks: AsyncRwLock::new(HashMap::new()),
             on_crash_recovery_restart: std::sync::RwLock::new(None),
             on_crash_recovery_failed: std::sync::RwLock::new(None),
+            on_extension_died: std::sync::RwLock::new(None),
         }
     }
 
@@ -177,6 +182,15 @@ impl IsolatedExtensionManager {
     #[allow(clippy::type_complexity)]
     pub fn set_on_crash_recovery_failed(&self, callback: Arc<dyn Fn(&str, &str) + Send + Sync>) {
         if let Ok(mut guard) = self.on_crash_recovery_failed.write() {
+            *guard = Some(callback);
+        }
+    }
+
+    /// Set a callback to be invoked when death monitoring detects that an extension process died.
+    /// The callback receives (extension_id, crash_reason).
+    #[allow(clippy::type_complexity)]
+    pub fn set_on_extension_died(&self, callback: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>) {
+        if let Ok(mut guard) = self.on_extension_died.write() {
             *guard = Some(callback);
         }
     }
@@ -409,16 +423,26 @@ impl IsolatedExtensionManager {
                         // handles into the info cache before any restart
                         // decision — this is what lets the API report
                         // "Crashed: <reason>" instead of "Stopped".
+                        let mut dead_reasons: Vec<(String, Option<String>)> =
+                            Vec::with_capacity(dead_extensions.len());
                         for ext_id in &dead_extensions {
                             let (crashes, reason) = match self.extensions.read().await.get(ext_id) {
                                 Some(ext) => ext.crash_info().await,
                                 None => (0, None),
                             };
+                            dead_reasons.push((ext_id.clone(), reason.clone()));
                             let mut cache = self.info_cache.write();
                             if let Some(info) = cache.get_mut(ext_id) {
                                 info.runtime.consecutive_crashes = crashes;
                                 info.runtime.last_crash_reason = reason;
                                 info.runtime.is_running = false;
+                            }
+                        }
+                        if let Ok(guard) = self.on_extension_died.read() {
+                            if let Some(ref callback) = *guard {
+                                for (ext_id, reason) in &dead_reasons {
+                                    callback(ext_id, reason.as_deref());
+                                }
                             }
                         }
 

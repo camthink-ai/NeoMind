@@ -153,6 +153,176 @@ describe('SimpleRuleBuilderSplit', () => {
     expect(onSave.mock.calls[0][0].actions).toEqual([operatorAction])
   })
 
+  it('round-trips system, ai, transport_connected, and extension __online rule conditions cleanly', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(
+      <SimpleRuleBuilderSplit
+        open
+        onOpenChange={noop}
+        onSave={onSave}
+        rule={{
+          id: 'r-sys',
+          name: '复合状态规则',
+          enabled: true,
+          cooldown: 0,
+          trigger: { trigger_type: 'data_change' },
+          condition: {
+            condition_type: 'logical',
+            operator: 'and',
+            conditions: [
+              { condition_type: 'comparison', source: 'system:host:cpu_usage', operator: '>', threshold: 85 },
+              { condition_type: 'comparison', source: 'ai:agent-1:risk_score', operator: '>', threshold: 0.7 },
+              { condition_type: 'comparison', source: 'device:dev-1:__transport_connected', operator: '==', threshold: 0 },
+              { condition_type: 'comparison', source: 'extension:ext-1:__online', operator: '==', threshold: 0 },
+            ],
+          },
+          actions: [{ type: 'notify', message: 'Alert', severity: 'warning' }],
+        } as never}
+        resources={{
+          devices: [{ id: 'dev-1', name: 'Sensor 1', device_type: 'sensor', metrics: [], commands: [], online: true }],
+          deviceTypes: [],
+          extensions: [{ id: 'ext-1', name: 'Weather Ext', metrics: [], commands: [] } as never],
+          extensionDataSources: [],
+          transformDataSources: [],
+          systemDataSources: [
+            { id: 'system:host:cpu_usage', source_type: 'system', source_name: 'host', source_display_name: 'Host System', field: 'cpu_usage', field_display_name: 'CPU Usage', data_type: 'float', unit: '%' },
+          ],
+          aiDataSources: [
+            { id: 'ai:agent-1:risk_score', source_type: 'ai', source_name: 'agent-1', source_display_name: 'Inspector', field: 'risk_score', field_display_name: 'risk_score', data_type: 'float' },
+          ],
+          messageChannels: [],
+        }}
+      />,
+    )
+    const overlay = document.querySelector('.fixed.inset-0') as HTMLElement
+    const nameInput = overlay.querySelector('#rule-name') as HTMLInputElement
+    await waitFor(() => expect(nameInput.value).toBe('复合状态规则'))
+
+    fireEvent.click(screen.getByRole('button', { name: /save/ }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+
+    const saved = onSave.mock.calls[0][0]
+    expect(saved.condition).toEqual({
+      condition_type: 'logical',
+      operator: 'and',
+      conditions: [
+        { condition_type: 'comparison', source: 'system:host:cpu_usage', operator: '>', threshold: 85 },
+        { condition_type: 'comparison', source: 'ai:agent-1:risk_score', operator: '>', threshold: 0.7 },
+        { condition_type: 'comparison', source: 'device:dev-1:__transport_connected', operator: '==', threshold: 0 },
+        { condition_type: 'comparison', source: 'extension:ext-1:__online', operator: '==', threshold: 0 },
+      ],
+    })
+  })
+
+  it('edit mode keeps system and ai conditions visible and intact when resources have not loaded yet', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(
+      <SimpleRuleBuilderSplit
+        open
+        onOpenChange={noop}
+        onSave={onSave}
+        rule={{
+          id: 'r-pending-res',
+          name: '延迟加载条件',
+          enabled: true,
+          trigger: { trigger_type: 'data_change' },
+          condition: {
+            condition_type: 'logical',
+            operator: 'and',
+            conditions: [
+              { condition_type: 'comparison', source: 'system:host:cpu_usage', operator: '>', threshold: 90 },
+              { condition_type: 'comparison', source: 'ai:deleted-agent:score', operator: '<', threshold: 0.3 },
+            ],
+          },
+          actions: [{ type: 'notify', message: 'Alert', severity: 'info' }],
+        } as never}
+        resources={{
+          devices: [],
+          deviceTypes: [],
+          extensions: [],
+          extensionDataSources: [],
+          transformDataSources: [],
+          systemDataSources: [],
+          aiDataSources: [],
+          messageChannels: [],
+        }}
+      />,
+    )
+    const overlay = document.querySelector('.fixed.inset-0') as HTMLElement
+    const nameInput = overlay.querySelector('#rule-name') as HTMLInputElement
+    await waitFor(() => expect(nameInput.value).toBe('延迟加载条件'))
+
+    expect(within(overlay).queryByText('selectSystemFirst')).not.toBeInTheDocument()
+    expect(within(overlay).queryByText('selectAiAgentFirst')).not.toBeInTheDocument()
+    expect(within(overlay).getAllByText('cpu_usage').length).toBeGreaterThan(0)
+    expect(within(overlay).getAllByText('score').length).toBeGreaterThan(0)
+
+    fireEvent.click(screen.getByRole('button', { name: /save/ }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0].condition).toEqual({
+      condition_type: 'logical',
+      operator: 'and',
+      conditions: [
+        { condition_type: 'comparison', source: 'system:host:cpu_usage', operator: '>', threshold: 90 },
+        { condition_type: 'comparison', source: 'ai:deleted-agent:score', operator: '<', threshold: 0.3 },
+      ],
+    })
+  })
+
+  it('clears stale threshold_value when editing a numeric condition threshold', async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined)
+    render(
+      <SimpleRuleBuilderSplit
+        open
+        onOpenChange={noop}
+        onSave={onSave}
+        rule={{
+          id: 'r-stale-tv',
+          name: '数值阈值编辑',
+          enabled: true,
+          trigger: { trigger_type: 'data_change' },
+          condition: {
+            condition_type: 'comparison',
+            source: 'system:host:cpu_usage',
+            operator: '>',
+            threshold: 50,
+            threshold_value: 'stale-text',
+          },
+          actions: [{ type: 'notify', message: 'Alert', severity: 'info' }],
+        } as never}
+        resources={{
+          devices: [],
+          deviceTypes: [],
+          extensions: [],
+          extensionDataSources: [],
+          transformDataSources: [],
+          systemDataSources: [
+            { id: 'system:host:cpu_usage', source_type: 'system', source_name: 'host', source_display_name: 'Host', field: 'cpu_usage', field_display_name: 'CPU Usage', data_type: 'float' },
+          ],
+          aiDataSources: [],
+          messageChannels: [],
+        }}
+      />,
+    )
+    const overlay = document.querySelector('.fixed.inset-0') as HTMLElement
+    const nameInput = overlay.querySelector('#rule-name') as HTMLInputElement
+    await waitFor(() => expect(nameInput.value).toBe('数值阈值编辑'))
+
+    const thresholdInput = Array.from(overlay.querySelectorAll('input[type="number"]'))
+      .find(el => (el as HTMLInputElement).value === '50') as HTMLInputElement
+    expect(thresholdInput).toBeTruthy()
+    fireEvent.change(thresholdInput, { target: { value: '75' } })
+
+    fireEvent.click(screen.getByRole('button', { name: /save/ }))
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(1))
+    expect(onSave.mock.calls[0][0].condition).toEqual({
+      condition_type: 'comparison',
+      source: 'system:host:cpu_usage',
+      operator: '>',
+      threshold: 75,
+    })
+  })
+
   it('renders the device command parameter form for an execute action', async () => {
     render(
       <SimpleRuleBuilderSplit

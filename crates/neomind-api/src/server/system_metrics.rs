@@ -488,6 +488,7 @@ pub struct SystemMetricsService {
     sample_lock: AsyncMutex<()>,
     sampler: Arc<Mutex<HostSampler>>,
     gpu_info: Arc<OnceLock<Vec<GpuInfo>>>,
+    background_enabled: bool,
     persistence_enabled: AtomicBool,
     interval_secs: u64,
 }
@@ -495,14 +496,15 @@ pub struct SystemMetricsService {
 impl SystemMetricsService {
     /// Create a new [`SystemMetricsService`] configured from environment and retention policy.
     pub fn new(gpu_info: Arc<OnceLock<Vec<GpuInfo>>>, retention_hours: Option<u64>) -> Self {
-        let (interval_secs, env_persist) = parse_interval_from_env();
+        let (interval_secs, env_enabled) = parse_interval_from_env();
         let policy_persist = retention_hours != Some(0);
         Self {
             snapshot: RwLock::new(None),
             sample_lock: AsyncMutex::new(()),
             sampler: Arc::new(Mutex::new(HostSampler::new())),
             gpu_info,
-            persistence_enabled: AtomicBool::new(env_persist && policy_persist),
+            background_enabled: env_enabled,
+            persistence_enabled: AtomicBool::new(env_enabled && policy_persist),
             interval_secs,
         }
     }
@@ -549,7 +551,10 @@ impl SystemMetricsService {
         fresh
     }
 
-    /// Force a fresh host sample and publish all dynamic system metrics if persistence is enabled.
+    /// Force a fresh host sample and publish all dynamic system metrics.
+    /// When TSDB persistence is disabled (`retention == 0`), storage writes are
+    /// skipped while `EventBus` and `RuleEngine` / `UnifiedValueProvider` still
+    /// receive live updates.
     pub async fn sample_and_publish(&self, deps: &SystemMetricsPublishDeps) {
         let host_snap = {
             let _guard = self.sample_lock.lock().await;
@@ -558,12 +563,10 @@ impl SystemMetricsService {
             snap
         };
 
-        if !self.is_persistence_enabled() {
-            return;
-        }
         let Some(ref publisher) = deps.publisher else {
             return;
         };
+        let persist = self.is_persistence_enabled();
 
         let timestamp = host_snap.captured_at;
 
@@ -668,7 +671,7 @@ impl SystemMetricsService {
 
         for (metric, val) in host_points {
             publisher
-                .publish_virtual_metric(
+                .publish_virtual_metric_with_options(
                     "system:host",
                     None,
                     metric,
@@ -676,12 +679,14 @@ impl SystemMetricsService {
                     timestamp,
                     Some(1.0),
                     Some(("system", "host")),
+                    None,
+                    persist,
                 )
                 .await;
         }
         for (metric, val) in neomind_points {
             publisher
-                .publish_virtual_metric(
+                .publish_virtual_metric_with_options(
                     "system:neomind",
                     None,
                     metric,
@@ -689,13 +694,22 @@ impl SystemMetricsService {
                     timestamp,
                     Some(1.0),
                     Some(("system", "neomind")),
+                    None,
+                    persist,
                 )
                 .await;
         }
     }
 
-    /// Spawn the background sampling loop (skipped in `new_for_testing`).
+    /// Spawn the background sampling loop (skipped in `new_for_testing` or
+    /// when `NEOMIND_SYSTEM_METRICS_INTERVAL_SECS=0`).
     pub fn spawn_background_loop(self: Arc<Self>, deps: SystemMetricsPublishDeps) {
+        if !self.background_enabled {
+            tracing::info!(
+                "SystemMetricsService background loop disabled (NEOMIND_SYSTEM_METRICS_INTERVAL_SECS=0)"
+            );
+            return;
+        }
         let interval = Duration::from_secs(self.interval_secs);
         tokio::spawn(async move {
             // Brief startup delay so CPU/network baseline establishes a clean delta.
@@ -1138,5 +1152,86 @@ mod tests {
         assert_eq!(parse_jetson_gpu_load("1000"), Some(100.0));
         assert_eq!(parse_jetson_gpu_load("NaN"), None);
         assert_eq!(parse_jetson_gpu_load("invalid"), None);
+    }
+
+    #[tokio::test]
+    async fn zero_retention_still_updates_rule_engine_without_tsdb_writes() {
+        use neomind_rules::{
+            ComparisonOperator, CompiledRule, NotifySeverity, RuleAction, RuleCondition,
+            RuleTrigger, ValueProvider,
+        };
+
+        let state = crate::server::ServerState::new_for_testing().await;
+        let publisher = Arc::new(VirtualMetricPublisher {
+            event_bus: state.core.event_bus.clone().expect("event_bus"),
+            time_series: state.devices.telemetry.clone(),
+            value_provider: state.automation.value_provider.clone(),
+            rule_engine: state.automation.rule_engine.clone(),
+        });
+
+        let mut rule = CompiledRule::new("System CPU Rule");
+        rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::system("host", "cpu_usage"),
+            operator: ComparisonOperator::GreaterEqual,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        rule.trigger = RuleTrigger::from_condition(&rule.condition);
+        rule.actions.push(RuleAction::Notify {
+            message: "cpu sampled".into(),
+            severity: NotifySeverity::Info,
+        });
+        rule.cooldown = Duration::from_secs(0);
+        rule.finalize();
+        let rule_id = rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(rule)
+            .await
+            .expect("add system rule");
+
+        let svc = SystemMetricsService::new(Arc::new(OnceLock::new()), Some(0));
+        assert!(!svc.is_persistence_enabled());
+
+        let deps = SystemMetricsPublishDeps {
+            device_service: state.devices.service.clone(),
+            rule_engine: state.automation.rule_engine.clone(),
+            rule_store: state.automation.rule_store.clone(),
+            message_manager: state.core.message_manager.clone(),
+            gpu_info: Arc::new(OnceLock::new()),
+            publisher: Some(publisher),
+            started_at: state.started_at,
+        };
+        svc.sample_and_publish(&deps).await;
+
+        assert!(
+            state
+                .automation
+                .value_provider
+                .get_by_source(&DataSourceId::system("host", "cpu_usage"))
+                .is_some(),
+            "value_provider must receive system:host:cpu_usage even with retention=0"
+        );
+        let latest_tsdb = state
+            .devices
+            .telemetry
+            .latest("system:host", "cpu_usage")
+            .await
+            .expect("telemetry query");
+        assert!(
+            latest_tsdb.is_none(),
+            "TSDB persistence must remain skipped when retention=0"
+        );
+        let stored_rule = state
+            .automation
+            .rule_engine
+            .get_rule(&rule_id)
+            .await
+            .expect("rule present");
+        assert_eq!(
+            stored_rule.state.trigger_count, 1,
+            "system rule must trigger even with retention=0"
+        );
     }
 }

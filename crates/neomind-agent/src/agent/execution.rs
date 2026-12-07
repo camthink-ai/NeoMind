@@ -221,9 +221,10 @@ impl Agent {
                 let cleaned_thinking = if thinking_content.len() > 200 {
                     crate::agent::streaming::cleanup_thinking_content(&thinking_content)
                 } else {
-                    thinking_content
+                    thinking_content.clone()
                 };
                 AgentMessage::assistant_with_thinking(&content, &cleaned_thinking)
+                    .with_raw_thinking(thinking_content)
             } else {
                 AgentMessage::assistant(&content)
             };
@@ -394,13 +395,14 @@ impl Agent {
             let cleaned_thinking = if thinking_content.len() > 200 {
                 crate::agent::streaming::cleanup_thinking_content(&thinking_content)
             } else {
-                thinking_content
+                thinking_content.clone()
             };
             AgentMessage::assistant_with_tools_and_thinking(
                 &final_text,
                 tool_calls_with_results.clone(),
                 &cleaned_thinking,
             )
+            .with_raw_thinking(thinking_content)
         } else {
             AgentMessage::assistant_with_tools(&final_text, tool_calls_with_results.clone())
         };

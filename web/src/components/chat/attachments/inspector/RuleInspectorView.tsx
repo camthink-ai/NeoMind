@@ -129,6 +129,16 @@ function formatRuleAction(action: Rule["actions"][number], isZh: boolean) {
   }
 }
 
+export function formatComparisonThreshold(condition: RuleCondition): string {
+  const rhs =
+    condition.threshold_value !== undefined &&
+    condition.threshold_value !== null &&
+    condition.threshold_value !== ""
+      ? condition.threshold_value
+      : (condition.threshold ?? "?")
+  return String(rhs)
+}
+
 function ConditionTreeNode({
   condition,
   isZh,
@@ -149,10 +159,10 @@ function ConditionTreeNode({
   }
 
   if (kind === "comparison") {
-    const rhs = condition.threshold ?? condition.threshold_value ?? "?"
+    const rhs = formatComparisonThreshold(condition)
     return (
       <div className="rounded-lg border border-border bg-muted-20 px-3 py-2 font-mono text-xs break-all text-foreground">
-        {condition.source || "?"} {condition.operator || "?"} {String(rhs)}
+        {condition.source || "?"} {condition.operator || "?"} {rhs}
       </div>
     )
   }

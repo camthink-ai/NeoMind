@@ -2648,13 +2648,40 @@ impl DeviceService {
 
     /// Update device status (called by event listeners or adapters).
     /// Ignores unregistered device IDs to prevent unbounded status-map growth.
+    /// Update device connection status and emit `DeviceOnline`/`DeviceOffline`
+    /// on connected transitions so downstream consumers (EventBus, rule engine
+    /// `__online`, WebSocket clients) stay synchronized.
     pub async fn update_device_status(&self, device_id: &str, status: ConnectionStatus) {
-        if self.registry.get_device(device_id).is_none() {
+        let Some(device) = self.registry.get_device(device_id) else {
             return;
+        };
+        let (was_connected, is_connected) = {
+            let mut status_map = self.device_status.write().await;
+            let entry = status_map.entry(device_id.to_string()).or_default();
+            let was = matches!(entry.status, ConnectionStatus::Connected);
+            entry.update(status);
+            let now = matches!(entry.status, ConnectionStatus::Connected);
+            (was, now)
+        };
+        if !was_connected && is_connected {
+            let _ = self
+                .event_bus
+                .publish(neomind_core::NeoMindEvent::DeviceOnline {
+                    device_id: device_id.to_string(),
+                    device_type: device.device_type,
+                    timestamp: chrono::Utc::now().timestamp(),
+                })
+                .await;
+        } else if was_connected && !is_connected {
+            let _ = self
+                .event_bus
+                .publish(neomind_core::NeoMindEvent::DeviceOffline {
+                    device_id: device_id.to_string(),
+                    reason: Some("Status updated".to_string()),
+                    timestamp: chrono::Utc::now().timestamp(),
+                })
+                .await;
         }
-        let mut status_map = self.device_status.write().await;
-        let entry = status_map.entry(device_id.to_string()).or_default();
-        entry.update(status);
     }
 
     /// Update last_seen timestamp for a device (called when metrics are written by extensions)

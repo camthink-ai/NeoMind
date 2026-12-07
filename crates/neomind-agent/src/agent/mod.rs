@@ -839,10 +839,9 @@ impl Agent {
                     || self.config.allowed_tools.iter().any(|a| a == &d.name)
             });
         }
-        // `_new_operation` is no longer unconditionally injected into every
-        // mutating tool schema up front; the LLM request layer exposes it only
-        // for tools that actually have a terminal write operation in TaskState
-        // (Succeeded / Failed / Unknown), eliminating schema noise on clean turns.
+        // `_new_operation` is not injected here; the LLM request layer declares
+        // it statically on mutating protocol tools so the outbound `tools`
+        // schema stays byte-identical across rounds (KV-prefix stability).
         defs
     }
 }

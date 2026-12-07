@@ -103,6 +103,13 @@ impl ExtensionRuntime {
         self.isolated_manager.set_on_crash_recovery_failed(callback);
     }
 
+    /// Set a callback to be invoked when death monitoring detects that an extension process died.
+    /// The callback receives (extension_id, crash_reason).
+    #[allow(clippy::type_complexity)]
+    pub fn set_on_extension_died(&self, callback: Arc<dyn Fn(&str, Option<&str>) + Send + Sync>) {
+        self.isolated_manager.set_on_extension_died(callback);
+    }
+
     /// Get the event dispatcher used for extension event delivery.
     pub fn get_event_dispatcher(&self) -> Arc<crate::extension::EventDispatcher> {
         self.isolated_manager.event_dispatcher()

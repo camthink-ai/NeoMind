@@ -238,6 +238,10 @@ pub struct ServerState {
     /// Flag to track if rule engine events have been initialized (prevents duplicate subscribers).
     rule_engine_events_initialized: Arc<std::sync::atomic::AtomicBool>,
 
+    /// Suppresses `ExtensionLifecycle` rule-engine triggers while startup background
+    /// loading (`init_extensions`) populates initial extension registrations.
+    pub(crate) suppress_extension_lifecycle_triggers: Arc<std::sync::atomic::AtomicBool>,
+
     /// Flag to track if extension event subscription has been initialized (prevents duplicate subscribers).
     extension_event_subscription_initialized: Arc<std::sync::atomic::AtomicBool>,
 
@@ -1155,16 +1159,6 @@ impl ServerState {
         };
         tracing::info!("Transform engine initialized with extension registry");
 
-        // Spawn DeviceStatusEmitter — 60s tick that refreshes the
-        // __last_seen_age_secs virtual metric for devices referenced by rules.
-        let device_status_emitter = std::sync::Arc::new(DeviceStatusEmitter::new(
-            rule_engine.clone(),
-            value_provider.clone(),
-            devices.service.clone(),
-        ));
-        let _device_status_emitter_handle = device_status_emitter.start();
-        tracing::info!("DeviceStatusEmitter spawned (60s tick for __last_seen_age_secs)");
-
         let automation = AutomationState::new(
             value_provider,
             rule_engine,
@@ -1394,6 +1388,9 @@ impl ServerState {
             system_metrics,
             agent_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rule_engine_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            suppress_extension_lifecycle_triggers: Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
             extension_event_subscription_initialized: Arc::new(std::sync::atomic::AtomicBool::new(
                 false,
             )),
@@ -1674,6 +1671,9 @@ impl ServerState {
             system_metrics,
             agent_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             rule_engine_events_initialized: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            suppress_extension_lifecycle_triggers: Arc::new(std::sync::atomic::AtomicBool::new(
+                false,
+            )),
             extension_event_subscription_initialized: Arc::new(std::sync::atomic::AtomicBool::new(
                 false,
             )),
@@ -2567,17 +2567,64 @@ impl ServerState {
             "Rule engine event listener starting - rules will auto-evaluate on device metrics"
         );
 
-        // Start a task to update the UnifiedValueProvider when device metrics arrive
-        // This is needed for rule evaluation to work with current values
+        // Spawn DeviceStatusEmitter AFTER `init_device_storage()` has loaded
+        // persisted devices, and seed `__last_seen_age_secs` synchronously
+        // before spawning so `init_rule_engine_events()` guarantees populated
+        // baseline values on return.
+        let device_status_emitter = std::sync::Arc::new(DeviceStatusEmitter::new(
+            rule_engine.clone(),
+            self.automation.value_provider.clone(),
+            self.devices.service.clone(),
+        ));
+        device_status_emitter.seed_initial().await;
+        let _device_status_emitter_handle = device_status_emitter.start();
+        tracing::info!("DeviceStatusEmitter spawned (60s tick for __last_seen_age_secs)");
+
+        // Subscribe BEFORE startup seeding so transition events arriving during
+        // seeding remain buffered in `rx`.
         let mut rx = event_bus.filter().device_events();
         let value_provider = self.automation.value_provider.clone();
         let rule_engine_for_update = rule_engine.clone();
+        let device_service = self.devices.service.clone();
+
+        // Seed initial `__online` and `__transport_connected` values into
+        // the value provider synchronously before spawning the listener so
+        // compound rules evaluate cleanly right after `init_rule_engine_events()`.
+        // Do NOT fire `on_data_update` (avoids spurious startup triggers) and
+        // leave edge-dedup maps empty so explicit transition events still fire once.
+        let all_statuses = device_service.get_all_device_statuses().await;
+        for device in device_service.list_devices() {
+            let status_entry = all_statuses.get(&device.device_id);
+            let connected = status_entry
+                .map(|s| matches!(s.status, neomind_devices::ConnectionStatus::Connected))
+                .unwrap_or(false);
+            value_provider
+                .update_value(
+                    "device",
+                    &device.device_id,
+                    neomind_rules::DEVICE_ONLINE_METRIC,
+                    if connected { 1.0 } else { 0.0 },
+                )
+                .await;
+
+            let transport_connected = status_entry.map(|s| s.transport_connected).unwrap_or(false);
+            value_provider
+                .update_value(
+                    "device",
+                    &device.device_id,
+                    neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC,
+                    if transport_connected { 1.0 } else { 0.0 },
+                )
+                .await;
+        }
 
         tokio::spawn(async move {
             use neomind_core::{MetricValue, NeoMindEvent};
 
             tracing::info!("Starting value provider update task for rule engine");
             let mut last_online_state: std::collections::HashMap<String, bool> =
+                std::collections::HashMap::new();
+            let mut last_transport_state: std::collections::HashMap<String, bool> =
                 std::collections::HashMap::new();
 
             while let Some((event, _metadata)) = rx.recv().await {
@@ -2614,6 +2661,44 @@ impl ServerState {
                             let ds = neomind_core::datasource::DataSourceId::device(
                                 &device_id,
                                 neomind_rules::DEVICE_ONLINE_METRIC,
+                            );
+                            rule_engine_for_update
+                                .on_data_update(&ds, neomind_rules::RuleValue::Number(0.0))
+                                .await;
+                        }
+                    }
+                    NeoMindEvent::DeviceTransportOnline { device_id, .. } => {
+                        if last_transport_state.insert(device_id.clone(), true) != Some(true) {
+                            value_provider
+                                .update_value(
+                                    "device",
+                                    &device_id,
+                                    neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC,
+                                    1.0,
+                                )
+                                .await;
+                            let ds = neomind_core::datasource::DataSourceId::device(
+                                &device_id,
+                                neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC,
+                            );
+                            rule_engine_for_update
+                                .on_data_update(&ds, neomind_rules::RuleValue::Number(1.0))
+                                .await;
+                        }
+                    }
+                    NeoMindEvent::DeviceTransportOffline { device_id, .. } => {
+                        if last_transport_state.insert(device_id.clone(), false) != Some(false) {
+                            value_provider
+                                .update_value(
+                                    "device",
+                                    &device_id,
+                                    neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC,
+                                    0.0,
+                                )
+                                .await;
+                            let ds = neomind_core::datasource::DataSourceId::device(
+                                &device_id,
+                                neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC,
                             );
                             rule_engine_for_update
                                 .on_data_update(&ds, neomind_rules::RuleValue::Number(0.0))
@@ -2780,54 +2865,107 @@ impl ServerState {
             tracing::warn!("Value provider update task ended");
         });
 
-        // Extension events → rule engine
-        // Extension metrics are published as ExtensionOutput events, not DeviceMetric,
-        // so they need a separate subscription to reach the value provider + rule engine.
-        let mut ext_rx = event_bus.filter().extension_output();
+        // Extension events (outputs + lifecycle) → rule engine
+        let mut ext_rx = event_bus.filter().extension_events();
         let value_provider_ext = self.automation.value_provider.clone();
         let rule_engine_ext = rule_engine.clone();
+        let extension_runtime = self.extensions.runtime.clone();
+        let suppress_ext_triggers = self.suppress_extension_lifecycle_triggers.clone();
+
+        for ext in extension_runtime.list().await {
+            value_provider_ext
+                .update_value(
+                    "extension",
+                    &ext.metadata.id,
+                    neomind_rules::EXTENSION_ONLINE_METRIC,
+                    if ext.is_running { 1.0 } else { 0.0 },
+                )
+                .await;
+        }
 
         tokio::spawn(async move {
             use neomind_core::{MetricValue, NeoMindEvent};
 
-            tracing::info!("Starting extension output listener for rule engine");
+            tracing::info!("Starting extension output & lifecycle listener for rule engine");
+            let mut last_ext_online: std::collections::HashMap<String, bool> =
+                std::collections::HashMap::new();
 
             while let Some((event, _)) = ext_rx.recv().await {
-                if let NeoMindEvent::ExtensionOutput {
-                    extension_id,
-                    output_name,
-                    value,
-                    ..
-                } = event
-                {
-                    // output_name has two formats:
-                    //   "extension_id:metric_name" (from publish_extension_metrics)
-                    //   "metric_name" (from ExtensionMetricsCollector)
-                    let metric_name = output_name
-                        .strip_prefix(&format!("{}:", extension_id))
-                        .unwrap_or(&output_name);
-
-                    let rv = match &value {
-                        MetricValue::Float(v) => neomind_rules::RuleValue::Number(*v),
-                        MetricValue::Integer(v) => neomind_rules::RuleValue::Number(*v as f64),
-                        MetricValue::Boolean(v) => {
-                            neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 })
+                match event {
+                    NeoMindEvent::ExtensionLifecycle {
+                        extension_id,
+                        state,
+                        ..
+                    } => {
+                        let online = match state.to_ascii_lowercase().as_str() {
+                            "registered" | "started" | "running" | "loaded" => Some(true),
+                            "unregistered" | "stopped" | "error" | "crashed" | "unloaded" => {
+                                Some(false)
+                            }
+                            _ => None,
+                        };
+                        if let Some(is_online) = online {
+                            if last_ext_online.insert(extension_id.clone(), is_online)
+                                != Some(is_online)
+                            {
+                                let v = if is_online { 1.0 } else { 0.0 };
+                                value_provider_ext
+                                    .update_value(
+                                        "extension",
+                                        &extension_id,
+                                        neomind_rules::EXTENSION_ONLINE_METRIC,
+                                        v,
+                                    )
+                                    .await;
+                                if !suppress_ext_triggers.load(std::sync::atomic::Ordering::Acquire)
+                                {
+                                    let ds = neomind_core::datasource::DataSourceId::extension(
+                                        &extension_id,
+                                        neomind_rules::EXTENSION_ONLINE_METRIC,
+                                    );
+                                    rule_engine_ext
+                                        .on_data_update(&ds, neomind_rules::RuleValue::Number(v))
+                                        .await;
+                                }
+                            }
                         }
-                        MetricValue::String(s) => neomind_rules::RuleValue::Text(s.clone()),
-                        MetricValue::Json(v) => neomind_rules::RuleValue::Text(v.to_string()),
-                    };
+                    }
+                    NeoMindEvent::ExtensionOutput {
+                        extension_id,
+                        output_name,
+                        value,
+                        ..
+                    } => {
+                        // output_name has two formats:
+                        //   "extension_id:metric_name" (from publish_extension_metrics)
+                        //   "metric_name" (from ExtensionMetricsCollector)
+                        let metric_name = output_name
+                            .strip_prefix(&format!("{}:", extension_id))
+                            .unwrap_or(&output_name);
 
-                    // Update value provider
-                    value_provider_ext
-                        .update_rule_value("extension", &extension_id, metric_name, rv.clone())
-                        .await;
+                        let rv = match &value {
+                            MetricValue::Float(v) => neomind_rules::RuleValue::Number(*v),
+                            MetricValue::Integer(v) => neomind_rules::RuleValue::Number(*v as f64),
+                            MetricValue::Boolean(v) => {
+                                neomind_rules::RuleValue::Number(if *v { 1.0 } else { 0.0 })
+                            }
+                            MetricValue::String(s) => neomind_rules::RuleValue::Text(s.clone()),
+                            MetricValue::Json(v) => neomind_rules::RuleValue::Text(v.to_string()),
+                        };
 
-                    // Notify rule engine
-                    let data_source = neomind_core::datasource::DataSourceId::extension(
-                        &extension_id,
-                        metric_name,
-                    );
-                    rule_engine_ext.on_data_update(&data_source, rv).await;
+                        // Update value provider
+                        value_provider_ext
+                            .update_rule_value("extension", &extension_id, metric_name, rv.clone())
+                            .await;
+
+                        // Notify rule engine
+                        let data_source = neomind_core::datasource::DataSourceId::extension(
+                            &extension_id,
+                            metric_name,
+                        );
+                        rule_engine_ext.on_data_update(&data_source, rv).await;
+                    }
+                    _ => {}
                 }
             }
 

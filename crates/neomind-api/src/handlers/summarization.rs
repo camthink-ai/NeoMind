@@ -84,6 +84,35 @@ const SUMMARY_SYSTEM_PROMPT: &str = "你是对话压缩器。将以下对话历�
 const SUMMARY_PLAIN_SYSTEM_PROMPT: &str =
     "仅输出结构化 Markdown 记忆章节，严格依据给定对话内容总结，禁止调用工具或输出多余说明。";
 
+/// Bounded below the frontend 90s compaction safety cap so `_compact_guard` is
+/// always released and the deterministic fallback summary lands before the UI
+/// unlocks.
+const SUMMARY_LLM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+
+async fn summarize_with_timeout<T, E, F>(fut: F, timeout: std::time::Duration) -> Option<T>
+where
+    F: std::future::Future<Output = std::result::Result<T, E>>,
+    E: std::fmt::Display,
+{
+    match tokio::time::timeout(timeout, fut).await {
+        Ok(Ok(response)) => Some(response),
+        Ok(Err(e)) => {
+            tracing::warn!(
+                error = %e,
+                "Summarization LLM call failed — writing deterministic fallback digest"
+            );
+            None
+        }
+        Err(_) => {
+            tracing::warn!(
+                timeout_secs = timeout.as_secs(),
+                "Summarization LLM call timed out — writing deterministic fallback digest"
+            );
+            None
+        }
+    }
+}
+
 /// Build the LLM interface used for the summary call.
 ///
 /// Priority: configured `summary_instance_id` (AgentDefaults — point at a
@@ -1699,19 +1728,15 @@ pub async fn trigger_summarization_with_start_notify(
         );
         None
     } else {
-        match summary_llm
-            .chat_plain_with_thinking(SUMMARY_PLAIN_SYSTEM_PROMPT, &summary_prompt, Some(false))
-            .await
-        {
-            Ok(response) => Some(response),
-            Err(e) => {
-                tracing::warn!(
-                    error = %e,
-                    "Summarization LLM call failed — writing deterministic fallback digest"
-                );
-                None
-            }
-        }
+        summarize_with_timeout(
+            summary_llm.chat_plain_with_thinking(
+                SUMMARY_PLAIN_SYSTEM_PROMPT,
+                &summary_prompt,
+                Some(false),
+            ),
+            SUMMARY_LLM_TIMEOUT,
+        )
+        .await
     };
 
     let fallback = build_fallback_summary(&included, per_message_char_cap);
@@ -3044,5 +3069,12 @@ mod r1_three_layer_compaction_tests {
             reason, None,
             "fold summary citing prior-summary ticket must pass evidence gate"
         );
+    }
+
+    #[tokio::test]
+    async fn summarize_with_timeout_returns_none_on_hung_llm() {
+        let pending = std::future::pending::<Result<String, &'static str>>();
+        let out = summarize_with_timeout(pending, std::time::Duration::from_millis(20)).await;
+        assert!(out.is_none());
     }
 }

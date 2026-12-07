@@ -11,7 +11,7 @@ import { useState, useEffect, useCallback, useMemo } from 'react'
 import { useStore } from '@/store'
 import { useTranslation } from 'react-i18next'
 import {
-  Send, Server, Puzzle, Workflow, Activity,
+  Send, Server, Puzzle, Workflow, Activity, Sparkles,
   Search, X, Loader2, ChevronRight, ChevronDown, KeyRound, Link2,
 } from 'lucide-react'
 import { Input } from '@/components/ui/input'
@@ -50,6 +50,7 @@ const SOURCE_TYPE_ICONS: Record<string, typeof Server> = {
   extension: Puzzle,
   transform: Workflow,
   system: Activity,
+  ai: Sparkles,
 }
 
 const SOURCE_TYPE_KEYS: Record<string, string> = {
@@ -57,6 +58,7 @@ const SOURCE_TYPE_KEYS: Record<string, string> = {
   extension: 'common:dataPush.sourceTypeExtension',
   transform: 'common:dataPush.sourceTypeTransform',
   system: 'common:dataPush.sourceTypeSystem',
+  ai: 'common:dataPush.sourceTypeAi',
 }
 
 const SOURCE_TYPE_BADGE: Record<string, string> = {
@@ -64,6 +66,97 @@ const SOURCE_TYPE_BADGE: Record<string, string> = {
   extension: 'bg-accent-purple-light text-accent-purple',
   transform: 'bg-accent-orange-light text-accent-orange',
   system: 'bg-success-light text-success',
+  ai: 'bg-primary-light text-primary',
+}
+
+export const DEFAULT_EVENT_TYPES = ['device_metric', 'extension_output'] as const
+export const ONLINE_EVENT_TYPES = ['device_online', 'device_offline'] as const
+export const TRANSPORT_EVENT_TYPES = ['device_transport_online', 'device_transport_offline'] as const
+export const ALL_KNOWN_EVENT_TYPES = [
+  ...DEFAULT_EVENT_TYPES,
+  ...ONLINE_EVENT_TYPES,
+  ...TRANSPORT_EVENT_TYPES,
+] as const
+
+export function isEventGroupEnabled(eventTypes: string[], group: readonly string[]): boolean {
+  if (eventTypes.length === 0) return true
+  return group.some((ev) => eventTypes.includes(ev))
+}
+
+export function toggleEventGroup(eventTypes: string[], group: readonly string[]): string[] {
+  const base = eventTypes.length === 0 ? [...ALL_KNOWN_EVENT_TYPES] : [...eventTypes]
+  const enabled = group.some((ev) => base.includes(ev))
+  if (enabled) {
+    const groupSet = new Set<string>(group)
+    const next = base.filter((ev) => !groupSet.has(ev))
+    return next.length > 0 ? next : eventTypes
+  }
+  const existing = new Set(base)
+  for (const ev of group) {
+    if (!existing.has(ev)) {
+      base.push(ev)
+      existing.add(ev)
+    }
+  }
+  return base
+}
+
+export function ensureEventTypes(eventTypes: string[], required: readonly string[]): string[] {
+  if (eventTypes.length === 0 || required.some((ev) => eventTypes.includes(ev))) {
+    return eventTypes
+  }
+  const existing = new Set(eventTypes)
+  const next = [...eventTypes]
+  for (const ev of required) {
+    if (!existing.has(ev)) {
+      next.push(ev)
+      existing.add(ev)
+    }
+  }
+  return next
+}
+
+export function withDeviceConnectivitySources(
+  sources: UnifiedDataSourceInfo[],
+  labels: { online: string; transport: string }
+): UnifiedDataSourceInfo[] {
+  const existingIds = new Set(sources.map((s) => s.id))
+  const seenDevices = new Map<string, string>()
+  for (const src of sources) {
+    if (src.source_type === 'device' && !seenDevices.has(src.source_name)) {
+      seenDevices.set(src.source_name, src.source_display_name || src.source_name)
+    }
+  }
+  if (seenDevices.size === 0) return sources
+
+  const extra: UnifiedDataSourceInfo[] = []
+  for (const [deviceId, displayName] of seenDevices) {
+    const onlineId = `device:${deviceId}:__online`
+    if (!existingIds.has(onlineId)) {
+      extra.push({
+        id: onlineId,
+        source_type: 'device',
+        source_name: deviceId,
+        source_display_name: displayName,
+        field: '__online',
+        field_display_name: labels.online,
+        data_type: 'boolean',
+      })
+    }
+    const transportId = `device:${deviceId}:__transport_connected`
+    if (!existingIds.has(transportId)) {
+      extra.push({
+        id: transportId,
+        source_type: 'device',
+        source_name: deviceId,
+        source_display_name: displayName,
+        field: '__transport_connected',
+        field_display_name: labels.transport,
+        data_type: 'boolean',
+      })
+    }
+  }
+  return extra.length > 0 ? [...sources, ...extra] : sources
 }
 
 // ---------------------------------------------------------------------------
@@ -86,7 +179,7 @@ function isMaskedSecret(value: string | undefined | null): boolean {
 // Helper: derive compact source patterns from selected IDs
 // ---------------------------------------------------------------------------
 
-function derivePatterns(selectedIds: Set<string>, allSources: UnifiedDataSourceInfo[]): string[] {
+export function derivePatterns(selectedIds: Set<string>, allSources: UnifiedDataSourceInfo[]): string[] {
   if (selectedIds.size === 0) return []
 
   const byPrefix = new Map<string, Set<string>>()
@@ -156,10 +249,12 @@ export function PushTargetDialog() {
   const [webhookAuthUser, setWebhookAuthUser] = useState('')
   const [webhookAuthPass, setWebhookAuthPass] = useState('')
   const [scheduleType, setScheduleType] = useState<'event_driven' | 'interval'>('event_driven')
+  const [eventTypes, setEventTypes] = useState<string[]>([...DEFAULT_EVENT_TYPES])
   const [intervalSecs, setIntervalSecs] = useState(60)
   // Source picker state
   const [sources, setSources] = useState<UnifiedDataSourceInfo[]>([])
   const [sourcesLoading, setSourcesLoading] = useState(false)
+  const [sourcesLoaded, setSourcesLoaded] = useState(false)
   const [selectedSources, setSelectedSources] = useState<Set<string>>(new Set())
   const [sourceSearch, setSourceSearch] = useState('')
   const [showAdvanced, setShowAdvanced] = useState(false)
@@ -193,19 +288,38 @@ export function PushTargetDialog() {
   useEffect(() => {
     if (pushTargetDialogOpen) {
       if (editingPushTarget) {
+        setSelectedSources(new Set())
+        setShowAdvanced(false)
+        setManualPatterns('')
+        setPendingPatterns(null)
+        setBatchEnabled(false)
         setName(editingPushTarget.name)
         setTargetType(editingPushTarget.target_type)
         setScheduleType(editingPushTarget.schedule.type)
+        setEventTypes(
+          editingPushTarget.schedule.type === 'event_driven' &&
+          Array.isArray(editingPushTarget.schedule.event_types)
+            ? [...editingPushTarget.schedule.event_types]
+            : [...DEFAULT_EVENT_TYPES]
+        )
         setIntervalSecs(editingPushTarget.schedule.interval_secs || 60)
         if (editingPushTarget.target_type === 'webhook') {
           setWebhookUrl(editingPushTarget.config?.url || '')
           if (editingPushTarget.config?.auth_token) {
             setWebhookAuthType('token')
             setWebhookAuthToken(editingPushTarget.config.auth_token)
+            setWebhookAuthUser('')
+            setWebhookAuthPass('')
           } else if (editingPushTarget.config?.auth_basic) {
             setWebhookAuthType('basic')
             setWebhookAuthUser(editingPushTarget.config.auth_basic.username || '')
             setWebhookAuthPass(editingPushTarget.config.auth_basic.password || '')
+            setWebhookAuthToken('')
+          } else {
+            setWebhookAuthType('none')
+            setWebhookAuthToken('')
+            setWebhookAuthUser('')
+            setWebhookAuthPass('')
           }
         } else {
           setMqttBroker(editingPushTarget.config?.broker || '')
@@ -243,41 +357,70 @@ export function PushTargetDialog() {
 
   // Fetch data sources + external brokers when dialog opens
   useEffect(() => {
-    if (pushTargetDialogOpen) {
-      setSourcesLoading(true)
-      api.listUnifiedDataSources({ limit: 500, skip_telemetry: 'true' })
-        .then(res => setSources(res.data || []))
-        .catch(() => setSources([]))
-        .finally(() => setSourcesLoading(false))
-      api.getBrokers()
-        .then(res => setBrokers(res.brokers || []))
-        .catch(() => setBrokers([]))
+    if (!pushTargetDialogOpen) return
+    let cancelled = false
+    setSourcesLoading(true)
+    setSourcesLoaded(false)
+    api.listUnifiedDataSources({ limit: 500, skip_telemetry: 'true' })
+      .then(res => {
+        if (!cancelled) setSources(res.data || [])
+      })
+      .catch(() => {
+        if (!cancelled) setSources([])
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setSourcesLoading(false)
+          setSourcesLoaded(true)
+        }
+      })
+    api.getBrokers()
+      .then(res => {
+        if (!cancelled) setBrokers(res.brokers || [])
+      })
+      .catch(() => {
+        if (!cancelled) setBrokers([])
+      })
+    return () => {
+      cancelled = true
     }
   }, [pushTargetDialogOpen])
 
+  const displaySources = useMemo(
+    () =>
+      withDeviceConnectivitySources(sources, {
+        online: t('common:dataPush.fieldOnlineStatus', 'Online status (__online)'),
+        transport: t('common:dataPush.fieldTransportConnected', 'Transport connected (__transport_connected)'),
+      }),
+    [sources, t]
+  )
+
   // Expand pending source patterns into selectedSources once sources are loaded
   useEffect(() => {
-    if (!pendingPatterns || sources.length === 0) return
+    if (!pendingPatterns || !sourcesLoaded) return
     const exact: string[] = []
-    const prefix: string[] = []
+    let hasUnmatched = false
     for (const p of pendingPatterns) {
       if (p.endsWith(':')) {
-        prefix.push(p)
-      } else {
-        exact.push(p)
-      }
-    }
-    // Expand prefix patterns: match all source IDs that start with the prefix
-    for (const p of prefix) {
-      for (const src of sources) {
-        if (src.id.startsWith(p)) {
-          exact.push(src.id)
+        const matched = displaySources.filter((src) => src.id.startsWith(p))
+        if (matched.length > 0) {
+          for (const src of matched) exact.push(src.id)
+        } else {
+          hasUnmatched = true
         }
+      } else if (displaySources.some((src) => src.id === p)) {
+        exact.push(p)
+      } else {
+        hasUnmatched = true
       }
     }
     setSelectedSources(new Set(exact))
+    if (hasUnmatched) {
+      setManualPatterns(pendingPatterns.join(', '))
+      setShowAdvanced(true)
+    }
     setPendingPatterns(null)
-  }, [pendingPatterns, sources])
+  }, [pendingPatterns, sourcesLoaded, displaySources])
 
   const resetForm = () => {
     setName('')
@@ -299,6 +442,7 @@ export function PushTargetDialog() {
     setMqttMode('select')
     setSelectedBrokerId('')
     setScheduleType('event_driven')
+    setEventTypes([...DEFAULT_EVENT_TYPES])
     setIntervalSecs(60)
     setSelectedSources(new Set())
     setSourceSearch('')
@@ -315,7 +459,7 @@ export function PushTargetDialog() {
   const groupedSources = useMemo(() => {
     const groups = new Map<string, UnifiedDataSourceInfo[]>()
     const search = sourceSearch.toLowerCase()
-    for (const src of sources) {
+    for (const src of displaySources) {
       if (search) {
         const match =
           src.id.toLowerCase().includes(search) ||
@@ -329,27 +473,38 @@ export function PushTargetDialog() {
       groups.set(src.source_type, list)
     }
     return groups
-  }, [sources, sourceSearch])
+  }, [displaySources, sourceSearch])
 
   const sourceGroupsByName = useMemo(() => {
     const groups = new Map<string, UnifiedDataSourceInfo[]>()
-    for (const src of sources) {
+    for (const src of displaySources) {
       const key = `${src.source_type}:${src.source_name}`
       const list = groups.get(key) || []
       list.push(src)
       groups.set(key, list)
     }
     return groups
-  }, [sources])
+  }, [displaySources])
 
   const toggleSource = useCallback((id: string) => {
+    const adding = !selectedSources.has(id)
     setSelectedSources(prev => {
       const next = new Set(prev)
-      if (next.has(id)) next.delete(id)
-      else next.add(id)
+      if (next.has(id)) {
+        next.delete(id)
+      } else {
+        next.add(id)
+      }
       return next
     })
-  }, [])
+    if (adding) {
+      if (id.endsWith(':__online')) {
+        setEventTypes((evPrev) => ensureEventTypes(evPrev, ONLINE_EVENT_TYPES))
+      } else if (id.endsWith(':__transport_connected')) {
+        setEventTypes((evPrev) => ensureEventTypes(evPrev, TRANSPORT_EVENT_TYPES))
+      }
+    }
+  }, [selectedSources])
 
   const toggleGroup = useCallback((sourceKey: string) => {
     const groupSources = sourceGroupsByName.get(sourceKey) || []
@@ -370,8 +525,8 @@ export function PushTargetDialog() {
 
   // Selected source items for display
   const selectedSourcesList = useMemo(() => {
-    return sources.filter(s => selectedSources.has(s.id))
-  }, [sources, selectedSources])
+    return displaySources.filter(s => selectedSources.has(s.id))
+  }, [displaySources, selectedSources])
 
   const isValid = name.trim() && (targetType !== 'webhook' || webhookUrl.trim())
 
@@ -432,14 +587,14 @@ export function PushTargetDialog() {
     // defaults instead of serializing null into the request.
     const safeInterval = Number.isFinite(intervalSecs) && intervalSecs >= 1 ? Math.round(intervalSecs) : 60
     const schedule = scheduleType === 'event_driven'
-      ? { type: 'event_driven' as const, event_types: ['device_metric', 'extension_output'] }
+      ? { type: 'event_driven' as const, event_types: eventTypes }
       : { type: 'interval' as const, interval_secs: safeInterval }
 
     let sourcePatterns: string[]
     if (showAdvanced && manualPatterns.trim()) {
       sourcePatterns = manualPatterns.split(',').map(s => s.trim()).filter(Boolean)
     } else {
-      sourcePatterns = derivePatterns(selectedSources, sources)
+      sourcePatterns = derivePatterns(selectedSources, displaySources)
     }
 
     const dataFilter = {
@@ -478,7 +633,7 @@ export function PushTargetDialog() {
         if (!ok) throw new Error('Create failed')
       }
     })()
-  }, [wrapSubmit, isEditing, editingPushTarget, name, targetType, webhookUrl, webhookAuthType, webhookAuthToken, webhookAuthUser, webhookAuthPass, mqttBroker, mqttTopic, mqttPort, mqttUsername, mqttPassword, mqttQos, mqttMode, selectedBrokerId, brokers, scheduleType, intervalSecs, showAdvanced, manualPatterns, selectedSources, sources, batchEnabled, batchSize, batchIntervalMs, batchFormat, createPushTarget, updatePushTarget, t])
+  }, [wrapSubmit, isEditing, editingPushTarget, name, targetType, webhookUrl, webhookAuthType, webhookAuthToken, webhookAuthUser, webhookAuthPass, mqttBroker, mqttTopic, mqttPort, mqttUsername, mqttPassword, mqttQos, mqttMode, selectedBrokerId, brokers, scheduleType, eventTypes, intervalSecs, showAdvanced, manualPatterns, selectedSources, displaySources, batchEnabled, batchSize, batchIntervalMs, batchFormat, createPushTarget, updatePushTarget, t])
 
   return (
     <FullScreenDialog open={pushTargetDialogOpen} onOpenChange={setPushTargetDialogOpen}>
@@ -777,6 +932,44 @@ export function PushTargetDialog() {
                     />
                   )}
                 </div>
+                {scheduleType === 'event_driven' && (
+                  <div className="space-y-2 pt-1">
+                    <div className="flex flex-col gap-0.5">
+                      <span className={cn(textMini, "font-medium text-muted-foreground")}>
+                        {t('common:dataPush.eventTypes', 'Event Types')}
+                      </span>
+                      <span className={cn(textMini, "text-muted-foreground")}>
+                        {t('common:dataPush.eventTypesHint', 'Choose which real-time events trigger this push target')}
+                      </span>
+                    </div>
+                    <div className="space-y-1.5 rounded-lg border p-2.5">
+                      {([
+                        { group: DEFAULT_EVENT_TYPES, key: 'common:dataPush.eventTypeMetrics', fallback: 'Device & extension metrics' },
+                        { group: ONLINE_EVENT_TYPES, key: 'common:dataPush.eventTypeOnline', fallback: 'Device online / offline' },
+                        { group: TRANSPORT_EVENT_TYPES, key: 'common:dataPush.eventTypeTransport', fallback: 'Device transport connected / disconnected' },
+                      ] as const).map(({ group, key, fallback }) => {
+                        const checked = isEventGroupEnabled(eventTypes, group)
+                        const isLastEnabled = checked && toggleEventGroup(eventTypes, group) === eventTypes
+                        return (
+                          <label
+                            key={key}
+                            className={cn(
+                              "flex items-center gap-2.5 rounded-md px-2 py-1.5 text-sm transition-colors",
+                              isLastEnabled ? "cursor-not-allowed opacity-80" : "cursor-pointer hover:bg-muted-30"
+                            )}
+                          >
+                            <Checkbox
+                              checked={checked}
+                              disabled={isLastEnabled}
+                              onCheckedChange={() => setEventTypes((prev) => toggleEventGroup(prev, group))}
+                            />
+                            <span>{t(key, fallback)}</span>
+                          </label>
+                        )
+                      })}
+                    </div>
+                  </div>
+                )}
               </div>
 
               {/* ── Batch / Aggregation ── */}

@@ -10,16 +10,32 @@ pub use neomind_llm_loop::tokenizer::{
 
 /// Estimate token count for a message.
 ///
-/// IMPORTANT: Thinking content is NOT counted because:
-/// 1. to_core() does NOT include thinking when sending to LLM
-/// 2. Thinking is only for frontend display, not for model context
-/// 3. Counting thinking would incorrectly consume the context budget
+/// Defaults to omitting thinking (`replay_reasoning = false`) since standard
+/// backends strip `reasoning_content` on the wire. Callers bound to a runtime
+/// with `replays_reasoning() == true` use
+/// [`estimate_message_tokens_with_replay`].
 pub fn estimate_message_tokens(message: &crate::agent::AgentMessage) -> usize {
+    estimate_message_tokens_with_replay(message, false)
+}
+
+/// [`estimate_message_tokens`] with an explicit per-backend replay decision.
+pub fn estimate_message_tokens_with_replay(
+    message: &crate::agent::AgentMessage,
+    replay_reasoning: bool,
+) -> usize {
     let mut tokens = estimate_tokens(&message.content);
 
-    // NOTE: Thinking is intentionally NOT counted here
-    // Even though it's stored in AgentMessage, it's not sent to LLM via to_core()
-    // Only count content, tool_calls, and images
+    if replay_reasoning && message.role == "assistant" {
+        if let Some(r) = message
+            .raw_thinking
+            .as_deref()
+            .or(message.thinking.as_deref())
+        {
+            if !r.trim().is_empty() {
+                tokens += estimate_tokens(r);
+            }
+        }
+    }
 
     // Add tokens for tool calls
     if let Some(tool_calls) = &message.tool_calls {
@@ -114,6 +130,24 @@ pub fn estimate_prompt_tokens_with_image_cost(
     user_message: &str,
     image_cost: usize,
 ) -> usize {
+    estimate_prompt_tokens_with_image_cost_and_replay(
+        history,
+        system_prompt,
+        user_message,
+        image_cost,
+        false,
+    )
+}
+
+/// [`estimate_prompt_tokens_with_image_cost`] that also accounts for
+/// `Message::reasoning_content` when the bound runtime replays reasoning.
+pub fn estimate_prompt_tokens_with_image_cost_and_replay(
+    history: &[neomind_core::message::Message],
+    system_prompt: &str,
+    user_message: &str,
+    image_cost: usize,
+    replay_reasoning: bool,
+) -> usize {
     let mut tokens = estimate_tokens(system_prompt) + estimate_tokens(user_message);
     let mut images = 0usize;
 
@@ -127,6 +161,13 @@ pub fn estimate_prompt_tokens_with_image_cost(
                     } else {
                         tokens += estimate_tokens(&part.to_string());
                     }
+                }
+            }
+        }
+        if replay_reasoning && msg.role == neomind_core::MessageRole::Assistant {
+            if let Some(r) = msg.reasoning_content.as_deref() {
+                if !r.trim().is_empty() {
+                    tokens += estimate_tokens(r);
                 }
             }
         }
@@ -303,6 +344,62 @@ mod boundary_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn replayed_reasoning_is_budgeted_only_when_replay_is_on() {
+        let raw = "r".repeat(4000);
+        let msg = crate::agent::AgentMessage::assistant_with_thinking("ok", "cleaned")
+            .with_raw_thinking(&raw);
+        let off = estimate_message_tokens_with_replay(&msg, false);
+        let on = estimate_message_tokens_with_replay(&msg, true);
+        // Default estimate_message_tokens must stay unaffected (per-backend opt-in only).
+        assert_eq!(estimate_message_tokens(&msg), off);
+        assert_eq!(off, estimate_tokens("ok"));
+        assert_eq!(on, estimate_tokens("ok") + estimate_tokens(&raw));
+        // Non-assistant role ignores thinking even if replay_reasoning=true.
+        let mut user_msg = crate::agent::AgentMessage::user("hi");
+        user_msg.raw_thinking = Some(raw.clone());
+        assert_eq!(
+            estimate_message_tokens_with_replay(&user_msg, true),
+            estimate_tokens("hi")
+        );
+        // Core Message prompt estimator accounts for reasoning_content only when replay=true.
+        let core_msg = msg.to_core();
+        assert_eq!(
+            estimate_prompt_tokens_with_image_cost_and_replay(
+                std::slice::from_ref(&core_msg),
+                "sys",
+                "usr",
+                1024,
+                false
+            ),
+            estimate_prompt_tokens_with_image_cost(
+                std::slice::from_ref(&core_msg),
+                "sys",
+                "usr",
+                1024
+            ),
+        );
+        assert_eq!(
+            estimate_prompt_tokens_with_image_cost_and_replay(
+                std::slice::from_ref(&core_msg),
+                "sys",
+                "usr",
+                1024,
+                true
+            ),
+            estimate_tokens("sys")
+                + estimate_tokens("usr")
+                + estimate_tokens("ok")
+                + estimate_tokens(&raw),
+        );
+        // Falls back to cleaned thinking when raw is absent (e.g. after reload).
+        let reloaded = crate::agent::AgentMessage::assistant_with_thinking("ok", "cleaned");
+        assert_eq!(
+            estimate_message_tokens_with_replay(&reloaded, true),
+            estimate_tokens("ok") + estimate_tokens("cleaned")
+        );
+    }
 
     #[test]
     fn test_estimate_chinese() {

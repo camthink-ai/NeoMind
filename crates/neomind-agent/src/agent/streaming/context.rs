@@ -69,7 +69,7 @@ fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCac
 
     let tool_name = msg.tool_call_name.as_deref().unwrap_or("tool");
     let body = msg.content.as_ref();
-    let cached_ref = crate::agent::history_select::extract_cached_data_ref(body)
+    let cached_ref = crate::agent::history_select::extract_own_slim_cached_ref(body)
         .unwrap_or_else(|| cache.store_masked_observation(tool_name, body));
     let status = match crate::agent::history_select::tool_outcome_honesty(body) {
         crate::agent::history_select::ToolOutcomeHonesty::Success => "ok",
@@ -103,6 +103,7 @@ fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCac
 /// does `*mask_up_to` advance in one atomic batch up to `protect_from` (keeping
 /// `keep_recent_tools.max(2)` recent tool outputs and the latest complete tool
 /// interaction verbatim).
+#[cfg(test)]
 pub(crate) fn apply_reversible_observation_masking(
     messages: &mut [AgentMessage],
     unsummarized_start: usize,
@@ -110,6 +111,26 @@ pub(crate) fn apply_reversible_observation_masking(
     history_budget: usize,
     keep_recent_tools: usize,
     cache: &mut LargeDataCache,
+) -> usize {
+    apply_reversible_observation_masking_with_replay(
+        messages,
+        unsummarized_start,
+        mask_up_to,
+        history_budget,
+        keep_recent_tools,
+        cache,
+        false,
+    )
+}
+
+pub(crate) fn apply_reversible_observation_masking_with_replay(
+    messages: &mut [AgentMessage],
+    unsummarized_start: usize,
+    mask_up_to: &mut usize,
+    history_budget: usize,
+    keep_recent_tools: usize,
+    cache: &mut LargeDataCache,
+    replay_reasoning: bool,
 ) -> usize {
     if messages.is_empty() {
         *mask_up_to = 0;
@@ -156,7 +177,7 @@ pub(crate) fn apply_reversible_observation_masking(
 
     let tokens_after_existing: usize = messages[clamped_start..]
         .iter()
-        .map(estimate_message_tokens)
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
         .sum();
     let watermark = (history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT)) / 100;
     let batch_start = (*mask_up_to).max(clamped_start);
@@ -179,7 +200,7 @@ pub(crate) fn apply_reversible_observation_masking(
         total_masked += newly_masked;
         let tokens_after: usize = messages[clamped_start..]
             .iter()
-            .map(estimate_message_tokens)
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
             .sum();
         tracing::info!(
             category = "context",
@@ -200,6 +221,7 @@ pub(crate) fn apply_reversible_observation_masking(
 /// `TurnContext::build_for_llm_with_masking` to apply reversible masking on a
 /// drained history window and persist only the watermark + archived payloads on
 /// `AgentInternalState` (never mutating `state.memory`).
+#[cfg(test)]
 pub(crate) fn apply_turn_observation_masking(
     messages: &mut [AgentMessage],
     drained: usize,
@@ -207,6 +229,26 @@ pub(crate) fn apply_turn_observation_masking(
     adjusted_up_to: Option<u64>,
     budget: usize,
     state: &mut AgentInternalState,
+) -> usize {
+    apply_turn_observation_masking_with_replay(
+        messages,
+        drained,
+        summary,
+        adjusted_up_to,
+        budget,
+        state,
+        false,
+    )
+}
+
+pub(crate) fn apply_turn_observation_masking_with_replay(
+    messages: &mut [AgentMessage],
+    drained: usize,
+    summary: Option<&str>,
+    adjusted_up_to: Option<u64>,
+    budget: usize,
+    state: &mut AgentInternalState,
+    replay_reasoning: bool,
 ) -> usize {
     let summary_tokens = summary_budget_tokens(summary);
     let history_budget = budget.saturating_sub(summary_tokens);
@@ -216,13 +258,14 @@ pub(crate) fn apply_turn_observation_masking(
         .unwrap_or(0)
         .min(messages.len());
     let mut local_mask_up_to = state.observation_mask_up_to.saturating_sub(drained);
-    let masked = apply_reversible_observation_masking(
+    let masked = apply_reversible_observation_masking_with_replay(
         messages,
         unsummarized_start,
         &mut local_mask_up_to,
         history_budget,
         config.keep_recent_tool_results,
         &mut state.large_data_cache,
+        replay_reasoning,
     );
     state.observation_mask_up_to = state
         .observation_mask_up_to
@@ -258,6 +301,7 @@ pub(crate) fn build_context_window_with_summary(
 /// **after** at most one automatic recover attempt.
 pub(crate) struct ContextWindowBuild {
     pub messages: Vec<AgentMessage>,
+    #[allow(dead_code)]
     pub pressure: bool,
     pub latest_tool_feedback_dropped: bool,
     /// True when the builder ran one compress/digest reassembly before
@@ -271,6 +315,7 @@ pub(crate) struct ContextWindowBuild {
     pub estimated_before: usize,
 }
 
+#[cfg(test)]
 pub(crate) fn build_context_window_with_summary_tracked(
     messages: &[AgentMessage],
     max_tokens: usize,
@@ -289,11 +334,30 @@ pub(crate) fn build_context_window_with_summary_tracked(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn build_context_window_with_summary_marked(
     messages: &[AgentMessage],
     max_tokens: usize,
     summary: Option<&str>,
     summary_up_to_index: Option<u64>,
+) -> ContextWindowBuild {
+    build_context_window_with_summary_marked_with_opts(
+        messages,
+        max_tokens,
+        summary,
+        summary_up_to_index,
+        None,
+        false,
+    )
+}
+
+pub(crate) fn build_context_window_with_summary_marked_with_opts(
+    messages: &[AgentMessage],
+    max_tokens: usize,
+    summary: Option<&str>,
+    summary_up_to_index: Option<u64>,
+    cap_budget_hint: Option<usize>,
+    replay_reasoning: bool,
 ) -> ContextWindowBuild {
     // [summary budget] The injected summary is part of the history payload
     // and must COUNT against it — it used to be inserted after the budget
@@ -310,7 +374,11 @@ pub(crate) fn build_context_window_with_summary_marked(
     // tool history is summarized. They still count against the window budget.
     let protected_users = protected_user_indices(messages);
     let latest_user_idx = messages.iter().rposition(|m| m.role == "user");
-    let covered_protected_token_cap = covered_protected_user_token_cap(history_budget);
+    // Prefer session-invariant `(max_ctx * 2) / 3` hint (aligned with
+    // summarization.rs) so EWMA calibration jitter does not toggle covered
+    // protected users in/out across rounds and break KV-prefix stability.
+    let covered_protected_token_cap =
+        covered_protected_user_token_cap(cap_budget_hint.unwrap_or(history_budget));
 
     // Filter out summarized messages if summary exists
     let raw_filtered: Vec<AgentMessage> =
@@ -322,7 +390,8 @@ pub(crate) fn build_context_window_with_summary_marked(
                     (*i as u64) > up_to
                         || (protected_users.contains(i)
                             && (Some(*i) == latest_user_idx
-                                || estimate_message_tokens(msg) <= covered_protected_token_cap))
+                                || estimate_message_tokens_for_replay(msg, replay_reasoning)
+                                    <= covered_protected_token_cap))
                 })
                 .map(|(_, msg)| msg.clone())
                 .collect()
@@ -344,12 +413,20 @@ pub(crate) fn build_context_window_with_summary_marked(
         filtered.push(msg);
     }
 
-    let filtered_tokens: usize = filtered.iter().map(estimate_message_tokens).sum();
+    let filtered_tokens: usize = filtered
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     let estimated_before = filtered_tokens.saturating_add(summary_tokens);
     let pressure = filtered_tokens > history_budget || summary_tokens > max_tokens;
 
     // Build context window from filtered messages
-    let built = build_context_window_with_config_build(&filtered, history_budget, &config);
+    let built = build_context_window_with_config_build_with_replay(
+        &filtered,
+        history_budget,
+        &config,
+        replay_reasoning,
+    );
     let outer_dropped = filtered.len().saturating_sub(built.messages.len());
     let mut result = built.messages;
     let latest_tool_feedback_dropped = built.latest_tool_feedback_dropped;
@@ -358,10 +435,11 @@ pub(crate) fn build_context_window_with_summary_marked(
     // Inject summary as a system message at the beginning (after any existing system messages)
     if let Some(summary_text) = summary {
         if !summary_text.is_empty() {
-            // Drop verbatim entries still present as live messages in `result`
-            // (never check pre-trim `messages`, which kept stripped/reclaimed
-            // bulky protected users from recovering their verbatim anchor).
-            let live_user_bodies: Vec<String> = result
+            // Deduplicate against deterministic `filtered` (post-`up_to` +
+            // stable cap, BEFORE per-round hard-budget eviction) so budget
+            // pressure never mutates the leading summary system message and
+            // invalidates the KV prefix across rounds.
+            let live_user_bodies: Vec<String> = filtered
                 .iter()
                 .filter(|m| m.role == "user")
                 .map(|m| m.content.trim().replace('\n', " "))
@@ -417,7 +495,8 @@ fn build_context_window_with_config_marked(
     max_tokens: usize,
     config: &CompactionConfig,
 ) -> (Vec<AgentMessage>, bool) {
-    let built = build_context_window_with_config_build(messages, max_tokens, config);
+    let built =
+        build_context_window_with_config_build_with_replay(messages, max_tokens, config, false);
     (built.messages, built.latest_tool_feedback_dropped)
 }
 
@@ -522,6 +601,7 @@ fn log_hard_budget_shares(
     messages: &[AgentMessage],
     auto_recover: bool,
     dropped: bool,
+    replay_reasoning: bool,
 ) {
     let mut user_tokens = 0usize;
     let mut tool_tokens = 0usize;
@@ -529,10 +609,10 @@ fn log_hard_budget_shares(
     let mut system_tokens = 0usize;
     let mut latest_tool_tokens = 0usize;
     if let Some(fb) = latest_complete_tool_result(messages) {
-        latest_tool_tokens = estimate_message_tokens(fb);
+        latest_tool_tokens = estimate_message_tokens_for_replay(fb, replay_reasoning);
     }
     for m in messages {
-        let t = estimate_message_tokens(m);
+        let t = estimate_message_tokens_for_replay(m, replay_reasoning);
         match m.role.as_str() {
             "user" => user_tokens += t,
             "tool" => tool_tokens += t,
@@ -562,13 +642,17 @@ fn compress_agent_tool_group(
     group: &[AgentMessage],
     max_tokens: usize,
     group_start: usize,
+    replay_reasoning: bool,
 ) -> Option<Vec<AgentMessage>> {
     if max_tokens == 0 {
         return None;
     }
     let mut out = group.to_vec();
     for _ in 0..8 {
-        let cost: usize = out.iter().map(estimate_message_tokens).sum();
+        let cost: usize = out
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+            .sum();
         if cost <= max_tokens {
             return Some(stamp_group_by_call_position(out, group_start));
         }
@@ -576,7 +660,7 @@ fn compress_agent_tool_group(
             .iter()
             .enumerate()
             .filter(|(_, m)| m.role == "tool")
-            .max_by_key(|(_, m)| estimate_message_tokens(m))
+            .max_by_key(|(_, m)| estimate_message_tokens_for_replay(m, replay_reasoning))
             .map(|(i, _)| i)
         else {
             break;
@@ -596,7 +680,10 @@ fn compress_agent_tool_group(
             out[idx].content = compressed.into();
         }
     }
-    let cost: usize = out.iter().map(estimate_message_tokens).sum();
+    let cost: usize = out
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     if cost <= max_tokens {
         return Some(stamp_group_by_call_position(out, group_start));
     }
@@ -608,10 +695,15 @@ fn compress_agent_tool_group(
             msg.content = stub.into();
         }
     }
-    let cost: usize = out.iter().map(estimate_message_tokens).sum();
+    let cost: usize = out
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     if cost > max_tokens {
         for msg in &mut out {
             if msg.role == "assistant" {
+                msg.thinking = None;
+                msg.raw_thinking = None;
                 if let Some(calls) = msg.tool_calls.as_mut() {
                     for call in calls {
                         let arg_chars = serde_json::to_string(&call.arguments)
@@ -633,7 +725,10 @@ fn compress_agent_tool_group(
             }
         }
     }
-    let cost: usize = out.iter().map(estimate_message_tokens).sum();
+    let cost: usize = out
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     (cost <= max_tokens).then(|| stamp_group_by_call_position(out, group_start))
 }
 
@@ -678,6 +773,10 @@ fn digest_older_group(group: &[AgentMessage]) -> Vec<AgentMessage> {
                 out.push(AgentMessage {
                     content: format!("[compacted older assistant] {preview}…").into(),
                     tool_calls: None,
+                    // Drop reasoning so hard-budget compaction is not bypassed
+                    // by verbatim reasoning replay.
+                    thinking: None,
+                    raw_thinking: None,
                     ..msg.clone()
                 });
             }
@@ -700,6 +799,7 @@ fn digest_older_group(group: &[AgentMessage]) -> Vec<AgentMessage> {
 fn auto_recover_keep_latest_feedback(
     messages: &[AgentMessage],
     max_tokens: usize,
+    replay_reasoning: bool,
 ) -> Vec<AgentMessage> {
     let groups = partition_agent_groups(messages);
     let latest_group_idx = groups
@@ -714,7 +814,7 @@ fn auto_recover_keep_latest_feedback(
     let critical_tokens: usize = messages
         .iter()
         .filter(|m| m.role == "system" || m.role == "user")
-        .map(estimate_message_tokens)
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
         .sum();
     // Everything else — the latest feedback and older digests — shares this.
     let tool_budget = max_tokens.saturating_sub(critical_tokens);
@@ -725,14 +825,20 @@ fn auto_recover_keep_latest_feedback(
     // call position (not one shared stamp).
     if let Some(idx) = latest_group_idx {
         let (group_start, group) = &groups[idx];
-        let cost: usize = group.iter().map(estimate_message_tokens).sum();
+        let cost: usize = group
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+            .sum();
         let reserved = if cost <= tool_budget {
             Some(stamp_group_by_call_position(group.clone(), *group_start))
         } else {
-            compress_agent_tool_group(group, tool_budget, *group_start)
+            compress_agent_tool_group(group, tool_budget, *group_start, replay_reasoning)
         };
         if let Some(reserved) = reserved {
-            used = reserved.iter().map(estimate_message_tokens).sum();
+            used = reserved
+                .iter()
+                .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+                .sum();
             selected[idx] = Some(reserved);
         }
         // If still cannot reserve → leave empty; caller marks drop.
@@ -749,7 +855,10 @@ fn auto_recover_keep_latest_feedback(
             continue;
         }
         let digest = digest_older_group(group);
-        let cost: usize = digest.iter().map(estimate_message_tokens).sum();
+        let cost: usize = digest
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+            .sum();
         if used + cost <= tool_budget {
             used += cost;
             selected[i] = Some(digest);
@@ -757,7 +866,10 @@ fn auto_recover_keep_latest_feedback(
     }
 
     let mut out: Vec<AgentMessage> = selected.into_iter().flatten().flatten().collect();
-    let mut total: usize = out.iter().map(estimate_message_tokens).sum();
+    let mut total: usize = out
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     if total > max_tokens {
         // Prefer keeping the lineage-stamped latest feedback (not any same-named tool).
         let protects_latest = |m: &AgentMessage| {
@@ -765,10 +877,12 @@ fn auto_recover_keep_latest_feedback(
                 .as_ref()
                 .is_some_and(|mk| message_carries_feedback_src(m, mk.as_str()))
         };
-        evict_until_fits(&mut out, &mut total, max_tokens, |m| {
+        evict_until_fits(&mut out, &mut total, max_tokens, replay_reasoning, |m| {
             m.role != "system" && m.role != "user" && !protects_latest(m)
         });
-        evict_until_fits(&mut out, &mut total, max_tokens, |m| m.role != "system");
+        evict_until_fits(&mut out, &mut total, max_tokens, replay_reasoning, |m| {
+            m.role != "system"
+        });
     }
     out
 }
@@ -781,6 +895,7 @@ fn select_window_prefer_latest_feedback(
     // Absolute index of the latest tool result in the input history
     // (pre-soft-compact). Used when protecting the latest stamp on eviction.
     feedback_src: Option<usize>,
+    replay_reasoning: bool,
 ) -> Vec<AgentMessage> {
     let groups = partition_agent_groups(working);
     let latest_group_idx = groups
@@ -798,7 +913,7 @@ fn select_window_prefer_latest_feedback(
         let finalized: Vec<AgentMessage> = group
             .iter()
             .map(|msg| {
-                let msg_tokens = estimate_message_tokens(msg);
+                let msg_tokens = estimate_message_tokens_for_replay(msg, replay_reasoning);
                 if total_tokens > max_tokens && msg_tokens > config.max_message_length {
                     truncate_agent_message(msg, config.max_message_length)
                 } else {
@@ -806,16 +921,26 @@ fn select_window_prefer_latest_feedback(
                 }
             })
             .collect();
-        let cost: usize = finalized.iter().map(estimate_message_tokens).sum();
+        let cost: usize = finalized
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+            .sum();
         if cost <= max_tokens {
             let stamped = stamp_group_by_call_position(finalized, *group_start);
             kept_message_count += stamped.len();
-            used = stamped.iter().map(estimate_message_tokens).sum();
+            used = stamped
+                .iter()
+                .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+                .sum();
             selected[idx] = Some(stamped);
-        } else if let Some(compressed) = compress_agent_tool_group(group, max_tokens, *group_start)
+        } else if let Some(compressed) =
+            compress_agent_tool_group(group, max_tokens, *group_start, replay_reasoning)
         {
             kept_message_count += compressed.len();
-            used = compressed.iter().map(estimate_message_tokens).sum();
+            used = compressed
+                .iter()
+                .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+                .sum();
             selected[idx] = Some(compressed);
         }
     }
@@ -828,7 +953,7 @@ fn select_window_prefer_latest_feedback(
         let mut finalized: Vec<AgentMessage> = group
             .iter()
             .map(|msg| {
-                let msg_tokens = estimate_message_tokens(msg);
+                let msg_tokens = estimate_message_tokens_for_replay(msg, replay_reasoning);
                 if total_tokens > max_tokens && msg_tokens > config.max_message_length {
                     truncate_agent_message(msg, config.max_message_length)
                 } else {
@@ -836,7 +961,10 @@ fn select_window_prefer_latest_feedback(
                 }
             })
             .collect();
-        let group_tokens: usize = finalized.iter().map(estimate_message_tokens).sum();
+        let group_tokens: usize = finalized
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+            .sum();
         let group_priority = finalized
             .iter()
             .map(|m| message_priority(&m.role))
@@ -858,7 +986,10 @@ fn select_window_prefer_latest_feedback(
 
     let mut selected_messages: Vec<AgentMessage> =
         selected.into_iter().flatten().flatten().collect();
-    let mut total: usize = selected_messages.iter().map(estimate_message_tokens).sum();
+    let mut total: usize = selected_messages
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     if total > max_tokens {
         // Evict older assistant/tool first; protect lineage-stamped latest only
         // (not every same-named tool / sibling in the same group).
@@ -871,23 +1002,45 @@ fn select_window_prefer_latest_feedback(
                     && latest_complete_tool_result(working)
                         .is_some_and(|fb| m.content.as_ref() == fb.content.as_ref()))
         };
-        evict_until_fits(&mut selected_messages, &mut total, max_tokens, |m| {
-            m.role != "system" && m.role != "user" && !protects_latest(m)
-        });
-        evict_until_fits(&mut selected_messages, &mut total, max_tokens, |m| {
-            m.role != "system" && m.role != "user"
-        });
-        evict_until_fits(&mut selected_messages, &mut total, max_tokens, |m| {
-            m.role != "system"
-        });
+        evict_until_fits(
+            &mut selected_messages,
+            &mut total,
+            max_tokens,
+            replay_reasoning,
+            |m| m.role != "system" && m.role != "user" && !protects_latest(m),
+        );
+        evict_until_fits(
+            &mut selected_messages,
+            &mut total,
+            max_tokens,
+            replay_reasoning,
+            |m| m.role != "system" && m.role != "user",
+        );
+        evict_until_fits(
+            &mut selected_messages,
+            &mut total,
+            max_tokens,
+            replay_reasoning,
+            |m| m.role != "system",
+        );
     }
     selected_messages
 }
 
+#[cfg(test)]
 fn build_context_window_with_config_build(
     messages: &[AgentMessage],
     max_tokens: usize,
     config: &CompactionConfig,
+) -> ContextWindowBuild {
+    build_context_window_with_config_build_with_replay(messages, max_tokens, config, false)
+}
+
+fn build_context_window_with_config_build_with_replay(
+    messages: &[AgentMessage],
+    max_tokens: usize,
+    config: &CompactionConfig,
+    replay_reasoning: bool,
 ) -> ContextWindowBuild {
     // Step 0: STALE cached read-back windows are previewed before the
     // token estimate (scoped to this round's feature only — ordinary tool
@@ -897,7 +1050,10 @@ fn build_context_window_with_config_build(
     let input = preprocessed.as_slice();
 
     // Step 1: Calculate total tokens without any further compaction
-    let total_tokens: usize = input.iter().map(estimate_message_tokens).sum();
+    let total_tokens: usize = input
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
 
     // Step 2: Only compact tool results if we're actually over budget
     let working = if config.compact_tool_results && total_tokens > max_tokens {
@@ -916,6 +1072,7 @@ fn build_context_window_with_config_build(
         config,
         total_tokens,
         feedback_src,
+        replay_reasoning,
     );
 
     let mut dropped = !agent_latest_tool_feedback_survives(input, &selected_messages);
@@ -927,7 +1084,7 @@ fn build_context_window_with_config_build(
     if dropped {
         auto_recover_attempted = true;
         tracing::info!(category = "context", "hard_budget_auto_recover_attempt");
-        let recovered = auto_recover_keep_latest_feedback(input, max_tokens);
+        let recovered = auto_recover_keep_latest_feedback(input, max_tokens, replay_reasoning);
         if agent_latest_tool_feedback_survives(input, &recovered) {
             tracing::info!(category = "context", "hard_budget_auto_recover_ok");
             final_messages = recovered;
@@ -941,7 +1098,13 @@ fn build_context_window_with_config_build(
         }
     }
 
-    log_hard_budget_shares(max_tokens, input, auto_recover_attempted, dropped);
+    log_hard_budget_shares(
+        max_tokens,
+        input,
+        auto_recover_attempted,
+        dropped,
+        replay_reasoning,
+    );
 
     let outer_dropped = input.len().saturating_sub(final_messages.len());
     ContextWindowBuild {
@@ -1122,6 +1285,7 @@ fn evict_until_fits(
     messages: &mut Vec<AgentMessage>,
     total: &mut usize,
     max_tokens: usize,
+    replay_reasoning: bool,
     evictable: impl Fn(&AgentMessage) -> bool,
 ) {
     let mut evict_from = 0;
@@ -1137,7 +1301,10 @@ fn evict_until_fits(
                     break;
                 }
                 // Recompute — group eviction may remove several messages.
-                *total = messages.iter().map(estimate_message_tokens).sum();
+                *total = messages
+                    .iter()
+                    .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+                    .sum();
                 evict_from = idx.min(messages.len());
             }
             None => break,
@@ -1145,7 +1312,12 @@ fn evict_until_fits(
     }
 }
 
-/// Estimate tokens for an AgentMessage — delegates to unified tokenizer.
+/// Estimate tokens for an AgentMessage with explicit replay flag.
+fn estimate_message_tokens_for_replay(msg: &AgentMessage, replay_reasoning: bool) -> usize {
+    crate::agent::tokenizer::estimate_message_tokens_with_replay(msg, replay_reasoning)
+}
+
+#[cfg(test)]
 fn estimate_message_tokens(msg: &AgentMessage) -> usize {
     crate::agent::tokenizer::estimate_message_tokens(msg)
 }
@@ -1174,6 +1346,8 @@ fn truncate_agent_message(msg: &AgentMessage, max_len: usize) -> AgentMessage {
             } else {
                 format!("{}...", &thinking[..half])
             });
+            // Clear un-truncated raw_thinking so hard-budget truncation isn't bypassed.
+            truncated.raw_thinking = None;
         }
     }
 
@@ -1323,6 +1497,7 @@ fn compact_tool_results_stream_with_config(
                     tool_call_id: None,
                     tool_call_name: None,
                     thinking: None,
+                    raw_thinking: None,
                     images: None,
                     round_contents: None,
                     round_thinking: None,
@@ -1386,9 +1561,20 @@ pub async fn estimate_post_summary_context_usage(
         factor,
     );
 
-    let (window, _) =
-        build_context_window_with_summary_tracked(&history, raw_effective_max, summary, up_to);
-    let raw_history_tokens: usize = window.iter().map(estimate_message_tokens).sum();
+    let replay_reasoning = llm.replays_reasoning().await;
+    let built_post = build_context_window_with_summary_marked_with_opts(
+        &history,
+        raw_effective_max,
+        summary,
+        up_to,
+        Some((max_context * 2) / 3),
+        replay_reasoning,
+    );
+    let raw_history_tokens: usize = built_post
+        .messages
+        .iter()
+        .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
+        .sum();
     let history_tokens =
         crate::agent::token_calibration::apply_calibration(raw_history_tokens, factor);
     PostSummaryContextUsage {
@@ -1404,10 +1590,32 @@ pub async fn estimate_post_summary_context_usage(
 pub(crate) struct TurnContext {
     summary: Option<String>,
     up_to: Option<u64>,
+    cap_budget_hint: Option<usize>,
+    replay_reasoning: bool,
 }
 impl TurnContext {
+    #[cfg(test)]
     pub(crate) fn new(summary: Option<String>, up_to: Option<u64>) -> Self {
-        Self { summary, up_to }
+        Self {
+            summary,
+            up_to,
+            cap_budget_hint: None,
+            replay_reasoning: false,
+        }
+    }
+
+    pub(crate) fn new_with_budget_opts(
+        summary: Option<String>,
+        up_to: Option<u64>,
+        cap_budget_hint: Option<usize>,
+        replay_reasoning: bool,
+    ) -> Self {
+        Self {
+            summary,
+            up_to,
+            cap_budget_hint,
+            replay_reasoning,
+        }
     }
     /// Build the LLM history window. The returned bool is
     /// [`ContextWindowBuild::latest_tool_feedback_dropped`]: hard-budget
@@ -1439,19 +1647,22 @@ impl TurnContext {
         let up_to = crate::agent::adjust_summary_index_after_drain(self.up_to, drained);
         let max_ctx_hint = if budget <= 8_000 { Some(8_192) } else { None };
         crate::agent::strip_stale_images(&mut messages, max_ctx_hint);
-        apply_turn_observation_masking(
+        apply_turn_observation_masking_with_replay(
             &mut messages,
             drained,
             self.summary.as_deref(),
             up_to,
             budget,
             state,
+            self.replay_reasoning,
         );
-        let built = build_context_window_with_summary_marked(
+        let built = build_context_window_with_summary_marked_with_opts(
             &messages,
             budget,
             self.summary.as_deref(),
             up_to,
+            self.cap_budget_hint,
+            self.replay_reasoning,
         );
         Self::record_build_outcome(built, llm)
     }
@@ -1482,6 +1693,30 @@ impl TurnContext {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn digest_older_group_drops_replayed_reasoning() {
+        let assistant = AgentMessage::assistant_with_thinking("calling shell now", "cleaned")
+            .with_raw_thinking("r".repeat(3000));
+        let out = digest_older_group(&[assistant]);
+        assert_eq!(out.len(), 1);
+        assert!(out[0].content.starts_with("[compacted older assistant]"));
+        assert!(out[0].thinking.is_none());
+        assert!(out[0].raw_thinking.is_none());
+        assert!(out[0].to_core().reasoning_content.is_none());
+    }
+
+    #[test]
+    fn truncate_agent_message_clears_raw_thinking_with_long_thinking() {
+        let long = "t".repeat(2000);
+        let msg = AgentMessage::assistant_with_thinking("x", &long).with_raw_thinking(&long);
+        let t = truncate_agent_message(&msg, 400);
+        assert!(t.raw_thinking.is_none());
+        assert!(t
+            .thinking
+            .as_deref()
+            .is_some_and(|s| s.chars().count() < 400));
+    }
 
     #[test]
     fn inject_dedupes_verbatim_entries_still_live() {
@@ -2816,5 +3051,90 @@ mod tests {
         let mut next_window = state.memory[4..].to_vec();
         apply_turn_observation_masking(&mut next_window, 4, None, None, 1_500, &mut state);
         assert_eq!(next_window[2].content, expected_masked);
+    }
+
+    #[test]
+    fn observation_masking_archives_own_payload_when_output_echoes_prior_cached_ref() {
+        let new_payload = format!(
+            "input_arg=$cached:prev_data\nnew_sensor_dump={}",
+            "V".repeat(3_500)
+        );
+        let mut state = AgentInternalState::new("b3-test".into());
+        state.memory = vec![
+            AgentMessage::user("u1"),
+            AgentMessage::assistant("a1"),
+            AgentMessage::tool_result("shell", &new_payload),
+            AgentMessage::assistant("a2"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::assistant("a3"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::assistant("a4"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+            AgentMessage::user("u2"),
+            AgentMessage::assistant("a5"),
+            AgentMessage::tool_result("shell", "{\"ok\":true}"),
+        ];
+        let mut window = state.memory.clone();
+        let masked = apply_turn_observation_masking(&mut window, 0, None, None, 400, &mut state);
+        assert_eq!(masked, 1);
+        let stub = window[2].content.as_ref();
+        let header = stub.lines().next().unwrap_or("");
+        assert!(
+            !header.contains("$cached:prev_data"),
+            "must NOT hijack echoed ref from payload: {stub}"
+        );
+        assert!(
+            header.contains("ref=$cached:obs_shell#"),
+            "must archive under dedicated obs_shell ref: {stub}"
+        );
+        let obs_key = stub
+            .split("$cached:")
+            .nth(1)
+            .and_then(|s| s.split([' ', '"', ',']).next())
+            .expect("obs key");
+        let read_back = state
+            .large_data_cache
+            .read_cached_window(&format!("$cached:{obs_key}"), 0, Some(10_000))
+            .expect("archived payload must be readable via $cached:obs_*");
+        assert_eq!(read_back.content, new_payload);
+    }
+
+    #[test]
+    fn summary_dedupe_and_covered_cap_stay_stable_under_budget_jitter() {
+        let short_covered = AgentMessage::user("threshold 42");
+        let messages = vec![
+            short_covered.clone(),
+            AgentMessage::assistant("noted"),
+            AgentMessage::user("later turn"),
+            AgentMessage::assistant("working"),
+            AgentMessage::tool_result("shell", "x".repeat(4_000)),
+            AgentMessage::user("current ask"),
+        ];
+        let summary_text = format!(
+            "## Summary\nDone.\n\n{VERBATIM_USERS_START}\n- threshold 42\n- evicted earlier\n{VERBATIM_USERS_END}"
+        );
+        // Simulate per-round EWMA calibration changing `max_tokens` between 3_000 and 1_200,
+        // with session-fixed `cap_budget_hint = Some(10_922)` (~16K * 2/3).
+        let b1 = build_context_window_with_summary_marked_with_opts(
+            &messages,
+            3_000,
+            Some(&summary_text),
+            Some(1),
+            Some(10_922),
+            false,
+        );
+        let b2 = build_context_window_with_summary_marked_with_opts(
+            &messages,
+            1_200,
+            Some(&summary_text),
+            Some(1),
+            Some(10_922),
+            false,
+        );
+        assert_eq!(
+            b1.messages[0].content.as_ref(),
+            b2.messages[0].content.as_ref(),
+            "leading summary system message must stay byte-identical despite hard-budget eviction jitter"
+        );
     }
 }

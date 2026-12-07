@@ -74,6 +74,7 @@ impl DeviceStatusEmitter {
     /// Tokio runtime is alive.
     pub fn start(self: Arc<Self>) -> JoinHandle<()> {
         tokio::spawn(async move {
+            self.seed_initial().await;
             let mut interval = tokio::time::interval(self.tick_interval);
             interval.tick().await; // skip the immediate first tick
             loop {
@@ -81,6 +82,43 @@ impl DeviceStatusEmitter {
                 self.emit_once().await;
             }
         })
+    }
+
+    async fn compute_age_metric(&self, device_id: &str, now: i64) -> Option<f64> {
+        // DeviceService::get_device_last_seen returns i64; 0 for unknown/never-connected.
+        let last_seen = self.device_service.get_device_last_seen(device_id).await;
+        if last_seen <= 0 {
+            return None;
+        }
+        let age = (now - last_seen).max(0) as f64;
+        let offline_timeout = self.device_service.effective_offline_timeout(device_id) as f64;
+        // Online: metric pinned to 0. Offline: metric tracks actual age.
+        Some(if age >= offline_timeout { age } else { 0.0 })
+    }
+
+    /// Seed initial `__last_seen_age_secs` values into `UnifiedValueProvider` on
+    /// startup so compound rules work before the first 60s tick, without firing
+    /// `on_data_update`.
+    pub async fn seed_initial(&self) {
+        let devices = self.device_service.list_devices();
+        if devices.is_empty() {
+            return;
+        }
+        let now = Utc::now().timestamp();
+        for device in devices {
+            let Some(metric_value) = self.compute_age_metric(&device.device_id, now).await else {
+                continue;
+            };
+            self.provider
+                .update_device_value(&device.device_id, VIRTUAL_METRIC_NAME, metric_value)
+                .await;
+            // Record 0.0 (online) so the first tick skips a redundant clearing push;
+            // leave offline ages unrecorded so the first tick evaluates offline rules.
+            if metric_value == 0.0 {
+                let mut last = self.last_pushed.lock().unwrap_or_else(|e| e.into_inner());
+                last.insert(device.device_id.clone(), 0.0);
+            }
+        }
     }
 
     /// One tick: refresh every subscribed device's `__last_seen_age_secs`.
@@ -99,15 +137,9 @@ impl DeviceStatusEmitter {
         }
         let now = Utc::now().timestamp();
         for device_id in device_ids {
-            // DeviceService::get_device_last_seen returns i64; 0 for unknown/never-connected.
-            let last_seen = self.device_service.get_device_last_seen(&device_id).await;
-            if last_seen <= 0 {
+            let Some(metric_value) = self.compute_age_metric(&device_id, now).await else {
                 continue;
-            }
-            let age = (now - last_seen).max(0) as f64;
-            let offline_timeout = self.device_service.effective_offline_timeout(&device_id) as f64;
-            // Online: metric pinned to 0. Offline: metric tracks actual age.
-            let metric_value = if age >= offline_timeout { age } else { 0.0 };
+            };
 
             // Skip redundant pushes (value unchanged since last tick).
             let push = {

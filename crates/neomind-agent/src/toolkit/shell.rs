@@ -3360,7 +3360,7 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
             serde_json::json!({
                 "command": {
                     "type": "string",
-                    "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON flags via params below, never _new_operation."
+                    "description": "Command to run. neomind runs in-process (no pipes/redirects; use built-in filter flags); pipes/redirects work only with native host commands. Pass JSON flags via params below; never put _new_operation inside this command string."
                 },
                 "params": {
                     "anyOf": [

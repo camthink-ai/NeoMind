@@ -970,6 +970,23 @@ export function ChatPage() {
     }
   }, [isCompacting, sessionId, refreshCurrentSession])
 
+  // Hydrate `isCompacting` from the server when opening or switching to a
+  // session so background compaction running across a switch locks the
+  // composer and activates reconcile instead of silently accepting then rejecting.
+  useEffect(() => {
+    if (!urlSessionId) return
+    let cancelled = false
+    api.getSession(urlSessionId).then((res) => {
+      if (!cancelled && res?.isCompacting === true) {
+        setIsCompacting(true)
+        setContextAction((prev) => prev ?? { phase: "running" })
+      }
+    }).catch(() => { /* network errors are handled elsewhere */ })
+    return () => {
+      cancelled = true
+    }
+  }, [urlSessionId])
+
   // Send message - in welcome mode, create session and navigate
   const handleSend = async (
     _e?: React.MouseEvent | React.KeyboardEvent,
@@ -1217,7 +1234,15 @@ export function ChatPage() {
             }
           }
         }
-        toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
+        const isCompactingReject =
+          ack.status === "rejected" && ack.reason === "session_compacting"
+        if (isCompactingReject) {
+          setIsCompacting(true)
+          setContextAction((prev) => prev ?? { phase: "running" })
+          toast({ title: t('chat:errors.sessionCompacting') })
+        } else {
+          toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
+        }
       })
     }
 
@@ -1456,6 +1481,7 @@ export function ChatPage() {
     if (!sessionId || isCompacting || isStreaming) return
     setIsCompacting(true)
     setContextAction({ phase: "running" })
+    let keepCompacting = false
     try {
       const r = await api.compactSession(sessionId)
       if (r.summarizedMessages > 0) {
@@ -1470,9 +1496,20 @@ export function ChatPage() {
         summarizedCount: r.summarizedMessages,
       })
     } catch (e) {
-      setContextAction({ phase: "failed" })
+      const msg = e instanceof Error ? e.message : String(e)
+      if (msg.includes("SESSION_COMPACTING")) {
+        keepCompacting = true
+        toast({ title: t('chat:errors.sessionCompacting') })
+      } else {
+        setContextAction({ phase: "failed" })
+        if (msg.includes("SESSION_STREAMING")) {
+          toast({ title: t('chat:errors.sessionStreaming'), variant: "destructive" })
+        }
+      }
     } finally {
-      setIsCompacting(false)
+      if (!keepCompacting) {
+        setIsCompacting(false)
+      }
     }
   }
 

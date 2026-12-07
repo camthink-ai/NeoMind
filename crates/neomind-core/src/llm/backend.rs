@@ -749,6 +749,12 @@ pub trait LlmRuntime: Send + Sync {
         false
     }
 
+    /// Whether this runtime replays `Message::reasoning_content` on outbound
+    /// requests (so prompt/history token budgets include assistant reasoning).
+    fn replays_reasoning(&self) -> bool {
+        false
+    }
+
     /// Get backend capabilities.
     fn capabilities(&self) -> BackendCapabilities {
         BackendCapabilities::default()

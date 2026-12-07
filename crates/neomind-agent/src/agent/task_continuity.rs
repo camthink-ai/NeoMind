@@ -543,9 +543,8 @@ pub fn inject_new_operation_protocol(defs: &mut [crate::toolkit::tool::ToolDefin
 }
 
 /// Inject `{NEW_OPERATION_ARG}` only into the subset of `NEW_OPERATION_PROTOCOL_TOOLS`
-/// present in `active_tools`. Used to expose the lifecycle flag only when a
-/// session actually has a terminal mutating operation (Succeeded/Failed/Unknown)
-/// that may require an explicit re-run, keeping clean schemas free of noise.
+/// present in `active_tools` (registry-level helper; the production LLM
+/// request path uses [`inject_new_operation_protocol_for_all_llm_tools`]).
 pub fn inject_new_operation_protocol_filtered(
     defs: &mut [crate::toolkit::tool::ToolDefinition],
     active_tools: &std::collections::HashSet<String>,
@@ -564,9 +563,8 @@ pub fn inject_new_operation_protocol_filtered(
     }
 }
 
-/// Core-LLM variant of [`inject_new_operation_protocol_filtered`] applied at
-/// the LLM request boundary so `_new_operation` appears only on tools that have
-/// a terminal write operation in `TaskState`.
+/// Core-LLM variant of [`inject_new_operation_protocol_filtered`] for an
+/// explicit tool subset (kept for callers/tests that need filtered exposure).
 pub fn inject_new_operation_protocol_for_llm_tools(
     defs: &mut [neomind_core::llm::backend::ToolDefinition],
     active_tools: &std::collections::HashSet<String>,
@@ -585,12 +583,48 @@ pub fn inject_new_operation_protocol_for_llm_tools(
     }
 }
 
+/// Core-LLM variant of [`inject_new_operation_protocol`] that statically
+/// declares `_new_operation` on every tool in `NEW_OPERATION_PROTOCOL_TOOLS`
+/// so outbound `tools` JSON stays byte-identical across clean and post-write
+/// rounds (preserving KV-prefix cache) while remaining valid under strict
+/// `additionalProperties: false` schemas. Only the parameter is added (no
+/// tool-description suffix) to keep the per-request token overhead minimal.
+pub fn inject_new_operation_protocol_for_all_llm_tools(
+    defs: &mut [neomind_core::llm::backend::ToolDefinition],
+) {
+    let desc = new_operation_arg_description();
+    for def in defs.iter_mut() {
+        if !NEW_OPERATION_PROTOCOL_TOOLS.contains(&def.name.as_str()) {
+            continue;
+        }
+        inject_new_operation_param_only(&mut def.parameters, desc);
+    }
+}
+
 fn new_operation_arg_description() -> &'static str {
-    "Set true to begin a NEW Operation with the same business args after a \
-     prior known terminal result (Succeeded/Failed). After Unknown outcome, \
-     this flag alone is not enough — the user must authorize a re-run \
-     (confirm re-run). Default false = resume PreferKnown / block; never \
-     auto-replay. Lifecycle-only; stripped before tool execution."
+    "Optional: set true only to begin a NEW Operation with the same args after a \
+     prior terminal result (Succeeded/Failed; after Unknown also requires user \
+     confirm re-run). Default false = resume/block; stripped before execution."
+}
+
+fn inject_new_operation_param_only(parameters: &mut serde_json::Value, arg_desc: &str) {
+    let Some(obj) = parameters.as_object_mut() else {
+        return;
+    };
+    let props = obj
+        .entry("properties")
+        .or_insert_with(|| serde_json::json!({}));
+    let Some(props) = props.as_object_mut() else {
+        return;
+    };
+    props
+        .entry(NEW_OPERATION_ARG.to_string())
+        .or_insert_with(|| {
+            serde_json::json!({
+                "type": "boolean",
+                "description": arg_desc,
+            })
+        });
 }
 
 fn inject_new_operation_into_schema(
@@ -9249,6 +9283,53 @@ mod tests {
         assert_eq!(
             s.operation(&op_b).unwrap().owner_id.as_deref(),
             Some(owner_b.as_str())
+        );
+    }
+
+    /// Static LLM schema: `_new_operation` is declared as a parameter on
+    /// mutating protocol tools only, without appending a description suffix.
+    #[test]
+    fn static_llm_schema_declares_param_only_on_mutating_tools() {
+        let mk = |name: &str| neomind_core::llm::backend::ToolDefinition {
+            name: name.into(),
+            description: "desc".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"command":{"type":"string"}}}),
+        };
+        let mut defs = vec![mk("shell"), mk("web_fetch")];
+        inject_new_operation_protocol_for_all_llm_tools(&mut defs);
+        assert!(defs[0].parameters["properties"]
+            .get(NEW_OPERATION_ARG)
+            .is_some());
+        assert_eq!(defs[0].description, "desc", "no description suffix");
+        assert!(defs[1].parameters["properties"]
+            .get(NEW_OPERATION_ARG)
+            .is_none());
+        // Idempotent / byte-stable across calls.
+        let snapshot = serde_json::to_string(&defs[0].parameters).unwrap();
+        inject_new_operation_protocol_for_all_llm_tools(&mut defs);
+        assert_eq!(
+            serde_json::to_string(&defs[0].parameters).unwrap(),
+            snapshot
+        );
+    }
+
+    /// Clean turn: a spurious `_new_operation: true` on a first write must
+    /// still execute normally (no prior op → no PreferKnown, flag stripped).
+    #[test]
+    fn clean_turn_new_operation_flag_executes_normally() {
+        let mut s = TaskState::default();
+        let args = serde_json::json!({
+            "command": "neomind rule create --name r1",
+            NEW_OPERATION_ARG: true
+        });
+        let fp = "fp-clean-1";
+        let id = prepare_mutating_dispatch(&mut s, "shell", &args, fp, None, 1)
+            .expect("clean-turn write with spurious flag must proceed");
+        let op = s.operation(&id).expect("operation recorded");
+        assert!(
+            !op.arguments.contains(NEW_OPERATION_ARG),
+            "flag stripped: {}",
+            op.arguments
         );
     }
 

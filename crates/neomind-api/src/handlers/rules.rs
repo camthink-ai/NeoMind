@@ -662,7 +662,7 @@ pub async fn update_rule_handler(
 
         // Validate rule against available resources
         {
-            let context = build_validation_context(&state);
+            let context = build_validation_context(&state).await;
             let result = neomind_rules::RuleValidator::validate_rule(
                 &rule.condition,
                 &rule.actions,
@@ -1053,6 +1053,20 @@ pub async fn test_rule_handler(
                 0.0
             };
             current_value = Some(neomind_rules::RuleValue::Number(val));
+        } else if query_source.field_path == neomind_rules::DEVICE_TRANSPORT_CONNECTED_METRIC {
+            let connected = state
+                .devices
+                .service
+                .get_all_device_statuses()
+                .await
+                .get(&query_source.source_id)
+                .map(|s| s.transport_connected)
+                .unwrap_or(false);
+            current_value = Some(neomind_rules::RuleValue::Number(if connected {
+                1.0
+            } else {
+                0.0
+            }));
         } else if query_source.field_path == "__last_seen_age_secs" {
             let last_seen = state
                 .devices
@@ -1088,6 +1102,22 @@ pub async fn test_rule_handler(
                 ));
             }
         }
+    } else if current_value.is_none()
+        && query_source.source_type == neomind_core::datasource::DataSourceType::Extension
+        && query_source.field_path == neomind_rules::EXTENSION_ONLINE_METRIC
+    {
+        let running = state
+            .extensions
+            .runtime
+            .list()
+            .await
+            .iter()
+            .any(|e| e.metadata.id == query_source.source_id && e.is_running);
+        current_value = Some(neomind_rules::RuleValue::Number(if running {
+            1.0
+        } else {
+            0.0
+        }));
     }
 
     // Fallback: query historical data from time series storage.
@@ -1380,7 +1410,7 @@ pub async fn create_rule_handler(
     // Validate rule against available resources (reject rules referencing
     // non-existent devices/metrics/agents at creation time)
     {
-        let context = build_validation_context(&state);
+        let context = build_validation_context(&state).await;
         let result =
             neomind_rules::RuleValidator::validate_rule(&rule.condition, &rule.actions, &context);
         if !result.is_valid {
@@ -1798,11 +1828,11 @@ fn convert_metric_data_type(dt: DeviceMetricDataType) -> neomind_rules::MetricDa
     }
 }
 
-/// Build a [`ValidationContext`] populated with the currently registered devices.
+/// Build a [`ValidationContext`] populated with registered devices and extensions.
 ///
 /// This is shared between `validate_rule_handler` and `create_rule_handler` so that
 /// rule creation rejects rules that reference non-existent resources.
-fn build_validation_context(state: &ServerState) -> neomind_rules::ValidationContext {
+async fn build_validation_context(state: &ServerState) -> neomind_rules::ValidationContext {
     use neomind_rules::{DeviceInfo, ValidationContext};
 
     let mut context = ValidationContext::new();
@@ -1818,6 +1848,14 @@ fn build_validation_context(state: &ServerState) -> neomind_rules::ValidationCon
             metrics,
             commands: build_device_commands_for_validation(&state.devices.service, &device),
             online: true,
+        });
+    }
+
+    for ext in state.extensions.runtime.list().await {
+        context.add_extension(neomind_rules::validator::ExtensionInfo {
+            id: ext.metadata.id,
+            name: ext.metadata.name,
+            metrics: ext.metrics.into_iter().map(|m| m.name).collect(),
         });
     }
 
@@ -1980,7 +2018,7 @@ pub async fn validate_rule_handler(
     };
 
     // Build validation context
-    let context = build_validation_context(&state);
+    let context = build_validation_context(&state).await;
 
     // Parse actions if present — v2 uses tagged enum format
     let actions: Vec<RuleAction> =
@@ -2290,6 +2328,404 @@ mod online_virtual_metric_tests {
         assert_eq!(
             wait_for_trigger_count(&state.automation.rule_engine, &online_id, 2).await,
             2
+        );
+    }
+
+    #[tokio::test]
+    async fn compound_online_rule_evaluates_after_startup_seed_without_device_online_event() {
+        use neomind_core::datasource::DataSourceId;
+        use neomind_core::NeoMindEvent;
+        use neomind_devices::{
+            ConnectionConfig, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
+        };
+        use neomind_rules::{RuleTrigger, DEVICE_ONLINE_METRIC};
+
+        let state = ServerState::new_for_testing().await;
+        state
+            .devices
+            .service
+            .registry()
+            .register_template(DeviceTypeTemplate::new("sensor_t", "Temp Sensor"))
+            .await
+            .expect("register template");
+        state
+            .devices
+            .service
+            .registry()
+            .register_device(DeviceConfig {
+                device_id: "therm-01".to_string(),
+                name: "Therm 01".to_string(),
+                device_type: "sensor_t".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+        state
+            .devices
+            .service
+            .update_device_status("therm-01", ConnectionStatus::Connected)
+            .await;
+
+        let mut compound = CompiledRule::new("High Temp While Online");
+        compound.condition = Some(RuleCondition::Logical {
+            operator: neomind_rules::LogicalOperator::And,
+            conditions: vec![
+                RuleCondition::Comparison {
+                    source: DataSourceId::device("therm-01", "temp"),
+                    operator: ComparisonOperator::GreaterThan,
+                    threshold: 30.0,
+                    threshold_value: None,
+                },
+                RuleCondition::Comparison {
+                    source: DataSourceId::device("therm-01", DEVICE_ONLINE_METRIC),
+                    operator: ComparisonOperator::Equal,
+                    threshold: 1.0,
+                    threshold_value: None,
+                },
+            ],
+        });
+        compound.actions.push(RuleAction::Notify {
+            message: "high temp while online".to_string(),
+            severity: NotifySeverity::Warning,
+        });
+        compound.cooldown = Duration::from_secs(0);
+        compound.trigger = RuleTrigger::from_condition(&compound.condition);
+        compound.finalize();
+        neomind_rules::RuleValidator::validate_virtual_metric_cooldown(&compound)
+            .expect("__online compound rule with cooldown=0 must pass validator");
+        let compound_id = compound.id.clone();
+
+        state
+            .automation
+            .rule_engine
+            .add_rule(compound)
+            .await
+            .expect("add compound rule");
+        state.init_rule_engine_events().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        // Publish ONLY a temperature metric (no DeviceOnline event after startup):
+        // seeded `__online=1.0` allows the AND rule to fire immediately.
+        let event_bus = state.core.event_bus.as_ref().expect("event_bus").clone();
+        event_bus
+            .publish(NeoMindEvent::DeviceMetric {
+                device_id: "therm-01".to_string(),
+                metric: "temp".to_string(),
+                value: neomind_core::MetricValue::Float(35.0),
+                timestamp: chrono::Utc::now().timestamp(),
+                quality: None,
+                is_virtual: None,
+            })
+            .await;
+
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &compound_id, 1).await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn device_transport_connected_virtual_metric_and_update_device_status_sync() {
+        use neomind_core::datasource::DataSourceId;
+        use neomind_core::NeoMindEvent;
+        use neomind_devices::{
+            ConnectionConfig, ConnectionStatus, DeviceConfig, DeviceTypeTemplate,
+        };
+        use neomind_rules::{LogicalOperator, RuleTrigger, DEVICE_TRANSPORT_CONNECTED_METRIC};
+
+        let state = ServerState::new_for_testing().await;
+        state
+            .devices
+            .service
+            .register_template(DeviceTypeTemplate::new("mqtt_sensor", "MQTT Sensor"))
+            .await
+            .expect("register template");
+        state
+            .devices
+            .service
+            .register_device(DeviceConfig {
+                device_id: "mqtt-01".to_string(),
+                name: "MQTT 01".to_string(),
+                device_type: "mqtt_sensor".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: ConnectionConfig::default(),
+                adapter_id: None,
+                last_seen: 0,
+                offline_timeout_secs: None,
+            })
+            .await
+            .expect("register device");
+
+        let mut transport_off_rule = CompiledRule::new("Transport Offline Rule");
+        transport_off_rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("mqtt-01", DEVICE_TRANSPORT_CONNECTED_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        transport_off_rule.trigger = RuleTrigger::from_condition(&transport_off_rule.condition);
+        transport_off_rule.actions.push(RuleAction::Notify {
+            message: "transport dropped".to_string(),
+            severity: NotifySeverity::Warning,
+        });
+        transport_off_rule.cooldown = Duration::from_secs(0);
+        transport_off_rule.finalize();
+        let transport_off_id = transport_off_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(transport_off_rule)
+            .await
+            .expect("add transport rule");
+
+        let mut online_rule = make_online_rule("Runtime Status Online", "mqtt-01", 1.0);
+        online_rule.condition = Some(RuleCondition::Logical {
+            operator: LogicalOperator::And,
+            conditions: vec![RuleCondition::Comparison {
+                source: DataSourceId::device("mqtt-01", neomind_rules::DEVICE_ONLINE_METRIC),
+                operator: ComparisonOperator::Equal,
+                threshold: 1.0,
+                threshold_value: None,
+            }],
+        });
+        online_rule.trigger = RuleTrigger::from_condition(&online_rule.condition);
+        online_rule.finalize();
+        let online_id = online_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(online_rule)
+            .await
+            .expect("add online rule");
+
+        // Before events: test_rule_handler sees initial transport_connected == 0.0
+        let initial_resp = test_rule_handler(
+            State(state.clone()),
+            Path(transport_off_id.to_string()),
+            Query(std::collections::HashMap::new()),
+            None,
+        )
+        .await
+        .expect("initial transport test_rule_handler")
+        .0
+        .data
+        .expect("data");
+        assert_eq!(initial_resp["condition_met"], true);
+        assert_eq!(initial_resp["value_used"], json!(0.0));
+
+        state.init_rule_engine_events().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let event_bus = state.core.event_bus.as_ref().expect("event_bus").clone();
+        event_bus
+            .publish(NeoMindEvent::DeviceTransportOnline {
+                device_id: "mqtt-01".to_string(),
+                client_id: "c1".to_string(),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        event_bus
+            .publish(NeoMindEvent::DeviceTransportOffline {
+                device_id: "mqtt-01".to_string(),
+                client_id: "c1".to_string(),
+                reason: Some("disconnect".to_string()),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &transport_off_id, 1).await,
+            1
+        );
+
+        // Consecutive duplicate DeviceTransportOffline is deduplicated
+        event_bus
+            .publish(NeoMindEvent::DeviceTransportOffline {
+                device_id: "mqtt-01".to_string(),
+                client_id: "c1".to_string(),
+                reason: Some("disconnect".to_string()),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            state
+                .automation
+                .rule_engine
+                .get_rule(&transport_off_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            1
+        );
+
+        // update_device_status must publish DeviceOnline on transition -> fires online rule
+        state
+            .devices
+            .service
+            .update_device_status("mqtt-01", ConnectionStatus::Connected)
+            .await;
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &online_id, 1).await,
+            1
+        );
+    }
+
+    #[tokio::test]
+    async fn extension_online_virtual_metric_tracks_lifecycle_events() {
+        use neomind_core::datasource::DataSourceId;
+        use neomind_core::NeoMindEvent;
+        use neomind_rules::{RuleTrigger, ValueProvider, EXTENSION_ONLINE_METRIC};
+
+        let state = ServerState::new_for_testing().await;
+        let mut ext_off_rule = CompiledRule::new("Extension Down Rule");
+        ext_off_rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::extension("ext-weather", EXTENSION_ONLINE_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        ext_off_rule.trigger = RuleTrigger::from_condition(&ext_off_rule.condition);
+        ext_off_rule.actions.push(RuleAction::Notify {
+            message: "extension offline".to_string(),
+            severity: NotifySeverity::Critical,
+        });
+        ext_off_rule.cooldown = Duration::from_secs(0);
+        ext_off_rule.finalize();
+        let ext_off_id = ext_off_rule.id.clone();
+        state
+            .automation
+            .rule_engine
+            .add_rule(ext_off_rule)
+            .await
+            .expect("add ext rule");
+
+        state.init_rule_engine_events().await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+
+        let event_bus = state.core.event_bus.as_ref().expect("event_bus").clone();
+        event_bus
+            .publish(NeoMindEvent::ExtensionLifecycle {
+                extension_id: "ext-weather".to_string(),
+                state: "started".to_string(),
+                message: None,
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert_eq!(
+            state
+                .automation
+                .rule_engine
+                .get_rule(&ext_off_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            0
+        );
+
+        event_bus
+            .publish(NeoMindEvent::ExtensionLifecycle {
+                extension_id: "ext-weather".to_string(),
+                state: "stopped".to_string(),
+                message: None,
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        assert_eq!(
+            wait_for_trigger_count(&state.automation.rule_engine, &ext_off_id, 1).await,
+            1
+        );
+
+        // Consecutive offline lifecycle state ("error") is deduplicated
+        event_bus
+            .publish(NeoMindEvent::ExtensionLifecycle {
+                extension_id: "ext-weather".to_string(),
+                state: "error".to_string(),
+                message: Some("boom".to_string()),
+                timestamp: chrono::Utc::now().timestamp(),
+            })
+            .await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        assert_eq!(
+            state
+                .automation
+                .rule_engine
+                .get_rule(&ext_off_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            1
+        );
+
+        // Verify startup lifecycle suppression populates value_provider without firing rules
+        let state2 = ServerState::new_for_testing().await;
+        let mut ext_on_rule = CompiledRule::new("Extension Up Rule");
+        ext_on_rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::extension("ext-boot", EXTENSION_ONLINE_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 1.0,
+            threshold_value: None,
+        });
+        ext_on_rule.trigger = RuleTrigger::from_condition(&ext_on_rule.condition);
+        ext_on_rule.actions.push(RuleAction::Notify {
+            message: "extension online".to_string(),
+            severity: NotifySeverity::Info,
+        });
+        ext_on_rule.cooldown = Duration::from_secs(0);
+        ext_on_rule.finalize();
+        let ext_on_id = ext_on_rule.id.clone();
+        state2
+            .automation
+            .rule_engine
+            .add_rule(ext_on_rule)
+            .await
+            .expect("add ext up rule");
+        state2.init_rule_engine_events().await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
+
+        state2
+            .suppress_extension_lifecycle_triggers
+            .store(true, std::sync::atomic::Ordering::Release);
+        let bus2 = state2.core.event_bus.as_ref().expect("event_bus").clone();
+        bus2.publish(NeoMindEvent::ExtensionLifecycle {
+            extension_id: "ext-boot".to_string(),
+            state: "registered".to_string(),
+            message: None,
+            timestamp: chrono::Utc::now().timestamp(),
+        })
+        .await;
+        tokio::time::sleep(Duration::from_millis(40)).await;
+        assert_eq!(
+            state2
+                .automation
+                .rule_engine
+                .get_rule(&ext_on_id)
+                .await
+                .unwrap()
+                .state
+                .trigger_count,
+            0,
+            "boot-time ExtensionLifecycle must not trigger __online == 1 while suppressed"
+        );
+        assert_eq!(
+            state2
+                .automation
+                .value_provider
+                .get_by_source(&DataSourceId::extension(
+                    "ext-boot",
+                    EXTENSION_ONLINE_METRIC
+                )),
+            Some(neomind_rules::RuleValue::Number(1.0)),
+            "suppressed ExtensionLifecycle must still hydrate value_provider"
         );
     }
 }

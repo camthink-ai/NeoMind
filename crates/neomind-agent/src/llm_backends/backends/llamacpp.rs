@@ -55,9 +55,12 @@ pub struct LlamaCppConfig {
     #[serde(default = "default_true")]
     pub cache_prompt: bool,
 
-    /// Opt-in: replay bounded active-turn `reasoning_content` on outbound
-    /// assistant messages (needed for RK1828 `tail` continuation, disabled by
-    /// default so standard `llama.cpp`/cloud contexts keep compact history).
+    /// Opt-in: replay verbatim `reasoning_content` on ALL in-window assistant
+    /// messages (append-only prefix; needed for MiniCPM5/Qwen thinking
+    /// templates and RK1828 `tail` continuation). Token cost: every retained
+    /// assistant turn carries its full reasoning, so the context budget counts
+    /// it when this runtime is active. Disabled by default so standard contexts
+    /// omit reasoning.
     #[serde(default)]
     pub replay_reasoning_content: bool,
 }
@@ -379,32 +382,12 @@ impl LlamaCppRuntime {
         !has_image
     }
 
-    /// Check environment opt-in for bounded active-turn `reasoning_content`
-    /// replay (`NEOMIND_LLAMACPP_REPLAY_REASONING=1|true|yes`).
+    /// Check environment opt-in for verbatim `reasoning_content` replay
+    /// (`NEOMIND_LLAMACPP_REPLAY_REASONING=1|true|yes`).
     fn env_replay_reasoning_content() -> bool {
         std::env::var("NEOMIND_LLAMACPP_REPLAY_REASONING")
             .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"))
             .unwrap_or(false)
-    }
-
-    /// Return the index from which outbound assistant messages belong to the
-    /// single most recent active turn, so `reasoning_content` is replayed ONLY
-    /// on that turn (bounding token cost while preserving RK1828 `tail`
-    /// continuation across tool rounds and into the next turn).
-    fn reasoning_replay_start_index(messages: &[Message]) -> Option<usize> {
-        let last_assistant = messages
-            .iter()
-            .rposition(|m| m.role == MessageRole::Assistant)?;
-        for idx in (0..last_assistant).rev() {
-            let msg = &messages[idx];
-            if msg.role == MessageRole::User {
-                let text = msg.content.as_text();
-                if !text.starts_with("[Tool: ") && !text.starts_with("[Turn Context]") {
-                    return Some(idx + 1);
-                }
-            }
-        }
-        Some(0)
     }
 
     /// Convert messages to OpenAI-compatible format.
@@ -416,17 +399,12 @@ impl LlamaCppRuntime {
     /// 500 with `image input is not supported`.
     fn messages_to_api(&self, messages: &[Message]) -> Vec<ApiMessage> {
         let can_multimodal = self.supports_multimodal();
-        let replay_start =
-            if self.config.replay_reasoning_content || Self::env_replay_reasoning_content() {
-                Self::reasoning_replay_start_index(messages)
-            } else {
-                None
-            };
+        let replay_reasoning =
+            self.config.replay_reasoning_content || Self::env_replay_reasoning_content();
 
         messages
             .iter()
-            .enumerate()
-            .map(|(idx, msg)| {
+            .map(|msg| {
                 let content = match &msg.content {
                     Content::Text(text) => ApiContent::Text(text.clone()),
                     Content::Parts(parts) => {
@@ -527,13 +505,10 @@ impl LlamaCppRuntime {
                 };
 
                 let reasoning_content =
-                    if msg.role == MessageRole::Assistant
-                        && replay_start.is_some_and(|start| idx >= start)
-                    {
+                    if replay_reasoning && msg.role == MessageRole::Assistant {
                         msg.reasoning_content
                             .as_deref()
-                            .map(str::trim)
-                            .filter(|s| !s.is_empty())
+                            .filter(|s| !s.trim().is_empty())
                             .map(str::to_string)
                     } else {
                         None
@@ -567,6 +542,10 @@ impl LlmRuntime for LlamaCppRuntime {
 
     fn model_name(&self) -> &str {
         &self.model
+    }
+
+    fn replays_reasoning(&self) -> bool {
+        self.config.replay_reasoning_content || Self::env_replay_reasoning_content()
     }
 
     async fn is_available(&self) -> bool {
@@ -2543,15 +2522,16 @@ mod kv_cache_hit_telemetry_tests {
     }
 
     #[test]
-    fn reasoning_content_replay_is_opt_in_and_bounded_to_active_turn() {
+    fn reasoning_content_replay_is_opt_in_and_prefix_stable_verbatim() {
+        let long_raw = format!("{}  keep_spaces\n", "r".repeat(600));
         let messages = vec![
             Message::system("system"),
             Message::user("turn 1"),
-            Message::assistant("answer 1").with_reasoning_content("old turn thinking"),
+            Message::assistant("answer 1").with_reasoning_content("old turn thinking\n"),
             Message::user("turn 2"),
-            Message::assistant("tool call 1").with_reasoning_content("active turn thinking 1"),
+            Message::assistant("tool call 1").with_reasoning_content(&long_raw),
             Message::user("[Tool: shell returned]\n{\"ok\":true}"),
-            Message::assistant("answer 2").with_reasoning_content("active turn thinking 2"),
+            Message::assistant("answer 2").with_reasoning_content("   \n  "),
             Message::user("[Turn Context]\n## Active Task State"),
             Message::user("turn 3"),
         ];
@@ -2561,40 +2541,39 @@ mod kv_cache_hit_telemetry_tests {
         let default_api = default_rt.messages_to_api(&messages);
         assert!(default_api.iter().all(|m| m.reasoning_content.is_none()));
 
-        // Opt-in config: ONLY the latest active turn's assistant messages replay
-        // `reasoning_content` (both ReAct rounds), while turn 1 stays omitted.
+        // Opt-in config: all non-blank in-window assistant messages keep verbatim
+        // `reasoning_content` (no sliding cutoff mutating turn 1 mid-turn-2, and no
+        // trimming/truncation of trailing `\n`, spaces, or >500-char thoughts).
         let replay_rt = LlamaCppRuntime::new(
             LlamaCppConfig::new("sparkx2.6-1.7b").with_replay_reasoning_content(true),
         )
         .unwrap();
         let replay_api = replay_rt.messages_to_api(&messages);
-        assert_eq!(replay_api[2].reasoning_content, None);
+        assert_eq!(
+            replay_api[2].reasoning_content.as_deref(),
+            Some("old turn thinking\n")
+        );
         assert_eq!(
             replay_api[4].reasoning_content.as_deref(),
-            Some("active turn thinking 1")
+            Some(long_raw.as_str())
         );
-        assert_eq!(
-            replay_api[6].reasoning_content.as_deref(),
-            Some("active turn thinking 2")
-        );
+        assert_eq!(replay_api[6].reasoning_content, None);
         assert_eq!(replay_api[8].reasoning_content, None);
 
-        // Intra-turn tool-followup shape: prior turn omitted, active tool-call round replayed.
-        let followup_msgs = vec![
-            Message::system("system"),
-            Message::user("turn 1"),
-            Message::assistant("answer 1").with_reasoning_content("old turn thinking"),
-            Message::user("turn 2"),
-            Message::assistant("calling shell").with_reasoning_content("round 1 thinking"),
-            Message::user("[Tool: shell returned]\n{\"ok\":true}"),
-            Message::user("[Turn Context]\n## Active Task State"),
-            Message::user("Original user request:\nturn 2\n\nTool-round context:\nnext step"),
-        ];
-        let followup_api = replay_rt.messages_to_api(&followup_msgs);
-        assert_eq!(followup_api[2].reasoning_content, None);
+        // Adding a tool round to turn 2 preserves exact turn 1 + round 1 prefix byte-for-byte.
+        let mut next_round = messages[..6].to_vec();
+        next_round.push(Message::user("[Turn Context]\n## Active Task State"));
+        next_round.push(Message::user(
+            "Original user request:\nturn 2\n\nTool-round context:\nnext step",
+        ));
+        let next_api = replay_rt.messages_to_api(&next_round);
         assert_eq!(
-            followup_api[4].reasoning_content.as_deref(),
-            Some("round 1 thinking")
+            next_api[2].reasoning_content.as_deref(),
+            Some("old turn thinking\n")
+        );
+        assert_eq!(
+            next_api[4].reasoning_content.as_deref(),
+            Some(long_raw.as_str())
         );
     }
 }

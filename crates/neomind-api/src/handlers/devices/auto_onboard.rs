@@ -531,19 +531,11 @@ pub async fn approve_draft_device(
     };
 
     if is_webhook {
-        // Legacy webhook path: mark Connected + DeviceOnline from discovery traffic.
+        // Legacy webhook path: mark Connected + emit DeviceOnline (published by
+        // `update_device_status` on the Disconnected -> Connected transition).
         device_service
             .update_device_status(&device_id, ConnectionStatus::Connected)
             .await;
-        if let Some(event_bus) = state.core.event_bus.as_ref() {
-            let _ = event_bus
-                .publish(neomind_core::NeoMindEvent::DeviceOnline {
-                    device_id: device_id.clone(),
-                    device_type: device_type.clone(),
-                    timestamp: chrono::Utc::now().timestamp(),
-                })
-                .await;
-        }
     }
     // MQTT: do NOT mark Connected / publish DeviceOnline here — online follows
     // real telemetry or transport evidence (same as association confirm).

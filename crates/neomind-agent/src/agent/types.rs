@@ -526,6 +526,13 @@ pub struct AgentMessage {
     /// Thinking content (for AI reasoning process)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub thinking: Option<String>,
+    /// Unmodified raw thinking text captured from the LLM stream for
+    /// exact-token `reasoning_content` replay. Not persisted (UI and session
+    /// storage keep the cleaned `thinking` field). Accepted trade-off: after a
+    /// session reload, replay falls back to the cleaned `thinking`, so the
+    /// first request after reload takes one KV-prefix miss on llama.cpp.
+    #[serde(skip)]
+    pub raw_thinking: Option<String>,
     /// Images attached to the message (base64 data URLs)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub images: Option<Vec<AgentMessageImage>>,
@@ -642,6 +649,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -664,6 +672,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: Some(images),
             round_contents: None,
             round_thinking: None,
@@ -686,6 +695,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -711,6 +721,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: Some(thinking.into()),
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -733,6 +744,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -755,6 +767,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: Some(tool_name.into()),
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -777,6 +790,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -803,6 +817,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: Some(thinking.into()),
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -814,6 +829,15 @@ impl AgentMessage {
             attachments: None,
             timestamp: chrono::Utc::now().timestamp(),
         }
+    }
+
+    /// Attach unmodified raw stream thinking for exact-token replay.
+    pub fn with_raw_thinking(mut self, raw: impl Into<String>) -> Self {
+        let raw = raw.into();
+        if !raw.is_empty() {
+            self.raw_thinking = Some(raw);
+        }
+        self
     }
 
     /// Convert to core Message.
@@ -860,10 +884,9 @@ impl AgentMessage {
                     }
                 }
                 let mut msg = Message::assistant(&content);
-                if let Some(ref thinking) = self.thinking {
-                    let trimmed = thinking.trim();
-                    if !trimmed.is_empty() {
-                        msg.reasoning_content = Some(trimmed.to_string());
+                if let Some(thinking) = self.raw_thinking.as_deref().or(self.thinking.as_deref()) {
+                    if !thinking.trim().is_empty() {
+                        msg.reasoning_content = Some(thinking.to_string());
                     }
                 }
                 msg
@@ -970,6 +993,7 @@ impl AgentMessage {
             tool_call_id: None,
             tool_call_name: None,
             thinking: None,
+            raw_thinking: None,
             images: None,
             round_contents: None,
             round_thinking: None,
@@ -1162,6 +1186,9 @@ fn next_cache_seq() -> u64 {
 #[derive(Debug, Clone, Default)]
 pub struct LargeDataCache {
     entries: std::collections::HashMap<String, CachedLargeResult>,
+    /// Deterministic `obs_*` keys already archived in this session, so evicted
+    /// older observations are not endlessly re-inserted on subsequent rounds.
+    archived_obs_keys: std::collections::HashSet<String>,
 }
 
 /// One character window of a cached blob, read back via
@@ -1267,19 +1294,32 @@ impl LargeDataCache {
         key == "user_image" || key.starts_with("user_image_") || key == "agent_image"
     }
 
-    /// Evict oldest entries if cache exceeds limits. FIFO by insertion
-    /// `seq` — deterministic regardless of HashMap iteration order or
-    /// same-second timestamps. Pinned multimodal images (`user_image*`,
-    /// `agent_image`) are only evicted after all non-pinned entries.
+    fn is_obs_key(key: &str) -> bool {
+        key.starts_with("obs_")
+    }
+
+    /// Eviction tier: re-archivable `obs_*` entries first (0), `store()`/`op:`
+    /// payloads next (1), and pinned multimodal images last (2).
+    fn eviction_tier(key: &str) -> u8 {
+        if Self::is_obs_key(key) {
+            0
+        } else if Self::is_pinned_image_key(key) {
+            2
+        } else {
+            1
+        }
+    }
+
+    /// Evict oldest entries if cache exceeds limits. Deterministic `(tier, seq)`
+    /// order evicts `obs_*` before `store()` / `op:` entries, and keeps pinned
+    /// multimodal images until last.
     fn evict_if_needed(&mut self) {
-        // Evict by count (prefer non-pinned entries first)
+        // Evict by count
         while self.entries.len() > MAX_CACHE_ENTRIES {
             let victim = self
                 .entries
                 .iter()
-                .filter(|(k, _)| !Self::is_pinned_image_key(k))
-                .min_by_key(|(_, v)| v.seq)
-                .or_else(|| self.entries.iter().min_by_key(|(_, v)| v.seq))
+                .min_by_key(|(k, v)| (Self::eviction_tier(k), v.seq))
                 .map(|(k, _)| k.clone());
             if let Some(oldest_key) = victim {
                 tracing::debug!("Evicting cache entry '{}' (count limit)", oldest_key);
@@ -1289,15 +1329,15 @@ impl LargeDataCache {
             }
         }
 
-        // Evict by total size (prefer non-pinned entries first, oldest seq first)
+        // Evict by total size (lowest tier first, oldest seq within tier)
         let total_size: usize = self.entries.values().map(|e| e.size_bytes).sum();
         if total_size > MAX_CACHE_TOTAL_BYTES {
-            let mut sorted: Vec<(String, bool, u64)> = self
+            let mut sorted: Vec<(String, u8, u64)> = self
                 .entries
                 .iter()
-                .map(|(k, v)| (k.clone(), Self::is_pinned_image_key(k), v.seq))
+                .map(|(k, v)| (k.clone(), Self::eviction_tier(k), v.seq))
                 .collect();
-            sorted.sort_by_key(|(_, pinned, seq)| (*pinned, *seq));
+            sorted.sort_by_key(|(_, tier, seq)| (*tier, *seq));
 
             let mut current_size = total_size;
             for (key, _, _) in sorted {
@@ -1319,14 +1359,15 @@ impl LargeDataCache {
     /// Archive an older tool observation under a deterministic `obs_<tool>#<hash>`
     /// key so reversible observation masking can shrink the active context window
     /// while preserving full read-back via `file_read(path="$cached:...")`.
-    /// No-ops on repeated archival of the same `(tool_name, body)` without
-    /// churning insertion `seq` or triggering eviction.
+    /// No-ops if this key was already archived in the session (including after
+    /// eviction), preventing endless re-insertion churn.
     pub fn store_masked_observation(&mut self, tool_name: &str, body: &str) -> String {
         let safe_tool = tool_name.replace(':', "_");
         let key = Self::make_cache_key(&format!("obs_{safe_tool}"), body);
-        if self.entries.contains_key(&key) {
+        if self.entries.contains_key(&key) || self.archived_obs_keys.contains(&key) {
             return format!("$cached:{key}");
         }
+        self.archived_obs_keys.insert(key.clone());
         let size_bytes = body.len();
         let cached = CachedLargeResult {
             content_type: Self::detect_content_type(body),
@@ -3287,6 +3328,7 @@ pub struct AcceptedTurnContext {
 #[derive(Debug, Clone)]
 struct AcceptRollback {
     memory_len: usize,
+    observation_mask_up_to: usize,
     message_count: usize,
     task_state: super::task_continuity::TaskState,
     /// [`AgentInternalState::history_generation`] at accept time.
@@ -3532,6 +3574,7 @@ impl AgentInternalState {
         // Capture pre-accept memory/auth + generation; Turn id filled after
         // note_user_turn so rollback can refuse a stale (cleared / later) accept.
         let snap_memory_len = self.memory.len();
+        let snap_mask_up_to = self.observation_mask_up_to;
         let snap_message_count = self.session.message_count;
         let snap_task_state = self.task_state.clone();
         let snap_generation = self.history_generation;
@@ -3610,6 +3653,7 @@ impl AgentInternalState {
         self.session.increment_messages();
         self.pending_accept_rollback = Some(AcceptRollback {
             memory_len: snap_memory_len,
+            observation_mask_up_to: snap_mask_up_to,
             message_count: snap_message_count,
             task_state: snap_task_state,
             history_generation: snap_generation,
@@ -3651,6 +3695,7 @@ impl AgentInternalState {
             return false;
         }
         self.memory.truncate(snap.memory_len);
+        self.observation_mask_up_to = snap.observation_mask_up_to.min(snap.memory_len);
         self.session.message_count = snap.message_count;
         self.task_state = snap.task_state;
         self.compaction_cache = None;
@@ -5375,5 +5420,84 @@ mod image_reference_tests {
             keys.iter().any(|k| k == "agent_image"),
             "agent_image must survive observation churn: {keys:?}"
         );
+    }
+
+    #[test]
+    fn raw_thinking_is_replayed_verbatim_and_skipped_in_serde() {
+        let raw_600 = format!("{}  trail\n", "a".repeat(600));
+        let cleaned = "a".repeat(500) + "...";
+        let msg =
+            AgentMessage::assistant_with_tools_and_thinking("calling shell", vec![], &cleaned)
+                .with_raw_thinking(&raw_600);
+
+        // UI display field keeps cleaned/truncated text.
+        assert_eq!(msg.thinking.as_deref(), Some(cleaned.as_str()));
+        // LLM wire conversion prefers verbatim raw_thinking (preserving trailing `\n` & >500 chars).
+        assert_eq!(
+            msg.to_core().reasoning_content.as_deref(),
+            Some(raw_600.as_str())
+        );
+
+        // Persisted JSON skips `raw_thinking`; reloaded message falls back to `thinking`.
+        let serialized = serde_json::to_string(&msg).unwrap();
+        assert!(!serialized.contains("raw_thinking"));
+        let reloaded: AgentMessage = serde_json::from_str(&serialized).unwrap();
+        assert_eq!(reloaded.raw_thinking, None);
+        assert_eq!(
+            reloaded.to_core().reasoning_content.as_deref(),
+            Some(cleaned.as_str())
+        );
+
+        // Whitespace-only raw thinking is omitted on wire.
+        let blank =
+            AgentMessage::assistant_with_thinking("ok", "cleaned").with_raw_thinking("   \n\t ");
+        assert_eq!(blank.to_core().reasoning_content, None);
+    }
+
+    #[test]
+    fn obs_cache_evicts_before_store_or_op_and_does_not_reinsert_evicted_obs() {
+        let mut cache = LargeDataCache::new();
+        let big_payload = "D".repeat(40_000);
+        cache.store("big_shell", &big_payload);
+        cache.store_operation_body("op-1", "{\"ok\":true}");
+
+        let mut bodies = Vec::new();
+        for i in 0..70 {
+            let body = format!("{{\"seq\":{i},\"payload\":\"{}\"}}", "x".repeat(400));
+            bodies.push(body);
+        }
+        // Pass 1: exceeds MAX_CACHE_ENTRIES (64)
+        for body in &bodies {
+            cache.store_masked_observation("shell", body);
+        }
+        // Pass 2: re-archiving evicted obs keys across rounds must NOT churn or evict op/store entries.
+        for body in &bodies {
+            cache.store_masked_observation("shell", body);
+        }
+
+        let keys = cache.entry_keys();
+        assert!(keys.len() <= MAX_CACHE_ENTRIES);
+        assert!(
+            keys.iter().any(|k| k == "big_shell"),
+            "store() entry must survive obs churn: {keys:?}"
+        );
+        assert!(
+            keys.iter().any(|k| k == "op:op-1"),
+            "op:op-1 entry must survive obs churn: {keys:?}"
+        );
+        // Oldest obs entries evicted while newer obs survived, and pass 2 did not overwrite newest obs with evicted oldest.
+        assert!(keys.iter().any(|k| k.starts_with("obs_shell#")));
+    }
+
+    #[test]
+    fn rollback_pending_accept_restores_observation_mask_up_to() {
+        let mut state = AgentInternalState::new("b1-rollback".into());
+        state.memory = vec![AgentMessage::user("u1"), AgentMessage::assistant("a1")];
+        state.observation_mask_up_to = 1;
+        state.accept_user_message(AgentMessage::user("u2"), None, None);
+        state.observation_mask_up_to = 3;
+        assert!(state.rollback_pending_accept());
+        assert_eq!(state.memory.len(), 2);
+        assert_eq!(state.observation_mask_up_to, 1);
     }
 }

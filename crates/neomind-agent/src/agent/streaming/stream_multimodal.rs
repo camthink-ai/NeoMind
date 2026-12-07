@@ -41,8 +41,14 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     // New user turn: clear transient skills, then accept user (G2 directives)
     // BEFORE the first model request — same contract as the text stream path.
     super::super::task_continuity::begin_user_turn_clear_transient_skills(&llm_interface).await;
-    let turn_context =
-        super::context::TurnContext::new(conversation_summary.clone(), summary_up_to_index);
+    let max_ctx_for_turn = llm_interface.max_context_length().await;
+    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
+    let turn_context = super::context::TurnContext::new_with_budget_opts(
+        conversation_summary.clone(),
+        summary_up_to_index,
+        Some((max_ctx_for_turn * 2) / 3),
+        replay_reasoning_for_turn,
+    );
     let user_message = user_message.to_string();
 
     // Build multimodal message content with images

@@ -11,9 +11,21 @@ use std::collections::HashMap;
 /// (`1.0` when `DeviceOnline`, `0.0` when `DeviceOffline`).
 pub const DEVICE_ONLINE_METRIC: &str = "__online";
 
+/// Built-in edge-triggered virtual metric for transport session connectivity
+/// (`1.0` when `DeviceTransportOnline`, `0.0` when `DeviceTransportOffline`).
+pub const DEVICE_TRANSPORT_CONNECTED_METRIC: &str = "__transport_connected";
+
+/// Built-in edge-triggered virtual metric for extension lifecycle online state
+/// (`1.0` when running/started/registered, `0.0` when stopped/error/unregistered).
+pub const EXTENSION_ONLINE_METRIC: &str = "__online";
+
 /// Virtual metrics emitted by the rule engine itself (not by devices).
 /// These bypass the strict device-metric-existence check in [`validate_simple_condition`].
-pub const VIRTUAL_METRICS: &[&str] = &["__last_seen_age_secs", DEVICE_ONLINE_METRIC];
+pub const VIRTUAL_METRICS: &[&str] = &[
+    "__last_seen_age_secs",
+    DEVICE_ONLINE_METRIC,
+    DEVICE_TRANSPORT_CONNECTED_METRIC,
+];
 
 /// Result type for validation operations.
 pub type ValidationResult<T> = Result<T, ValidationError>;
@@ -201,6 +213,15 @@ impl RuleValidator {
                                 severity: ValidationSeverity::Warning,
                             });
                         }
+                        if source.field_path == EXTENSION_ONLINE_METRIC {
+                            if let Some(issue) = Self::validate_binary_virtual_metric_issue(
+                                EXTENSION_ONLINE_METRIC,
+                                operator,
+                                *threshold,
+                            ) {
+                                issues.push(issue);
+                            }
+                        }
                     }
                     neomind_core::datasource::DataSourceType::Transform => {
                         // Transform sources: just check non-empty
@@ -342,8 +363,36 @@ impl RuleValidator {
         Ok(issues)
     }
 
-    /// Validate a condition that references a virtual metric (`__last_seen_age_secs`
-    /// or `__online`).
+    fn validate_binary_virtual_metric_issue(
+        metric: &str,
+        operator: &ComparisonOperator,
+        threshold: f64,
+    ) -> Option<ValidationIssue> {
+        let valid_op = matches!(
+            operator,
+            ComparisonOperator::Equal | ComparisonOperator::NotEqual
+        );
+        let valid_threshold =
+            (threshold - 0.0).abs() <= f64::EPSILON || (threshold - 1.0).abs() <= f64::EPSILON;
+        if valid_op && valid_threshold {
+            None
+        } else {
+            Some(ValidationIssue {
+                code: "VIRTUAL_METRIC_BAD_OPERATOR".to_string(),
+                message: format!(
+                    "For '{}', use operator '==' or '!=' with threshold 1 (online/connected) or 0 (offline/disconnected) (got '{}' {})",
+                    metric,
+                    operator.symbol(),
+                    threshold
+                ),
+                field: Some("condition.comparison.operator".to_string()),
+                severity: ValidationSeverity::Warning,
+            })
+        }
+    }
+
+    /// Validate a condition that references a device virtual metric
+    /// (`__last_seen_age_secs`, `__online`, or `__transport_connected`).
     ///
     /// Virtual metrics bypass the strict device-metric-existence check because they
     /// are emitted by the rule engine itself, not by the device. The device must
@@ -362,25 +411,11 @@ impl RuleValidator {
         }
 
         let mut issues = Vec::new();
-        if metric == DEVICE_ONLINE_METRIC {
-            let valid_op = matches!(
-                operator,
-                ComparisonOperator::Equal | ComparisonOperator::NotEqual
-            );
-            let valid_threshold = (*threshold - 0.0).abs() <= f64::EPSILON
-                || (*threshold - 1.0).abs() <= f64::EPSILON;
-            if !valid_op || !valid_threshold {
-                issues.push(ValidationIssue {
-                    code: "VIRTUAL_METRIC_BAD_OPERATOR".to_string(),
-                    message: format!(
-                        "For '{}', use operator '==' or '!=' with threshold 1 (online) or 0 (offline) (got '{}' {})",
-                        DEVICE_ONLINE_METRIC,
-                        operator.symbol(),
-                        threshold
-                    ),
-                    field: Some("condition.comparison.operator".to_string()),
-                    severity: ValidationSeverity::Warning,
-                });
+        if metric == DEVICE_ONLINE_METRIC || metric == DEVICE_TRANSPORT_CONNECTED_METRIC {
+            if let Some(issue) =
+                Self::validate_binary_virtual_metric_issue(metric, operator, *threshold)
+            {
+                issues.push(issue);
             }
             return Ok(issues);
         }
@@ -583,34 +618,35 @@ impl RuleValidator {
     /// (production). See SimpleRuleBuilderSplit cooldown hint for soft guidance.
     pub const MIN_VIRTUAL_METRIC_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
 
-    /// Enforce a minimum cooldown on rules that subscribe to virtual metrics or
-    /// form an AI-agent ↔ rule feedback loop (`DataSourceType::Ai` → `TriggerAgent` / `RunOperator`).
+    /// Enforce a minimum cooldown on rules that subscribe to periodic-poll
+    /// virtual metrics (`__last_seen_age_secs`) or form an AI-agent ↔ rule
+    /// feedback loop (`DataSourceType::Ai` → `TriggerAgent` / `RunOperator`).
     ///
-    /// Virtual metrics like `__last_seen_age_secs` are refreshed by a periodic
-    /// emitter (60s tick). Without a cooldown, a rule whose condition is true
-    /// would fire every 60 seconds. Similarly, a rule that reacts to an AI agent's
-    /// published `ai:*` metric and triggers an agent without a cooldown can create
-    /// an unbounded `Agent → ai:* → Rule → TriggerAgent` execution storm.
+    /// Edge-triggered virtual metrics like [`DEVICE_ONLINE_METRIC`] (`__online`)
+    /// fire only on state transitions and are exempt from the 60s floor so
+    /// rapid disconnect → reconnect → disconnect sequences are not silently
+    /// suppressed.
     ///
     /// Returns `Ok(())` if the rule does not hit either guard, or if the
     /// configured cooldown meets the floor. Returns `Err(message)` otherwise.
     pub fn validate_virtual_metric_cooldown(rule: &CompiledRule) -> Result<(), String> {
-        let uses_virtual = rule
+        const POLLING_VIRTUAL_METRIC: &str = "__last_seen_age_secs";
+        let uses_polling_virtual = rule
             .condition
             .as_ref()
             .map(|c| {
                 c.extract_sources().iter().any(|s| {
                     s.source_type == neomind_core::datasource::DataSourceType::Device
-                        && VIRTUAL_METRICS.contains(&s.field_path.as_str())
+                        && s.field_path == POLLING_VIRTUAL_METRIC
                 })
             })
             .unwrap_or(false);
 
-        if uses_virtual && rule.cooldown < Self::MIN_VIRTUAL_METRIC_COOLDOWN {
+        if uses_polling_virtual && rule.cooldown < Self::MIN_VIRTUAL_METRIC_COOLDOWN {
             return Err(format!(
-                "Rules using virtual metrics ({}) must set cooldown >= {} ms (got {} ms). \
+                "Rules using polling virtual metric '{}' must set cooldown >= {} ms (got {} ms). \
                  Without a cooldown the rule would fire every 60 seconds.",
-                VIRTUAL_METRICS.join(", "),
+                POLLING_VIRTUAL_METRIC,
                 Self::MIN_VIRTUAL_METRIC_COOLDOWN.as_millis(),
                 rule.cooldown.as_millis()
             ));
@@ -947,6 +983,25 @@ mod tests {
     }
 
     #[test]
+    fn test_validate_virtual_online_metric_allows_zero_cooldown() {
+        let mut rule = CompiledRule::new("online-edge");
+        rule.condition = Some(RuleCondition::Comparison {
+            source: DataSourceId::device("dev-001", DEVICE_ONLINE_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 0.0,
+            threshold_value: None,
+        });
+        rule.cooldown = std::time::Duration::from_secs(0);
+        rule.finalize();
+
+        let result = RuleValidator::validate_virtual_metric_cooldown(&rule);
+        assert!(
+            result.is_ok(),
+            "edge-triggered __online must allow cooldown=0, got: {result:?}"
+        );
+    }
+
+    #[test]
     fn test_validate_ai_source_with_trigger_agent_requires_cooldown() {
         let mut rule = CompiledRule::new("ai-loop");
         rule.condition = Some(RuleCondition::Comparison {
@@ -1025,5 +1080,69 @@ mod tests {
             "error message should suggest __online: {}",
             result.errors[0].message
         );
+    }
+
+    #[test]
+    fn test_validate_transport_connected_metric_allows_zero_cooldown_and_checks_binary_op() {
+        let context = make_ctx_with_temp_device();
+        let valid_cond = RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", DEVICE_TRANSPORT_CONNECTED_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 0.0,
+            threshold_value: None,
+        };
+        let issues = RuleValidator::validate_condition(&valid_cond, &context)
+            .expect("__transport_connected should bypass metric-existence check");
+        assert!(issues.is_empty(), "expected no warnings, got: {issues:?}");
+
+        let mut rule = CompiledRule::new("transport-edge");
+        rule.condition = Some(valid_cond);
+        rule.cooldown = std::time::Duration::from_secs(0);
+        rule.finalize();
+        assert!(
+            RuleValidator::validate_virtual_metric_cooldown(&rule).is_ok(),
+            "edge-triggered __transport_connected must allow cooldown=0"
+        );
+
+        let bad_cond = RuleCondition::Comparison {
+            source: DataSourceId::device("sensor1", DEVICE_TRANSPORT_CONNECTED_METRIC),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 0.5,
+            threshold_value: None,
+        };
+        let warn_issues = RuleValidator::validate_condition(&bad_cond, &context)
+            .expect("bad op on __transport_connected should warn");
+        assert_eq!(warn_issues.len(), 1);
+        assert_eq!(warn_issues[0].code, "VIRTUAL_METRIC_BAD_OPERATOR");
+    }
+
+    #[test]
+    fn test_validate_extension_online_metric_checks_binary_op() {
+        let mut context = ValidationContext::new();
+        context.add_extension(ExtensionInfo {
+            id: "ext-weather".to_string(),
+            name: "Weather".to_string(),
+            metrics: vec![],
+        });
+        let valid_cond = RuleCondition::Comparison {
+            source: DataSourceId::extension("ext-weather", EXTENSION_ONLINE_METRIC),
+            operator: ComparisonOperator::Equal,
+            threshold: 1.0,
+            threshold_value: None,
+        };
+        let issues = RuleValidator::validate_condition(&valid_cond, &context)
+            .expect("extension __online condition should validate");
+        assert!(issues.is_empty(), "expected no warnings, got: {issues:?}");
+
+        let bad_cond = RuleCondition::Comparison {
+            source: DataSourceId::extension("ext-weather", EXTENSION_ONLINE_METRIC),
+            operator: ComparisonOperator::GreaterThan,
+            threshold: 1.0,
+            threshold_value: None,
+        };
+        let warn_issues = RuleValidator::validate_condition(&bad_cond, &context)
+            .expect("bad op on extension __online should warn");
+        assert_eq!(warn_issues.len(), 1);
+        assert_eq!(warn_issues[0].code, "VIRTUAL_METRIC_BAD_OPERATOR");
     }
 }

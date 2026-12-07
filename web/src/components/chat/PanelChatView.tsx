@@ -558,6 +558,12 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
             setResumedPendingPanel(persistedId)
           }
         }).catch(() => {})
+        api.getSession(persistedId).then(res => {
+          if (!initCancelled && res?.isCompacting === true) {
+            setIsCompacting(true)
+            setContextAction(prev => prev ?? { phase: "running" })
+          }
+        }).catch(() => {})
       }).catch(() => {
         if (initCancelled) return
         // Session no longer exists — clear the bucket; a fresh one (with the
@@ -952,7 +958,15 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       } else {
         setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
       }
-      toast({ title: t("errors.sendMessage"), variant: "destructive" })
+      const isCompactingReject =
+        ack.status === "rejected" && ack.reason === "session_compacting"
+      if (isCompactingReject) {
+        setIsCompacting(true)
+        setContextAction(prev => prev ?? { phase: "running" })
+        toast({ title: t("chat:errors.sessionCompacting") })
+      } else {
+        toast({ title: t("errors.sendMessage"), variant: "destructive" })
+      }
     })
     requestAnimationFrame(() => {
       const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
@@ -1009,6 +1023,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     if (!sid || isCompacting || isStreaming) return
     setIsCompacting(true)
     setContextAction({ phase: "running" })
+    let keepCompacting = false
     try {
       const r = await api.compactSession(sid)
       if (r.summarizedMessages > 0) {
@@ -1021,12 +1036,23 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         phase: "done",
         summarizedCount: r.summarizedMessages,
       })
-    } catch {
-      setContextAction({ phase: "failed" })
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e)
+      if (msg.includes("SESSION_COMPACTING")) {
+        keepCompacting = true
+        toast({ title: t("chat:errors.sessionCompacting") })
+      } else {
+        setContextAction({ phase: "failed" })
+        if (msg.includes("SESSION_STREAMING")) {
+          toast({ title: t("chat:errors.sessionStreaming"), variant: "destructive" })
+        }
+      }
     } finally {
-      setIsCompacting(false)
+      if (!keepCompacting) {
+        setIsCompacting(false)
+      }
     }
-  }, [isCompacting, isStreaming])
+  }, [isCompacting, isStreaming, toast, t])
 
   const handleClearContext = useCallback(async () => {
     const sid = panelSessionIdRef.current

@@ -132,6 +132,8 @@
   "loading": "加载中...",
   "errors": {
     "sendMessage": "发送消息失败",
+    "sessionCompacting": "上下文正在压缩中，请稍候完成后重试。",
+    "sessionStreaming": "当前回复正在生成，请完成后再压缩上下文。",
     "retry": "重试",
     "llmError": "LLM 服务错误",
     "dismiss": "关闭"
