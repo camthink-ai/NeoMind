@@ -404,12 +404,15 @@ pub(crate) fn decide_no_tool(
         let directive =
             crate::agent::narration_nudge_prompt_for_mode(lang_hint, policy.native_tools)
                 .to_string();
-        let tool_choice =
-            if !policy.no_execution_requested && !policy.greeting_input && !policy.guards_disabled {
-                Some(ToolChoice::Required)
-            } else {
-                None
-            };
+        let tool_choice = if !policy.no_execution_requested
+            && !policy.greeting_input
+            && !policy.guards_disabled
+            && (!task.has_successful_mutations || task.has_active_unfinished_op)
+        {
+            Some(ToolChoice::Required)
+        } else {
+            None
+        };
         return PolicyDecision {
             action: NextAction::ForceToolRound {
                 kind,
@@ -651,6 +654,53 @@ mod tests {
                 kind: GuardKind::ForeshadowContinue,
                 tool_choice: Some(ToolChoice::Required),
                 reason: "active_task_unfinished_op",
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn post_mutation_retry_skips_tool_choice_required_unless_unfinished_op() {
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = true;
+
+        // Mutation already succeeded and no unfinished op -> keep ForceToolRound
+        // advisory (`tool_choice: None`) so the model isn't forced into a redundant write.
+        let mut mut_done = TaskStateView::default();
+        mut_done.has_successful_mutations = true;
+        mut_done.has_active_unfinished_op = false;
+        let d_done = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &mut_done,
+            &default_policy(),
+            "创建规则",
+            "",
+        );
+        assert!(matches!(
+            d_done.action,
+            NextAction::ForceToolRound {
+                tool_choice: None,
+                ..
+            }
+        ));
+
+        // Mutation succeeded earlier, but an unfinished op remains -> require tool call.
+        let mut mut_unfinished = TaskStateView::default();
+        mut_unfinished.has_successful_mutations = true;
+        mut_unfinished.has_active_unfinished_op = true;
+        let d_unfinished = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &mut_unfinished,
+            &default_policy(),
+            "创建规则并绑定",
+            "",
+        );
+        assert!(matches!(
+            d_unfinished.action,
+            NextAction::ForceToolRound {
+                tool_choice: Some(ToolChoice::Required),
                 ..
             }
         ));

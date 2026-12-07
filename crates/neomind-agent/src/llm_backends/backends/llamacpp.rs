@@ -345,6 +345,23 @@ impl LlamaCppRuntime {
                         }
                     }
                 }
+                if !supports_object_named
+                    && matches!(choice, ToolChoice::Required | ToolChoice::Named(_))
+                {
+                    // llama-server's GBNF grammar for tool_choice="required" +
+                    // enable_thinking=true + unbounded max_tokens can stall small
+                    // thinking models in multi-minute reasoning loops; disable
+                    // thinking and bound completion length on forced tool rounds.
+                    req_body["chat_template_kwargs"]["enable_thinking"] =
+                        serde_json::json!(false);
+                    if req_body
+                        .get("max_tokens")
+                        .and_then(|v| v.as_u64())
+                        .is_none_or(|m| m > 1024)
+                    {
+                        req_body["max_tokens"] = serde_json::json!(1024);
+                    }
+                }
             }
         }
 
@@ -1010,15 +1027,6 @@ impl LlmRuntime for LlamaCppRuntime {
             "stream_options": { "include_usage": true },
         });
         apply_thinking_override(&mut req_body, &input.params);
-        let content_grace = think_grace_for_request(&req_body);
-
-        tracing::info!(
-            endpoint = %url,
-            model = %model,
-            message_count = msg_count,
-            has_tools = input.tools.as_ref().is_some_and(|t| !t.is_empty()),
-            "llama.cpp generate_stream: sending request"
-        );
 
         if !model.is_empty() {
             req_body["model"] = serde_json::json!(model);
@@ -1036,11 +1044,22 @@ impl LlmRuntime for LlamaCppRuntime {
             req_body["max_tokens"] = serde_json::json!(max_tokens);
         }
 
-        // Tools & tool_choice
+        // Tools & tool_choice (must precede `think_grace_for_request` because
+        // forced tool_choice on llama-server disables thinking).
         self.apply_tools_and_tool_choice(
             &mut req_body,
             input.tools.as_deref(),
             input.tool_choice.as_ref(),
+        );
+        let content_grace = think_grace_for_request(&req_body);
+
+        tracing::info!(
+            endpoint = %url,
+            model = %model,
+            message_count = msg_count,
+            has_tools = input.tools.as_ref().is_some_and(|t| !t.is_empty()),
+            tool_choice = ?input.tool_choice,
+            "llama.cpp generate_stream: sending request"
         );
 
         // Capture max_context for error reporting inside spawned task
@@ -2803,6 +2822,8 @@ mod kv_cache_hit_telemetry_tests {
         llama_rt.apply_tools_and_tool_choice(&mut body_req, Some(&tools), Some(&ToolChoice::Required));
         assert_eq!(body_req["tool_choice"], "required");
         assert_eq!(body_req["tools"].as_array().unwrap().len(), 2);
+        assert_eq!(body_req["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(body_req["max_tokens"], 1024);
 
         let mut body_named = serde_json::json!({});
         llama_rt.apply_tools_and_tool_choice(
@@ -2814,6 +2835,8 @@ mod kv_cache_hit_telemetry_tests {
         let narrowed = body_named["tools"].as_array().unwrap();
         assert_eq!(narrowed.len(), 1);
         assert_eq!(narrowed[0]["function"]["name"], "shell");
+        assert_eq!(body_named["chat_template_kwargs"]["enable_thinking"], false);
+        assert_eq!(body_named["max_tokens"], 1024);
 
         // 2) RK neomind-rkllm-server endpoint sends object format & keeps all tools.
         let rk_rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b-rk1828"))
@@ -2830,6 +2853,7 @@ mod kv_cache_hit_telemetry_tests {
             serde_json::json!({"type": "function", "function": {"name": "shell"}})
         );
         assert_eq!(body_rk_named["tools"].as_array().unwrap().len(), 2);
+        assert!(body_rk_named.get("chat_template_kwargs").is_none());
 
         // 3) Unsupported function_calling omits tool_choice cleanly.
         let no_fc_rt = LlamaCppRuntime::new(LlamaCppConfig::new("legacy-model"))
