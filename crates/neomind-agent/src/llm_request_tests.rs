@@ -2062,10 +2062,13 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
         assert_eq!(params[2], Some(serde_json::json!({"city": "Xiamen"})));
     }
 
-    // Part B: NM-250 bounded 1x foreshadow_continue under default behavioral_guards=false.
+    // Part B: P1-c-3 bounded foreshadow_continue up to FORESHADOW_CONTINUE_MAX (3 retries -> 4 calls)
+    // under default behavioral_guards=false.
     let (iface_fs, requests_fs) = harness(vec![
         MockResponse::text("好的，我马上帮您查询设备状态："),
         MockResponse::text("我现在来查看一下设备情况："),
+        MockResponse::text("让我继续核对当前设备数据："),
+        MockResponse::text("接下来我将为您获取设备状态："),
     ])
     .await;
     let state_fs = Arc::new(tokio::sync::RwLock::new(
@@ -2093,8 +2096,8 @@ async fn p1_4_multimodal_unified_engine_multi_round_prepared_invoke_and_foreshad
     }
     assert_eq!(
         requests_fs.lock().unwrap().len(),
-        2,
-        "multimodal stream must trigger exactly 1 bounded foreshadow_continue"
+        4,
+        "multimodal stream must retry up to FORESHADOW_CONTINUE_MAX (3 retries -> 4 calls)"
     );
     assert!(
         notes.iter().any(|n| n.contains("本次未取得结果")),
