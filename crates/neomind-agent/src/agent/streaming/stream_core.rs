@@ -694,6 +694,8 @@ pub(super) fn drive_react_stream(
             // Track whether an incomplete tool call JSON was suppressed
             // (LLM stopped mid-JSON, e.g. hit backend token limit)
             let mut incomplete_tool_json = false;
+            let mut truncation_retries: usize = 0;
+            let mut truncation_retry_pending: Option<String> = None;
 
             // The list-only dead-end forced continuation fires AT MOST ONCE per
             // turn. Re-injecting every round while the condition holds traps the
@@ -950,6 +952,8 @@ pub(super) fn drive_react_stream(
                         + usize::from(agent_conclusion_redirect_sent);
                     let context_msg = if guide_recovery_this_round {
                         super::guard::guide_recovery_directive().to_string()
+                    } else if let Some(trunc_retry) = truncation_retry_pending.take() {
+                        trunc_retry
                     } else if let Some(nudge) = narration_nudge_pending.take() {
                         // Narration-collapse retry: a pointed nudge replaces the
                         // generic round prompt so the model can't pattern-match
@@ -1723,6 +1727,39 @@ pub(super) fn drive_react_stream(
                             tool_tokens,
                             max_context_tokens: llm_interface.max_context_length().await,
                         };
+                    }
+                }
+
+                let saw_finish_length = matches!(
+                    llm_interface.take_last_finish_reason().await,
+                    Some(neomind_core::llm::backend::FinishReason::Length)
+                );
+                if saw_finish_length && !tool_calls_detected {
+                    incomplete_tool_json = true;
+                    let can_retry_truncation = truncation_retries < 1
+                        && !guards_disabled
+                        && tool_iteration_count < MAX_TOOL_ITERATIONS - 1
+                        && turn_started_at.elapsed() < turn_wall_clock_budget
+                        && (yielded_up_to == 0 || buffer.trim().chars().count() < 200);
+                    if can_retry_truncation {
+                        truncation_retries += 1;
+                        tracing::warn!(
+                            round = tool_iteration_count + 1,
+                            "Stream hit finish_reason=length with no valid tool calls — retrying once concisely"
+                        );
+                        yield AgentEvent::progress(
+                            "Retrying after truncated response...".to_string(),
+                            "executing",
+                            0,
+                        );
+                        tool_iteration_count += 1;
+                        truncation_retry_pending = Some(
+                            "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer."
+                                .to_string(),
+                        );
+                        incomplete_tool_json = false;
+                        yield AgentEvent::IntermediateEnd;
+                        continue 'multi_round_loop;
                     }
                 }
 
@@ -3754,8 +3791,13 @@ pub(super) fn drive_react_stream(
                         } else {
                             raw_response.as_str()
                         };
+                        let native_tools = llm_interface.supports_native_tools().await;
                         narration_nudge_pending = Some(
-                            crate::agent::narration_nudge_prompt(nudge_lang_hint).to_string(),
+                            crate::agent::narration_nudge_prompt_for_mode(
+                                nudge_lang_hint,
+                                native_tools,
+                            )
+                            .to_string(),
                         );
                         yield AgentEvent::IntermediateEnd;
                         continue 'multi_round_loop;

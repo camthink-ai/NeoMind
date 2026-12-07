@@ -591,28 +591,46 @@ pub fn user_requested_no_execution(msg: &str) -> bool {
 ///
 /// ONE language per call, chosen from the narration being corrected (see
 /// [`narration_nudge_prompt`]) — never both at once.
-const NARRATION_NUDGE_PROMPT_ZH: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
+const NARRATION_NUDGE_PROMPT_ZH_TEXT_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
 1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即调用所需工具（直接发起工具调用，或仅输出工具调用数组：[{\"name\":\"工具名\",\"arguments\":{...}}]），不要输出其他解释文字。\n\
 2. 如果不需要任何工具，就不要输出空数组 []，直接用文字给用户完整的最终答复。";
 
-const NARRATION_NUDGE_PROMPT_EN: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
+const NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
 1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool now (via a direct tool call or ONLY the JSON array [{\"name\":\"...\",\"arguments\":{...}}]) with no extra prose.\n\
 2. If no tool is needed, do NOT output an empty array \"[]\" — give the user the complete final answer as plain text.";
 
+const NARRATION_NUDGE_PROMPT_ZH_NATIVE_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
+1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即通过原生工具调用发起所需工具，不要输出其他解释文字。\n\
+2. 如果不需要任何工具，直接用文字给用户完整的最终答复。";
+
+const NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
+1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool directly via tool calling now with no extra prose.\n\
+2. If no tool is needed, give the user the complete final answer as plain text.";
+
 /// Pick the nudge prompt in the same language as `language_hint` (the
-/// narration that triggered the guard), so the model continues in the
-/// conversation's language.
-pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
-    if text_prefers_chinese(language_hint) {
-        NARRATION_NUDGE_PROMPT_ZH
-    } else {
-        NARRATION_NUDGE_PROMPT_EN
+/// narration that triggered the guard), using single-format instructions
+/// (`native_tools == true` omits the raw JSON-array syntax).
+pub fn narration_nudge_prompt_for_mode(language_hint: &str, native_tools: bool) -> &'static str {
+    let zh = text_prefers_chinese(language_hint);
+    match (zh, native_tools) {
+        (true, true) => NARRATION_NUDGE_PROMPT_ZH_NATIVE_TOOLS,
+        (true, false) => NARRATION_NUDGE_PROMPT_ZH_TEXT_TOOLS,
+        (false, true) => NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS,
+        (false, false) => NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS,
     }
+}
+
+/// Legacy compatibility wrapper (text-tools mode). Prefer
+/// [`narration_nudge_prompt_for_mode`].
+pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
+    narration_nudge_prompt_for_mode(language_hint, false)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{is_narration_without_action, user_requested_no_execution};
+    use super::{
+        is_narration_without_action, narration_nudge_prompt_for_mode, user_requested_no_execution,
+    };
 
     #[test]
     fn no_execution_catches_consulting_and_no_tool_prompts_without_blocking_actions() {
@@ -653,5 +671,19 @@ mod tests {
         assert!(!is_narration_without_action(
             "已完成核对，共找到 3 台设备：\n- dev-01: 在线（温度 24.5°C）\n- dev-02: 离线\n- dev-03: 在线（电量 92%）"
         ));
+    }
+
+    #[test]
+    fn native_tools_nudge_omits_json_array_fallback_syntax() {
+        let zh_native = narration_nudge_prompt_for_mode("我来查看一下。", true);
+        assert!(!zh_native.contains("[{\"name\""));
+        assert!(!zh_native.contains("[]"));
+
+        let en_native = narration_nudge_prompt_for_mode("Let me check.", true);
+        assert!(!en_native.contains("[{\"name\""));
+        assert!(!en_native.contains("[]"));
+
+        let zh_text = narration_nudge_prompt_for_mode("我来查看一下。", false);
+        assert!(zh_text.contains("[{\"name\""));
     }
 }

@@ -618,6 +618,9 @@ pub struct LlmInterface {
     /// Last prompt token count from the most recent stream response.
     /// Updated in-band when the stream completes.
     last_prompt_tokens: Arc<tokio::sync::Mutex<Option<u32>>>,
+    /// Last finish reason reported by the most recent stream response (e.g.
+    /// `FinishReason::Length` on token-limit truncation).
+    last_finish_reason: Arc<tokio::sync::Mutex<Option<neomind_core::llm::backend::FinishReason>>>,
     /// Last *raw* (uncalibrated) full-prompt estimate paired with the next
     /// measured `prompt_eval` observation (S3-3 EWMA calibration).
     last_raw_prompt_estimate: Arc<tokio::sync::Mutex<Option<usize>>>,
@@ -803,6 +806,7 @@ impl LlmInterface {
             backend_defaults: Arc::new(RwLock::new(None)),
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
+            last_finish_reason: Arc::new(tokio::sync::Mutex::new(None)),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
             last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
@@ -858,6 +862,7 @@ impl LlmInterface {
             backend_defaults: Arc::new(RwLock::new(None)),
             temperature_override: Arc::new(RwLock::new(None)),
             last_prompt_tokens: Arc::new(tokio::sync::Mutex::new(None)),
+            last_finish_reason: Arc::new(tokio::sync::Mutex::new(None)),
             last_raw_prompt_estimate: Arc::new(tokio::sync::Mutex::new(None)),
             last_dispatched_calibrated_estimate: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             prompt_calibration: Arc::new(tokio::sync::RwLock::new(
@@ -909,6 +914,29 @@ impl LlmInterface {
 
     pub async fn take_last_prompt_tokens(&self) -> Option<u32> {
         self.last_prompt_tokens.lock().await.take()
+    }
+
+    /// Take and clear the most recent stream finish reason (if reported).
+    pub async fn take_last_finish_reason(
+        &self,
+    ) -> Option<neomind_core::llm::backend::FinishReason> {
+        self.last_finish_reason.lock().await.take()
+    }
+
+    /// Whether the active runtime supports native tool/function calling
+    /// (as opposed to text-based JSON-array tool fallback).
+    pub async fn supports_native_tools(&self) -> bool {
+        if let Ok(runtime) = self.get_runtime().await {
+            return runtime.capabilities().function_calling;
+        }
+        if self.uses_instance_manager() {
+            if let Some(manager) = &self.instance_manager {
+                if let Some(instance) = manager.get_active_instance() {
+                    return instance.capabilities.supports_tools;
+                }
+            }
+        }
+        false
     }
 
     /// Remember the raw (uncalibrated) prompt estimate for the next measured
@@ -2056,6 +2084,12 @@ impl LlmInterface {
                 .iter()
                 .any(|inst| inst.capabilities.supports_multimodal);
         }
+        if let Some(manager) = crate::llm_backends::try_get_instance_manager() {
+            return manager
+                .list_instances()
+                .iter()
+                .any(|inst| inst.capabilities.supports_multimodal);
+        }
         false
     }
 
@@ -2598,6 +2632,7 @@ impl LlmInterface {
         user_message: impl Into<String>,
         thinking_override: Option<bool>,
     ) -> AgentResult<ChatResponse> {
+        *self.last_finish_reason.lock().await = None;
         let user_message = user_message.into();
         let _permit = self.limiter.acquire().await;
         let _fg_guard = ForegroundChatGuard::acquire();
@@ -3304,6 +3339,7 @@ impl LlmInterface {
         _restore_thinking: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         // Check early before user_message is moved into the messages vec.
+        *self.last_finish_reason.lock().await = None;
         let has_user_images = user_message.has_images();
 
         let model_arc = Arc::clone(&self.model);
@@ -3543,6 +3579,7 @@ impl LlmInterface {
         let fg_guard = ForegroundChatGuard::acquire();
         let wrapped_stream = PermitStream::new(stream, permit);
         let token_tracker = self.last_prompt_tokens.clone();
+        let finish_tracker = self.last_finish_reason.clone();
         let iface = self.clone();
 
         // Convert stream
@@ -3552,7 +3589,12 @@ impl LlmInterface {
             while let Some(result) = futures::StreamExt::next(&mut stream).await {
                 match result {
                     Ok((content, is_thinking)) => {
-                        let (clean, is_thinking, tokens) = extract_token_marker(&content, is_thinking);
+                        let (clean, saw_len) = extract_finish_length_marker(&content, is_thinking);
+                        if saw_len {
+                            *finish_tracker.lock().await =
+                                Some(neomind_core::llm::backend::FinishReason::Length);
+                        }
+                        let (clean, is_thinking, tokens) = extract_token_marker(&clean, is_thinking);
                         if let Some(t) = tokens {
                             // Record invalid (0/MAX) too — End must not look like
                             // missing usage. ContextUsage UI gates on plausible.
@@ -3599,6 +3641,7 @@ impl LlmInterface {
         task_message: Option<&str>,
         exclude_skill: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        *self.last_finish_reason.lock().await = None;
         let user_message = user_message.into();
 
         let model_arc = Arc::clone(&self.model);
@@ -3949,6 +3992,7 @@ impl LlmInterface {
         let llm_retry = llm.clone();
         let limiter_retry = self.limiter.clone();
         let token_tracker = self.last_prompt_tokens.clone();
+        let finish_tracker = self.last_finish_reason.clone();
         let raw_estimate_tracker = self.last_raw_prompt_estimate.clone();
         let iface = self.clone();
         let initial_history_count = history_before_trim.len();
@@ -3962,7 +4006,12 @@ impl LlmInterface {
             while let Some(result) = futures::StreamExt::next(&mut stream).await {
                 match result {
                     Ok((content, is_thinking)) => {
-                        let (clean, is_thinking, tokens) = extract_token_marker(&content, is_thinking);
+                        let (clean, saw_len) = extract_finish_length_marker(&content, is_thinking);
+                        if saw_len {
+                            *finish_tracker.lock().await =
+                                Some(neomind_core::llm::backend::FinishReason::Length);
+                        }
+                        let (clean, is_thinking, tokens) = extract_token_marker(&clean, is_thinking);
                         if let Some(t) = tokens {
                             *token_tracker.lock().await = Some(t);
                             iface.bind_measured_prompt_tokens(t);
@@ -4193,6 +4242,19 @@ pub(crate) fn extract_skill_id_from_result(result_str: &str) -> String {
 /// Preserves meter kinds: `Some(0)` / `Some(u32::MAX)` mean invalid
 /// (reported but unusable); `None` means usage was never reported. Do not
 /// collapse invalid → None — that incorrectly opens truncation auto-compact.
+fn extract_finish_length_marker(content: &str, is_thinking: bool) -> (String, bool) {
+    if is_thinking {
+        return (content.to_string(), false);
+    }
+    const MARKER: &str = "\n__NEOMIND_FINISH:length__";
+    const BARE_MARKER: &str = "__NEOMIND_FINISH:length__";
+    if content.contains(BARE_MARKER) {
+        let stripped = content.replace(MARKER, "").replace(BARE_MARKER, "");
+        return (stripped, true);
+    }
+    (content.to_string(), false)
+}
+
 fn extract_token_marker(content: &str, is_thinking: bool) -> (String, bool, Option<u32>) {
     if is_thinking {
         return (content.to_string(), is_thinking, None);

@@ -994,3 +994,106 @@ async fn test_anthropic_stream_forwards_thinking_delta_and_filters_text_delta() 
     assert_eq!(thinking, "Deep thought.Hidden</think>");
     assert_eq!(content, "Final text.");
 }
+
+#[tokio::test]
+async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args() {
+    use futures::StreamExt;
+
+    // 1) finish_reason = "length" with accumulated tool call MUST NOT emit any tool call JSON
+    //    (even at [DONE]), and MUST emit FINISH_LENGTH_MARKER.
+    let sse_len = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"command\\\":\\\"date\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .to_string();
+    let (addr1, _srv1) = spawn_mock_http_server("text/event-stream", sse_len);
+    let rt1 = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr1}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let chunks1: Vec<_> = rt1
+        .generate_stream(LlmInput::new("hi"))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    let body1: String = chunks1
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .filter(|(_, t)| !t)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert!(!body1.contains("\"shell\""), "partial tool call leaked: {body1}");
+    assert!(
+        body1.contains("__NEOMIND_FINISH:length__"),
+        "expected length marker in {body1}"
+    );
+
+    // 2) Normal tool_calls finish with malformed non-empty args drops that call rather than `{}`.
+    let sse_bad = concat!(
+        "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_bad\",\"function\":{\"name\":\"shell\",\"arguments\":\"{broken\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n",
+    )
+    .to_string();
+    let (addr2, _srv2) = spawn_mock_http_server("text/event-stream", sse_bad);
+    let rt2 = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr2}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let chunks2: Vec<_> = rt2
+        .generate_stream(LlmInput::new("hi"))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    let body2: String = chunks2
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .filter(|(_, t)| !t)
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert!(!body2.contains("call_bad"), "malformed tool call leaked: {body2}");
+    assert!(body2.contains("__NEOMIND_FINISH:length__"));
+
+    // 3) Mid-body disconnect after streaming starts MUST NOT trigger a second HTTP request.
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr3 = listener.local_addr().unwrap();
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = hits.clone();
+    let _srv3 = tokio::spawn(async move {
+        if let Ok((mut sock, _)) = listener.accept().await {
+            hits_clone.fetch_add(1, Ordering::SeqCst);
+            let mut buf = [0u8; 2048];
+            let _ = sock.read(&mut buf).await;
+            let partial = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n41\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"Hello \"}}]}\n\n\r\n";
+            let _ = sock.write_all(partial.as_bytes()).await;
+            let _ = sock.flush().await;
+            drop(sock); // abrupt mid-body close
+        }
+    });
+    let rt3 = CloudRuntime::new(
+        CloudConfig::custom("sk-test", format!("http://{addr3}/v1")).with_model("spark-test"),
+    )
+    .unwrap();
+    let chunks3: Vec<_> = rt3
+        .generate_stream(LlmInput::new("hi"))
+        .await
+        .unwrap()
+        .collect()
+        .await;
+    assert_eq!(hits.load(Ordering::SeqCst), 1, "mid-body disconnect must not retry");
+    let visible3: String = chunks3
+        .iter()
+        .filter_map(|r| r.as_ref().ok())
+        .map(|(s, _)| s.as_str())
+        .collect();
+    assert!(visible3.contains("Hello "));
+}

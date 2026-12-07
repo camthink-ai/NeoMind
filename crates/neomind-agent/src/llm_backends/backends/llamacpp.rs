@@ -782,26 +782,40 @@ impl LlmRuntime for LlamaCppRuntime {
         // Build response text, including tool calls if present
         let mut response_text = clean_content;
 
-        // Handle tool calls
-        let native_tool_calls = if let Some(ref tool_calls) = choice.message.tool_calls {
+        let truncated_finish = choice.finish_reason == "length";
+        // Handle tool calls — never emit partial or malformed calls on length truncation
+        let native_tool_calls = if truncated_finish {
+            if choice
+                .message
+                .tool_calls
+                .as_ref()
+                .is_some_and(|t| !t.is_empty())
+            {
+                tracing::warn!(
+                    "llama.cpp non-stream: dropping tool calls due to finish_reason=length"
+                );
+            }
+            None
+        } else if let Some(ref tool_calls) = choice.message.tool_calls {
             if !tool_calls.is_empty() {
                 tracing::debug!("llama.cpp: received {} native tool calls", tool_calls.len());
-                let tool_calls_json: Vec<serde_json::Value> = tool_calls
-                    .iter()
-                    .map(|tc| {
-                        let args: serde_json::Value = serde_json::from_str(&tc.function.arguments)
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        serde_json::json!({
-                            "id": tc.id,
-                            "name": tc.function.name,
-                            "arguments": args
-                        })
-                    })
-                    .collect();
-                // Keep text serialization for backward compat
-                let json_str = serde_json::to_string(&tool_calls_json).unwrap_or_default();
-                response_text.push_str(&json_str);
-                Some(tool_calls_json)
+                let (tool_calls_json, _) = crate::llm_backends::backends::collect_valid_tool_calls(
+                    tool_calls.iter().map(|tc| {
+                        (
+                            tc.id.as_deref(),
+                            Some(tc.function.name.as_str()),
+                            tc.function.arguments.as_str(),
+                        )
+                    }),
+                    false,
+                );
+                if !tool_calls_json.is_empty() {
+                    let json_str = serde_json::to_string(&tool_calls_json).unwrap_or_default();
+                    response_text.push_str(&json_str);
+                    Some(tool_calls_json)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -974,68 +988,50 @@ impl LlmRuntime for LlamaCppRuntime {
         let read_idle_timeout = self.config.timeout();
 
         tokio::spawn(async move {
-            let mut req_builder = client.post(&url).json(&req_body);
-            if let Some(ref key) = api_key {
-                req_builder = req_builder.bearer_auth(key);
-            }
-
-            // Model-loading gate (mirrors the non-stream path): on 503
-            // "Loading model" wait for /health (≤60s) and resend once —
-            // a freshly switched builtin backend is loading, not broken.
-            let mut result = req_builder.send().await;
-            // Take ownership only when the gate actually fires; every path
-            // through the block either returns or reassigns `result`, so the
-            // match below always sees a valid value.
-            let gate_needed = matches!(
-                &result,
-                Ok(r) if r.status() == reqwest::StatusCode::SERVICE_UNAVAILABLE
-            );
-            if gate_needed {
-                let resp = match result {
-                    Ok(r) => r,
-                    Err(_) => unreachable!("gate only fires on Ok"),
-                };
-                let status_now = resp.status();
-                let body_text = resp.text().await.unwrap_or_default();
-                if is_model_loading(status_now, &body_text) {
-                    tracing::info!("llama.cpp model still loading (stream) — waiting for readiness (up to 60s)");
-                    let base = url
-                        .trim_end_matches('/')
-                        .trim_end_matches("/v1/chat/completions")
-                        .to_string();
-                    if wait_for_llama_model_ready(
-                        &client,
-                        &base,
-                        &api_key,
-                        std::time::Duration::from_secs(60),
-                    )
-                    .await
-                    {
-                        let mut rb = client.post(&url).json(&req_body);
-                        if let Some(ref key) = api_key {
-                            rb = rb.bearer_auth(key);
-                        }
-                        result = rb.send().await;
-                    } else {
-                        let _ = tx
-                            .send(Err(LlmError::Generation(
-                                "llama.cpp API error 503: model still loading after 60s"
-                                    .to_string(),
-                            )))
-                            .await;
-                        return;
+            let result = crate::llm_backends::backends::send_stream_with_retry(
+                || {
+                    let mut rb = client.post(&url).json(&req_body);
+                    if let Some(ref key) = api_key {
+                        rb = rb.bearer_auth(key);
                     }
-                } else {
-                    let _ = tx
-                        .send(Err(LlmError::Generation(format!(
-                            "llama.cpp API error {}: {}",
-                            status_now.as_u16(),
-                            body_text
-                        ))))
-                        .await;
-                    return;
-                }
-            }
+                    rb
+                },
+                None,
+                crate::llm_backends::backends::DEFAULT_STREAM_RETRY_BACKOFFS,
+                || tx.is_closed(),
+                |body_text| {
+                    let client = client.clone();
+                    let url = url.clone();
+                    let api_key = api_key.clone();
+                    let body_owned = body_text.to_string();
+                    async move {
+                        if is_model_loading(reqwest::StatusCode::SERVICE_UNAVAILABLE, &body_owned) {
+                            tracing::info!(
+                                "llama.cpp model still loading (stream) — waiting for readiness (up to 60s)"
+                            );
+                            let base = url
+                                .trim_end_matches('/')
+                                .trim_end_matches("/v1/chat/completions")
+                                .to_string();
+                            if wait_for_llama_model_ready(
+                                &client,
+                                &base,
+                                &api_key,
+                                std::time::Duration::from_secs(60),
+                            )
+                            .await
+                            {
+                                crate::llm_backends::backends::Loading503Outcome::ReadyRetry
+                            } else {
+                                crate::llm_backends::backends::Loading503Outcome::TimedOut
+                            }
+                        } else {
+                            crate::llm_backends::backends::Loading503Outcome::NotLoading
+                        }
+                    }
+                },
+            )
+            .await;
 
             match result {
                 Ok(response) => {
@@ -1045,51 +1041,6 @@ impl LlmRuntime for LlamaCppRuntime {
                         "llama.cpp generate_stream: received response"
                     );
 
-                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        let _ = tx
-                            .send(Err(LlmError::Generation("Rate limited by API".to_string())))
-                            .await;
-                        return;
-                    }
-
-                    if !status.is_success() {
-                        let body = response.text().await.unwrap_or_default();
-
-                        // Check for context overflow and return specific error for retry
-                        if body.contains("exceed_context_size_error") {
-                            let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
-                            let err_obj = parsed.as_ref().and_then(|v| v.get("error"));
-                            let prompt_tokens = err_obj
-                                .and_then(|e| e.get("n_prompt_tokens"))
-                                .and_then(|t| t.as_u64())
-                                .unwrap_or(0)
-                                as usize;
-                            // Prefer server-reported n_ctx over cached value —
-                            // see non-stream path above for rationale.
-                            let max_context = err_obj
-                                .and_then(|e| e.get("n_ctx"))
-                                .and_then(|t| t.as_u64())
-                                .map(|n| n as usize)
-                                .unwrap_or(max_context_capture);
-                            let _ = tx
-                                .send(Err(LlmError::ContextOverflow {
-                                    prompt_tokens,
-                                    max_context,
-                                }))
-                                .await;
-                            return;
-                        }
-
-                        let _ = tx
-                            .send(Err(LlmError::Generation(format!(
-                                "llama.cpp API error {}: {}",
-                                status.as_u16(),
-                                body
-                            ))))
-                            .await;
-                        return;
-                    }
-
                     let mut stream = response.bytes_stream();
                     let mut buffer = Vec::new();
                     // Repairs think markers the server misrouted into the
@@ -1097,11 +1048,13 @@ impl LlmRuntime for LlamaCppRuntime {
                     // response, flushed at [DONE] and again as a backstop.
                     // Grace hold only when this request disabled thinking.
                     let mut content_filter = ThinkContentFilter::with_grace(content_grace);
-                    // Accumulate tool calls across chunks
-                    let mut accumulated_tool_calls: std::collections::HashMap<
+                    // Accumulate tool calls across chunks (BTreeMap preserves index order)
+                    let mut accumulated_tool_calls: std::collections::BTreeMap<
                         u32,
                         AccumulatedToolCall,
-                    > = std::collections::HashMap::new();
+                    > = std::collections::BTreeMap::new();
+                    // Track finish_reason=length so [DONE] never flushes partial calls
+                    let mut saw_length_truncation = false;
                     // Safety cutoff for external llama-server instances running without
                     // --reasoning-budget: if the model emits 32k+ thinking chars with no
                     // visible content or tool calls (above stream_core's 28k ceiling),
@@ -1142,27 +1095,34 @@ impl LlmRuntime for LlamaCppRuntime {
                                         if !visible.is_empty() {
                                             let _ = tx.send(Ok((visible, false))).await;
                                         }
-                                        // Flush any accumulated tool calls
+                                        // Flush any accumulated tool calls ONLY when not truncated
                                         if !accumulated_tool_calls.is_empty() {
-                                            let tool_calls_json: Vec<serde_json::Value> =
-                                                accumulated_tool_calls
-                                                    .values()
-                                                    .map(|tc| {
-                                                        let args: serde_json::Value =
-                                                            serde_json::from_str(&tc.arguments)
-                                                                .unwrap_or_else(|_| {
-                                                                    serde_json::json!({})
-                                                                });
-                                                        serde_json::json!({
-                                                            "id": tc.id,
-                                                            "name": tc.name,
-                                                            "arguments": args
-                                                        })
-                                                    })
-                                                    .collect();
-                                            let json_str = serde_json::to_string(&tool_calls_json)
-                                                .unwrap_or_default();
-                                            let _ = tx.send(Ok((json_str, false))).await;
+                                            let (tool_calls_json, bad) =
+                                                crate::llm_backends::backends::collect_valid_tool_calls(
+                                                    accumulated_tool_calls.values().map(|tc| {
+                                                        (
+                                                            tc.id.as_deref(),
+                                                            tc.name.as_deref(),
+                                                            tc.arguments.as_str(),
+                                                        )
+                                                    }),
+                                                    saw_length_truncation,
+                                                );
+                                            accumulated_tool_calls.clear();
+                                            if !tool_calls_json.is_empty() {
+                                                let json_str = serde_json::to_string(&tool_calls_json)
+                                                    .unwrap_or_default();
+                                                let _ = tx.send(Ok((json_str, false))).await;
+                                            }
+                                            if bad && tool_calls_json.is_empty() {
+                                                let _ = tx
+                                                    .send(Ok((
+                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                            .to_string(),
+                                                        false,
+                                                    )))
+                                                    .await;
+                                            }
                                         }
                                         let _ = tx.send(Ok((String::new(), false))).await;
                                         continue;
@@ -1279,34 +1239,56 @@ impl LlmRuntime for LlamaCppRuntime {
                                                     break;
                                                 }
 
-                                                // Check for finish reason - flush tool calls
-                                                if choice.finish_reason.as_deref()
-                                                    == Some("tool_calls")
+                                                let finish = choice.finish_reason.as_deref();
+                                                if finish == Some("length") {
+                                                    saw_length_truncation = true;
+                                                    if !accumulated_tool_calls.is_empty() {
+                                                        tracing::warn!(
+                                                            count = accumulated_tool_calls.len(),
+                                                            "llama.cpp stream: dropping partial tool call(s) on finish_reason=length"
+                                                        );
+                                                        accumulated_tool_calls.clear();
+                                                    }
+                                                    let _ = tx
+                                                        .send(Ok((
+                                                            crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                                .to_string(),
+                                                            false,
+                                                        )))
+                                                        .await;
+                                                } else if finish == Some("tool_calls")
                                                     && !accumulated_tool_calls.is_empty()
                                                 {
-                                                    let tool_calls_json: Vec<serde_json::Value> =
-                                                        accumulated_tool_calls
-                                                            .values()
-                                                            .map(|tc| {
-                                                                let args: serde_json::Value =
-                                                                    serde_json::from_str(
-                                                                        &tc.arguments,
+                                                    let (tool_calls_json, bad) =
+                                                        crate::llm_backends::backends::collect_valid_tool_calls(
+                                                            accumulated_tool_calls.values().map(
+                                                                |tc| {
+                                                                    (
+                                                                        tc.id.as_deref(),
+                                                                        tc.name.as_deref(),
+                                                                        tc.arguments.as_str(),
                                                                     )
-                                                                    .unwrap_or_else(|_| {
-                                                                        serde_json::json!({})
-                                                                    });
-                                                                serde_json::json!({
-                                                                    "id": tc.id,
-                                                                    "name": tc.name,
-                                                                    "arguments": args
-                                                                })
-                                                            })
-                                                            .collect();
-                                                    let json_str =
-                                                        serde_json::to_string(&tool_calls_json)
-                                                            .unwrap_or_default();
-                                                    let _ = tx.send(Ok((json_str, false))).await;
+                                                                },
+                                                            ),
+                                                            false,
+                                                        );
                                                     accumulated_tool_calls.clear();
+                                                    if !tool_calls_json.is_empty() {
+                                                        let json_str = serde_json::to_string(
+                                                            &tool_calls_json,
+                                                        )
+                                                        .unwrap_or_default();
+                                                        let _ =
+                                                            tx.send(Ok((json_str, false))).await;
+                                                    } else if bad {
+                                                        let _ = tx
+                                                            .send(Ok((
+                                                                crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                                    .to_string(),
+                                                                false,
+                                                            )))
+                                                            .await;
+                                                    }
                                                 }
                                             }
                                         }
@@ -1338,12 +1320,62 @@ impl LlmRuntime for LlamaCppRuntime {
                     }
                     log_think_filter_stats(&content_filter);
                 }
-                Err(e) => {
-                    tracing::error!(
-                        error = %e,
-                        "llama.cpp generate_stream: HTTP request failed"
-                    );
-                    let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
+                Err(err) => {
+                    let llm_err = match err {
+                        crate::llm_backends::backends::StreamConnectError::HttpStatus {
+                            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+                            ..
+                        } => LlmError::Generation("Rate limited by API".to_string()),
+                        crate::llm_backends::backends::StreamConnectError::HttpStatus {
+                            status,
+                            body,
+                        } => {
+                            if body.contains("exceed_context_size_error") {
+                                let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
+                                let err_obj = parsed.as_ref().and_then(|v| v.get("error"));
+                                let prompt_tokens = err_obj
+                                    .and_then(|e| e.get("n_prompt_tokens"))
+                                    .and_then(|t| t.as_u64())
+                                    .unwrap_or(0)
+                                    as usize;
+                                let max_context = err_obj
+                                    .and_then(|e| e.get("n_ctx"))
+                                    .and_then(|t| t.as_u64())
+                                    .map(|n| n as usize)
+                                    .unwrap_or(max_context_capture);
+                                LlmError::ContextOverflow {
+                                    prompt_tokens,
+                                    max_context,
+                                }
+                            } else {
+                                LlmError::Generation(format!(
+                                    "llama.cpp API error {}: {}",
+                                    status.as_u16(),
+                                    body
+                                ))
+                            }
+                        }
+                        crate::llm_backends::backends::StreamConnectError::LoadingTimedOut => {
+                            LlmError::Generation(
+                                "llama.cpp API error 503: model still loading after 60s"
+                                    .to_string(),
+                            )
+                        }
+                        crate::llm_backends::backends::StreamConnectError::HeaderTimeout => {
+                            LlmError::Generation(
+                                "Timed out waiting for llama.cpp response headers".to_string(),
+                            )
+                        }
+                        crate::llm_backends::backends::StreamConnectError::Network(msg) => {
+                            tracing::error!(
+                                error = %msg,
+                                "llama.cpp generate_stream: HTTP request failed"
+                            );
+                            LlmError::Network(msg)
+                        }
+                        crate::llm_backends::backends::StreamConnectError::Cancelled => return,
+                    };
+                    let _ = tx.send(Err(llm_err)).await;
                 }
             }
         });
@@ -2575,5 +2607,82 @@ mod kv_cache_hit_telemetry_tests {
             next_api[4].reasoning_content.as_deref(),
             Some(long_raw.as_str())
         );
+    }
+
+    #[tokio::test]
+    async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args() {
+        use futures::StreamExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        async fn spawn_sse(sse: String) -> (std::net::SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let h = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = [0u8; 2048];
+                let _ = sock.read(&mut buf).await;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\n\r\n{}",
+                    sse.len(),
+                    sse
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+                let _ = sock.shutdown().await;
+            });
+            (addr, h)
+        }
+
+        let sse_len = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"shell\",\"arguments\":\"{\\\"cmd\\\":\\\"ls\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}]}\n\n",
+            "data: [DONE]\n\n",
+        )
+        .to_string();
+        let (addr1, _h1) = spawn_sse(sse_len).await;
+        let rt1 = LlamaCppRuntime::new(
+            LlamaCppConfig::new("sparkx2.6-1.7b").with_endpoint(format!("http://{addr1}")),
+        )
+        .unwrap();
+        let chunks1: Vec<_> = rt1
+            .generate_stream(neomind_core::llm::backend::LlmInput::new("hi"))
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        let body1: String = chunks1
+            .iter()
+            .filter_map(|r| r.as_ref().ok())
+            .filter(|(_, t)| !t)
+            .map(|(s, _)| s.as_str())
+            .collect();
+        assert!(!body1.contains("\"shell\""), "partial tool call leaked: {body1}");
+        assert!(body1.contains("__NEOMIND_FINISH:length__"));
+
+        let sse_bad = concat!(
+            "data: {\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_bad\",\"function\":{\"name\":\"shell\",\"arguments\":\"{bad\"}}]}}]}\n\n",
+            "data: {\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+            "data: [DONE]\n\n",
+        )
+        .to_string();
+        let (addr2, _h2) = spawn_sse(sse_bad).await;
+        let rt2 = LlamaCppRuntime::new(
+            LlamaCppConfig::new("sparkx2.6-1.7b").with_endpoint(format!("http://{addr2}")),
+        )
+        .unwrap();
+        let chunks2: Vec<_> = rt2
+            .generate_stream(neomind_core::llm::backend::LlmInput::new("hi"))
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        let body2: String = chunks2
+            .iter()
+            .filter_map(|r| r.as_ref().ok())
+            .filter(|(_, t)| !t)
+            .map(|(s, _)| s.as_str())
+            .collect();
+        assert!(!body2.contains("call_bad"), "malformed tool call leaked: {body2}");
+        assert!(body2.contains("__NEOMIND_FINISH:length__"));
     }
 }

@@ -224,7 +224,8 @@ pub(crate) fn keep_images_on_recent_user_msgs(max_context: Option<usize>) -> usi
 /// narration nudge prompt live in `neomind-llm-loop` (shared with the standalone
 /// agent runtime); re-exported so existing paths are unchanged.
 pub use neomind_llm_loop::narration_guard::{
-    is_narration_without_action, narration_nudge_prompt, text_prefers_chinese,
+    is_narration_without_action, narration_nudge_prompt, narration_nudge_prompt_for_mode,
+    text_prefers_chinese,
     user_requested_no_execution,
 };
 

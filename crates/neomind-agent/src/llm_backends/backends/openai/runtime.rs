@@ -61,6 +61,36 @@ async fn emit_filtered_pair(
     }
 }
 
+fn stream_connect_error_to_llm_error(
+    err: crate::llm_backends::backends::StreamConnectError,
+) -> Option<LlmError> {
+    use crate::llm_backends::backends::StreamConnectError;
+    match err {
+        StreamConnectError::HttpStatus {
+            status: reqwest::StatusCode::TOO_MANY_REQUESTS,
+            body,
+        } => {
+            tracing::warn!(
+                "Rate limited (429) response body: {}",
+                &body[..body.floor_char_boundary(500)]
+            );
+            Some(LlmError::Generation("Rate limited by API".to_string()))
+        }
+        StreamConnectError::HttpStatus { status, body } => Some(LlmError::Api {
+            status: status.as_u16(),
+            body,
+        }),
+        StreamConnectError::Network(msg) => Some(LlmError::Network(msg)),
+        StreamConnectError::HeaderTimeout => Some(LlmError::Generation(
+            "Timed out waiting for streaming response headers".to_string(),
+        )),
+        StreamConnectError::LoadingTimedOut => {
+            Some(LlmError::Generation("Model still loading".to_string()))
+        }
+        StreamConnectError::Cancelled => None,
+    }
+}
+
 fn stream_header_timeout() -> std::time::Duration {
     // Edge deployments can pair the platform with slow local backends
     // (llama.cpp on shared GPUs); the previous hard-coded 30s silently
@@ -790,28 +820,41 @@ impl CloudRuntime {
         // Build response text, including tool calls if present
         let mut response_text = clean_content;
 
-        // Handle native tool calls from OpenAI - preserve JSON format to keep tool ID
-        let native_tool_calls = if let Some(ref tool_calls) = choice.message.tool_calls {
+        let truncated_finish = choice.finish_reason == "length";
+        // Handle native tool calls from OpenAI - preserve JSON format to keep tool ID.
+        // Never emit partial or malformed tool calls on length truncation.
+        let native_tool_calls = if truncated_finish {
+            if choice
+                .message
+                .tool_calls
+                .as_ref()
+                .is_some_and(|t| !t.is_empty())
+            {
+                tracing::warn!(
+                    "OpenAI non-stream: dropping tool calls due to finish_reason=length"
+                );
+            }
+            None
+        } else if let Some(ref tool_calls) = choice.message.tool_calls {
             if !tool_calls.is_empty() {
                 tracing::debug!("OpenAI: received {} native tool calls", tool_calls.len());
-                // Build JSON array to preserve tool IDs (OpenAI-compatible format)
-                let tool_calls_json: Vec<serde_json::Value> = tool_calls
-                    .iter()
-                    .map(|tc| {
-                        // Parse arguments from JSON string to Value
-                        let args: serde_json::Value = serde_json::from_str(&tc.function.arguments)
-                            .unwrap_or_else(|_| serde_json::json!({}));
-                        serde_json::json!({
-                            "id": tc.id,
-                            "name": tc.function.name,
-                            "arguments": args
-                        })
-                    })
-                    .collect();
-                // Keep text serialization for backward compat
-                let json_str = serde_json::to_string(&tool_calls_json).unwrap_or_default();
-                response_text.push_str(&json_str);
-                Some(tool_calls_json)
+                let (tool_calls_json, _) = crate::llm_backends::backends::collect_valid_tool_calls(
+                    tool_calls.iter().map(|tc| {
+                        (
+                            tc.id.as_deref(),
+                            Some(tc.function.name.as_str()),
+                            tc.function.arguments.as_str(),
+                        )
+                    }),
+                    false,
+                );
+                if !tool_calls_json.is_empty() {
+                    let json_str = serde_json::to_string(&tool_calls_json).unwrap_or_default();
+                    response_text.push_str(&json_str);
+                    Some(tool_calls_json)
+                } else {
+                    None
+                }
             } else {
                 None
             }
@@ -823,7 +866,7 @@ impl CloudRuntime {
         // upstream parser (e.g. llama.cpp fork) failed to populate `tool_calls`.
         // See `parse_xml_tool_calls` for the cause.
         let native_tool_calls =
-            if native_tool_calls.is_none() && response_text.contains("<tool_call>") {
+            if !truncated_finish && native_tool_calls.is_none() && response_text.contains("<tool_call>") {
                 let parsed = Self::parse_xml_tool_calls(&response_text);
                 if !parsed.is_empty() {
                     tracing::debug!(
@@ -1107,61 +1150,32 @@ impl CloudRuntime {
             // Acquire rate limit permit before making request
             rate_limiter.acquire(&rate_limit_key).await;
 
-            // Bound only the wait-for-HEADERS, not the whole request: a
-            // single-slot backend may queue a request and never send headers,
-            // but a long healthy generation must not be killed by a
-            // request-wide budget. 30s to receive headers, then the
-            // read-side idle timeout governs the body.
-            let send_fut = inner_client
-                .post(&url)
-                .header("Authorization", format!("Bearer {}", api_key))
-                .json(&request)
-                .send();
-            let send_result = tokio::time::timeout(stream_header_timeout(), send_fut).await;
-            let result: Result<_, LlmError> = match send_result {
-                Ok(Ok(r)) => Ok(r),
-                Ok(Err(e)) => Err(LlmError::Network(e.to_string())),
-                Err(_elapsed) => Err(LlmError::Generation(
-                    "Timed out waiting for streaming response headers".to_string(),
-                )),
-            };
+            let result = crate::llm_backends::backends::send_stream_with_retry(
+                || {
+                    inner_client
+                        .post(&url)
+                        .header("Authorization", format!("Bearer {}", api_key))
+                        .json(&request)
+                },
+                Some(stream_header_timeout()),
+                crate::llm_backends::backends::DEFAULT_STREAM_RETRY_BACKOFFS,
+                || tx.is_closed(),
+                |_| futures::future::ready(crate::llm_backends::backends::Loading503Outcome::NotLoading),
+            )
+            .await;
 
             match result {
                 Ok(response) => {
-                    let status = response.status();
-
-                    // Handle rate limit response — read body for debugging
-                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        let body = response.text().await.unwrap_or_default();
-                        tracing::warn!(
-                            "Rate limited (429) response body: {}",
-                            &body[..body.floor_char_boundary(500)]
-                        );
-                        let _ = tx
-                            .send(Err(LlmError::Generation("Rate limited by API".to_string())))
-                            .await;
-                        return;
-                    }
-
-                    if !status.is_success() {
-                        let body = response.text().await.unwrap_or_default();
-                        let _ = tx
-                            .send(Err(LlmError::Api {
-                                status: status.as_u16(),
-                                body,
-                            }))
-                            .await;
-                        return;
-                    }
-
                     let mut stream = response.bytes_stream();
                     let mut buffer = Vec::new();
                     let mut content_filter = ThinkContentFilter::with_grace(content_grace);
-                    // Accumulate tool calls across chunks
-                    let mut accumulated_tool_calls: std::collections::HashMap<
+                    // Accumulate tool calls across chunks (BTreeMap preserves chunk index order)
+                    let mut accumulated_tool_calls: std::collections::BTreeMap<
                         u32,
                         AccumulatedToolCall,
-                    > = std::collections::HashMap::new();
+                    > = std::collections::BTreeMap::new();
+                    // Track length truncation across chunks so [DONE] never flushes partial calls
+                    let mut saw_length_truncation = false;
                     // Accumulate content for fallback XML tool-call recovery at [DONE].
                     let mut accumulated_content = String::new();
 
@@ -1221,28 +1235,37 @@ impl CloudRuntime {
                                             Some(&mut accumulated_content),
                                         )
                                         .await;
-                                        // Flush any accumulated tool calls
+                                        // Flush accumulated tool calls ONLY when not truncated
                                         if !accumulated_tool_calls.is_empty() {
-                                            let tool_calls_json: Vec<serde_json::Value> =
-                                                accumulated_tool_calls
-                                                    .values()
-                                                    .map(|tc| {
-                                                        let args: serde_json::Value =
-                                                            serde_json::from_str(&tc.arguments)
-                                                                .unwrap_or_else(|_| {
-                                                                    serde_json::json!({})
-                                                                });
-                                                        serde_json::json!({
-                                                            "id": tc.id,
-                                                            "name": tc.name,
-                                                            "arguments": args
-                                                        })
-                                                    })
-                                                    .collect();
-                                            let json_str = serde_json::to_string(&tool_calls_json)
-                                                .unwrap_or_default();
-                                            let _ = tx.send(Ok((json_str, false))).await;
-                                        } else if accumulated_content.contains("<tool_call>") {
+                                            let (tool_calls_json, bad) =
+                                                crate::llm_backends::backends::collect_valid_tool_calls(
+                                                    accumulated_tool_calls.values().map(|tc| {
+                                                        (
+                                                            tc.id.as_deref(),
+                                                            tc.name.as_deref(),
+                                                            tc.arguments.as_str(),
+                                                        )
+                                                    }),
+                                                    saw_length_truncation,
+                                                );
+                                            accumulated_tool_calls.clear();
+                                            if !tool_calls_json.is_empty() {
+                                                let json_str = serde_json::to_string(&tool_calls_json)
+                                                    .unwrap_or_default();
+                                                let _ = tx.send(Ok((json_str, false))).await;
+                                            }
+                                            if bad && tool_calls_json.is_empty() {
+                                                let _ = tx
+                                                    .send(Ok((
+                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                            .to_string(),
+                                                        false,
+                                                    )))
+                                                    .await;
+                                            }
+                                        } else if !saw_length_truncation
+                                            && accumulated_content.contains("<tool_call>")
+                                        {
                                             // Fallback: upstream parser failed to populate
                                             // delta.tool_calls (preamble before <tool_call>
                                             // confused its content_before_tools), so recover
@@ -1335,39 +1358,56 @@ impl CloudRuntime {
                                                     }
                                                 }
 
-                                                // Check for finish reason - flush tool calls.
-                                                // Also flush on "length" (truncation) to recover
-                                                // partial tool calls instead of silently dropping them.
-                                                let should_flush = matches!(
-                                                    choice.finish_reason.as_deref(),
-                                                    Some("tool_calls") | Some("length")
-                                                ) && !accumulated_tool_calls
-                                                    .is_empty();
-
-                                                if should_flush {
-                                                    let tool_calls_json: Vec<serde_json::Value> =
-                                                        accumulated_tool_calls
-                                                            .values()
-                                                            .map(|tc| {
-                                                                let args: serde_json::Value =
-                                                                    serde_json::from_str(
-                                                                        &tc.arguments,
+                                                let finish = choice.finish_reason.as_deref();
+                                                if finish == Some("length") {
+                                                    saw_length_truncation = true;
+                                                    if !accumulated_tool_calls.is_empty() {
+                                                        tracing::warn!(
+                                                            count = accumulated_tool_calls.len(),
+                                                            "OpenAI stream: dropping partial tool call(s) on finish_reason=length"
+                                                        );
+                                                        accumulated_tool_calls.clear();
+                                                    }
+                                                    let _ = tx
+                                                        .send(Ok((
+                                                            crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                                .to_string(),
+                                                            false,
+                                                        )))
+                                                        .await;
+                                                } else if finish == Some("tool_calls")
+                                                    && !accumulated_tool_calls.is_empty()
+                                                {
+                                                    let (tool_calls_json, bad) =
+                                                        crate::llm_backends::backends::collect_valid_tool_calls(
+                                                            accumulated_tool_calls.values().map(
+                                                                |tc| {
+                                                                    (
+                                                                        tc.id.as_deref(),
+                                                                        tc.name.as_deref(),
+                                                                        tc.arguments.as_str(),
                                                                     )
-                                                                    .unwrap_or_else(|_| {
-                                                                        serde_json::json!({})
-                                                                    });
-                                                                serde_json::json!({
-                                                                    "id": tc.id,
-                                                                    "name": tc.name,
-                                                                    "arguments": args
-                                                                })
-                                                            })
-                                                            .collect();
-                                                    let json_str =
-                                                        serde_json::to_string(&tool_calls_json)
-                                                            .unwrap_or_default();
-                                                    let _ = tx.send(Ok((json_str, false))).await;
+                                                                },
+                                                            ),
+                                                            false,
+                                                        );
                                                     accumulated_tool_calls.clear();
+                                                    if !tool_calls_json.is_empty() {
+                                                        let json_str = serde_json::to_string(
+                                                            &tool_calls_json,
+                                                        )
+                                                        .unwrap_or_default();
+                                                        let _ =
+                                                            tx.send(Ok((json_str, false))).await;
+                                                    } else if bad {
+                                                        let _ = tx
+                                                            .send(Ok((
+                                                                crate::llm_backends::backends::FINISH_LENGTH_MARKER
+                                                                    .to_string(),
+                                                                false,
+                                                            )))
+                                                            .await;
+                                                    }
                                                 }
                                             }
                                         }
@@ -1385,8 +1425,10 @@ impl CloudRuntime {
                     emit_filtered_pair(&tx, repaired, visible, None).await;
                     content_filter.log_stats();
                 }
-                Err(e) => {
-                    let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
+                Err(err) => {
+                    if let Some(llm_err) = stream_connect_error_to_llm_error(err) {
+                        let _ = tx.send(Err(llm_err)).await;
+                    }
                 }
             }
         });
@@ -1420,52 +1462,24 @@ impl CloudRuntime {
             let rate_limit_key = format!("Anthropic:{:x}", hash_api_key(&api_key));
             rate_limiter.acquire(&rate_limit_key).await;
 
-            // Same as the openai streaming path: bound only the header wait
-            // (30s) with tokio::time, not the whole request (which would kill
-            // long healthy generations).
-            let send_fut = inner_client
-                .post(&url)
-                .header("x-api-key", &api_key)
-                .header("anthropic-version", "2023-06-01")
-                .header("content-type", "application/json")
-                .json(&request)
-                .send();
-            let send_result = tokio::time::timeout(stream_header_timeout(), send_fut).await;
-            let result: Result<_, LlmError> = match send_result {
-                Ok(Ok(r)) => Ok(r),
-                Ok(Err(e)) => Err(LlmError::Network(e.to_string())),
-                Err(_elapsed) => Err(LlmError::Generation(
-                    "Timed out waiting for streaming response headers".to_string(),
-                )),
-            };
+            let result = crate::llm_backends::backends::send_stream_with_retry(
+                || {
+                    inner_client
+                        .post(&url)
+                        .header("x-api-key", &api_key)
+                        .header("anthropic-version", "2023-06-01")
+                        .header("content-type", "application/json")
+                        .json(&request)
+                },
+                Some(stream_header_timeout()),
+                crate::llm_backends::backends::DEFAULT_STREAM_RETRY_BACKOFFS,
+                || tx.is_closed(),
+                |_| futures::future::ready(crate::llm_backends::backends::Loading503Outcome::NotLoading),
+            )
+            .await;
 
             match result {
                 Ok(response) => {
-                    let status = response.status();
-
-                    if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
-                        let body = response.text().await.unwrap_or_default();
-                        tracing::warn!(
-                            "Rate limited (429) non-streaming body: {}",
-                            &body[..body.floor_char_boundary(500)]
-                        );
-                        let _ = tx
-                            .send(Err(LlmError::Generation("Rate limited by API".to_string())))
-                            .await;
-                        return;
-                    }
-
-                    if !status.is_success() {
-                        let body = response.text().await.unwrap_or_default();
-                        let _ = tx
-                            .send(Err(LlmError::Api {
-                                status: status.as_u16(),
-                                body,
-                            }))
-                            .await;
-                        return;
-                    }
-
                     // If we get JSON instead of an event stream, it's an error wrapped in HTTP 200
                     let content_type = response
                         .headers()
@@ -1615,24 +1629,30 @@ impl CloudRuntime {
                                                         accumulated_tool_calls.remove(&index)
                                                     {
                                                         if name.is_some() {
-                                                            let args: serde_json::Value =
-                                                                serde_json::from_str(&args_json)
-                                                                    .unwrap_or_else(|_| {
-                                                                        serde_json::json!({})
-                                                                    });
-                                                            // Wrap in array format for consistent parsing with OpenAI format
-                                                            // This ensures detect_json_tool_calls can properly detect the tool call
-                                                            let tc_json = serde_json::json!([{
-                                                                "id": id,
-                                                                "name": name,
-                                                                "arguments": args
-                                                            }]);
-                                                            let json_str =
-                                                                serde_json::to_string(&tc_json)
-                                                                    .unwrap_or_default();
-                                                            let _ = tx
-                                                                .send(Ok((json_str, false)))
-                                                                .await;
+                                                            if let Some(args) = crate::llm_backends::backends::parse_tool_arguments_strict(&args_json, false) {
+                                                                let tc_json = serde_json::json!([{
+                                                                    "id": id,
+                                                                    "name": name,
+                                                                    "arguments": args
+                                                                }]);
+                                                                let json_str =
+                                                                    serde_json::to_string(&tc_json)
+                                                                        .unwrap_or_default();
+                                                                let _ = tx
+                                                                    .send(Ok((json_str, false)))
+                                                                    .await;
+                                                            } else {
+                                                                tracing::warn!(
+                                                                    tool = ?name,
+                                                                    "Anthropic stream: dropping malformed tool arguments instead of defaulting to {{}}"
+                                                                );
+                                                                let _ = tx
+                                                                    .send(Ok((
+                                                                        crate::llm_backends::backends::FINISH_LENGTH_MARKER.to_string(),
+                                                                        false,
+                                                                    )))
+                                                                    .await;
+                                                            }
                                                         }
                                                     }
                                                 }
@@ -1664,8 +1684,10 @@ impl CloudRuntime {
                     emit_filtered_pair(&tx, repaired, visible, None).await;
                     content_filter.log_stats();
                 }
-                Err(e) => {
-                    let _ = tx.send(Err(LlmError::Network(e.to_string()))).await;
+                Err(err) => {
+                    if let Some(llm_err) = stream_connect_error_to_llm_error(err) {
+                        let _ = tx.send(Err(llm_err)).await;
+                    }
                 }
             }
         });
