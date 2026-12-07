@@ -13,8 +13,8 @@ use std::sync::Arc;
 use futures::Stream;
 
 use super::stream_core::{
-    drive_react_stream, prepare_turn_history_and_budget, InitialStreamMode, PreparedTurn,
-    StreamSafeguards,
+    build_turn_context_and_sync_task_state, drive_react_stream, prepare_turn_history_and_budget,
+    InitialStreamMode, PreparedTurn, StreamSafeguards,
 };
 use crate::agent::types::{AgentEvent, AgentInternalState, AgentMessage, AgentMessageImage};
 use crate::error::{NeoMindError, Result};
@@ -41,14 +41,6 @@ pub async fn process_multimodal_stream_events_with_safeguards(
     // New user turn: clear transient skills, then accept user (G2 directives)
     // BEFORE the first model request — same contract as the text stream path.
     super::super::task_continuity::begin_user_turn_clear_transient_skills(&llm_interface).await;
-    let max_ctx_for_turn = llm_interface.max_context_length().await;
-    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
-    let turn_context = super::context::TurnContext::new_with_budget_opts(
-        conversation_summary.clone(),
-        summary_up_to_index,
-        Some((max_ctx_for_turn * 2) / 3),
-        replay_reasoning_for_turn,
-    );
     let user_message = user_message.to_string();
 
     // Build multimodal message content with images
@@ -104,20 +96,18 @@ pub async fn process_multimodal_stream_events_with_safeguards(
             .accept_user_message(user_msg, authorization, content_nodes)
             .call_site_turn
     };
-    {
+    let (turn_context, continuation_note) = {
         llm_interface.pin_turn_timestamp().await;
-        let (section, new_op_tools) = {
-            let state = internal_state.read().await;
-            (
-                state.task_state.to_prompt_section(),
-                state.task_state.tools_needing_new_operation_protocol(),
-            )
-        };
-        llm_interface.set_task_state_prompt(section).await;
-        llm_interface
-            .set_new_operation_protocol_tools(new_op_tools)
-            .await;
-    }
+        build_turn_context_and_sync_task_state(
+            &llm_interface,
+            &internal_state,
+            &user_message,
+            conversation_summary.clone(),
+            summary_up_to_index,
+            call_site_turn,
+        )
+        .await
+    };
 
     let PreparedTurn {
         history_for_llm,
@@ -129,6 +119,8 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         &user_message,
         conversation_summary.as_deref(),
         summary_up_to_index,
+        &turn_context,
+        continuation_note.as_deref(),
     )
     .await
     {

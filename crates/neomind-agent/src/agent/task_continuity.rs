@@ -2978,6 +2978,16 @@ pub fn is_authorize_new_operation_phrase(text: &str) -> bool {
     )
 }
 
+/// True when the user's message is a short continuation prompt (e.g. `"继续"`,
+/// `"continue"`, `"接着"`, `"resume"`).
+pub(crate) fn is_continuation_phrase(text: &str) -> bool {
+    matches!(parse_user_user_directive_continue(text), Some(TaskDirective::Continue))
+}
+
+fn parse_user_user_directive_continue(text: &str) -> Option<TaskDirective> {
+    parse_user_directive(text)
+}
+
 /// Parse a user utterance into an **explicit** control directive only.
 ///
 /// Round 1: ordinary text is a Turn (no SetGoal / no re-execute whitelist).
@@ -3021,9 +3031,20 @@ pub fn parse_user_directive(text: &str) -> Option<TaskDirective> {
     }
 
     // Continue — resume same operation; write facts stay gated.
+    let bare_continue = lower.trim_end_matches(['。', '！', '!', '.', '？', '?', '~', ' ']);
     if matches!(
-        lower.as_str(),
-        "继续" | "继续吧" | "请继续" | "continue" | "go on" | "keep going" | "please continue"
+        bare_continue,
+        "继续"
+            | "继续吧"
+            | "继续做"
+            | "请继续"
+            | "接着"
+            | "接着做"
+            | "continue"
+            | "go on"
+            | "keep going"
+            | "please continue"
+            | "resume"
     ) {
         return Some(TaskDirective::Continue);
     }

@@ -182,6 +182,78 @@ pub(super) struct PreparedTurn {
     pub first_call_without_feedback: bool,
 }
 
+pub(super) async fn build_turn_context_and_sync_task_state(
+    llm_interface: &Arc<LlmInterface>,
+    internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
+    user_message: &str,
+    conversation_summary: Option<String>,
+    summary_up_to_index: Option<u64>,
+    call_site_turn: u64,
+) -> (super::context::TurnContext, Option<String>) {
+    let max_ctx_for_turn = llm_interface.max_context_length().await;
+    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
+    let obs_mask_abs_cap = llm_interface.obs_mask_abs_cap().await;
+    let is_continue_phrase = crate::agent::task_continuity::is_continuation_phrase(user_message);
+
+    let (section, new_op_tools, prior_mem_len, continuation_note) = {
+        let state = internal_state.read().await;
+        let has_trailing_user = state
+            .memory
+            .last()
+            .is_some_and(|m| m.role == "user" && m.content.as_ref() == user_message);
+        let prior_len = state.memory.len().saturating_sub(usize::from(has_trailing_user));
+        let has_prior_work = prior_len > 0 || state.task_state.goal.is_some() || !state.task_state.operations.is_empty();
+        let is_continuation = is_continue_phrase && has_prior_work;
+
+        let mut section = state.task_state.to_prompt_section();
+        let mut cont_note = None;
+        if is_continuation {
+            let fact = state
+                .task_state
+                .build_summary_goal_status_fact_block(call_site_turn.saturating_sub(1), false);
+            let working = match (fact, section.as_deref()) {
+                (Some(f), _) => f,
+                (None, Some(s)) => s.to_string(),
+                (None, None) => {
+                    "## Continuation Context\nThe user asked to continue the unfinished request from the immediately preceding turn. Inspect the recent steps above and execute the remaining pending action or deliver the final answer without repeating completed writes.".to_string()
+                }
+            };
+            cont_note = Some(working.clone());
+            if let Some(existing) = section.as_mut() {
+                if !existing.contains(&working) {
+                    existing.push_str("\n\n");
+                    existing.push_str(&working);
+                }
+            } else {
+                section = Some(working);
+            }
+        }
+        (
+            section,
+            state.task_state.tools_needing_new_operation_protocol(),
+            if is_continuation || prior_len == 0 {
+                None
+            } else {
+                Some(prior_len)
+            },
+            cont_note,
+        )
+    };
+    llm_interface.set_task_state_prompt(section).await;
+    llm_interface
+        .set_new_operation_protocol_tools(new_op_tools)
+        .await;
+
+    let turn_context = super::context::TurnContext::new_with_budget_opts(
+        conversation_summary,
+        summary_up_to_index,
+        Some((max_ctx_for_turn * 2) / 3),
+        replay_reasoning_for_turn,
+    )
+    .with_small_model_context_opts(obs_mask_abs_cap, prior_mem_len);
+    (turn_context, continuation_note)
+}
+
 /// Shared turn-history preparation and dynamic context-window budget calculation
 /// used by both text and multimodal streaming entry points.
 pub(super) async fn prepare_turn_history_and_budget(
@@ -190,6 +262,8 @@ pub(super) async fn prepare_turn_history_and_budget(
     user_message: &str,
     conversation_summary: Option<&str>,
     summary_up_to_index: Option<u64>,
+    turn_context: &super::context::TurnContext,
+    continuation_note: Option<&str>,
 ) -> std::result::Result<PreparedTurn, AgentEventStream> {
     let state_guard = internal_state.read().await;
     let mut history_messages = state_guard.memory.clone();
@@ -277,7 +351,7 @@ pub(super) async fn prepare_turn_history_and_budget(
     let replay_reasoning = llm_interface.replays_reasoning().await;
     {
         let mut state_guard = internal_state.write().await;
-        super::context::apply_turn_observation_masking_with_replay(
+        super::context::apply_turn_observation_masking_with_opts(
             &mut history_messages,
             drained,
             conversation_summary,
@@ -285,6 +359,8 @@ pub(super) async fn prepare_turn_history_and_budget(
             effective_max,
             &mut state_guard,
             replay_reasoning,
+            turn_context.obs_mask_abs_cap,
+            turn_context.fold_prior_before_mem_idx,
         );
     }
 
@@ -303,8 +379,11 @@ pub(super) async fn prepare_turn_history_and_budget(
     if built.latest_tool_feedback_dropped {
         llm_interface.mark_history_window_dropped_latest_feedback();
     }
-    let history_for_llm: Vec<neomind_core::Message> =
+    let mut history_for_llm: Vec<neomind_core::Message> =
         built.messages.iter().map(|msg| msg.to_core()).collect();
+    if let Some(note) = continuation_note {
+        history_for_llm.push(neomind_core::Message::system(note));
+    }
 
     Ok(PreparedTurn {
         history_for_llm,
@@ -334,28 +413,16 @@ pub async fn process_stream_events_with_safeguards(
     // New user turn: drop transient skill bodies; TaskState (goal / writes)
     // survives on AgentInternalState (accept already applied directives).
     super::super::task_continuity::begin_user_turn_clear_transient_skills(&llm_interface).await;
-    {
-        let (section, new_op_tools) = {
-            let state = internal_state.read().await;
-            (
-                state.task_state.to_prompt_section(),
-                state.task_state.tools_needing_new_operation_protocol(),
-            )
-        };
-        llm_interface.set_task_state_prompt(section).await;
-        llm_interface
-            .set_new_operation_protocol_tools(new_op_tools)
-            .await;
-    }
-    let max_ctx_for_turn = llm_interface.max_context_length().await;
-    let replay_reasoning_for_turn = llm_interface.replays_reasoning().await;
-    let turn_context = super::context::TurnContext::new_with_budget_opts(
+    let user_message = user_message.to_string();
+    let (turn_context, continuation_note) = build_turn_context_and_sync_task_state(
+        &llm_interface,
+        &internal_state,
+        &user_message,
         conversation_summary.clone(),
         summary_up_to_index,
-        Some((max_ctx_for_turn * 2) / 3),
-        replay_reasoning_for_turn,
-    );
-    let user_message = user_message.to_string();
+        call_site_turn,
+    )
+    .await;
 
     // === INTENT RECOGNITION: Understand user intent before LLM call ===
     let classifier = IntentClassifier::default();
@@ -415,6 +482,8 @@ pub async fn process_stream_events_with_safeguards(
         &user_message,
         conversation_summary.as_deref(),
         summary_up_to_index,
+        &turn_context,
+        continuation_note.as_deref(),
     )
     .await
     {

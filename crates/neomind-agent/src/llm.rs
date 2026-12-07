@@ -1659,6 +1659,18 @@ impl LlmInterface {
         4_096 // Conservative default if LLM not ready
     }
 
+    /// Resolve the absolute observation-masking token watermark cap for the
+    /// active model (so small 1B–4B models start folding bulky tool outputs at
+    /// ~8K tokens instead of waiting until 65% of a 64K window).
+    pub async fn obs_mask_abs_cap(&self) -> Option<usize> {
+        let model_name = if let Ok(runtime) = self.get_runtime().await {
+            runtime.model_name().to_string()
+        } else {
+            self.model.read().await.clone().unwrap_or_default()
+        };
+        crate::agent::streaming::obs_mask_abs_cap_for_model(&model_name)
+    }
+
     /// Estimate the token overhead from system prompt + tool definitions.
     /// This is the non-history cost that must be deducted from the context window budget.
     pub async fn estimate_prompt_overhead_tokens(&self) -> usize {

@@ -14,6 +14,56 @@ pub(crate) const OBS_MASK_SKILL_MIN_BYTES: usize = 400;
 /// Bounded structural digest kept inline inside each masked observation placeholder.
 pub(crate) const OBS_MASK_DIGEST_MAX_CHARS: usize = 280;
 const MASKED_OBSERVATION_PREFIX: &str = "[masked observation:";
+/// Minimum byte length for folding prior-turn `--help` or failed tool results
+/// when transitioning to a new user turn.
+const OBS_MASK_PRIOR_NOISE_MIN_BYTES: usize = 300;
+const OBS_MASK_SMALL_MODEL_ABS_CAP: usize = 8_000;
+const OBS_MASK_MEDIUM_MODEL_ABS_CAP: usize = 16_000;
+
+/// Determine the absolute token watermark cap for reversible observation masking
+/// based on `NEOMIND_OBS_MASK_ABS_CAP` or the model's parameter scale.
+///
+/// Small models (≤ 4.5B, e.g. `sparkx2.6-1.7b`) declare large context windows
+/// (32K–64K) while their tool-calling accuracy degrades sharply past ~8K tokens
+/// of noisy tool outputs. Returns `None` for large models or explicit `"none"`.
+pub(crate) fn obs_mask_abs_cap_for_model(model_name: &str) -> Option<usize> {
+    obs_mask_abs_cap_for_model_with_env(
+        model_name,
+        std::env::var("NEOMIND_OBS_MASK_ABS_CAP").ok().as_deref(),
+    )
+}
+
+fn obs_mask_abs_cap_for_model_with_env(
+    model_name: &str,
+    env_override: Option<&str>,
+) -> Option<usize> {
+    if let Some(raw) = env_override {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed == "none" || trimmed == "off" || trimmed == "0" {
+            return None;
+        }
+        if let Ok(parsed) = trimmed.parse::<usize>() {
+            if parsed > 0 {
+                return Some(parsed);
+            }
+        }
+    }
+    let lower = model_name.to_ascii_lowercase();
+    for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
+        if let Some(num_str) = tok.strip_suffix('b') {
+            if let Ok(params_b) = num_str.parse::<f32>() {
+                if params_b <= 4.5 {
+                    return Some(OBS_MASK_SMALL_MODEL_ABS_CAP);
+                }
+                if params_b <= 14.5 {
+                    return Some(OBS_MASK_MEDIUM_MODEL_ABS_CAP);
+                }
+                return None;
+            }
+        }
+    }
+    None
+}
 
 /// Tokens occupied by the injected conversation summary system message.
 pub(crate) fn summary_budget_tokens(summary: Option<&str>) -> usize {
@@ -41,7 +91,7 @@ fn is_file_read_cached_window(msg: &AgentMessage) -> bool {
             })
 }
 
-fn is_maskable_tool_observation(msg: &AgentMessage) -> bool {
+fn is_maskable_tool_observation_with_min(msg: &AgentMessage, min_bytes: usize) -> bool {
     if msg.role != "tool" {
         return false;
     }
@@ -55,11 +105,19 @@ fn is_maskable_tool_observation(msg: &AgentMessage) -> bool {
     if is_file_read_cached_window(msg) {
         return false;
     }
-    body.len() >= OBS_MASK_MIN_BYTES
+    body.len() >= min_bytes
 }
 
-fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCache) -> bool {
-    if !is_maskable_tool_observation(msg) {
+fn is_maskable_tool_observation(msg: &AgentMessage) -> bool {
+    is_maskable_tool_observation_with_min(msg, OBS_MASK_MIN_BYTES)
+}
+
+fn mask_single_tool_observation_with_min(
+    msg: &mut AgentMessage,
+    cache: &mut LargeDataCache,
+    min_bytes: usize,
+) -> bool {
+    if !is_maskable_tool_observation_with_min(msg, min_bytes) {
         return false;
     }
     if msg.tool_call_name.as_deref() == Some("skill") {
@@ -92,6 +150,82 @@ fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCac
     };
     msg.content = masked.into();
     true
+}
+
+fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCache) -> bool {
+    mask_single_tool_observation_with_min(msg, cache, OBS_MASK_MIN_BYTES)
+}
+
+fn looks_like_help_tool_observation(messages: &[AgentMessage], idx: usize) -> bool {
+    let body = messages[idx].content.as_ref();
+    if (body.contains("Usage:") || body.contains("usage:"))
+        && (body.contains("Options:") || body.contains("Commands:") || body.contains("--help"))
+    {
+        return true;
+    }
+    if let Some(prev) = messages[..idx].iter().rev().find(|m| m.role == "assistant") {
+        if let Some(calls) = &prev.tool_calls {
+            let target_id = messages[idx].tool_call_id.as_deref();
+            for call in calls {
+                if target_id.is_some() && Some(call.id.as_str()) != target_id {
+                    continue;
+                }
+                let args_str = call.arguments.to_string();
+                if args_str.contains("--help") || args_str.contains(" -h") {
+                    return true;
+                }
+            }
+        }
+    }
+    false
+}
+
+fn looks_like_failed_tool_observation(body: &str) -> bool {
+    if crate::agent::history_select::tool_outcome_honesty(body)
+        == crate::agent::history_select::ToolOutcomeHonesty::Failed
+    {
+        return true;
+    }
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
+        if v.get("exit_code").and_then(|c| c.as_i64()).is_some_and(|c| c != 0) {
+            return true;
+        }
+        if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Deterministically fold noisy tool observations (`--help`, failed tool calls,
+/// and bulky outputs) from completed prior user turns before `prior_end_idx` in
+/// the cloned LLM request window (never mutating persisted `state.memory`).
+pub(crate) fn fold_prior_turn_tool_observations(
+    messages: &mut [AgentMessage],
+    unsummarized_start: usize,
+    prior_end_idx: usize,
+    cache: &mut LargeDataCache,
+) -> usize {
+    let end = prior_end_idx.min(messages.len());
+    let start = unsummarized_start.min(end);
+    let mut folded = 0usize;
+    for idx in start..end {
+        if messages[idx].role != "tool" {
+            continue;
+        }
+        let body = messages[idx].content.as_ref();
+        let is_help = looks_like_help_tool_observation(messages, idx);
+        let is_failed = looks_like_failed_tool_observation(body);
+        let min_bytes = if is_help || is_failed {
+            OBS_MASK_PRIOR_NOISE_MIN_BYTES
+        } else {
+            OBS_MASK_MIN_BYTES
+        };
+        if mask_single_tool_observation_with_min(&mut messages[idx], cache, min_bytes) {
+            folded += 1;
+        }
+    }
+    folded
 }
 
 /// Apply hysteresis-gated, deterministic reversible observation masking on a
@@ -131,6 +265,29 @@ pub(crate) fn apply_reversible_observation_masking_with_replay(
     keep_recent_tools: usize,
     cache: &mut LargeDataCache,
     replay_reasoning: bool,
+) -> usize {
+    apply_reversible_observation_masking_with_opts(
+        messages,
+        unsummarized_start,
+        mask_up_to,
+        history_budget,
+        keep_recent_tools,
+        cache,
+        replay_reasoning,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_reversible_observation_masking_with_opts(
+    messages: &mut [AgentMessage],
+    unsummarized_start: usize,
+    mask_up_to: &mut usize,
+    history_budget: usize,
+    keep_recent_tools: usize,
+    cache: &mut LargeDataCache,
+    replay_reasoning: bool,
+    obs_mask_abs_cap: Option<usize>,
 ) -> usize {
     if messages.is_empty() {
         *mask_up_to = 0;
@@ -179,7 +336,8 @@ pub(crate) fn apply_reversible_observation_masking_with_replay(
         .iter()
         .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
         .sum();
-    let watermark = (history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT)) / 100;
+    let pct_mark = (history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT)) / 100;
+    let watermark = obs_mask_abs_cap.map_or(pct_mark, |cap| pct_mark.min(cap));
     let batch_start = (*mask_up_to).max(clamped_start);
 
     if history_budget > 0
@@ -250,6 +408,31 @@ pub(crate) fn apply_turn_observation_masking_with_replay(
     state: &mut AgentInternalState,
     replay_reasoning: bool,
 ) -> usize {
+    apply_turn_observation_masking_with_opts(
+        messages,
+        drained,
+        summary,
+        adjusted_up_to,
+        budget,
+        state,
+        replay_reasoning,
+        None,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn apply_turn_observation_masking_with_opts(
+    messages: &mut [AgentMessage],
+    drained: usize,
+    summary: Option<&str>,
+    adjusted_up_to: Option<u64>,
+    budget: usize,
+    state: &mut AgentInternalState,
+    replay_reasoning: bool,
+    obs_mask_abs_cap: Option<usize>,
+    fold_prior_before_mem_idx: Option<usize>,
+) -> usize {
     let summary_tokens = summary_budget_tokens(summary);
     let history_budget = budget.saturating_sub(summary_tokens);
     let config = CompactionConfig::for_context_size(history_budget);
@@ -257,8 +440,18 @@ pub(crate) fn apply_turn_observation_masking_with_replay(
         .map(|u| (u as usize).saturating_add(1))
         .unwrap_or(0)
         .min(messages.len());
+    let mut prior_folded = 0usize;
+    if let Some(prior_end_mem) = fold_prior_before_mem_idx {
+        let local_prior_end = prior_end_mem.saturating_sub(drained).min(messages.len());
+        prior_folded = fold_prior_turn_tool_observations(
+            messages,
+            unsummarized_start,
+            local_prior_end,
+            &mut state.large_data_cache,
+        );
+    }
     let mut local_mask_up_to = state.observation_mask_up_to.saturating_sub(drained);
-    let masked = apply_reversible_observation_masking_with_replay(
+    let masked = apply_reversible_observation_masking_with_opts(
         messages,
         unsummarized_start,
         &mut local_mask_up_to,
@@ -266,11 +459,12 @@ pub(crate) fn apply_turn_observation_masking_with_replay(
         config.keep_recent_tool_results,
         &mut state.large_data_cache,
         replay_reasoning,
+        obs_mask_abs_cap,
     );
     state.observation_mask_up_to = state
         .observation_mask_up_to
         .max(local_mask_up_to.saturating_add(drained));
-    masked
+    masked + prior_folded
 }
 
 /// Result of a single tool execution with metadata
@@ -1592,6 +1786,8 @@ pub(crate) struct TurnContext {
     up_to: Option<u64>,
     cap_budget_hint: Option<usize>,
     replay_reasoning: bool,
+    pub(crate) obs_mask_abs_cap: Option<usize>,
+    pub(crate) fold_prior_before_mem_idx: Option<usize>,
 }
 impl TurnContext {
     #[cfg(test)]
@@ -1601,6 +1797,8 @@ impl TurnContext {
             up_to,
             cap_budget_hint: None,
             replay_reasoning: false,
+            obs_mask_abs_cap: None,
+            fold_prior_before_mem_idx: None,
         }
     }
 
@@ -1615,7 +1813,19 @@ impl TurnContext {
             up_to,
             cap_budget_hint,
             replay_reasoning,
+            obs_mask_abs_cap: None,
+            fold_prior_before_mem_idx: None,
         }
+    }
+
+    pub(crate) fn with_small_model_context_opts(
+        mut self,
+        obs_mask_abs_cap: Option<usize>,
+        fold_prior_before_mem_idx: Option<usize>,
+    ) -> Self {
+        self.obs_mask_abs_cap = obs_mask_abs_cap;
+        self.fold_prior_before_mem_idx = fold_prior_before_mem_idx;
+        self
     }
     /// Build the LLM history window. The returned bool is
     /// [`ContextWindowBuild::latest_tool_feedback_dropped`]: hard-budget
@@ -1647,7 +1857,7 @@ impl TurnContext {
         let up_to = crate::agent::adjust_summary_index_after_drain(self.up_to, drained);
         let max_ctx_hint = if budget <= 8_000 { Some(8_192) } else { None };
         crate::agent::strip_stale_images(&mut messages, max_ctx_hint);
-        apply_turn_observation_masking_with_replay(
+        apply_turn_observation_masking_with_opts(
             &mut messages,
             drained,
             self.summary.as_deref(),
@@ -1655,6 +1865,8 @@ impl TurnContext {
             budget,
             state,
             self.replay_reasoning,
+            self.obs_mask_abs_cap,
+            self.fold_prior_before_mem_idx,
         );
         let built = build_context_window_with_summary_marked_with_opts(
             &messages,
@@ -3136,5 +3348,130 @@ mod tests {
             b2.messages[0].content.as_ref(),
             "leading summary system message must stay byte-identical despite hard-budget eviction jitter"
         );
+    }
+
+    #[test]
+    fn obs_mask_abs_cap_scales_by_model_size_and_respects_override() {
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", None),
+            Some(8_000)
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("qwen3.5:4b", None),
+            Some(8_000)
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("qwen2.5-14b-instruct", None),
+            Some(16_000)
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("qwen3-32b", None),
+            None
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("claude-sonnet-4-6", None),
+            None
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", Some("6000")),
+            Some(6_000)
+        );
+        assert_eq!(
+            obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", Some("none")),
+            None
+        );
+    }
+
+    #[test]
+    fn small_model_abs_cap_triggers_masking_early_under_64k_window() {
+        let mut cache = LargeDataCache::new();
+        let big = "METRIC_DUMP ".repeat(900); // ~10.8KB (~2700+ tokens)
+        let mut messages = vec![
+            AgentMessage::user("u1"),
+            AgentMessage::assistant("a1"),
+            AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a2"),
+            AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a3"),
+            AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a4"),
+            AgentMessage::tool_result("shell", &big),
+        ];
+        // Under a 64K history_budget (50_000), 65% watermark is 32,500 — without
+        // abs_cap nothing masks here. With abs_cap=Some(8_000), older tool outputs mask!
+        let mut mask_up_to_no_cap = 0;
+        let count_no_cap = apply_reversible_observation_masking_with_opts(
+            &mut messages.clone(),
+            0,
+            &mut mask_up_to_no_cap,
+            50_000,
+            2,
+            &mut cache,
+            false,
+            None,
+        );
+        assert_eq!(count_no_cap, 0);
+
+        let mut mask_up_to_capped = 0;
+        let count_capped = apply_reversible_observation_masking_with_opts(
+            &mut messages,
+            0,
+            &mut mask_up_to_capped,
+            50_000,
+            2,
+            &mut cache,
+            false,
+            Some(8_000),
+        );
+        assert!(count_capped >= 2, "expected small-model abs cap to fold early, got {count_capped}");
+        assert!(messages[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
+    }
+
+    #[test]
+    fn new_turn_folds_prior_help_failed_and_bulky_outputs_without_mutating_memory() {
+        let mut state = AgentInternalState::new("fold-prior".into());
+        let help_out = format!(
+            "Usage: neomind device [OPTIONS] <COMMAND>\n\nOptions:\n{}\nCommands:\n  list\n  create",
+            "  --flag  description\n".repeat(20)
+        );
+        let failed_out = serde_json::json!({
+            "exit_code": 2,
+            "stderr": format!("error: unexpected argument '--foo' {}", "detail ".repeat(45))
+        })
+        .to_string();
+        let write_ok = "{\"success\":true,\"id\":\"dev-1\"}".to_string();
+
+        state.memory = vec![
+            AgentMessage::user("create device"),
+            AgentMessage::assistant("checking help"),
+            AgentMessage::tool_result("shell", &help_out),
+            AgentMessage::assistant("trying command"),
+            AgentMessage::tool_result("shell", &failed_out),
+            AgentMessage::assistant("succeeded"),
+            AgentMessage::tool_result("shell", &write_ok),
+            AgentMessage::assistant("Created dev-1."),
+            AgentMessage::user("what is weather?"),
+        ];
+
+        let mut window = state.memory[..8].to_vec();
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut window,
+            0,
+            None,
+            None,
+            50_000,
+            &mut state,
+            false,
+            Some(8_000),
+            Some(8),
+        );
+        assert_eq!(folded, 2, "expected --help and failed output to fold");
+        assert!(window[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert!(window[4].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert_eq!(window[6].content.as_ref(), write_ok);
+        assert_eq!(window[7].content.as_ref(), "Created dev-1.");
+        // Persisted state.memory must stay untouched.
+        assert_eq!(state.memory[2].content.as_ref(), help_out);
+        assert_eq!(state.memory[4].content.as_ref(), failed_out);
     }
 }

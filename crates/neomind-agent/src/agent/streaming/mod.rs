@@ -34,6 +34,7 @@ pub use neomind_core::llm::compaction::{CompactionConfig, MessagePriority};
 
 // Public API re-exports (preserving all original import paths)
 pub use cache::ToolResultCache;
+pub(crate) use context::obs_mask_abs_cap_for_model;
 pub use context::{
     align_end_to_tool_group_boundary, covered_protected_user_token_cap,
     estimate_post_summary_context_usage, partition_agent_groups, protected_user_indices,
