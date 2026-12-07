@@ -158,6 +158,8 @@ export function BuiltinModelWizard({
   const [importBusy, setImportBusy] = useState(false)
   const importFileRef = useRef<HTMLInputElement | null>(null)
   const [selectedModelId, setSelectedModelId] = useState<string | null>(null)
+  const [alsoInstallCompanionId, setAlsoInstallCompanionId] = useState<string | null>(null)
+  const [downloadingModelName, setDownloadingModelName] = useState<string | null>(null)
   // Model the ready-phase tiles describe: the installed one, else selection.
   const shownModel = models.find((m) => m.id === (status?.model_id ?? selectedModelId))
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -186,6 +188,9 @@ export function BuiltinModelWizard({
   // would otherwise yank an installed model's user straight back to 'ready'
   // before they can pick another one.
   const browsingPickerRef = useRef(false)
+  const queuedCompanionIdRef = useRef<string | null>(null)
+  const launchingDownloadRef = useRef(false)
+  const refreshedAfterDownloadRef = useRef(false)
   // Monotonic download-session counter. Incremented on every download click;
   // in-flight status polls stamp the session they started under and their
   // responses are dropped when a NEWER session exists. Without this, a poll
@@ -195,6 +200,7 @@ export function BuiltinModelWizard({
   const downloadSessionRef = useRef(0)
 
   const failWith = (action: RetryAction, error: unknown) => {
+    queuedCompanionIdRef.current = null
     setRetryAction(action)
     setErrorMsg(extractErrorMessage(error))
     setPhase('error')
@@ -232,6 +238,11 @@ export function BuiltinModelWizard({
       downloadFailedRef.current = false
       browsingPickerRef.current = startInPicker
       wsProgressAtRef.current = 0
+      queuedCompanionIdRef.current = null
+      launchingDownloadRef.current = false
+      refreshedAfterDownloadRef.current = false
+      setAlsoInstallCompanionId(null)
+      setDownloadingModelName(null)
       setErrorMsg(null)
       setPhase(startInPicker ? 'idle' : status?.installed ? 'ready' : 'loading')
     }
@@ -272,11 +283,13 @@ export function BuiltinModelWizard({
       } else if (d.status === 'cancelled') {
         // User-cancelled: back to the picker. The partial file is kept
         // server-side (resume on re-download of the same model).
+        queuedCompanionIdRef.current = null
         setPhase('idle')
       } else if (d.status === 'error') {
         // Mid-download failure: surface it NOW. The poll reports not_configured
         // (manifest unwritten), so without this branch the wizard would sit in
         // downloading with frozen progress then silently reset to idle.
+        queuedCompanionIdRef.current = null
         downloadFailedRef.current = true
         setRetryAction('download')
         setErrorMsg(d.error ?? t('plugins:llm.builtinDownloadFailed'))
@@ -390,6 +403,57 @@ export function BuiltinModelWizard({
     }
   }, [t, reloadModels])
 
+  // Open-catalog local channel: register a local GGUF (path on the server's
+  // filesystem — the desktop app shares the host FS). On success the model
+  // is installed + spawned; refresh the picker and select it.
+  const handleStartDownload = useCallback(async (
+    modelId?: string,
+    opts?: { queueCompanionId?: string | null; retryOnBusy?: boolean },
+  ) => {
+    setErrorMsg(null)
+    downloadFailedRef.current = false
+    browsingPickerRef.current = false
+    if (opts?.queueCompanionId !== undefined) {
+      queuedCompanionIdRef.current = opts.queueCompanionId
+    }
+    const targetDef = models.find((m) => m.id === modelId)
+    setDownloadingModelName(
+      targetDef
+        ? t(`plugins:llm.models.${targetDef.id}.name`, { defaultValue: targetDef.name })
+        : null,
+    )
+    downloadSessionRef.current += 1
+    completedAtRef.current = 0
+    refreshedAfterDownloadRef.current = false
+    launchingDownloadRef.current = true
+    setProgress({ percent: null, downloadedBytes: 0, totalBytes: null })
+    sawDownloadingRef.current = true
+    setPhase('downloading')
+    try {
+      let res = await api.downloadBuiltinLlm(modelId)
+      if (res.already_running && opts?.retryOnBusy) {
+        for (let attempt = 0; attempt < 3 && res.already_running; attempt++) {
+          await new Promise((r) => window.setTimeout(r, 600))
+          res = await api.downloadBuiltinLlm(modelId)
+        }
+      }
+      // Already-installed model: the server declines to re-run the download
+      // (which used to cycle a fake "downloading 0%" ceremony). Jump straight
+      // to ready — a true re-download is delete-model + download. Fetch
+      // status directly so the ready transition is immediate, not poll-lagged.
+      if (res.already_installed) {
+        sawDownloadingRef.current = false
+        fetchCache.invalidate('llmBackends')
+        setStatus(await api.getBuiltinLlmStatus())
+        return
+      }
+    } catch (error) {
+      failWith('download', error)
+    } finally {
+      launchingDownloadRef.current = false
+    }
+  }, [models, t])
+
   // Derive phase + progress from the polled status.
   useEffect(() => {
     if (!open || !status) return
@@ -415,6 +479,7 @@ export function BuiltinModelWizard({
       // Manifest read failed / server reports an error state. The poll has no
       // error message field, so surface a generic message (a specific one from
       // the live WS error event, if any, is preserved via downloadFailedRef).
+      queuedCompanionIdRef.current = null
       downloadFailedRef.current = true
       setRetryAction('download')
       setErrorMsg((e) => e ?? t('plugins:llm.builtinDownloadFailed'))
@@ -423,24 +488,15 @@ export function BuiltinModelWizard({
     }
 
     if (s.installed) {
-      // User is browsing the picker (switch model) — leave them there; a
-      // poll snapshot of the already-installed model must not bounce the
-      // UI back to 'ready'. The guard clears on download start / reopen.
-      if (browsingPickerRef.current) return
+      // User is browsing the picker (switch model) or a chained companion
+      // download is mid-launch — don't bounce back to 'ready'.
+      if (browsingPickerRef.current || launchingDownloadRef.current) return
       if (completedAtRef.current === 0) completedAtRef.current = Date.now()
       setProgress({
         percent: 100,
         downloadedBytes: s.downloaded_bytes ?? 0,
         totalBytes: s.total_bytes,
       })
-      // Model is on disk but the bundled server isn't up yet — the post-
-      // download spawn (incl. a first-time llama-server runtime download) is
-      // still in flight. Show "starting" for at most 90s; a spawn that failed
-      // permanently leaves status at 'stopped' forever, and an endless
-      // spinner with no error is worse than landing on ready (which carries
-      // the restart-engine button for exactly this case). A deliberately
-      // stopped engine never enters this window — there is no spawn to wait
-      // for; ready (with its start button) is the destination immediately.
       if (
         sawDownloadingRef.current &&
         !activatedRef.current &&
@@ -450,6 +506,25 @@ export function BuiltinModelWizard({
       ) {
         setPhase('starting')
         return
+      }
+      if (
+        sawDownloadingRef.current &&
+        s.server_state === 'running' &&
+        queuedCompanionIdRef.current
+      ) {
+        const nextCompanionId = queuedCompanionIdRef.current
+        queuedCompanionIdRef.current = null
+        setAlsoInstallCompanionId(null)
+        void handleStartDownload(nextCompanionId, { retryOnBusy: true })
+        return
+      }
+      if (
+        sawDownloadingRef.current &&
+        s.server_state === 'running' &&
+        !refreshedAfterDownloadRef.current
+      ) {
+        refreshedAfterDownloadRef.current = true
+        reloadModels()
       }
       // 下载完成自动激活 — but only when nothing else is active ("有后端不抢")
       // and only when the bundled server is actually running (activating a
@@ -468,42 +543,7 @@ export function BuiltinModelWizard({
     if (!downloadFailedRef.current) {
       setPhase('idle')
     }
-  }, [status, open, hasActiveBackend, handleActivate])
-
-  // Open-catalog local channel: register a local GGUF (path on the server's
-  // filesystem — the desktop app shares the host FS). On success the model
-  // is installed + spawned; refresh the picker and select it.
-  const handleStartDownload = async (modelId?: string) => {
-    setErrorMsg(null)
-    downloadFailedRef.current = false
-    browsingPickerRef.current = false
-    try {
-      const res = await api.downloadBuiltinLlm(modelId)
-      // Already-installed model: the server declines to re-run the download
-      // (which used to cycle a fake "downloading 0%" ceremony). Jump straight
-      // to ready — a true re-download is delete-model + download. Fetch
-      // status directly so the ready transition is immediate, not poll-lagged.
-      if (res.already_installed) {
-        sawDownloadingRef.current = false
-        // A switch may have happened (files on disk → pointer + respawn) —
-        // drop the chat dropdown's cached backend list.
-        fetchCache.invalidate('llmBackends')
-        setStatus(await api.getBuiltinLlmStatus())
-        return
-      }
-      // New/resumed download: bump the session (in-flight polls from before
-      // the click are dropped as stale), clear the previous session's
-      // progress, and optimistically switch to the downloading phase; live
-      // WS events supply real progress numbers (and the poll confirms/resumes
-      // if the socket is not delivering).
-      downloadSessionRef.current += 1
-      setProgress({ percent: null, downloadedBytes: 0, totalBytes: null })
-      sawDownloadingRef.current = true
-      setPhase('downloading')
-    } catch (error) {
-      failWith('download', error)
-    }
-  }
+  }, [status, open, hasActiveBackend, handleActivate, handleStartDownload, reloadModels, t])
 
   // Multi-model coexistence: switching to an already-downloaded model is
   // pointer + respawn (seconds, zero bytes re-downloaded) — never the old
@@ -735,7 +775,12 @@ export function BuiltinModelWizard({
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                             <span className="text-mini leading-snug">
                               {t('plugins:llm.builtinMemLow', {
-                                min: (m.min_ram_mb / 1024).toFixed(0),
+                                min: (() => {
+                                  const minMb = m.min_ram_mb
+                                  return minMb >= 1024 && minMb % 1024 === 0
+                                    ? (minMb / 1024).toFixed(0)
+                                    : (minMb / 1024).toFixed(1)
+                                })(),
                               })}
                             </span>
                           </div>
@@ -836,15 +881,34 @@ export function BuiltinModelWizard({
                                 {t('common:delete', 'Delete')}
                               </Button>
                             ) : (
-                              <Button
-                                size="sm"
-                                disabled={m.eligible === false}
-                                className="h-7 px-3 text-xs sm:h-7"
-                                onClick={() => handleStartDownload(m.id)}
-                              >
-                                <Download className="mr-1 h-3 w-3" />
-                                {t('plugins:llm.companionInstall')}
-                              </Button>
+                              <div className="flex shrink-0 items-center gap-2">
+                                {!models.find((c) => c.id === selectedModelId && c.role !== 'vlm')?.installed && (
+                                  <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-xs text-muted-foreground">
+                                    <input
+                                      type="checkbox"
+                                      className="h-3.5 w-3.5 rounded border-border accent-primary"
+                                      checked={alsoInstallCompanionId === m.id}
+                                      disabled={m.eligible === false}
+                                      onChange={(e) =>
+                                        setAlsoInstallCompanionId(e.target.checked ? m.id : null)
+                                      }
+                                    />
+                                    <span>{t('plugins:llm.companionInclude')}</span>
+                                  </label>
+                                )}
+                                <Button
+                                  size="sm"
+                                  disabled={m.eligible === false}
+                                  className="h-7 px-3 text-xs sm:h-7"
+                                  onClick={() => {
+                                    queuedCompanionIdRef.current = null
+                                    void handleStartDownload(m.id)
+                                  }}
+                                >
+                                  <Download className="mr-1 h-3 w-3" />
+                                  {t('plugins:llm.companionInstall')}
+                                </Button>
+                              </div>
                             )}
                           </div>
                         )
@@ -860,6 +924,18 @@ export function BuiltinModelWizard({
                   // delete-and-redownload path that no longer exists).
                   const sel = models.find((m) => m.id === selectedModelId)
                   const activeId = status?.active_model ?? status?.model_id
+                  const effectiveQueueCompanionId =
+                    sel?.vision !== true &&
+                    alsoInstallCompanionId &&
+                    models.some(
+                      (m) =>
+                        m.id === alsoInstallCompanionId &&
+                        m.role === 'vlm' &&
+                        !m.installed &&
+                        m.eligible !== false,
+                    )
+                      ? alsoInstallCompanionId
+                      : null
                   if (sel?.installed && sel.id === activeId) {
                     return (
                       <Button size="lg" className="w-full" disabled>
@@ -882,10 +958,16 @@ export function BuiltinModelWizard({
                         size="lg"
                         className="w-full"
                         disabled={!selectedModelId || sel?.eligible === false}
-                        onClick={() => handleStartDownload(selectedModelId ?? undefined)}
+                        onClick={() =>
+                          handleStartDownload(selectedModelId ?? undefined, {
+                            queueCompanionId: effectiveQueueCompanionId,
+                          })
+                        }
                       >
                         <Download className="mr-2 h-4 w-4" />
-                        {t('plugins:llm.builtinWizardStart')}
+                        {effectiveQueueCompanionId
+                          ? t('plugins:llm.builtinWizardStartWithCompanion')
+                          : t('plugins:llm.builtinWizardStart')}
                       </Button>
                       {/* Offline paths — the network-restricted escape hatch:
                           import a GGUF already on the server, or upload one. */}
@@ -929,6 +1011,7 @@ export function BuiltinModelWizard({
               <div className="space-y-3 rounded-lg border border-border bg-card p-5">
                 <div className="flex items-center justify-between gap-3">
                   <span className="text-sm font-medium text-foreground">
+                    {downloadingModelName ? `${downloadingModelName} · ` : ''}
                     {progress.percent != null
                       ? t('plugins:llm.builtinDownloading', { percent: progress.percent })
                       : t('plugins:llm.builtinDownloadingNoProgress')}
@@ -940,6 +1023,7 @@ export function BuiltinModelWizard({
                       variant="ghost"
                       className="h-7 px-2 text-xs sm:h-7"
                       onClick={() => {
+                        queuedCompanionIdRef.current = null
                         api.cancelModelDownload().catch(() => {})
                       }}
                     >

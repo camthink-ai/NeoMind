@@ -205,6 +205,8 @@
     "companionStopped": "已停止",
     "companionLabel": "视觉伴侣",
     "companionInstall": "安装",
+    "companionInclude": "一并下载",
+    "builtinWizardStartWithCompanion": "开始下载（含视觉伴侣）",
     "companionNotNeeded": "当前主模型已自带视觉,无需视觉伴侣",
     "companionSettings": "视觉伴侣设置",
     "companionCtxLabel": "上下文窗口",

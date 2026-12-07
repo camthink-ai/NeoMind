@@ -205,6 +205,8 @@
     "companionStopped": "Stopped",
     "companionLabel": "Vision companion",
     "companionInstall": "Install",
+    "companionInclude": "Download together",
+    "builtinWizardStartWithCompanion": "Download (with Vision Companion)",
     "companionNotNeeded": "The selected main model already sees images — no vision companion needed",
     "companionSettings": "Vision companion settings",
     "companionCtxLabel": "Context window",

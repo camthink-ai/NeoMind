@@ -1534,9 +1534,9 @@ async fn import_rknn3_from_dir(
         max_ctx: Some(ctx),
         default_thinking,
         min_ram_mb: if device_id.as_deref() == Some("native") {
-            1024
+            768
         } else {
-            2048
+            512
         },
         notes: format!("Rockchip RKNPU3 local package ({})", src.display()),
         recommended: false,
@@ -2107,6 +2107,7 @@ pub async fn status_handler(
         )
     };
     let (total_mb, available_mb) = memory_snapshot_mb();
+    let main_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.port) / (1024 * 1024);
     let min_ram_mb = installed_pair
         .as_ref()
         .map(|(d, _)| d.min_ram_mb)
@@ -2145,7 +2146,7 @@ pub async fn status_handler(
         // "why is the builtin slow" was answerable only over ssh).
         "gpu_offload": super::vram::last_decision_on(cfg.port),
         "default_ctx": model_def_ctx,
-        "memory_ok": available_mb >= min_ram_mb,
+        "memory_ok": available_mb.saturating_add(main_rss_mb) >= min_ram_mb,
         "min_ram_mb": min_ram_mb,
         "available_ram_mb": available_mb,
         "total_ram_mb": total_mb,
@@ -2218,6 +2219,9 @@ pub async fn models_handler(
             }
         }
     }
+    let cfg = BuiltinConfig::from_env();
+    let main_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.port) / (1024 * 1024);
+    let companion_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.vlm_port) / (1024 * 1024);
     let host_hw = detect_host_hardware();
     let active_rknn3 = super::runtime_manager::effective_variant() == RuntimeVariant::Rknn3;
     let active_format = if active_rknn3 {
@@ -2260,6 +2264,11 @@ pub async fn models_handler(
                 return None;
             }
             let elig = super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3);
+            let budget_mb = if d.role.as_deref() == Some("vlm") {
+                available_mb.saturating_add(companion_rss_mb)
+            } else {
+                available_mb.saturating_add(main_rss_mb)
+            };
             Some(json!({
                 "id": d.id,
                 "name": d.display_name,
@@ -2282,7 +2291,7 @@ pub async fn models_handler(
                 "max_ctx": d.max_ctx,
                 "min_ram_mb": d.min_ram_mb,
                 // Below the model's floor → the UI discourages the install.
-                "memory_ok": available_mb >= d.min_ram_mb as u64,
+                "memory_ok": budget_mb >= d.min_ram_mb as u64,
                 "notes": d.notes,
                 "recommended": d.recommended,
                 "installed": installed,

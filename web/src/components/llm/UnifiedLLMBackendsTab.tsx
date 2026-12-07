@@ -747,10 +747,15 @@ export function UnifiedLLMBackendsTab({
             {isAdmin && builtinStatus.server_state !== 'downloading' && (
               <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                 {!builtinStatus.installed ? (
-                  <Button size="sm" onClick={() => handleBuiltinAction('download')} disabled={!!builtinBusyAction}>
-                    {builtinBusyAction === 'download'
-                      ? <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />
-                      : <Download className="mr-1.5 h-3.5 w-3.5" />}
+                  <Button
+                    size="sm"
+                    onClick={() => {
+                      setWizardStartInPicker(true)
+                      setWizardOpen(true)
+                    }}
+                    disabled={!!builtinBusyAction}
+                  >
+                    <Download className="mr-1.5 h-3.5 w-3.5" />
                     {t('plugins:llm.builtinDownload')}
                   </Button>
                 ) : (
@@ -841,7 +846,12 @@ export function UnifiedLLMBackendsTab({
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
               <span className="text-xs leading-snug">
                 {t('plugins:llm.builtinMemLowInstalled', {
-                  min: ((builtinStatus.min_ram_mb ?? 0) / 1024).toFixed(0),
+                  min: (() => {
+                    const minMb = builtinStatus.min_ram_mb ?? 0
+                    return minMb >= 1024 && minMb % 1024 === 0
+                      ? (minMb / 1024).toFixed(0)
+                      : (minMb / 1024).toFixed(1)
+                  })(),
                   avail: ((builtinStatus.available_ram_mb ?? 0) / 1024).toFixed(1),
                 })}
               </span>
