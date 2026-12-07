@@ -25,21 +25,14 @@ pub struct Args {
     #[arg(short, long, global = true)]
     pub verbose: bool,
 
-    /// Terminal output format: `json` or `text`. No default flag value —
-    /// the terminal stays human-readable unless NEOMIND_JSON is set (the
-    /// flag maps onto that switch in main), and the in-process agent path
-    /// always receives JSON regardless. Accepted globally because
-    /// `--format json` is a generic CLI convention every model reaches
-    /// for; rejecting it burned the opening round of a live session twice
-    /// (`dashboard list --format=json`, `widget list --format=json`).
+    /// Output format: json or text.
+    // Terminal stays human-readable unless NEOMIND_JSON is set (in-process agent
+    // path always receives JSON). Accepted globally so `--format json` never fails.
     #[arg(long, global = true, value_parser = ["json", "text"])]
     pub format: Option<String>,
 
-    /// Alias for `--format json`. Models (and many CLIs) reach for bare
-    /// `--json` on list/get/history; rejecting it burned Phase1 overnight
-    /// `haccp-compliance-deploy` (12× on one timed-out en trial alone) and
-    /// 28 failed tool calls across the tip suite. Global so every
-    /// subcommand accepts it the same way `--format` does.
+    /// Output JSON (alias for --format json).
+    // Global so every subcommand accepts `--json` the same way `--format` does.
     #[arg(long, global = true, action = clap::ArgAction::SetTrue)]
     pub json: bool,
 }
@@ -959,8 +952,8 @@ pub enum DeviceCommand {
         /// Device ID.
         #[arg(required_unless_present = "id_flag")]
         id: Option<String>,
-        /// Device ID (flag form — backward compatible).
-        #[arg(long = "id", value_name = "ID", hide = true, conflicts_with = "id")]
+        /// Device ID (flag form — backward compatible; accepts `--id` or `--device`).
+        #[arg(long = "id", alias = "device", value_name = "ID", hide = true, conflicts_with = "id")]
         id_flag: Option<String>,
         /// Metric name (template metric, or any free-named derived metric when `--source ai|virtual`).
         #[arg(long)]
@@ -3329,6 +3322,30 @@ mod rule_threshold_hyphen_tests {
                     },
             } => assert_eq!(id_flag, "sensor-001"),
             other => panic!("expected WriteMetric, got {other:?}"),
+        }
+
+        let wm_dev = Args::try_parse_from([
+            "neomind",
+            "device",
+            "write-metric",
+            "--device",
+            "ne101-sensing-01",
+            "--metric",
+            "values.battery",
+            "--value",
+            "85",
+        ])
+        .expect("write-metric --device alias must parse");
+        match wm_dev.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::WriteMetric {
+                        id: None,
+                        id_flag: Some(id_flag),
+                        ..
+                    },
+            } => assert_eq!(id_flag, "ne101-sensing-01"),
+            other => panic!("expected WriteMetric with --device alias, got {other:?}"),
         }
 
         // 3. message channel-create --params alias

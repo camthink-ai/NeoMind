@@ -767,6 +767,10 @@ pub(super) fn drive_react_stream(
             // post-nudge degenerate guard near the final save). Always the
             // LATEST narration: a second nudge overwrites it.
             let mut nudge_saved_narration: Option<String> = None;
+            // Tracks the most recent transient bare-promise assistant message
+            // pushed before a guard retry so it can be popped once the retry
+            // resolves and never pollutes session history with stacked promises.
+            let mut transient_guard_assistant: Option<String> = None;
             // The user explicitly asked for a plan/explanation only ("先不要
             // 执行", "just tell me"): a promise-shaped reply IS the requested
             // output, so neither the nudge nor the progress-report label may
@@ -3229,7 +3233,13 @@ pub(super) fn drive_react_stream(
                     };
                     tracing::debug!("[streaming] Saving assistant message with {} tool_calls (round {})",
                         initial_msg.tool_calls.as_ref().map_or(0, |c| c.len()), tool_iteration_count + 1);
-                    internal_state.write().await.push_message(initial_msg);
+                    {
+                        let mut state = internal_state.write().await;
+                        if let Some(prev) = transient_guard_assistant.take() {
+                            state.pop_trailing_transient_assistant(&prev);
+                        }
+                        state.push_message(initial_msg);
+                    }
 
                     // Save ALL tool results (including `skill`) as `tool` messages in
                     // conversation history. Mid-turn `skill(load)` no longer mutates
@@ -3438,6 +3448,9 @@ pub(super) fn drive_react_stream(
                         final_msg.round_thinking = round_thinking_val;
                         final_msg.round_contents = round_contents_val;
                         let mut state = internal_state.write().await;
+                        if let Some(prev) = transient_guard_assistant.take() {
+                            state.pop_trailing_transient_assistant(&prev);
+                        }
                         state.register_response(&final_content);
                         state.push_message(final_msg);
                     } else {
@@ -3449,6 +3462,9 @@ pub(super) fn drive_react_stream(
                         final_msg.round_thinking = round_thinking_val;
                         final_msg.round_contents = round_contents_val;
                         let mut state = internal_state.write().await;
+                        if let Some(prev) = transient_guard_assistant.take() {
+                            state.pop_trailing_transient_assistant(&prev);
+                        }
                         state.register_response(&cleaned_content);
                         state.push_message(final_msg);
                     }
@@ -3562,10 +3578,14 @@ pub(super) fn drive_react_stream(
                             let said = remove_tool_calls_from_response(&raw_response);
                             // Do NOT overwrite nudge_saved_narration — redirects
                             // must not pollute DegenerateRestore's restore source.
-                            internal_state
-                                .write()
-                                .await
-                                .push_message(AgentMessage::assistant(&said));
+                            {
+                                let mut state = internal_state.write().await;
+                                if let Some(prev) = transient_guard_assistant.take() {
+                                    state.pop_trailing_transient_assistant(&prev);
+                                }
+                                state.push_message(AgentMessage::assistant(&said));
+                            }
+                            transient_guard_assistant = Some(said);
                             tool_iteration_count += 1;
                             agent_conclusion_redirect_pending = Some(redirect);
                             yield AgentEvent::IntermediateEnd;
@@ -3609,10 +3629,14 @@ pub(super) fn drive_react_stream(
                             );
                             let said = remove_tool_calls_from_response(&raw_response);
                             // Do NOT overwrite nudge_saved_narration (see above).
-                            internal_state
-                                .write()
-                                .await
-                                .push_message(AgentMessage::assistant(&said));
+                            {
+                                let mut state = internal_state.write().await;
+                                if let Some(prev) = transient_guard_assistant.take() {
+                                    state.pop_trailing_transient_assistant(&prev);
+                                }
+                                state.push_message(AgentMessage::assistant(&said));
+                            }
+                            transient_guard_assistant = Some(said);
                             tool_iteration_count += 1;
                             device_onboarding_redirect_pending = Some(redirect);
                             yield AgentEvent::IntermediateEnd;
@@ -3713,16 +3737,25 @@ pub(super) fn drive_react_stream(
                         // Keep it as the restore source in case the nudged
                         // round degenerates (bare `[]`).
                         nudge_saved_narration = Some(said.clone());
-                        internal_state
-                            .write()
-                            .await
-                            .push_message(AgentMessage::assistant(&said));
+                        {
+                            let mut state = internal_state.write().await;
+                            if let Some(prev) = transient_guard_assistant.take() {
+                                state.pop_trailing_transient_assistant(&prev);
+                            }
+                            state.push_message(AgentMessage::assistant(&said));
+                        }
+                        transient_guard_assistant = Some(said);
                         tool_iteration_count += 1;
-                        // One language per turn: the nudge is written in the
-                        // narration's language (a bilingual instruction made
-                        // small models drift into the language read last).
+                        // One language per turn: prefer the user's language
+                        // when Chinese so a small model's English narration
+                        // doesn't lock the retry into English.
+                        let nudge_lang_hint = if crate::agent::text_prefers_chinese(&user_message) {
+                            user_message.as_str()
+                        } else {
+                            raw_response.as_str()
+                        };
                         narration_nudge_pending = Some(
-                            crate::agent::narration_nudge_prompt(&raw_response).to_string(),
+                            crate::agent::narration_nudge_prompt(nudge_lang_hint).to_string(),
                         );
                         yield AgentEvent::IntermediateEnd;
                         continue 'multi_round_loop;
@@ -3810,7 +3843,55 @@ pub(super) fn drive_react_stream(
                             },
                         );
                     }
-                    if label_allowed {
+                    let mut recovered_foreshadow_via_summary = false;
+                    if label_allowed && !successful_mutations.is_empty() {
+                        let summary_base = if crate::agent::text_prefers_chinese(&user_message) {
+                            "工具调用阶段已结束。请严格基于上方已执行的工具结果，直接用中文简明总结已经完成的操作、关键返回数据，以及尚未验证或未完成的部分。不要承诺后续工具调用，也不要输出 JSON 或工具调用。"
+                        } else {
+                            "Tool execution has ended. Based strictly on the tool results already in the conversation above, concisely summarize what succeeded, the key returned data, and anything still unverified. Do NOT promise further tool calls or output JSON."
+                        };
+                        let fact_block = internal_state
+                            .read()
+                            .await
+                            .task_state
+                            .build_summary_goal_status_fact_block(
+                                current_turn_id,
+                                any_failed_tool_call,
+                            );
+                        let summary_prompt = match fact_block {
+                            Some(block) => format!("{summary_base}\n\n{block}"),
+                            None => summary_base.to_string(),
+                        };
+                        if let Ok((cleaned, _)) = collect_tool_free_summary(
+                            &llm_interface,
+                            &internal_state,
+                            &turn_context,
+                            effective_max,
+                            8,
+                            &user_message,
+                            &summary_prompt,
+                            &mut transient_guard_assistant,
+                        )
+                        .await
+                        {
+                            if !cleaned.trim().is_empty()
+                                && !crate::agent::is_narration_without_action(&cleaned)
+                            {
+                                tracing::info!(
+                                    chars = cleaned.chars().count(),
+                                    mutations = successful_mutations.len(),
+                                    "Foreshadow stall after completed mutations recovered via tool-free summary"
+                                );
+                                yield AgentEvent::IntermediateEnd;
+                                raw_response = cleaned.clone();
+                                buffer = cleaned.clone();
+                                yielded_up_to = buffer.len();
+                                yield AgentEvent::content(cleaned);
+                                recovered_foreshadow_via_summary = true;
+                            }
+                        }
+                    }
+                    if label_allowed && !recovered_foreshadow_via_summary {
                         // NM-250: after the foreshadow continue already spent
                         // its one shot (or default chat ends foreshadow-only
                         // without asking the user to type 继续), prefer an
@@ -3839,7 +3920,7 @@ pub(super) fn drive_react_stream(
                         };
                         yield AgentEvent::system_note(note.clone());
                         turn_system_notes.push(note);
-                    } else if !guards_disabled {
+                    } else if !guards_disabled && (!label_allowed || recovered_foreshadow_via_summary) {
                         // === TURN-END ACTION-COMPLETENESS NOTE ===
                         // Live incident: a 400s turn ended with the requested
                         // "add to dashboard" NEVER executed (files written,
@@ -3980,20 +4061,6 @@ pub(super) fn drive_react_stream(
 
                         // Build a compact history for the tool-free summary retry
                         // (keep last few messages so the prompt stays small).
-                        let mut state_guard = internal_state.write().await;
-                        let retry_history: Vec<neomind_core::Message> = {
-                            let (context, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
-                            let non_system: Vec<&AgentMessage> = context.iter().collect();
-                            // Keep at most last 6 messages to reduce prompt size
-                            let keep = non_system.len().saturating_sub(6);
-                            context.iter().filter(|m| m.role == "system").chain(non_system[keep..].iter().copied().filter(|m| m.role != "system")).map(|m| m.to_core()).collect()
-                        };
-                        drop(state_guard);
-
-                        // Call the tool-free summary path (`include_tools = false`,
-                        // `thinking_enabled = Some(false)`) so the model must emit
-                        // a direct text answer instead of emitting tool-call JSON
-                        // that would be stripped into an empty error.
                         let retry_base = if !all_round_tool_results.is_empty() {
                             "Based on the tool execution results already in the conversation above, \
                              provide a direct and concise final answer to the user's request. \
@@ -4015,71 +4082,19 @@ pub(super) fn drive_react_stream(
                             None => retry_base.to_string(),
                         };
 
-                        let retry_result = llm_interface.chat_stream_summary_for_task(
+                        match collect_tool_free_summary(
+                            &llm_interface,
+                            &internal_state,
+                            &turn_context,
+                            effective_max,
+                            6,
                             &user_message,
                             &retry_prompt,
-                            &retry_history,
-                        ).await;
-
-                        match retry_result {
-                            Ok(retry_stream) => {
-                                let mut retry_content = String::new();
-                                let mut pin = Box::pin(retry_stream);
-                                // Dedicated bounds for the recovery retry. It
-                                // must NOT inherit the main path's 2400s
-                                // per-chunk idle: that timeout only fires on a
-                                // SILENT stream, and there is no total cap at
-                                // all — a wedged backend held the turn
-                                // indefinitely while the user watched nothing
-                                // (live 2026-10-27: retry sent 15:38:44, no
-                                // reply ever rendered). This call has thinking
-                                // forced off and a compact history, so 120s
-                                // idle (still covers the single-slot llama.cpp
-                                // queue+prefill first-chunk wait, ~62s
-                                // observed) and a 180s total budget are ample.
-                                const RETRY_IDLE_TIMEOUT: std::time::Duration =
-                                    std::time::Duration::from_secs(120);
-                                const RETRY_TOTAL_BUDGET: std::time::Duration =
-                                    std::time::Duration::from_secs(180);
-                                let retry_started = std::time::Instant::now();
-                                while let Some(chunk) =
-                                    next_chunk_or_timeout(&mut pin, RETRY_IDLE_TIMEOUT).await
-                                {
-                                    if retry_started.elapsed() >= RETRY_TOTAL_BUDGET {
-                                        tracing::warn!(
-                                            chars_so_far =
-                                                retry_content.chars().count(),
-                                            "No-thinking retry exceeded its total budget — using whatever arrived"
-                                        );
-                                        break;
-                                    }
-                                    match chunk {
-                                        Ok((text, is_thinking)) => {
-                                            if !is_thinking {
-                                                retry_content.push_str(&text);
-                                            }
-                                            // Don't yield yet — check for stray tool JSON first.
-                                        }
-                                        Err(e) => {
-                                            tracing::error!("Retry stream error: {}", e);
-                                            break;
-                                        }
-                                    }
-                                }
-
-                                // Defensive strip in case a model emits literal tool JSON in text
-                                // despite tool definitions being omitted.
-                                let cleaned = match parse_tool_calls(&retry_content) {
-                                    Ok((content, calls)) if !calls.is_empty() => {
-                                        tracing::warn!(
-                                            calls_count = calls.len(),
-                                            "Tool-free summary retry still emitted tool JSON, stripping it"
-                                        );
-                                        content
-                                    }
-                                    _ => retry_content.clone(),
-                                };
-
+                            &mut transient_guard_assistant,
+                        )
+                        .await
+                        {
+                            Ok((cleaned, retry_content)) => {
                                 if !cleaned.trim().is_empty() {
                                     raw_response = cleaned.clone();
                                     yield AgentEvent::content(cleaned);
@@ -4146,6 +4161,9 @@ pub(super) fn drive_react_stream(
                     }
                     {
                         let mut state = internal_state.write().await;
+                        if let Some(prev) = transient_guard_assistant.take() {
+                            state.pop_trailing_transient_assistant(&prev);
+                        }
                         // Register response for cross-turn repetition detection
                         state.register_response(&response_to_save);
                         state.push_message(initial_msg);
@@ -4206,6 +4224,88 @@ pub(super) fn drive_react_stream(
 
 /// Reserve tokens for model response generation (minimum 1024).
 const RESERVE_FOR_RESPONSE: usize = 1024;
+
+/// Run a bounded tool-free summary/recovery call (`include_tools = false`,
+/// `thinking_enabled = Some(false)`) over a compact tail of conversation
+/// history, popping any trailing transient bare-promise message first so
+/// recovery never echoes or learns from an unfulfilled promise turn.
+#[allow(clippy::too_many_arguments)]
+async fn collect_tool_free_summary(
+    llm_interface: &LlmInterface,
+    internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
+    turn_context: &super::context::TurnContext,
+    effective_max: usize,
+    max_non_system_msgs: usize,
+    user_message: &str,
+    summary_prompt: &str,
+    transient_guard_assistant: &mut Option<String>,
+) -> anyhow::Result<(String, String)> {
+    let mut state_guard = internal_state.write().await;
+    if let Some(prev) = transient_guard_assistant.take() {
+        state_guard.pop_trailing_transient_assistant(&prev);
+    }
+    let retry_history: Vec<neomind_core::Message> = {
+        let (context, _) =
+            turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, llm_interface);
+        let non_system: Vec<&AgentMessage> = context.iter().collect();
+        let keep = non_system.len().saturating_sub(max_non_system_msgs);
+        context
+            .iter()
+            .filter(|m| m.role == "system")
+            .chain(
+                non_system[keep..]
+                    .iter()
+                    .copied()
+                    .filter(|m| m.role != "system"),
+            )
+            .map(|m| m.to_core())
+            .collect()
+    };
+    drop(state_guard);
+
+    let retry_stream = llm_interface
+        .chat_stream_summary_for_task(user_message, summary_prompt, &retry_history)
+        .await
+        .map_err(|e| anyhow::anyhow!("{e}"))?;
+
+    let mut retry_content = String::new();
+    let mut pin = Box::pin(retry_stream);
+    const RETRY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+    const RETRY_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
+    let retry_started = std::time::Instant::now();
+    while let Some(chunk) = next_chunk_or_timeout(&mut pin, RETRY_IDLE_TIMEOUT).await {
+        if retry_started.elapsed() >= RETRY_TOTAL_BUDGET {
+            tracing::warn!(
+                chars_so_far = retry_content.chars().count(),
+                "No-thinking summary exceeded its total budget — using whatever arrived"
+            );
+            break;
+        }
+        match chunk {
+            Ok((text, is_thinking)) => {
+                if !is_thinking {
+                    retry_content.push_str(&text);
+                }
+            }
+            Err(e) => {
+                tracing::error!("Retry stream error: {}", e);
+                break;
+            }
+        }
+    }
+
+    let cleaned = match parse_tool_calls(&retry_content) {
+        Ok((content, calls)) if !calls.is_empty() => {
+            tracing::warn!(
+                calls_count = calls.len(),
+                "Tool-free summary still emitted tool JSON, stripping it"
+            );
+            content
+        }
+        _ => retry_content.clone(),
+    };
+    Ok((cleaned, retry_content))
+}
 
 /// Build a shell-shaped mutation fingerprint from structured `device_command`
 /// args so turn-end delivery notes treat it like `neomind device control …`.

@@ -2386,3 +2386,145 @@ async fn section6_regression_control_write_metric_satisfies_device_write() {
         "successful write-metric must not trigger incomplete-action or mismatch note: {events:?}"
     );
 }
+
+/// Regression: transient bare-promise assistant replies pushed before a guard
+/// continue must be popped once the retry resolves, so `guard.memory` never
+/// stacks consecutive bare-promise assistant turns.
+#[tokio::test]
+async fn foreshadow_continue_pops_transient_promise_from_memory() {
+    // Case A: foreshadow -> continue -> tool -> final answer.
+    let promise = "I'll check the device state now.";
+    let rt_a = MockLlmRuntime::new(vec![
+        MockResponse::text(promise),
+        MockResponse::tool_call("echo", serde_json::json!({ "msg": "ok" })),
+        MockResponse::text("设备检查完成。"),
+    ]);
+    let (iface_a, state_a, registry_a) = harness(&rt_a);
+    let stream_a = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface_a,
+        state_a.clone(),
+        registry_a,
+        "检查一下设备状态",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream a");
+    let _ = collect(stream_a).await;
+
+    let guard_a = state_a.read().await;
+    let bare_promises: Vec<_> = guard_a
+        .memory
+        .iter()
+        .filter(|m| m.role == "assistant" && m.content.as_ref() == promise)
+        .collect();
+    assert!(
+        bare_promises.is_empty(),
+        "transient promise must be popped from memory once tool_calls resolve; memory={:?}",
+        guard_a
+            .memory
+            .iter()
+            .map(|m| (&m.role, m.content.as_ref()))
+            .collect::<Vec<_>>()
+    );
+    drop(guard_a);
+
+    // Case B: foreshadow -> foreshadow -> only the final assistant turn persists.
+    let first = "I'll check the device state now.";
+    let second = "Let me check the device state now.";
+    let rt_b = MockLlmRuntime::new(vec![
+        MockResponse::text(first),
+        MockResponse::text(second),
+    ]);
+    let (iface_b, state_b, registry_b) = harness(&rt_b);
+    let stream_b = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface_b,
+        state_b.clone(),
+        registry_b,
+        "检查一下设备状态",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream b");
+    let _ = collect(stream_b).await;
+
+    let guard_b = state_b.read().await;
+    let assistants: Vec<_> = guard_b
+        .memory
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .collect();
+    assert_eq!(
+        assistants.len(),
+        1,
+        "consecutive foreshadows must leave only 1 assistant message in memory, got {}",
+        assistants.len()
+    );
+    assert_eq!(assistants[0].content.as_ref(), second);
+}
+
+/// Regression: if a model stalls with consecutive foreshadows AFTER a real
+/// mutation already succeeded (`write-metric`), the harness must run a
+/// tool-free summary over the existing tool results instead of terminating
+/// with a bare promise + "本次未取得结果".
+#[tokio::test]
+async fn foreshadow_stall_after_successful_mutation_runs_tool_free_summary() {
+    let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let summary_text = "已完成模拟上报：设备 ne101-sensing-01 的 values.battery=85 已写入并标记在线。";
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device write-metric --device ne101-sensing-01 --metric values.battery --value 85"
+            }),
+        ),
+        MockResponse::text("Let me verify the simulated data now."),
+        MockResponse::text("I'll verify the simulated data now."),
+        MockResponse::text(summary_text),
+    ]);
+    let (iface, state, _) = harness(&rt);
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DeliveryShell {
+        commands: commands.clone(),
+    }));
+
+    let stream = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface,
+        state.clone(),
+        Arc::new(registry),
+        "模拟一台ne101设备上报的数据测试看看",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream");
+    let events = collect(stream).await;
+
+    assert_eq!(commands.lock().unwrap().len(), 1);
+    assert_eq!(rt.call_count(), 4, "must invoke 1 tool-free summary call after stall");
+    let guard = state.read().await;
+    let last = guard.memory.last().expect("final assistant message");
+    assert_eq!(last.content.as_ref(), summary_text);
+    assert!(
+        last.system_notes
+            .as_ref()
+            .is_none_or(|n| !n.iter().any(|s| s.contains("本次未取得结果"))),
+        "recovered summary must not carry 本次未取得结果 note: {:?}",
+        last.system_notes
+    );
+    assert!(
+        !events.iter().any(|e| match e {
+            AgentEvent::SystemNote { note: text, .. }
+            | AgentEvent::Content { content: text, .. } => text.contains("本次未取得结果"),
+            _ => false,
+        }),
+        "events must not emit 本次未取得结果 after summary recovery"
+    );
+}

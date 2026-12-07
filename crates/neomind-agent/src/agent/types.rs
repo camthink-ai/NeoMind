@@ -3727,6 +3727,23 @@ impl AgentInternalState {
         self.session.increment_messages();
     }
 
+    /// Remove a trailing transient bare-promise assistant message pushed
+    /// before a guard nudge/redirect retry so unfulfilled promises never
+    /// accumulate as consecutive assistant turns in conversation history.
+    pub fn pop_trailing_transient_assistant(&mut self, expected_content: &str) -> bool {
+        let matches = self.memory.last().is_some_and(|m| {
+            m.role == "assistant"
+                && m.tool_calls.as_ref().is_none_or(|c| c.is_empty())
+                && m.content.as_ref() == expected_content
+        });
+        if matches {
+            self.memory.pop();
+            true
+        } else {
+            false
+        }
+    }
+
     /// Persist the final End goal snapshot onto this turn's last assistant
     /// message (after the latest user). History reload reads these fields
     /// as-is — never recomputes from live [`Self::task_state`].
