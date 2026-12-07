@@ -311,11 +311,13 @@ export function BuiltinModelWizard({
         setModelsLoaded(true)
         setModels(r.models)
         setCatalogFallback(r.catalog_fallback === true)
-        // Pre-select: already-installed → recommended → default id → first.
+        // Pre-select: already-installed → recommended & eligible → eligible default → first eligible.
+        const eligibleModels = r.models.filter((m) => m.eligible !== false)
         const preferred =
           r.models.find((m) => m.installed) ??
-          r.models.find((m) => m.recommended) ??
-          r.models.find((m) => m.id === r.default_model_id) ??
+          eligibleModels.find((m) => m.recommended) ??
+          eligibleModels.find((m) => m.id === r.default_model_id) ??
+          eligibleModels[0] ??
           r.models[0]
         if (preferred) setSelectedModelId(preferred.id)
       })
@@ -672,6 +674,11 @@ export function BuiltinModelWizard({
                       >
                         <div className="flex items-center gap-2 min-w-0">
                           <span className="min-w-0 flex-1 truncate text-sm font-medium">{modelName}</span>
+                          {m.format && m.format !== 'gguf' && (
+                            <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
+                              {m.format}
+                            </span>
+                          )}
                           {m.vision && (
                             <span
                               className="flex shrink-0 items-center gap-1 rounded-full bg-info-light px-1.5 py-0.5 text-nano font-medium text-info"
@@ -717,7 +724,13 @@ export function BuiltinModelWizard({
                             </span>
                           )}
                         </div>
-                        {m.memory_ok === false && (
+                        {m.eligible === false && m.ineligible_reason && (
+                          <div className="flex items-start gap-1.5 rounded-md bg-muted px-2 py-1 text-muted-foreground">
+                            <AlertCircle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
+                            <span className="text-mini leading-snug">{m.ineligible_reason}</span>
+                          </div>
+                        )}
+                        {m.memory_ok === false && m.eligible !== false && (
                           <div className="flex items-start gap-1.5 rounded-md bg-warning-light px-2 py-1.5 text-warning">
                             <AlertTriangle className="h-3.5 w-3.5 shrink-0 mt-0.5" />
                             <span className="text-mini leading-snug">
@@ -779,6 +792,11 @@ export function BuiltinModelWizard({
                                 <span className="truncate text-sm font-medium">
                                   {t(`plugins:llm.models.${m.id}.name`, { defaultValue: m.name })}
                                 </span>
+                                {m.format && m.format !== 'gguf' && (
+                                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
+                                    {m.format}
+                                  </span>
+                                )}
                                 {isInstalledCompanion && (
                                   <span className="rounded-full bg-success-light px-1.5 py-0.5 text-nano font-medium text-success">
                                     {t('plugins:llm.installed')}
@@ -791,7 +809,9 @@ export function BuiltinModelWizard({
                                 )}
                               </div>
                               <p className="mt-0.5 line-clamp-1 text-xs text-muted-foreground">
-                                {t(`plugins:llm.models.${m.id}.notes`, { defaultValue: m.notes })}
+                                {m.eligible === false && m.ineligible_reason
+                                  ? m.ineligible_reason
+                                  : t(`plugins:llm.models.${m.id}.notes`, { defaultValue: m.notes })}
                               </p>
                             </div>
                             {isInstalledCompanion ? (
@@ -818,6 +838,7 @@ export function BuiltinModelWizard({
                             ) : (
                               <Button
                                 size="sm"
+                                disabled={m.eligible === false}
                                 className="h-7 px-3 text-xs sm:h-7"
                                 onClick={() => handleStartDownload(m.id)}
                               >
@@ -860,7 +881,7 @@ export function BuiltinModelWizard({
                       <Button
                         size="lg"
                         className="w-full"
-                        disabled={!selectedModelId}
+                        disabled={!selectedModelId || sel?.eligible === false}
                         onClick={() => handleStartDownload(selectedModelId ?? undefined)}
                       >
                         <Download className="mr-2 h-4 w-4" />

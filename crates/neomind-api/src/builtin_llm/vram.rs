@@ -608,5 +608,12 @@ mod tests {
             binary_gpu_capable(bundled),
             "variant unknown — probe decides"
         );
+        let rknn3_bundled = Path::new("/opt/neomind/bin/neomind-rkllm-server");
+        assert!(
+            !binary_gpu_capable(rknn3_bundled),
+            "rknn3 uses NPU DDR, never NVIDIA GPU offload"
+        );
+        let rknn3_cache = Path::new("/x/v0.2.0-rknn3/neomind-rkllm-server");
+        assert!(!binary_gpu_capable(rknn3_cache));
     }
 }

@@ -38,6 +38,11 @@ pub fn format_is_wellformed(f: &str) -> bool {
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
+/// True when `s` is a valid 64-character hex SHA-256 digest.
+pub(crate) fn is_valid_sha256(s: &str) -> bool {
+    s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// Validate a single filesystem path segment (model `id`, `file_name`, or
 /// `mmproj.file_name`) from the remote catalog so a compromised or malformed
 /// catalog cannot inject path traversal (`..`, `/`, `\`, leading `.`, NUL).
@@ -85,7 +90,107 @@ fn is_valid_catalog_entry(m: &CatalogModel) -> bool {
             return false;
         }
     }
+    if let Some(files) = m.files.as_ref() {
+        for f in files {
+            if !is_safe_path_segment(&f.file_name) {
+                tracing::warn!(
+                    id = %m.id,
+                    package_file_name = %f.file_name,
+                    "catalog: entry has unsafe files[].file_name path segment — skipping"
+                );
+                return false;
+            }
+            if m.format == "rknn3" {
+                if !is_valid_sha256(f.sha256.trim()) {
+                    tracing::warn!(
+                        id = %m.id,
+                        package_file_name = %f.file_name,
+                        "catalog: rknn3 entry file missing valid 64-hex sha256 — skipping"
+                    );
+                    return false;
+                }
+                if let Some(u) = f.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !super::runtime_manager::url_allowed(u) {
+                        tracing::warn!(
+                            id = %m.id,
+                            package_file_name = %f.file_name,
+                            url = %u,
+                            "catalog: rknn3 entry url must be https (or loopback http) — skipping"
+                        );
+                        return false;
+                    }
+                }
+            }
+        }
+    }
     true
+}
+
+/// Host hardware compatibility evaluation for a catalog model entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelEligibility {
+    pub eligible: bool,
+    pub reason: Option<String>,
+}
+
+/// Determine whether a catalog model can run on this host given detected
+/// hardware tags (e.g. `["rk1828", "rk3572", "rknpu3"]`) and RKNPU3 runtime availability.
+pub fn evaluate_model_eligibility(
+    model: &CatalogModel,
+    host_hw: &[String],
+    has_rknn3: bool,
+) -> ModelEligibility {
+    let hw_matches = || -> bool {
+        let Some(req) = model.target_hardware.as_ref().filter(|v| !v.is_empty()) else {
+            return true;
+        };
+        req.iter()
+            .any(|need| host_hw.iter().any(|h| h.eq_ignore_ascii_case(need)))
+    };
+
+    match model.format.as_str() {
+        "gguf" => {
+            if has_rknn3 {
+                ModelEligibility {
+                    eligible: false,
+                    reason: Some(
+                        "Host is using the Rockchip RKNN3 NPU runtime; select an RKNN3 model"
+                            .to_string(),
+                    ),
+                }
+            } else if hw_matches() {
+                ModelEligibility {
+                    eligible: true,
+                    reason: None,
+                }
+            } else {
+                ModelEligibility {
+                    eligible: false,
+                    reason: Some(format!(
+                        "Requires target hardware: {}",
+                        model.target_hardware.as_deref().unwrap_or(&[]).join(", ")
+                    )),
+                }
+            }
+        }
+        "rknn3" => {
+            if has_rknn3 && hw_matches() {
+                ModelEligibility {
+                    eligible: true,
+                    reason: None,
+                }
+            } else {
+                ModelEligibility {
+                    eligible: false,
+                    reason: Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string()),
+                }
+            }
+        }
+        other => ModelEligibility {
+            eligible: false,
+            reason: Some(format!("Unsupported model format '{other}'")),
+        },
+    }
 }
 
 #[derive(Debug, Clone, serde::Serialize, Deserialize)]
@@ -156,6 +261,24 @@ pub struct CatalogModel {
     /// catalogs parse as all-main — safe default.
     #[serde(default)]
     pub role: Option<String>,
+    /// Multi-file package entries (used by non-GGUF formats such as `rknn3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<neomind_core::builtin_llm::manifest::ModelPackageFile>>,
+    /// Optional target NPU device override (`"native"` for `/dev/rknpu3` or PCIe BDF).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+}
+
+impl CatalogModel {
+    /// True when the catalog entry declares either a GGUF projector (`mmproj`)
+    /// or an `rknn3` `"vision"` encoder constituent file.
+    pub fn has_vision(&self) -> bool {
+        self.mmproj.is_some()
+            || self
+                .files
+                .as_ref()
+                .is_some_and(|fs| fs.iter().any(|f| f.role == "vision"))
+    }
 }
 
 /// Catalog fetch target. The Runtimes repo's `models/catalog.json` on the
@@ -414,5 +537,91 @@ mod tests {
             .collect();
         assert_eq!(kept.len(), 1);
         assert_eq!(kept[0].id, "valid-model");
+    }
+
+    #[test]
+    fn rknn3_catalog_entry_with_files_and_eligibility() {
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let raw = format!(
+            r#"{{"models":[
+            {{"id":"sparkx2.6-1.7b-rk1828","name":"Spark-X2.6-1.7B (RK1828)","file_name":"m.rknn","sha256":"{sha_a}",
+             "quant":"w4a16","format":"rknn3","target_hardware":["rk1828","rk3572"],"min_runtime":"v0.2.0",
+             "hf_repo":"","hf_file":"","size_bytes":1738709797,"default_ctx":65536,
+             "files":[
+               {{"file_name":"m.rknn","role":"model","sha256":"{sha_a}","size_bytes":100}},
+               {{"file_name":"m.weight","role":"weight","sha256":"{sha_b}","size_bytes":200}}
+             ]}},
+            {{"id":"bad-rk-path","name":"BadRK","file_name":"m.rknn","sha256":"",
+             "quant":"w4a16","format":"rknn3","hf_repo":"","hf_file":"","size_bytes":1,"default_ctx":65536,
+             "files":[{{"file_name":"../evil.rknn","role":"model","sha256":"{sha_a}","size_bytes":1}}]}},
+            {{"id":"bad-rk-empty-sha","name":"BadEmptySha","file_name":"m.rknn","sha256":"",
+             "quant":"w4a16","format":"rknn3","hf_repo":"","hf_file":"","size_bytes":1,"default_ctx":65536,
+             "files":[{{"file_name":"m.rknn","role":"model","sha256":"","size_bytes":1}}]}},
+            {{"id":"bad-rk-short-sha","name":"BadShortSha","file_name":"m.rknn","sha256":"",
+             "quant":"w4a16","format":"rknn3","hf_repo":"","hf_file":"","size_bytes":1,"default_ctx":65536,
+             "files":[{{"file_name":"m.rknn","role":"model","sha256":"abcd","size_bytes":1}}]}},
+            {{"id":"bad-rk-http-url","name":"BadHttpUrl","file_name":"m.rknn","sha256":"{sha_a}",
+             "quant":"w4a16","format":"rknn3","hf_repo":"","hf_file":"","size_bytes":1,"default_ctx":65536,
+             "files":[{{"file_name":"m.rknn","role":"model","sha256":"{sha_a}","url":"http://example.com/m.rknn","size_bytes":1}}]}}
+        ]}}"#
+        );
+        let parsed: CatalogRoot = serde_json::from_str(&raw).expect("parses");
+        let kept: Vec<CatalogModel> = parsed
+            .models
+            .into_iter()
+            .filter(is_valid_catalog_entry)
+            .collect();
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].id, "sparkx2.6-1.7b-rk1828");
+        let rk = &kept[0];
+        assert!(
+            evaluate_model_eligibility(
+                rk,
+                &["rk1828".into(), "rk3572".into(), "rknpu3".into()],
+                true
+            )
+            .eligible
+        );
+        assert!(!evaluate_model_eligibility(rk, &[], false).eligible);
+        assert!(!evaluate_model_eligibility(rk, &["rknpu3".into()], true).eligible);
+
+        let gguf = CatalogModel {
+            id: "gemma4-e2b".to_string(),
+            display_name: "Gemma".to_string(),
+            file_name: "m.gguf".to_string(),
+            sha256: String::new(),
+            quant: "q4_k_m".to_string(),
+            format: "gguf".to_string(),
+            target_hardware: None,
+            min_runtime: None,
+            hf_repo: "r/m".to_string(),
+            hf_file: "m.gguf".to_string(),
+            size_bytes: 100,
+            default_ctx: 4096,
+            max_ctx: None,
+            default_thinking: false,
+            min_ram_mb: 1024,
+            notes: String::new(),
+            recommended: true,
+            temperature: None,
+            top_p: None,
+            top_k: None,
+            min_p: None,
+            repeat_penalty: None,
+            mmproj: None,
+            role: None,
+            files: None,
+            device_id: None,
+        };
+        assert!(evaluate_model_eligibility(&gguf, &[], false).eligible);
+        assert!(
+            !evaluate_model_eligibility(
+                &gguf,
+                &["rk1828".into(), "rk3572".into(), "rknpu3".into()],
+                true
+            )
+            .eligible
+        );
     }
 }

@@ -8,8 +8,7 @@ fn runner_name() -> &'static str {
     }
 }
 
-pub fn find_llama_server() -> Result<PathBuf, String> {
-    let name = runner_name();
+fn find_bin_by_name(name: &str) -> Result<PathBuf, String> {
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             let candidate = dir.join(name);
@@ -31,6 +30,24 @@ pub fn find_llama_server() -> Result<PathBuf, String> {
         "{} not found in executable directory or PATH",
         name
     ))
+}
+
+pub fn find_llama_server() -> Result<PathBuf, String> {
+    find_bin_by_name(runner_name())
+}
+
+pub fn find_rknn3_server() -> Result<PathBuf, String> {
+    find_bin_by_name(super::runtime::rknn3_server_bin_name())
+}
+
+pub fn find_runtime_server_for_variant(
+    variant: super::runtime::RuntimeVariant,
+) -> Result<PathBuf, String> {
+    if variant == super::runtime::RuntimeVariant::Rknn3 {
+        find_rknn3_server()
+    } else {
+        find_llama_server()
+    }
 }
 
 #[cfg(test)]
@@ -93,5 +110,28 @@ mod tests {
             std::env::remove_var("PATH");
         }
         assert!(found.is_err());
+    }
+
+    #[serial_test::serial]
+    #[test]
+    fn finds_rknn3_in_path() {
+        let _lock = PATH_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("builtin-find-rknn3-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let fake = dir.join("neomind-rkllm-server");
+        std::fs::write(&fake, "#!/bin/sh\nexit 0\n").unwrap();
+        let old = std::env::var("PATH").ok();
+        std::env::set_var("PATH", &dir);
+        let found = find_rknn3_server();
+        if let Some(o) = old {
+            std::env::set_var("PATH", o);
+        } else {
+            std::env::remove_var("PATH");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(
+            found.unwrap().file_name().unwrap().to_string_lossy(),
+            "neomind-rkllm-server"
+        );
     }
 }

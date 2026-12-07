@@ -16,8 +16,8 @@ use neomind_storage::{LlmBackendInstance, LlmBackendType};
 
 use super::config::BuiltinConfig;
 use super::handlers::installed_model;
-use super::runtime::ensure_llama_server;
-use super::server::{health_check, LlamaServerConfig, LlamaServerProcess};
+use super::runtime::ensure_runtime_for_format;
+use super::server::{health_check, LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles};
 
 /// Stable instance id for the builtin bundled model (survives restarts).
 pub const BUILTIN_INSTANCE_ID: &str = "builtin-lfm25-2.6b";
@@ -78,16 +78,20 @@ fn warn_custom_backends_on_legacy_port(manager: &LlmBackendInstanceManager) {
 }
 
 /// Decide whether a llama-server /props `model_path` belongs to this
-/// install (file under our data dir). Canonicalized so symlinks (the
-/// persistent smoke env keeps /tmp alive via a symlink) compare correctly.
+/// install (file under our data dir). Accepts both lexical match (so symlinks
+/// inside `data_dir` pointing to preinstalled `/opt/...` appliance weights
+/// still match) and canonicalized match (handling `/var` -> `/private/var`).
 fn props_model_is_ours(model_path: Option<&str>, data_dir: &Path) -> bool {
     let Some(mp) = model_path else { return false };
     let mp = std::path::Path::new(mp);
-    let mp = mp.canonicalize().unwrap_or_else(|_| mp.to_path_buf());
-    let dd = data_dir
+    if mp.starts_with(data_dir) {
+        return true;
+    }
+    let mp_canon = mp.canonicalize().unwrap_or_else(|_| mp.to_path_buf());
+    let dd_canon = data_dir
         .canonicalize()
         .unwrap_or_else(|_| data_dir.to_path_buf());
-    mp.starts_with(dd)
+    mp_canon.starts_with(dd_canon)
 }
 
 /// Best-effort reclaim of a llama-server left on the OLD default port by a
@@ -217,8 +221,11 @@ pub async fn bootstrap(
                 // can fund — stamping the bare default here used to
                 // silently rewrite a raised ctx back down (and the agent's
                 // history budget shrank to match the phantom smaller window).
-                updated.capabilities.max_context =
-                    super::handlers::guarded_ctx(cfg, cfg.port, def.default_ctx, Some(&def));
+                updated.capabilities.max_context = if def.manifest.is_rknn3() {
+                    cfg.ctx.unwrap_or(def.default_ctx as usize)
+                } else {
+                    super::handlers::guarded_ctx(cfg, cfg.port, def.default_ctx, Some(&def))
+                };
                 let _ = manager.upsert_instance(updated).await;
             }
         }
@@ -275,60 +282,94 @@ pub async fn bootstrap(
         reclaim_legacy_llama_port(8081, data_dir).await;
     }
 
-    let binary = match ensure_llama_server(data_dir).await {
+    let binary = match ensure_runtime_for_format(data_dir, &manifest.format).await {
         Ok(b) => b,
         Err(e) => {
             super::runtime_manager::record_bootstrap_error(Some(format!(
-                "llama-server unavailable: {e}"
+                "builtin runtime unavailable: {e}"
             )));
-            return BootstrapOutcome::Failed(format!("llama-server unavailable: {}", e));
+            return BootstrapOutcome::Failed(format!("builtin runtime unavailable: {}", e));
         }
     };
-    let model_path = cfg
-        .model_path
-        .clone()
-        .unwrap_or_else(|| manifest.model_path(&mdir));
-    if !model_path.exists() {
+    if !manifest.all_required_files_exist(&mdir) && cfg.model_path.is_none() {
         return BootstrapOutcome::ModelMissing;
     }
 
-    // spawn + healthy — ctx: explicit override (NEOMIND_BUILTIN_LLM_CTX /
-    // restart API) picks the starting point, the RAM guard caps what the
-    // device can fund (128K defaults on small edge devices would OOM).
-    let effective_ctx = super::handlers::guarded_ctx(cfg, cfg.port, def.default_ctx, Some(&def));
-    // Vision projector (same resolution rules as spawn_builtin_server):
-    // manifest records it + file present; a model_path override opts out.
-    let mmproj = if cfg.model_path.is_some() {
-        None
-    } else {
-        match manifest.mmproj_path(&mdir) {
-            Some(p) if p.exists() => Some(p),
-            Some(p) => {
-                tracing::warn!(
-                    path = %p.display(),
-                    "builtin llm: mmproj recorded but file missing — spawning text-only"
-                );
-                None
+    let (model_path, effective_ctx, mmproj, mmproj_attached, rknn3_has_vision, ngl, rknn3) =
+        if manifest.is_rknn3() {
+            let Some(rk) = manifest.rknn3_package_paths(&mdir) else {
+                return BootstrapOutcome::ModelMissing;
+            };
+            let ctx = cfg.ctx.unwrap_or(def.default_ctx as usize);
+            let has_vision = rk.vision.as_ref().is_some_and(|p| p.exists());
+            (
+                rk.model.clone(),
+                ctx,
+                None,
+                false,
+                has_vision,
+                None,
+                Some(Rknn3LaunchFiles {
+                    model: rk.model,
+                    weight: rk.weight,
+                    tokenizer: rk.tokenizer,
+                    embed: rk.embed,
+                    rope: rk.rope,
+                    vision: rk.vision,
+                    vision_weight: rk.vision_weight,
+                    audio: rk.audio,
+                    device_id: rk.device_id,
+                    model_alias: def.display_name.to_string(),
+                    thinking: def.default_thinking,
+                }),
+            )
+        } else {
+            let model_path = cfg
+                .model_path
+                .clone()
+                .unwrap_or_else(|| manifest.model_path(&mdir));
+            if !model_path.exists() {
+                return BootstrapOutcome::ModelMissing;
             }
-            None => None,
-        }
-    };
-    let mmproj_attached = mmproj.is_some();
-    // GPU offload sizing: an explicit NGL pin wins; otherwise auto-size to
-    // the free VRAM a discrete NVIDIA GPU actually has (a full-offload
-    // default on a shared GPU dies on its first cudaMalloc). None
-    // elsewhere preserves the llama-server default exactly.
-    let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
-        explicit: cfg.ngl,
-        binary: &binary,
-        model_path: &model_path,
-        mmproj: mmproj.as_deref(),
-        ctx: effective_ctx,
-        port: cfg.port,
-        kv_bytes_per_token_f16: def.kv_bytes_per_token,
-        kv_const_bytes: def.kv_const_bytes,
-        kv_quant: cfg.kv_quant,
-    });
+            let effective_ctx =
+                super::handlers::guarded_ctx(cfg, cfg.port, def.default_ctx, Some(&def));
+            let mmproj = if cfg.model_path.is_some() {
+                None
+            } else {
+                match manifest.mmproj_path(&mdir) {
+                    Some(p) if p.exists() => Some(p),
+                    Some(p) => {
+                        tracing::warn!(
+                            path = %p.display(),
+                            "builtin llm: mmproj recorded but file missing — spawning text-only"
+                        );
+                        None
+                    }
+                    None => None,
+                }
+            };
+            let mmproj_attached = mmproj.is_some();
+            let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+                explicit: cfg.ngl,
+                binary: &binary,
+                model_path: &model_path,
+                mmproj: mmproj.as_deref(),
+                ctx: effective_ctx,
+                port: cfg.port,
+                kv_bytes_per_token_f16: def.kv_bytes_per_token,
+                kv_const_bytes: def.kv_const_bytes,
+                kv_quant: cfg.kv_quant,
+            });
+            (
+                model_path,
+                effective_ctx,
+                mmproj,
+                mmproj_attached,
+                false,
+                ngl,
+                None,
+            )
+        };
     let server_cfg = LlamaServerConfig {
         binary,
         model: model_path,
@@ -348,6 +389,7 @@ pub async fn bootstrap(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        rknn3,
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
         Ok(p) => p,
@@ -431,7 +473,7 @@ pub async fn bootstrap(
     // handlers.rs stamp for the full story).
     let multimodal = super::handlers::query_server_modalities_vision(cfg.port)
         .await
-        .unwrap_or(mmproj_attached);
+        .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
     let _ = manager.upsert_instance(instance).await;

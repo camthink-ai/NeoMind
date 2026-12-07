@@ -1,6 +1,6 @@
 //! Resumable GGUF download with SHA256 verification.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use tokio::io::AsyncWriteExt;
 
@@ -32,6 +32,34 @@ pub struct DownloadProgress {
     pub total: Option<u64>,
 }
 
+/// Sidecar partial-download path appending `.part` to the full filename so
+/// multi-file packages sharing a stem (e.g. `m.rknn` and `m.weight`) never collide.
+pub(crate) fn part_path_for(dest: &Path) -> PathBuf {
+    let mut os = dest.as_os_str().to_os_string();
+    os.push(".part");
+    PathBuf::from(os)
+}
+
+/// Stream `path` through SHA-256 on a blocking pool and return lowercase hex.
+async fn sha256_file(path: PathBuf) -> anyhow::Result<String> {
+    tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
+        use sha2::{Digest, Sha256};
+        use std::io::{BufReader, Read};
+        let mut hasher = Sha256::new();
+        let mut reader = BufReader::with_capacity(64 * 1024, std::fs::File::open(&path)?);
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            let n = reader.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+        }
+        Ok(hex::encode(hasher.finalize()))
+    })
+    .await?
+}
+
 /// 流式下载到 `<dest>.part`(断点续传),完成后 SHA256 校验并改名。
 /// `expected_sha256` 为空串 → 跳过校验。返回最终文件字节数;已存在且校验过 → 0。
 pub async fn download_with_resume(
@@ -41,13 +69,35 @@ pub async fn download_with_resume(
     expected_sha256: &str,
     on_progress: Option<&(dyn Fn(DownloadProgress) + Sync)>,
 ) -> anyhow::Result<u64> {
-    let part = dest.with_extension("gguf.part");
-    // 已下载完成:若此前下好,直接返回 0(幂等)
+    let part = part_path_for(dest);
+    // 已下载完成:若提供了 SHA-256 先验一致再跳过，否则删掉重下避免新旧文件混用
     if dest.exists() {
         if let Some(dir) = dest.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        return Ok(0);
+        if expected_sha256.is_empty() {
+            return Ok(0);
+        }
+        match sha256_file(dest.to_path_buf()).await {
+            Ok(actual) if actual.eq_ignore_ascii_case(expected_sha256) => return Ok(0),
+            Ok(actual) => {
+                tracing::warn!(
+                    dest = %dest.display(),
+                    expected = %expected_sha256,
+                    actual = %actual,
+                    "existing model file sha256 mismatch — deleting and re-downloading"
+                );
+            }
+            Err(e) => {
+                tracing::warn!(
+                    dest = %dest.display(),
+                    error = %e,
+                    "failed to hash existing model file — deleting and re-downloading"
+                );
+            }
+        }
+        let _ = tokio::fs::remove_file(dest).await;
+        let _ = tokio::fs::remove_file(&part).await;
     }
     if let Some(dir) = dest.parent() {
         std::fs::create_dir_all(dir)?;
@@ -77,24 +127,7 @@ pub async fn download_with_resume(
             .and_then(|v| v.parse::<u64>().ok());
 
         if remote_total == Some(existing) {
-            let part_for_hash = part.clone();
-            let actual = tokio::task::spawn_blocking(move || -> anyhow::Result<String> {
-                use sha2::{Digest, Sha256};
-                use std::io::{BufReader, Read};
-                let mut hasher = Sha256::new();
-                let mut reader =
-                    BufReader::with_capacity(64 * 1024, std::fs::File::open(&part_for_hash)?);
-                let mut buf = vec![0u8; 64 * 1024];
-                loop {
-                    let n = reader.read(&mut buf)?;
-                    if n == 0 {
-                        break;
-                    }
-                    hasher.update(&buf[..n]);
-                }
-                Ok(hex::encode(hasher.finalize()))
-            })
-            .await??;
+            let actual = sha256_file(part.clone()).await?;
 
             if expected_sha256.is_empty() || actual.eq_ignore_ascii_case(expected_sha256) {
                 tokio::fs::rename(&part, dest).await?;
@@ -466,6 +499,74 @@ mod tests {
             data.len() as u64,
             "200 OK must count from 0, not from stale .part size"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+        h.abort();
+    }
+
+    #[test]
+    fn part_path_is_unique_across_rknn3_extensions_and_keeps_gguf_compat() {
+        let dir = Path::new("/tmp/models/pkg");
+        let gguf = part_path_for(&dir.join("model.gguf"));
+        let rknn = part_path_for(&dir.join("llm-matrix8-w4.rknn"));
+        let weight = part_path_for(&dir.join("llm-matrix8-w4.weight"));
+        let rope = part_path_for(&dir.join("llm-matrix8-w4.safetensors"));
+        let embed = part_path_for(&dir.join("mcv47-text.embed.bin"));
+
+        assert_eq!(gguf, dir.join("model.gguf.part"));
+        assert_eq!(rknn, dir.join("llm-matrix8-w4.rknn.part"));
+        assert_eq!(weight, dir.join("llm-matrix8-w4.weight.part"));
+        assert_eq!(rope, dir.join("llm-matrix8-w4.safetensors.part"));
+        assert_eq!(embed, dir.join("mcv47-text.embed.bin.part"));
+        assert_ne!(rknn, weight);
+        assert_ne!(rknn, rope);
+    }
+
+    #[tokio::test]
+    async fn existing_dest_with_matching_sha_skips_download() {
+        use sha2::{Digest, Sha256};
+        let data = b"verified-model-payload";
+        let sha = hex::encode(Sha256::digest(data));
+        let dir = std::env::temp_dir().join(format!("builtin-dl-hit-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.rknn");
+        std::fs::write(&dest, data).unwrap();
+
+        let client = reqwest::Client::new();
+        let n = download_with_resume(
+            &client,
+            "http://127.0.0.1:1/never-called",
+            &dest,
+            &sha,
+            None,
+        )
+        .await
+        .expect("matching existing dest must skip network");
+        assert_eq!(n, 0);
+        assert_eq!(std::fs::read(&dest).unwrap(), data);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn existing_dest_with_mismatched_sha_is_redownloaded() {
+        use sha2::{Digest, Sha256};
+        let fresh: &'static [u8] = b"fresh-model-payload-v2";
+        let fresh_sha = hex::encode(Sha256::digest(fresh));
+        let (url, h) = start_server(fresh).await;
+
+        let dir = std::env::temp_dir().join(format!("builtin-dl-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let dest = dir.join("model.rknn");
+        std::fs::write(&dest, b"stale-corrupted-old-payload").unwrap();
+
+        let client = reqwest::Client::new();
+        let n = download_with_resume(&client, &url, &dest, &fresh_sha, None)
+            .await
+            .expect("mismatched existing dest must re-download");
+        assert_eq!(n, fresh.len() as u64);
+        assert_eq!(std::fs::read(&dest).unwrap(), fresh);
+
         let _ = std::fs::remove_dir_all(&dir);
         h.abort();
     }

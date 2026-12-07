@@ -90,4 +90,28 @@ describe('RuntimeUpgradeDialog', () => {
       expect(screen.getByText(/runtimeChannelUnreachable(?!Short)/)).toBeTruthy()
     })
   })
+
+  it('renders rknn3 auto-detected variant and semver recommended tag', async () => {
+    vi.mocked(api.checkBuiltinRuntimeUpdate).mockResolvedValue(
+      snapshot({
+        active: { variant: 'rknn3', tag: 'v0.3.0', source: 'bundled', path: '/opt/neomind/bin/neomind-rkllm-server' },
+        bundled: { present: true, tag: 'v0.3.0', usable: true, path: '/opt/neomind/bin/neomind-rkllm-server' },
+        installed: [],
+        detected_variant: 'rknn3',
+        override_variant: null,
+        pin: 'v0.3.0',
+        recommended: { tag: 'v0.4.0', notes_zh: 'RKNN3 优化', notes_en: 'RKNN3 opt' },
+        update_available: true,
+      }),
+    )
+    render(
+      <RuntimeUpgradeDialog open onClose={() => {}} runtime={null} onChanged={() => {}} />,
+    )
+    await waitFor(() => {
+      expect(screen.getByText(/runtimeUpgradeTo/)).toBeTruthy()
+    })
+    expect(screen.getByText('v0.3.0')).toBeTruthy()
+    expect(screen.getByText('v0.4.0')).toBeTruthy()
+    expect(screen.getByText(/runtimeVariantAuto RKNN3/)).toBeTruthy()
+  })
 })

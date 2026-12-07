@@ -80,11 +80,34 @@ pub const JETSON_RUNTIME_VERSION: &str = "b12977";
 /// 2026-12-06 against `runtime-b12977` on `camthink-ai/NeoMind-Runtimes`.
 pub const LINUX_CUDA_RUNTIME_VERSION: &str = "b12977";
 
+/// Fallback pin for our clean-room RKNN3 server runtime
+/// (`neomind-rkllm-server`, CamThink NeoMind RKNN3 Runtime License; dynamically
+/// linking the device's `librknn3_api.so`). Targets Rockchip RKNPU3 hosts
+/// (e.g. RK3572 + RK1828 coprocessor).
+pub const RKNN3_RUNTIME_VERSION: &str = "v0.5.0";
+
+/// SHA-256 of the clean-room `neomind-rkllm-server-v0.5.0-linux-aarch64-rknn3.tar.gz`
+/// archive (binary + CamThink Runtime License + notices only; zero Rockchip proprietary `.so`s).
+pub const RKNN3_RUNTIME_SHA256: &str =
+    "895b5c45646d42c008425fd26652741665fd209cb3f76a727df62a4ffa9e1d74";
+
+/// Asset filename for the RKNN3 runtime at a given semver tag (`v0.2.0`).
+pub fn rknn3_runtime_asset(tag: &str) -> String {
+    format!("neomind-rkllm-server-{tag}-linux-aarch64-rknn3.tar.gz")
+}
+
+/// Binary name inside the RKNN3 runtime archive (and bundled on PATH).
+pub fn rknn3_server_bin_name() -> &'static str {
+    "neomind-rkllm-server"
+}
+
 /// The compiled fallback pin for a platform/variant. The RUNTIME effective
 /// pin additionally consults the channel first (see runtime_manager's
 /// `effective_pin`); this is the offline floor and cache-prune floor.
 pub fn llama_pin_for(os: &str, arch: &str, variant: RuntimeVariant) -> &'static str {
-    if variant == RuntimeVariant::Jetson {
+    if variant == RuntimeVariant::Rknn3 {
+        RKNN3_RUNTIME_VERSION
+    } else if variant == RuntimeVariant::Jetson {
         JETSON_RUNTIME_VERSION
     } else if asset_is_self_hosted_linux_cuda(os, arch, variant) {
         LINUX_CUDA_RUNTIME_VERSION
@@ -106,14 +129,53 @@ pub fn validate_tag(tag: &str) -> bool {
     (4..=7).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit())
 }
 
+/// Is this a well-formed semver tag (`vMAJOR.MINOR.PATCH`, 1-4 digits per segment)?
+/// Used by clean-room self-hosted runtimes such as `RuntimeVariant::Rknn3`.
+pub fn validate_semver_tag(tag: &str) -> bool {
+    semver_tuple(tag).is_some()
+}
+
+/// Variant-aware channel tag validator.
+pub fn validate_tag_for_variant(tag: &str, variant: RuntimeVariant) -> bool {
+    if variant == RuntimeVariant::Rknn3 {
+        validate_semver_tag(tag)
+    } else {
+        validate_tag(tag)
+    }
+}
+
+fn semver_tuple(tag: &str) -> Option<(u64, u64, u64)> {
+    let rest = tag.strip_prefix('v')?;
+    let mut parts = rest.split('.');
+    let major = parts.next()?;
+    let minor = parts.next()?;
+    let patch = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let valid_part = |p: &str| (1..=4).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit());
+    if !valid_part(major) || !valid_part(minor) || !valid_part(patch) {
+        return None;
+    }
+    Some((
+        major.parse::<u64>().ok()?,
+        minor.parse::<u64>().ok()?,
+        patch.parse::<u64>().ok()?,
+    ))
+}
+
 fn tag_number(tag: &str) -> Option<u64> {
     tag.strip_prefix('b').and_then(|n| n.parse::<u64>().ok())
 }
 
-/// Order llama.cpp release tags. Numeric when both sides are `bNNNN` (so
-/// `b10` > `b2`); a non-numeric side sorts below numeric ones, and two
-/// non-numeric tags fall back to string order. Never panics.
+/// Order runtime release tags. Numeric when both sides are `bNNNN` (so
+/// `b10` > `b2`), or semver tuple when both sides are `vX.Y.Z` (so
+/// `v0.10.0` > `v0.2.0`); a non-numeric side sorts below numeric ones, and
+/// mismatched/non-numeric tags fall back to string order. Never panics.
 pub fn tag_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    if let (Some(sa), Some(sb)) = (semver_tuple(a), semver_tuple(b)) {
+        return sa.cmp(&sb);
+    }
     match (tag_number(a), tag_number(b)) {
         (Some(x), Some(y)) => x.cmp(&y),
         (Some(_), None) => std::cmp::Ordering::Greater,
@@ -156,17 +218,25 @@ pub enum RuntimeVariant {
     /// gap is exactly what this variant fills (verified end-to-end on a real
     /// Orin Nano 8GB, 2026-08-24).
     Jetson,
+    /// Rockchip RKNPU3 / RK1828 NPU runtime (`neomind-rkllm-server`,
+    /// CamThink NeoMind RKNN3 Runtime License; dynamically linking
+    /// device-resident `librknn3_api.so`). Auto-detected on Linux aarch64
+    /// when `/dev/rknpu3` or RK1828 PCIe device `0x1d87:0x182a` is present.
+    Rknn3,
 }
 
 impl RuntimeVariant {
     /// Parse the env value (case-insensitive; anything unrecognized is CPU).
     pub fn parse(raw: &str) -> Self {
-        if raw.trim().eq_ignore_ascii_case("cuda") {
+        let trimmed = raw.trim();
+        if trimmed.eq_ignore_ascii_case("cuda") {
             RuntimeVariant::Cuda
-        } else if raw.trim().eq_ignore_ascii_case("vulkan") {
+        } else if trimmed.eq_ignore_ascii_case("vulkan") {
             RuntimeVariant::Vulkan
-        } else if raw.trim().eq_ignore_ascii_case("jetson") {
+        } else if trimmed.eq_ignore_ascii_case("jetson") {
             RuntimeVariant::Jetson
+        } else if trimmed.eq_ignore_ascii_case("rknn3") || trimmed.eq_ignore_ascii_case("rkllm") {
+            RuntimeVariant::Rknn3
         } else {
             RuntimeVariant::Cpu
         }
@@ -181,9 +251,10 @@ impl RuntimeVariant {
 
     /// Resolve the runtime to fetch: explicit env override wins (both
     /// directions — `cuda` forces it on, `cpu` opts a GPU host out);
-    /// otherwise auto-detect — Jetson via `/etc/nv_tegra_release`, and
-    /// Linux x64 with a qualifying NVIDIA GPU (see `nvidia_probe_prefers_cuda`)
-    /// gets our self-hosted CUDA build. Everything else keeps the CPU build.
+    /// otherwise auto-detect — Jetson via `/etc/nv_tegra_release`, RKNPU3
+    /// via `/dev/rknpu3` / RK1828 PCIe marker, and Linux x64 with a
+    /// qualifying NVIDIA GPU (see `nvidia_probe_prefers_cuda`) gets our
+    /// self-hosted CUDA build. Everything else keeps the CPU build.
     pub fn detect() -> Self {
         if let Ok(raw) = std::env::var("NEOMIND_BUILTIN_RUNTIME_VARIANT") {
             let trimmed = raw.trim();
@@ -199,6 +270,12 @@ impl RuntimeVariant {
             && std::path::Path::new("/etc/nv_tegra_release").exists()
         {
             return RuntimeVariant::Jetson;
+        }
+        if cfg!(target_os = "linux")
+            && matches!(std::env::consts::ARCH, "aarch64" | "arm64")
+            && detect_rknn3_hardware()
+        {
+            return RuntimeVariant::Rknn3;
         }
         if cfg!(target_os = "linux") && matches!(std::env::consts::ARCH, "x86_64" | "x86") {
             if let Some(probe) = NvidiaGpuProbe::probe() {
@@ -224,15 +301,91 @@ impl RuntimeVariant {
         RuntimeVariant::Cpu
     }
 
-    /// Cache-dir suffix so cpu/cuda/vulkan/jetson caches never mix.
+    /// Cache-dir suffix so cpu/cuda/vulkan/jetson/rknn3 caches never mix.
     fn cache_suffix(self) -> &'static str {
         match self {
             RuntimeVariant::Cpu => "",
             RuntimeVariant::Cuda => "-cuda",
             RuntimeVariant::Vulkan => "-vulkan",
             RuntimeVariant::Jetson => "-jetson",
+            RuntimeVariant::Rknn3 => "-rknn3",
         }
     }
+}
+
+/// Extract canonical hardware identifier tags (`["rk1828", "rk3572", "rknpu3"]`)
+/// from device-tree compatible strings, `/dev/rknpu3` presence, and PCIe vendor/device IDs.
+pub fn parse_host_hardware(
+    dt_compat: Option<&str>,
+    has_rknpu3: bool,
+    pci_ids: &[(u16, u16)],
+) -> Vec<String> {
+    let mut tags = std::collections::BTreeSet::new();
+    if let Some(compat) = dt_compat {
+        for token in compat.split(|c: char| c == '\0' || c.is_whitespace()) {
+            let lower = token.trim().to_ascii_lowercase();
+            if let Some(rest) = lower.strip_prefix("rockchip,rk") {
+                let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+                if !digits.is_empty() {
+                    tags.insert(format!("rk{digits}"));
+                }
+            }
+        }
+    }
+    if has_rknpu3 {
+        tags.insert("rknpu3".to_string());
+    }
+    for &(vendor, device) in pci_ids {
+        // Rockchip (0x1d87) RK1828 (0x182a) AI coprocessor
+        if vendor == 0x1d87 && device == 0x182a {
+            tags.insert("rk1828".to_string());
+            tags.insert("rknpu3".to_string());
+        }
+    }
+    tags.into_iter().collect()
+}
+
+fn parse_sysfs_hex_u16(raw: &str) -> Option<u16> {
+    let s = raw.trim();
+    let hex = s
+        .strip_prefix("0x")
+        .or_else(|| s.strip_prefix("0X"))
+        .unwrap_or(s);
+    u16::from_str_radix(hex, 16).ok()
+}
+
+/// Detect host NPU / SoC hardware tags on this machine (`[]` on generic desktops/hosts).
+pub fn detect_host_hardware() -> Vec<String> {
+    if !cfg!(target_os = "linux") {
+        return Vec::new();
+    }
+    let dt_compat = std::fs::read("/proc/device-tree/compatible")
+        .ok()
+        .map(|b| String::from_utf8_lossy(&b).into_owned());
+    let has_rknpu3 = std::path::Path::new("/dev/rknpu3").exists();
+    let mut pci_ids = Vec::new();
+    if let Ok(entries) = std::fs::read_dir("/sys/bus/pci/devices") {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            let vendor = std::fs::read_to_string(p.join("vendor"))
+                .ok()
+                .and_then(|s| parse_sysfs_hex_u16(&s));
+            let device = std::fs::read_to_string(p.join("device"))
+                .ok()
+                .and_then(|s| parse_sysfs_hex_u16(&s));
+            if let (Some(v), Some(d)) = (vendor, device) {
+                pci_ids.push((v, d));
+            }
+        }
+    }
+    parse_host_hardware(dt_compat.as_deref(), has_rknpu3, &pci_ids)
+}
+
+/// True when Rockchip RKNPU3 hardware (`/dev/rknpu3` or PCIe RK1828) is detected.
+pub fn detect_rknn3_hardware() -> bool {
+    detect_host_hardware()
+        .iter()
+        .any(|t| t == "rknpu3" || t == "rk1828")
 }
 
 /// A successful `nvidia-smi` probe of the first GPU on the host.
@@ -389,6 +542,10 @@ pub fn llama_asset_name(os: &str, arch: &str, variant: RuntimeVariant) -> Option
             ("linux", "aarch64") | ("linux", "arm64") => Some("jetson"),
             _ => None,
         },
+        (_, _) if variant == RuntimeVariant::Rknn3 => match (os, arch) {
+            ("linux", "aarch64") | ("linux", "arm64") => Some("rknn3"),
+            _ => None,
+        },
         ("macos", "aarch64") | ("macos", "arm64") => Some("macos-arm64"),
         ("macos", "x86_64") | ("macos", "x86") => Some("macos-x64"),
         ("linux", "x86_64") | ("linux", "x86") => Some("ubuntu-x64"),
@@ -425,9 +582,19 @@ pub fn try_llama_server_url_for_tag(
     variant: RuntimeVariant,
 ) -> Option<String> {
     let asset = llama_asset_name(os, arch, variant);
-    // Our self-hosted assets (Jetson, linux-x64 CUDA): one release tag per
-    // llama.cpp version in NeoMind-Runtimes.
-    if variant == RuntimeVariant::Jetson {
+    // Our self-hosted assets (Jetson, linux-x64 CUDA, Rknn3): hosted in NeoMind-Runtimes.
+    if variant == RuntimeVariant::Rknn3 {
+        if asset == Some("rknn3") {
+            Some(format!(
+                "{}/rknn3-{}/{}",
+                JETSON_RUNTIME_BASE_URL,
+                tag,
+                rknn3_runtime_asset(tag)
+            ))
+        } else {
+            None
+        }
+    } else if variant == RuntimeVariant::Jetson {
         // {base}/releases/download/<runtime-<tag>>/<asset>
         Some(format!(
             "{}/runtime-{}/{}",
@@ -457,6 +624,7 @@ pub fn llama_runtime_expected_sha(
 ) -> Option<&'static str> {
     match (os, arch, variant) {
         (_, _, RuntimeVariant::Jetson) => Some(JETSON_RUNTIME_SHA256),
+        ("linux", "aarch64" | "arm64", RuntimeVariant::Rknn3) => Some(RKNN3_RUNTIME_SHA256),
         ("linux", "x86_64" | "x86", RuntimeVariant::Cuda) => Some(LINUX_CUDA_RUNTIME_SHA256),
         _ => None,
     }
@@ -521,6 +689,15 @@ pub fn llama_server_bin_name() -> &'static str {
     }
 }
 
+/// Binary name inside the downloaded runtime archive for `variant`.
+pub fn runtime_bin_name_for_variant(variant: RuntimeVariant) -> &'static str {
+    if variant == RuntimeVariant::Rknn3 {
+        rknn3_server_bin_name()
+    } else {
+        llama_server_bin_name()
+    }
+}
+
 /// Cached runtime filename (matches what find_llama_server looks for).
 pub fn llama_server_cache_name() -> &'static str {
     if cfg!(windows) {
@@ -533,7 +710,11 @@ pub fn llama_server_cache_name() -> &'static str {
 /// Cache dir for a downloaded runtime at the CURRENT pin (versioned so a
 /// pin bump re-downloads; variant-suffixed so cpu/cuda never mix).
 pub fn llama_server_cache_dir(data_dir: &std::path::Path, variant: RuntimeVariant) -> PathBuf {
-    llama_server_cache_dir_for_tag(data_dir, LLAMA_CPP_VERSION, variant)
+    llama_server_cache_dir_for_tag(
+        data_dir,
+        llama_pin_for(std::env::consts::OS, std::env::consts::ARCH, variant),
+        variant,
+    )
 }
 
 /// Tag-parameterized form of [`llama_server_cache_dir`] — the standalone
@@ -552,6 +733,9 @@ pub fn llama_server_cache_dir_for_tag(
 /// back into `(tag, variant)`. `None` for temp dirs, unknown suffixes, or
 /// malformed tags (safe to ignore/prune those).
 pub fn parse_runtime_cache_name(name: &str) -> Option<(String, RuntimeVariant)> {
+    if let Some(t) = name.strip_suffix("-rknn3") {
+        return validate_semver_tag(t).then(|| (t.to_string(), RuntimeVariant::Rknn3));
+    }
     let (tag, variant) = if let Some(t) = name.strip_suffix("-jetson") {
         (t, RuntimeVariant::Jetson)
     } else if let Some(t) = name.strip_suffix("-cuda") {
@@ -739,6 +923,7 @@ mod tests {
         for (name, sha) in [
             ("JETSON_RUNTIME_SHA256", JETSON_RUNTIME_SHA256),
             ("LINUX_CUDA_RUNTIME_SHA256", LINUX_CUDA_RUNTIME_SHA256),
+            ("RKNN3_RUNTIME_SHA256", RKNN3_RUNTIME_SHA256),
         ] {
             assert_eq!(sha.len(), 64, "{name} must be 64 hex chars");
             assert!(
@@ -931,5 +1116,55 @@ mod tests {
         assert_eq!(RuntimeVariant::parse("jetson"), RuntimeVariant::Jetson);
         assert_eq!(RuntimeVariant::parse("JETSON"), RuntimeVariant::Jetson);
         assert_eq!(RuntimeVariant::parse("rockchip"), RuntimeVariant::Cpu); // unknown → cpu
+        assert_eq!(RuntimeVariant::parse("rknn3"), RuntimeVariant::Rknn3);
+        assert_eq!(RuntimeVariant::parse("RKLLM"), RuntimeVariant::Rknn3);
+    }
+
+    #[test]
+    fn rknn3_url_and_sha_pin() {
+        let url = llama_server_url_for("linux", "aarch64", RuntimeVariant::Rknn3);
+        assert!(url.contains(&format!("/rknn3-{RKNN3_RUNTIME_VERSION}/")));
+        assert!(url.ends_with(&rknn3_runtime_asset(RKNN3_RUNTIME_VERSION)));
+        assert_eq!(
+            llama_runtime_expected_sha("linux", "aarch64", RuntimeVariant::Rknn3),
+            Some(RKNN3_RUNTIME_SHA256)
+        );
+        assert!(
+            try_llama_server_url_for_tag("v0.2.0", "linux", "x86_64", RuntimeVariant::Rknn3)
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn rknn3_semver_tag_validation_and_cmp() {
+        use std::cmp::Ordering;
+        assert!(validate_semver_tag("v0.2.0"));
+        assert!(validate_semver_tag("v1.12.34"));
+        assert!(!validate_semver_tag("v0.2"));
+        assert!(!validate_semver_tag("b12977"));
+        assert!(!validate_semver_tag("../v0.2.0"));
+        assert!(validate_tag_for_variant("v0.2.0", RuntimeVariant::Rknn3));
+        assert!(!validate_tag_for_variant("b12977", RuntimeVariant::Rknn3));
+        assert!(validate_tag_for_variant("b12977", RuntimeVariant::Cpu));
+
+        assert_eq!(tag_cmp("v0.10.0", "v0.2.0"), Ordering::Greater);
+        assert_eq!(tag_cmp("v0.2.0", "v0.2.0"), Ordering::Equal);
+        assert_eq!(tag_cmp("v1.0.0", "v0.9.9"), Ordering::Greater);
+        assert_eq!(
+            parse_runtime_cache_name("v0.2.0-rknn3"),
+            Some(("v0.2.0".to_string(), RuntimeVariant::Rknn3))
+        );
+        assert!(parse_runtime_cache_name("b12977-rknn3").is_none());
+    }
+
+    #[test]
+    fn parse_host_hardware_rk3572_rk1828() {
+        let hw = parse_host_hardware(
+            Some("rockchip,rk3572-evb1-v10\0rockchip,rk3572"),
+            true,
+            &[(0x1d87, 0x182a)],
+        );
+        assert_eq!(hw, vec!["rk1828", "rk3572", "rknpu3"]);
+        assert!(parse_host_hardware(None, false, &[]).is_empty());
     }
 }

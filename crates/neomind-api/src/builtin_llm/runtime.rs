@@ -12,11 +12,12 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock};
 
-use neomind_core::builtin_llm::find::find_llama_server;
+use neomind_core::builtin_llm::find::find_runtime_server_for_variant;
+use neomind_core::builtin_llm::manifest::MODEL_FORMAT_RKNN3;
 use neomind_core::builtin_llm::runtime::{
     llama_asset_is_zip, llama_asset_name, llama_cudart_marker, llama_cudart_url_tagged,
-    llama_server_bin_name, llama_server_cache_dir_for_tag, try_llama_server_url_for_tag,
-    RuntimeVariant,
+    llama_server_bin_name, llama_server_cache_dir_for_tag, runtime_bin_name_for_variant,
+    try_llama_server_url_for_tag, RuntimeVariant,
 };
 
 use super::runtime_manager::{self, Decision};
@@ -51,22 +52,49 @@ pub(crate) fn runtime_lock() -> Arc<tokio::sync::Mutex<()>> {
 /// the PROCESS to the CPU build — never persisted, so the user's variant
 /// choice survives a transient driver failure.
 pub async fn ensure_llama_server(data_dir: &Path) -> Result<PathBuf, String> {
+    let variant = runtime_manager::effective_variant();
+    ensure_runtime_for_variant(data_dir, variant).await
+}
+
+/// Resolve the runtime server binary appropriate for `model_format`:
+/// `"rknn3"` resolves `neomind-rkllm-server`, while `"gguf"` (and companion
+/// models) resolve a `llama-server` build (falling back to CPU when the host
+/// auto-detected `Rknn3`).
+pub async fn ensure_runtime_for_format(
+    data_dir: &Path,
+    model_format: &str,
+) -> Result<PathBuf, String> {
+    if model_format == MODEL_FORMAT_RKNN3 {
+        return ensure_runtime_for_variant(data_dir, RuntimeVariant::Rknn3).await;
+    }
+    let variant = runtime_manager::effective_variant();
+    let gguf_variant = if variant == RuntimeVariant::Rknn3 {
+        RuntimeVariant::Cpu
+    } else {
+        variant
+    };
+    ensure_runtime_for_variant(data_dir, gguf_variant).await
+}
+
+pub async fn ensure_runtime_for_variant(
+    data_dir: &Path,
+    variant: RuntimeVariant,
+) -> Result<PathBuf, String> {
     let mut allow_eject = true;
     loop {
-        let variant = runtime_manager::effective_variant();
-
         // Bundled candidate. On Jetson hosts a PATH/bundled binary may be
         // the OFFICIAL ubuntu-arm64 build, which requires gcc-13 libstdc++
         // (GLIBCXX_3.4.32) — JetPack 6 ships gcc-11, so it fails to exec.
         // Don't trust it; exec-check and drop to the cache/download path.
-        let bundled = match find_llama_server() {
+        let bundled = match find_runtime_server_for_variant(variant) {
             Ok(b) => {
-                if variant == RuntimeVariant::Jetson && exec_check(&b).await.is_err() {
+                if matches!(variant, RuntimeVariant::Jetson | RuntimeVariant::Rknn3)
+                    && exec_check(&b).await.is_err()
+                {
                     tracing::warn!(
                         bin = %b.display(),
-                        "builtin llm: found llama-server on PATH but it fails to exec on this \
-                         Jetson (official ubuntu-arm64 build needs gcc-13?) — using the \
-                         Jetson runtime instead"
+                        variant = ?variant,
+                        "builtin llm: found bundled server on PATH but it fails exec_check — using cached/downloaded runtime instead"
                     );
                     None
                 } else {
@@ -93,30 +121,32 @@ pub async fn ensure_llama_server(data_dir: &Path) -> Result<PathBuf, String> {
             variant,
         );
         let picked = match runtime_manager::pick_runtime(best, bundled, compiled_pin) {
-            Decision::Cache { path: dir, .. } => match find_runtime_binary(&dir) {
-                Some(b) => Picked::Bin {
-                    path: b,
-                    from_cache: true,
-                },
-                None if allow_eject => {
-                    // Incomplete cache (binary missing) — eject and retry
-                    // with the next candidate / the pin download.
-                    allow_eject = false;
-                    tracing::warn!(
-                        dir = %dir.display(),
-                        "builtin llm: cache dir has no llama-server binary — ejecting"
-                    );
-                    let _ = std::fs::remove_dir_all(&dir);
-                    runtime_manager::invalidate_resolution_caches();
-                    continue;
+            Decision::Cache { path: dir, .. } => {
+                match find_runtime_binary_for_variant(&dir, variant) {
+                    Some(b) => Picked::Bin {
+                        path: b,
+                        from_cache: true,
+                    },
+                    None if allow_eject => {
+                        // Incomplete cache (binary missing) — eject and retry
+                        // with the next candidate / the pin download.
+                        allow_eject = false;
+                        tracing::warn!(
+                            dir = %dir.display(),
+                            "builtin llm: cache dir has no runtime binary — ejecting"
+                        );
+                        let _ = std::fs::remove_dir_all(&dir);
+                        runtime_manager::invalidate_resolution_caches();
+                        continue;
+                    }
+                    None => {
+                        return Err(format!(
+                            "cache dir {} is incomplete and no fallback remains",
+                            dir.display()
+                        ))
+                    }
                 }
-                None => {
-                    return Err(format!(
-                        "cache dir {} is incomplete and no fallback remains",
-                        dir.display()
-                    ))
-                }
-            },
+            }
             Decision::Bundled(path) => Picked::Bin {
                 path,
                 from_cache: false,
@@ -162,7 +192,7 @@ pub async fn ensure_llama_server(data_dir: &Path) -> Result<PathBuf, String> {
                     tracing::warn!(
                         bin = %path.display(),
                         error = %e,
-                        "builtin llm: cached llama-server failed its exec check — ejecting \
+                        "builtin llm: cached runtime failed its exec check — ejecting \
                          the cache dir and retrying with the next candidate"
                     );
                     if let Some(dir) = path.parent() {
@@ -172,7 +202,7 @@ pub async fn ensure_llama_server(data_dir: &Path) -> Result<PathBuf, String> {
                     runtime_manager::invalidate_resolution_caches();
                     continue;
                 }
-                Err(e) => return Err(format!("cached llama-server failed its exec check: {e}")),
+                Err(e) => return Err(format!("cached runtime failed its exec check: {e}")),
             }
         }
 
@@ -258,21 +288,24 @@ pub(crate) async fn install_runtime(
     // linux-x64 CUDA tarball bundles the libs, but the marker is written
     // after the exec check all the same.) Vulkan needs no extra bundle.
     let cache_complete = |dir: &Path| {
-        find_runtime_binary(dir).is_some()
+        find_runtime_binary_for_variant(dir, variant).is_some()
             && (matches!(
                 variant,
-                RuntimeVariant::Cpu | RuntimeVariant::Vulkan | RuntimeVariant::Jetson
+                RuntimeVariant::Cpu
+                    | RuntimeVariant::Vulkan
+                    | RuntimeVariant::Jetson
+                    | RuntimeVariant::Rknn3
             ) || dir.join(llama_cudart_marker()).exists())
     };
     if cache_complete(&cache_dir) {
-        return Ok(find_runtime_binary(&cache_dir).expect("checked above"));
+        return Ok(find_runtime_binary_for_variant(&cache_dir, variant).expect("checked above"));
     }
 
     let lock = runtime_lock();
     let _guard = lock.lock().await;
     // Re-check under the lock (another task may have just downloaded it).
     if cache_complete(&cache_dir) {
-        return Ok(find_runtime_binary(&cache_dir).expect("checked above"));
+        return Ok(find_runtime_binary_for_variant(&cache_dir, variant).expect("checked above"));
     }
 
     let asset = llama_asset_name(std::env::consts::OS, std::env::consts::ARCH, variant)
@@ -313,12 +346,14 @@ pub(crate) async fn install_runtime(
     RUNTIME_DL_ACTIVE.store(true, Ordering::SeqCst);
     // Fresh cache for the primary archive; a cudart bundle (if any) then
     // extracts INTO it without wiping.
-    let result = download_runtime(
+    let bin_name = runtime_bin_name_for_variant(variant);
+    let result = download_runtime_for_bin(
         &url,
         &cache_dir,
         llama_asset_is_zip(asset),
         true,
         expected_sha,
+        bin_name,
         on_progress,
     )
     .await;
@@ -346,12 +381,12 @@ pub(crate) async fn install_runtime(
                 }
             }
             None => {
-                // Our Jetson build deserves the same exec sanity gate as
+                // Our Jetson and RKNN3 builds deserve the same exec sanity gate as
                 // CUDA — catch a broken download at install time, not spawn.
-                if variant == RuntimeVariant::Jetson {
+                if matches!(variant, RuntimeVariant::Jetson | RuntimeVariant::Rknn3) {
                     exec_check(&bin).await.map(|_| bin.clone()).map_err(|e| {
                         format!(
-                            "Jetson runtime exec check failed (SHA matched but the binary \
+                            "{variant:?} runtime exec check failed (SHA matched but the binary \
                                  does not run — build/runtime mismatch): {e}"
                         )
                     })
@@ -411,6 +446,27 @@ pub(crate) async fn download_runtime(
     is_zip: bool,
     wipe: bool,
     expected_sha: Option<&str>,
+    on_progress: Option<&mut (dyn FnMut(u64, Option<u64>) + Send)>,
+) -> Result<PathBuf, String> {
+    download_runtime_for_bin(
+        url,
+        cache_dir,
+        is_zip,
+        wipe,
+        expected_sha,
+        llama_server_bin_name(),
+        on_progress,
+    )
+    .await
+}
+
+pub(crate) async fn download_runtime_for_bin(
+    url: &str,
+    cache_dir: &Path,
+    is_zip: bool,
+    wipe: bool,
+    expected_sha: Option<&str>,
+    bin_name: &str,
     on_progress: Option<&mut (dyn FnMut(u64, Option<u64>) + Send)>,
 ) -> Result<PathBuf, String> {
     use futures::StreamExt;
@@ -514,8 +570,8 @@ pub(crate) async fn download_runtime(
         .await
         .map_err(|e| format!("extract runtime task panicked: {e}"))?
         .map_err(|e| e.to_string())?;
-    let bin = find_runtime_binary(cache_dir)
-        .ok_or_else(|| "llama-server not found after extract".to_string())?;
+    let bin = find_runtime_binary_by_name(cache_dir, bin_name)
+        .ok_or_else(|| format!("{bin_name} not found after extract"))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -532,12 +588,20 @@ pub(crate) async fn download_runtime(
 /// time instead of at first spawn.
 pub(crate) async fn exec_check(bin: &Path) -> Result<(), String> {
     use tokio::time::{timeout, Duration};
-    let out = tokio::process::Command::new(bin)
-        .arg("--version")
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("--version")
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
-        .kill_on_drop(true)
-        .output();
+        .kill_on_drop(true);
+    #[cfg(target_os = "linux")]
+    if bin
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.contains("rkllm"))
+    {
+        cmd.env("LD_LIBRARY_PATH", super::server::rknn3_ld_library_path());
+    }
+    let out = cmd.output();
     match timeout(Duration::from_secs(10), out).await {
         Ok(Ok(status)) if status.status.success() => Ok(()),
         Ok(Ok(status)) => Err(format!(
@@ -553,9 +617,20 @@ pub(crate) async fn exec_check(bin: &Path) -> Result<(), String> {
     }
 }
 
-/// Recursively locate the llama-server binary inside the cache dir.
+/// Recursively locate the runtime server binary inside the cache dir.
+#[cfg_attr(not(test), allow(dead_code))]
 pub(crate) fn find_runtime_binary(dir: &Path) -> Option<PathBuf> {
-    let name = llama_server_bin_name();
+    find_runtime_binary_by_name(dir, llama_server_bin_name())
+}
+
+pub(crate) fn find_runtime_binary_for_variant(
+    dir: &Path,
+    variant: RuntimeVariant,
+) -> Option<PathBuf> {
+    find_runtime_binary_by_name(dir, runtime_bin_name_for_variant(variant))
+}
+
+fn find_runtime_binary_by_name(dir: &Path, name: &str) -> Option<PathBuf> {
     let mut stack = vec![dir.to_path_buf()];
     while let Some(d) = stack.pop() {
         if let Ok(rd) = std::fs::read_dir(&d) {

@@ -25,20 +25,21 @@ use axum::extract::{Extension, Json, Query, State};
 use serde_json::json;
 use std::collections::HashMap;
 
-use super::runtime::ensure_llama_server;
+use super::runtime::ensure_runtime_for_format;
 use neomind_agent::llm_backends::{get_instance_manager, LlmBackendInstanceManager};
 use neomind_agent::LlmBackend;
 use neomind_core::builtin_llm::manifest::{
     load_manifest, model_def, save_manifest, BuiltinModelDef, MmprojFile, ModelManifest,
-    BUILTIN_MODELS, BUILTIN_MODEL_ID,
+    ModelPackageFile, BUILTIN_MODELS, BUILTIN_MODEL_ID, MODEL_FORMAT_GGUF, MODEL_FORMAT_RKNN3,
 };
+use neomind_core::builtin_llm::runtime::{detect_host_hardware, RuntimeVariant};
 use neomind_core::builtin_llm::variant::Quant;
 use neomind_core::NeoMindEvent;
 use neomind_storage::{LlmBackendInstance, LlmBackendType};
 
 use super::config::BuiltinConfig;
 use super::download::{download_with_resume, DownloadProgress};
-use super::server::{health_check, LlamaServerConfig, LlamaServerProcess};
+use super::server::{health_check, LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles};
 use super::state::BUILTIN_INSTANCE_ID;
 use crate::handlers::common::{ok, HandlerResult};
 use crate::models::ErrorResponse;
@@ -160,6 +161,8 @@ fn builtin_to_catalog(def: &BuiltinModelDef) -> super::catalog::CatalogModel {
         repeat_penalty: def.repeat_penalty,
         mmproj: def.mmproj.clone(),
         role: def.role.map(str::to_string),
+        files: None,
+        device_id: def.manifest.device_id.clone(),
     }
 }
 
@@ -572,7 +575,7 @@ pub(crate) fn catalog_only_def(mdir: &Path, id: &str) -> Option<BuiltinModelDef>
         return None;
     }
     let manifest = load_manifest(mdir, id).ok().flatten()?;
-    if !manifest.model_path(mdir).exists() {
+    if !manifest.all_required_files_exist(mdir) {
         return None;
     }
     // Catalog info when the remote catalog is warm; otherwise fall back to a
@@ -581,6 +584,9 @@ pub(crate) fn catalog_only_def(mdir: &Path, id: &str) -> Option<BuiltinModelDef>
     // warmed the process cache, so the scan ran minicpm5-2b instead).
     let info = catalog_only_info(mdir, id);
     let ctx = info.map(|i| i.default_ctx).unwrap_or_else(|| {
+        if manifest.is_rknn3() {
+            return 65_536;
+        }
         // Conservative offline default: never let a 1M-native GGUF become the
         // spawn default just because the catalog was cold. The user can raise
         // ctx explicitly; the RAM guard caps it further.
@@ -591,11 +597,10 @@ pub(crate) fn catalog_only_def(mdir: &Path, id: &str) -> Option<BuiltinModelDef>
             .unwrap_or(32_768);
         native.clamp(8_192, 32_768)
     });
-    let size_bytes = info.map(|i| i.size_bytes).unwrap_or_else(|| {
-        std::fs::metadata(manifest.model_path(mdir))
-            .map(|m| m.len())
-            .unwrap_or(0)
-    });
+    let size_bytes = info
+        .map(|i| i.size_bytes)
+        .filter(|&s| s > 0)
+        .unwrap_or_else(|| manifest.total_disk_bytes(mdir));
     Some(BuiltinModelDef {
         manifest,
         display_name: info.map(|i| i.display_name).unwrap_or_else(|| leak_str(id)),
@@ -642,7 +647,7 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
             .or_else(|| catalog_only_def(mdir, &active));
         if let Some(def) = def.filter(|d| d.role != Some("vlm")) {
             if let Ok(Some(manifest)) = load_manifest(mdir, &def.manifest.id) {
-                if manifest.model_path(mdir).exists() {
+                if manifest.all_required_files_exist(mdir) {
                     return Some((def, manifest));
                 }
             }
@@ -658,8 +663,7 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
         .find_map(|def| {
             let manifest = load_manifest(mdir, &def.manifest.id).ok().flatten()?;
             manifest
-                .model_path(mdir)
-                .exists()
+                .all_required_files_exist(mdir)
                 .then(|| (def.clone(), manifest))
         })
         // Catalog-only fallback (models added via the remote catalog): newest
@@ -690,7 +694,7 @@ pub fn installed_model(mdir: &Path) -> Option<(BuiltinModelDef, ModelManifest)> 
                 let Some(manifest) = manifest else {
                     continue;
                 };
-                if !manifest.model_path(mdir).exists() {
+                if !manifest.all_required_files_exist(mdir) {
                     continue;
                 }
                 let mtime = entry
@@ -740,7 +744,7 @@ pub fn installed_model_ids(mdir: &Path) -> Vec<String> {
             load_manifest(mdir, &def.manifest.id)
                 .ok()
                 .flatten()
-                .is_some_and(|m| m.model_path(mdir).exists())
+                .is_some_and(|m| m.all_required_files_exist(mdir))
         })
         .map(|def| def.manifest.id.clone())
         .collect();
@@ -756,7 +760,7 @@ pub fn installed_model_ids(mdir: &Path) -> Vec<String> {
             let is_installed = load_manifest(mdir, &id)
                 .ok()
                 .flatten()
-                .is_some_and(|m| m.model_path(mdir).exists());
+                .is_some_and(|m| m.all_required_files_exist(mdir));
             if is_installed {
                 ids.push(id);
             }
@@ -851,7 +855,7 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
             let Ok(Some(manifest)) = load_manifest(mdir, id) else {
                 continue;
             };
-            if !manifest.model_path(mdir).exists() {
+            if !manifest.all_required_files_exist(mdir) {
                 continue;
             }
             let mtime = std::fs::metadata(&dir)
@@ -865,14 +869,19 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
     let (manifest, _) = best?;
     let name = manifest.id.clone();
     let model_path = manifest.model_path(mdir);
-    let ctx = import_default_ctx(&model_path);
-    // The header's context_length IS the native ceiling — show it (display
-    // only; the run default stays the capped conservative value above).
-    let max = super::gguf::parse_gguf(&model_path)
-        .ok()
-        .and_then(|m| m.context_length)
-        .and_then(|c| u32::try_from(c).ok())
-        .or(Some(ctx));
+    let (ctx, max) = if manifest.is_rknn3() {
+        (65_536, Some(65_536))
+    } else {
+        let ctx = import_default_ctx(&model_path);
+        // The header's context_length IS the native ceiling — show it (display
+        // only; the run default stays the capped conservative value above).
+        let max = super::gguf::parse_gguf(&model_path)
+            .ok()
+            .and_then(|m| m.context_length)
+            .and_then(|c| u32::try_from(c).ok())
+            .or(Some(ctx));
+        (ctx, max)
+    };
     Some(InstalledModel {
         display_name: name,
         default_ctx: ctx,
@@ -900,22 +909,30 @@ pub fn installed_model_any(mdir: &Path) -> Option<InstalledModel> {
 /// scan, so an import can spawn the new model before the old one is removed.
 pub fn installed_model_by_id(mdir: &Path, id: &str) -> Option<InstalledModel> {
     let manifest = load_manifest(mdir, id).ok().flatten()?;
-    if !manifest.model_path(mdir).exists() {
+    if !manifest.all_required_files_exist(mdir) {
         return None;
     }
     let model_path = manifest.model_path(mdir);
-    let ctx = import_default_ctx(&model_path);
-    let max = super::gguf::parse_gguf(&model_path)
-        .ok()
-        .and_then(|m| m.context_length)
-        .and_then(|c| u32::try_from(c).ok())
-        .or(Some(ctx));
+    let (default_ctx_guess, default_max_guess) = if manifest.is_rknn3() {
+        (65_536, Some(65_536))
+    } else {
+        let c = import_default_ctx(&model_path);
+        let m = super::gguf::parse_gguf(&model_path)
+            .ok()
+            .and_then(|g| g.context_length)
+            .and_then(|v| u32::try_from(v).ok())
+            .or(Some(c));
+        (c, m)
+    };
     // Catalog-only model? Try the cached catalog for its sampling point
     // (sync read of the last fetch; a cold process falls back to the global
     // defaults until the next /models refresh warms the cache).
     let cat = installed_catalog_metadata(mdir, id);
-    let ctx = cat.as_ref().map(|c| c.default_ctx).unwrap_or(ctx);
-    let max = cat.as_ref().and_then(|c| c.max_ctx).or(max);
+    let ctx = cat
+        .as_ref()
+        .map(|c| c.default_ctx)
+        .unwrap_or(default_ctx_guess);
+    let max = cat.as_ref().and_then(|c| c.max_ctx).or(default_max_guess);
     let (temperature, top_p, top_k, min_p, repeat_penalty) = cat
         .as_ref()
         .map(|m| (m.temperature, m.top_p, m.top_k, m.min_p, m.repeat_penalty))
@@ -952,6 +969,159 @@ pub fn installed_model_by_id(mdir: &Path, id: &str) -> Option<InstalledModel> {
         is_custom: true,
         manifest,
     })
+}
+
+/// Resolve remote download URL for a single constituent file of an `rknn3` package.
+///
+/// Priority:
+/// 1. Explicit `file.url`
+/// 2. Per-file `file.hf_repo` + `file.hf_file` (honors `NEOMIND_HF_BASE_URL` / mirror)
+/// 3. Model-level `def.hf_repo` + (`file.hf_file` fallback `&file.file_name`)
+pub(crate) fn resolve_rknn3_file_url(
+    def: &super::catalog::CatalogModel,
+    f: &ModelPackageFile,
+) -> Option<String> {
+    if let Some(u) = f.url.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        return Some(u.to_string());
+    }
+    if let (Some(repo), Some(file)) = (
+        f.hf_repo
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        f.hf_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        return Some(super::sources::hf_file_url(repo, file));
+    }
+    let repo = def.hf_repo.trim();
+    if !repo.is_empty() {
+        let file = f
+            .hf_file
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(f.file_name.trim());
+        if !file.is_empty() {
+            return Some(super::sources::hf_file_url(repo, file));
+        }
+    }
+    None
+}
+
+const DOWNLOAD_DISK_HEADROOM_BYTES: u64 = 64 * 1024 * 1024;
+
+/// Verify available disk space covers remaining download bytes plus 64 MB headroom.
+pub(crate) fn check_download_disk_space(
+    available: Option<u64>,
+    required_bytes: u64,
+    already_on_disk: u64,
+) -> Result<(), String> {
+    let remaining = required_bytes.saturating_sub(already_on_disk);
+    if remaining == 0 {
+        return Ok(());
+    }
+    let needed = remaining.saturating_add(DOWNLOAD_DISK_HEADROOM_BYTES);
+    if let Some(avail) = available {
+        if avail < needed {
+            return Err(format!(
+                "insufficient disk space for model download: need ~{} MB (including 64 MB headroom), only {} MB available",
+                needed.div_ceil(1024 * 1024),
+                avail / (1024 * 1024)
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn file_bytes_or_zero(path: &Path) -> u64 {
+    std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+}
+
+fn existing_bytes_for_download(
+    def: &super::catalog::CatalogModel,
+    rknn3_plan: &[(ModelPackageFile, String)],
+    mmproj_src: Option<&(String, String, String)>,
+    mdir: &Path,
+    dest: &Path,
+) -> (u64, u64) {
+    if def.format == MODEL_FORMAT_RKNN3 {
+        let sum_files: u64 = rknn3_plan.iter().map(|(f, _)| f.size_bytes).sum();
+        let required = if sum_files > 0 {
+            sum_files
+        } else {
+            def.size_bytes
+        };
+        let on_disk: u64 = rknn3_plan
+            .iter()
+            .map(|(f, _)| {
+                let p = mdir.join(&def.id).join(&f.file_name);
+                file_bytes_or_zero(&p)
+                    .saturating_add(file_bytes_or_zero(&super::download::part_path_for(&p)))
+            })
+            .sum();
+        (required, on_disk)
+    } else {
+        let mm_size = def.mmproj.as_ref().map(|m| m.size_bytes).unwrap_or(0);
+        let required = def.size_bytes.saturating_add(mm_size);
+        let mut on_disk = file_bytes_or_zero(dest)
+            .saturating_add(file_bytes_or_zero(&super::download::part_path_for(dest)));
+        if let Some((_, _, mp_file)) = mmproj_src {
+            let mp_dest = mdir.join(&def.id).join(mp_file);
+            on_disk = on_disk
+                .saturating_add(file_bytes_or_zero(&mp_dest))
+                .saturating_add(file_bytes_or_zero(&super::download::part_path_for(
+                    &mp_dest,
+                )));
+        }
+        (required, on_disk)
+    }
+}
+
+/// Build the validated per-file download plan `(package_file, resolved_url)` for
+/// a remote `rknn3` package. Refuses unsafe filenames, missing/invalid SHA-256,
+/// non-HTTPS (non-loopback) URLs, or missing remote sources.
+pub(crate) fn resolve_rknn3_download_plan(
+    def: &super::catalog::CatalogModel,
+) -> Result<Vec<(ModelPackageFile, String)>, String> {
+    let files = def.files.as_deref().unwrap_or(&[]);
+    if files.is_empty() {
+        return Err(format!(
+            "model '{}' (format: rknn3) declares no package files — import its local directory via POST /api/builtin-llm/import-local",
+            def.id
+        ));
+    }
+    let mut plan = Vec::with_capacity(files.len());
+    for f in files {
+        if !super::catalog::is_safe_path_segment(&f.file_name) {
+            return Err(format!(
+                "model '{}' contains unsafe file name '{}'",
+                def.id, f.file_name
+            ));
+        }
+        if !super::catalog::is_valid_sha256(f.sha256.trim()) {
+            return Err(format!(
+                "model '{}' (format: rknn3) file '{}' is missing a valid 64-hex sha256",
+                def.id, f.file_name
+            ));
+        }
+        let Some(url) = resolve_rknn3_file_url(def, f) else {
+            return Err(format!(
+                "model '{}' (format: rknn3) file '{}' has no remote download URL/HF repo — import its local directory via POST /api/builtin-llm/import-local",
+                def.id, f.file_name
+            ));
+        };
+        if !super::runtime_manager::url_allowed(&url) {
+            return Err(format!(
+                "model '{}' (format: rknn3) file '{}' URL must use https (or loopback http): {}",
+                def.id, f.file_name, url
+            ));
+        }
+        plan.push((f.clone(), url));
+    }
+    Ok(plan)
 }
 
 /// Download source for a def: HF repo + file + sha. Every model downloads its
@@ -1110,10 +1280,388 @@ pub async fn import_local_handler(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ErrorResponse::bad_request("field 'path' required"))?;
     let src = std::path::Path::new(path);
+    if src.is_dir() {
+        return import_rknn3_from_dir(&state, src, &req).await;
+    }
     if !src.is_file() {
-        return Err(ErrorResponse::bad_request(format!("not a file: {path}")));
+        return Err(ErrorResponse::bad_request(format!(
+            "not a file or model directory: {path}"
+        )));
     }
     import_gguf_from_path(&state, src).await
+}
+
+/// Discover constituent files of an RKNN3 model directory (`*.rknn`, `*.weight`,
+/// `*.gguf` tokenizer, `*.bin` embedding table, optional `*.safetensors` RoPE LUT,
+/// optional multimodal encoders `*vision*.rknn`/`*vit*.rknn`/`*mmproj*.rknn`,
+/// `*vision*.weight`, and `*audio*.rknn`).
+pub(crate) fn discover_rknn3_files(dir: &Path) -> Result<Vec<ModelPackageFile>, String> {
+    let mut rknns: Vec<String> = Vec::new();
+    let mut weights: Vec<String> = Vec::new();
+    let mut vision_rknns: Vec<String> = Vec::new();
+    let mut vision_weights: Vec<String> = Vec::new();
+    let mut audio_rknns: Vec<String> = Vec::new();
+    let mut tokenizers: Vec<String> = Vec::new();
+    let mut embeds: Vec<String> = Vec::new();
+    let mut ropes: Vec<String> = Vec::new();
+
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| format!("cannot read directory {}: {e}", dir.display()))?;
+    for entry in rd.flatten() {
+        let p = entry.path();
+        if !p.is_file() {
+            continue;
+        }
+        let Some(name) = p.file_name().and_then(|s| s.to_str()).map(str::to_string) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        let is_vision_name =
+            lower.contains("vision") || lower.contains("vit") || lower.contains("mmproj");
+        let is_audio_name =
+            lower.contains("audio") || lower.contains("whisper") || lower.contains("sensevoice");
+        if lower.ends_with(".rknn") {
+            if is_vision_name {
+                vision_rknns.push(name);
+            } else if is_audio_name {
+                audio_rknns.push(name);
+            } else {
+                rknns.push(name);
+            }
+        } else if lower.ends_with(".weight") {
+            if is_vision_name {
+                vision_weights.push(name);
+            } else if !is_audio_name {
+                weights.push(name);
+            }
+        } else if lower.ends_with(".gguf") {
+            tokenizers.push(name);
+        } else if lower.ends_with(".bin") {
+            embeds.push(name);
+        } else if lower.ends_with(".safetensors") {
+            ropes.push(name);
+        }
+    }
+
+    let pick_preferred = |mut list: Vec<String>, exact: &str, hint: &str| -> Option<String> {
+        list.sort();
+        if let Some(pos) = list.iter().position(|n| n.eq_ignore_ascii_case(exact)) {
+            return Some(list.swap_remove(pos));
+        }
+        if let Some(pos) = list
+            .iter()
+            .position(|n| n.to_ascii_lowercase().contains(hint))
+        {
+            return Some(list.swap_remove(pos));
+        }
+        list.into_iter().next()
+    };
+
+    let model = pick_preferred(rknns, "model.rknn", ".rknn")
+        .ok_or_else(|| format!("missing *.rknn model graph in {}", dir.display()))?;
+    let weight = pick_preferred(weights, "model.weight", ".weight")
+        .ok_or_else(|| format!("missing *.weight file in {}", dir.display()))?;
+    let tokenizer = pick_preferred(tokenizers, "tokenizer.gguf", "tokenizer")
+        .ok_or_else(|| format!("missing tokenizer *.gguf in {}", dir.display()))?;
+    let embed = pick_preferred(embeds, "embed.bin", "embed")
+        .ok_or_else(|| format!("missing embedding *.bin in {}", dir.display()))?;
+    let rope = pick_preferred(ropes, "rope.safetensors", "rope");
+    let vision = pick_preferred(vision_rknns, "vision.rknn", "vision");
+    let vision_weight = pick_preferred(vision_weights, "vision.weight", "vision");
+    let audio = pick_preferred(audio_rknns, "audio.rknn", "audio");
+
+    let file_entry = |file_name: String, role: &str| -> ModelPackageFile {
+        let size_bytes = std::fs::metadata(dir.join(&file_name))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        ModelPackageFile {
+            file_name,
+            role: role.to_string(),
+            sha256: String::new(),
+            url: None,
+            hf_repo: None,
+            hf_file: None,
+            size_bytes,
+        }
+    };
+
+    let mut out = vec![
+        file_entry(model, "model"),
+        file_entry(weight, "weight"),
+        file_entry(tokenizer, "tokenizer"),
+        file_entry(embed, "embed"),
+    ];
+    if let Some(rope_name) = rope {
+        out.push(file_entry(rope_name, "rope"));
+    }
+    if let Some(vision_name) = vision {
+        out.push(file_entry(vision_name, "vision"));
+    }
+    if let Some(vw_name) = vision_weight {
+        out.push(file_entry(vw_name, "vision_weight"));
+    }
+    if let Some(audio_name) = audio {
+        out.push(file_entry(audio_name, "audio"));
+    }
+    Ok(out)
+}
+
+async fn import_rknn3_from_dir(
+    state: &crate::server::types::ServerState,
+    src: &Path,
+    req: &serde_json::Value,
+) -> HandlerResult<serde_json::Value> {
+    let pkg_files = discover_rknn3_files(src).map_err(ErrorResponse::bad_request)?;
+    let dir_stem = src
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("rknn3-model");
+    let id = match req.get("id").and_then(|v| v.as_str()).map(str::trim) {
+        Some(custom_id) => {
+            if !super::catalog::is_safe_path_segment(custom_id) {
+                return Err(ErrorResponse::bad_request(format!(
+                    "invalid model id '{custom_id}'"
+                )));
+            }
+            custom_id.to_string()
+        }
+        None => slugify(dir_stem),
+    };
+    if BUILTIN_MODELS.iter().any(|d| d.manifest.id == id) {
+        return Err(ErrorResponse::bad_request(format!(
+            "imported model id '{id}' collides with a built-in model — pass explicit 'id'"
+        )));
+    }
+    let ctx = req
+        .get("ctx")
+        .and_then(|v| v.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+        .filter(|&c| (1024..=1_048_576).contains(&c))
+        .unwrap_or(65_536);
+    let link = req.get("link").and_then(|v| v.as_bool()).unwrap_or(true);
+    let role = req
+        .get("role")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let is_vlm_companion = role.as_deref() == Some("vlm");
+    let device_id = req
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let default_thinking = req
+        .get("thinking")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(!is_vlm_companion);
+    let display_name = req
+        .get("name")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&id)
+        .to_string();
+
+    let mdir = models_dir(&state.data_dir);
+    let model_dir = mdir.join(&id);
+    let backup_dir = mdir.join(format!(".{id}-old"));
+    let had_existing = model_dir.exists();
+    if had_existing {
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        std::fs::rename(&model_dir, &backup_dir)
+            .map_err(|e| ErrorResponse::internal(format!("backup existing model: {e}")))?;
+    }
+
+    let stage_res = (|| -> Result<(), String> {
+        std::fs::create_dir_all(&model_dir).map_err(|e| format!("mkdir: {e}"))?;
+        for f in &pkg_files {
+            let src_file = src.join(&f.file_name);
+            let real_src = src_file.canonicalize().unwrap_or(src_file);
+            let dest_file = model_dir.join(&f.file_name);
+            #[cfg(unix)]
+            if link {
+                std::os::unix::fs::symlink(&real_src, &dest_file).map_err(|e| {
+                    format!(
+                        "symlink {} -> {}: {e}",
+                        dest_file.display(),
+                        real_src.display()
+                    )
+                })?;
+                continue;
+            }
+            std::fs::copy(&real_src, &dest_file)
+                .map_err(|e| format!("copy to {}: {e}", dest_file.display()))?;
+        }
+        Ok(())
+    })();
+    if let Err(msg) = stage_res {
+        let _ = std::fs::remove_dir_all(&model_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &model_dir);
+        }
+        return Err(ErrorResponse::internal(msg));
+    }
+
+    let model_file_name = pkg_files[0].file_name.clone();
+    let has_vision = pkg_files.iter().any(|f| f.role == "vision");
+    let total_size: u64 = pkg_files.iter().map(|f| f.size_bytes).sum();
+    let manifest = ModelManifest {
+        id: id.clone(),
+        version: "1.0".to_string(),
+        file_name: model_file_name.clone(),
+        sha256: String::new(),
+        quant: "w4a16".to_string(),
+        format: MODEL_FORMAT_RKNN3.to_string(),
+        mmproj: None,
+        files: Some(pkg_files.clone()),
+        device_id: device_id.clone(),
+    };
+    let cat_snap = super::catalog::CatalogModel {
+        id: id.clone(),
+        display_name: display_name.clone(),
+        file_name: model_file_name,
+        sha256: String::new(),
+        quant: "w4a16".to_string(),
+        format: MODEL_FORMAT_RKNN3.to_string(),
+        target_hardware: Some(vec!["rk1828".to_string(), "rk3572".to_string()]),
+        min_runtime: Some(neomind_core::builtin_llm::runtime::RKNN3_RUNTIME_VERSION.to_string()),
+        hf_repo: String::new(),
+        hf_file: String::new(),
+        size_bytes: total_size,
+        default_ctx: ctx,
+        max_ctx: Some(ctx),
+        default_thinking,
+        min_ram_mb: if device_id.as_deref() == Some("native") {
+            1024
+        } else {
+            2048
+        },
+        notes: format!("Rockchip RKNPU3 local package ({})", src.display()),
+        recommended: false,
+        temperature: Some(if is_vlm_companion { 0.1 } else { 0.6 }),
+        top_p: Some(if is_vlm_companion { 0.95 } else { 0.85 }),
+        top_k: Some(if is_vlm_companion { 40 } else { 20 }),
+        min_p: None,
+        repeat_penalty: None,
+        mmproj: None,
+        role: role.clone(),
+        files: Some(pkg_files),
+        device_id: device_id.clone(),
+    };
+    if let Err(e) = save_catalog_metadata(&mdir, &cat_snap)
+        .map_err(anyhow::Error::from)
+        .and_then(|_| save_manifest(&mdir, &manifest))
+    {
+        let _ = std::fs::remove_dir_all(&model_dir);
+        if had_existing {
+            let _ = std::fs::rename(&backup_dir, &model_dir);
+        }
+        return Err(ErrorResponse::internal(format!("manifest: {e}")));
+    }
+
+    let _engine_change = super::config::ENGINE_CHANGE_LOCK.lock().await;
+    let cfg = BuiltinConfig::from_env();
+    let spawned_endpoint = if cfg.stopped {
+        if !is_vlm_companion {
+            write_active_model(&mdir, &id);
+        }
+        let _ = std::fs::remove_dir_all(&backup_dir);
+        None
+    } else if is_vlm_companion {
+        if super::server::health_check(cfg.vlm_port).await {
+            kill_process_on_port(cfg.vlm_port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        match get_instance_manager() {
+            Ok(manager) => match spawn_companion_server(&state.data_dir, &cfg, &manager).await {
+                Ok(endpoint) => {
+                    let _ = std::fs::remove_dir_all(&backup_dir);
+                    Some(endpoint)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&model_dir);
+                    if had_existing {
+                        let _ = std::fs::rename(&backup_dir, &model_dir);
+                    }
+                    if let Ok(manager) = get_instance_manager() {
+                        let _ = ensure_companion(&state.data_dir, &cfg, &manager).await;
+                    }
+                    return Err(ErrorResponse::internal(format!(
+                        "imported rknn3 vlm companion could not start ({e}) — rolled back"
+                    )));
+                }
+            },
+            Err(e) => {
+                return Err(ErrorResponse::internal(format!(
+                    "instance manager unavailable ({e}) — rknn3 companion installed but not started"
+                )));
+            }
+        }
+    } else {
+        if super::server::health_check(cfg.port).await {
+            kill_process_on_port(cfg.port);
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        }
+        match get_instance_manager() {
+            Ok(manager) => match spawn_builtin_server(&state.data_dir, &cfg, &manager, Some(&id))
+                .await
+            {
+                Ok(endpoint) => {
+                    write_active_model(&mdir, &id);
+                    let _ = std::fs::remove_dir_all(&backup_dir);
+                    if manager
+                        .get_active_instance()
+                        .is_some_and(|i| i.id == BUILTIN_INSTANCE_ID)
+                    {
+                        if let Some(instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
+                            let backend = LlmBackend::LlamaCpp {
+                                endpoint: endpoint.clone(),
+                                model: instance.model.clone(),
+                                capabilities: Some(convert_capabilities(&instance.capabilities)),
+                            };
+                            let _ = state.agents.session_manager.set_llm_backend(backend).await;
+                        }
+                    }
+                    Some(endpoint)
+                }
+                Err(e) => {
+                    let _ = std::fs::remove_dir_all(&model_dir);
+                    if had_existing {
+                        let _ = std::fs::rename(&backup_dir, &model_dir);
+                    }
+                    if let Ok(manager) = get_instance_manager() {
+                        let _ = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
+                    }
+                    return Err(ErrorResponse::internal(format!(
+                        "imported rknn3 model could not start ({e}) — rolled back"
+                    )));
+                }
+            },
+            Err(e) => {
+                return Err(ErrorResponse::internal(format!(
+                    "instance manager unavailable ({e}) — rknn3 files installed but not started"
+                )));
+            }
+        }
+    };
+
+    ok(json!({
+        "success": true,
+        "model_id": id,
+        "name": display_name,
+        "format": MODEL_FORMAT_RKNN3,
+        "role": role,
+        "vision": has_vision,
+        "device_id": device_id,
+        "port": if is_vlm_companion { cfg.vlm_port } else { cfg.port },
+        "ctx": ctx,
+        "quant": manifest.quant,
+        "installed": true,
+        "size_bytes": total_size,
+        "endpoint": spawned_endpoint,
+    }))
 }
 
 /// Stream an uploaded GGUF to a temp file, then run it through the same
@@ -1317,6 +1865,8 @@ async fn import_gguf_from_path(
         // Imported GGUFs carry no projector (imports are rejected for
         // clip-arch files); vision is a catalog-download feature.
         mmproj: None,
+        files: None,
+        device_id: None,
     };
     if let Err(e) = save_manifest(&mdir, &manifest) {
         let _ = std::fs::remove_dir_all(mdir.join(&id));
@@ -1518,10 +2068,13 @@ pub async fn status_handler(
         }));
     };
 
-    let file_size = model_path
-        .and_then(|p| std::fs::metadata(&p).ok())
-        .map(|m| m.len())
-        .unwrap_or(0);
+    let file_size = match installed_pair.as_ref() {
+        Some((_, m)) if cfg.model_path.is_none() => m.total_disk_bytes(&mdir),
+        _ => model_path
+            .and_then(|p| std::fs::metadata(&p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0),
+    };
     let bootstrap_err = super::runtime_manager::bootstrap_error();
     let server_state = if health_check(cfg.port).await {
         "running"
@@ -1542,12 +2095,17 @@ pub async fn status_handler(
         .as_ref()
         .map(|(d, _)| d.default_ctx)
         .unwrap_or(0);
-    let effective_ctx = guarded_ctx_quiet(
-        &cfg,
-        cfg.port,
-        model_def_ctx,
-        installed_pair.as_ref().map(|(d, _)| d),
-    );
+    let is_rknn3_installed = installed_pair.as_ref().is_some_and(|(_, m)| m.is_rknn3());
+    let effective_ctx = if is_rknn3_installed {
+        cfg.ctx.unwrap_or(model_def_ctx as usize)
+    } else {
+        guarded_ctx_quiet(
+            &cfg,
+            cfg.port,
+            model_def_ctx,
+            installed_pair.as_ref().map(|(d, _)| d),
+        )
+    };
     let (total_mb, available_mb) = memory_snapshot_mb();
     let min_ram_mb = installed_pair
         .as_ref()
@@ -1660,15 +2218,49 @@ pub async fn models_handler(
             }
         }
     }
+    let host_hw = detect_host_hardware();
+    let active_rknn3 = super::runtime_manager::effective_variant() == RuntimeVariant::Rknn3;
+    let active_format = if active_rknn3 {
+        MODEL_FORMAT_RKNN3
+    } else {
+        MODEL_FORMAT_GGUF
+    };
+    let default_model_id = if active_rknn3 {
+        base.iter()
+            .find(|d| {
+                d.format == MODEL_FORMAT_RKNN3
+                    && d.role.as_deref() != Some("vlm")
+                    && d.recommended
+                    && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
+                        .eligible
+            })
+            .or_else(|| {
+                base.iter().find(|d| {
+                    d.format == MODEL_FORMAT_RKNN3
+                        && d.role.as_deref() != Some("vlm")
+                        && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
+                            .eligible
+                })
+            })
+            .map(|d| d.id.clone())
+            .unwrap_or_else(|| BUILTIN_MODEL_ID.to_string())
+    } else {
+        BUILTIN_MODEL_ID.to_string()
+    };
+
     let mut models: Vec<serde_json::Value> = base
         .iter()
-        .map(|d| {
+        .filter_map(|d| {
             let installed = load_manifest(&mdir, &d.id)
                 .ok()
                 .flatten()
-                .map(|m| m.model_path(&mdir).exists())
+                .map(|m| m.all_required_files_exist(&mdir))
                 .unwrap_or(false);
-            json!({
+            if d.format != active_format && !installed {
+                return None;
+            }
+            let elig = super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3);
+            Some(json!({
                 "id": d.id,
                 "name": d.display_name,
                 "file_name": d.file_name,
@@ -1678,6 +2270,8 @@ pub async fn models_handler(
                 // wizard can already display them.
                 "format": d.format,
                 "target_hardware": d.target_hardware,
+                "eligible": elig.eligible,
+                "ineligible_reason": elig.reason,
                 // Minimum llama.cpp runtime tag (wizard badge + download
                 // gate); null = no floor.
                 "min_runtime": d.min_runtime,
@@ -1694,16 +2288,17 @@ pub async fn models_handler(
                 "installed": installed,
                 // Vision projector ships with the model — the wizard badge
                 // and the picker derive it from this, not from notes text.
-                "vision": d.mmproj.is_some(),
+                "vision": d.has_vision(),
                 // "vlm" = vision companion entry (wizard groups it apart;
                 // spawn registers it as builtin-vlm-*, never chat-active).
                 "role": d.role.clone(),
+                "device_id": d.device_id.clone(),
                 "custom": false,
-            })
+            }))
         })
         .collect();
 
-    // Open catalog local channel: every imported GGUF whose id is not
+    // Open catalog local channel: every imported model whose id is not
     // represented by the catalog/registry above is listed so the picker shows
     // it alongside the curated set.
     let builtin_ids: std::collections::HashSet<&str> = BUILTIN_MODELS
@@ -1736,30 +2331,49 @@ pub async fn models_handler(
             let Ok(Some(m)) = load_manifest(&mdir, &id) else {
                 continue;
             };
-            if !m.model_path(&mdir).exists() {
+            if !m.all_required_files_exist(&mdir) {
                 continue;
             }
-            let ctx = super::gguf::parse_gguf(&m.model_path(&mdir))
-                .ok()
-                .and_then(|g| g.context_length)
-                .and_then(|c| u32::try_from(c).ok())
-                .unwrap_or(32768);
-            let size = std::fs::metadata(m.model_path(&mdir))
-                .map(|x| x.len())
-                .unwrap_or(0);
+            let cat_meta = installed_catalog_metadata(&mdir, &m.id);
+            let ctx = if m.is_rknn3() {
+                cat_meta.as_ref().map(|c| c.default_ctx).unwrap_or(65_536)
+            } else {
+                super::gguf::parse_gguf(&m.model_path(&mdir))
+                    .ok()
+                    .and_then(|g| g.context_length)
+                    .and_then(|c| u32::try_from(c).ok())
+                    .unwrap_or(32768)
+            };
+            let size = m.total_disk_bytes(&mdir);
+            let eligible = m.is_rknn3() == active_rknn3;
+            let ineligible_reason = if eligible {
+                None
+            } else if m.is_rknn3() {
+                Some("Requires Rockchip RKNPU3/RK1828 hardware".to_string())
+            } else {
+                Some(
+                    "Host is using the Rockchip RKNN3 NPU runtime; select an RKNN3 model"
+                        .to_string(),
+                )
+            };
             models.push(json!({
                 "id": m.id,
-                "name": m.id,
+                "name": cat_meta.as_ref().map(|c| c.display_name.as_str()).unwrap_or(m.id.as_str()),
                 "file_name": m.file_name,
                 "quant": m.quant,
+                "format": m.format,
+                "eligible": eligible,
+                "ineligible_reason": ineligible_reason,
                 "size_bytes": size,
                 "default_ctx": ctx,
                 "min_ram_mb": 0,
                 "memory_ok": true,
-                "notes": "本地导入的模型",
+                "notes": if m.is_rknn3() { "本地导入的 RKNN3 模型" } else { "本地导入的模型" },
                 "recommended": false,
                 "installed": true,
-                "vision": false,
+                "vision": m.has_vision_encoder(&mdir),
+                "role": cat_meta.as_ref().and_then(|c| c.role.clone()),
+                "device_id": m.device_id.clone(),
                 "custom": true,
             }));
         }
@@ -1769,8 +2383,10 @@ pub async fn models_handler(
     // badge instead of silently pretending this is the live catalog.
     ok(json!({
         "models": models,
-        "default_model_id": BUILTIN_MODEL_ID,
+        "default_model_id": default_model_id,
+        "active_format": active_format,
         "catalog_fallback": catalog_fallback,
+        "host_hardware": host_hw,
     }))
 }
 
@@ -1849,8 +2465,36 @@ pub async fn download_handler(
     // Ensure the remote catalog is fetched before resolving — a cold process
     // restarting and downloading a catalog-only model would otherwise fail
     // (resolve_model consults the process-local cache only).
-    let _ = super::catalog::fetch_catalog().await;
-    let def = resolve_model(model_id.as_deref())?;
+    let fetched_catalog = super::catalog::fetch_catalog().await;
+    let host_hw = detect_host_hardware();
+    let active_rknn3 = super::runtime_manager::effective_variant() == RuntimeVariant::Rknn3;
+    let effective_model_id = if model_id.is_some() {
+        model_id
+    } else if active_rknn3 {
+        let cat = fetched_catalog
+            .or_else(super::catalog::cached_catalog)
+            .unwrap_or_default();
+        cat.iter()
+            .find(|d| {
+                d.format == MODEL_FORMAT_RKNN3
+                    && d.role.as_deref() != Some("vlm")
+                    && d.recommended
+                    && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
+                        .eligible
+            })
+            .or_else(|| {
+                cat.iter().find(|d| {
+                    d.format == MODEL_FORMAT_RKNN3
+                        && d.role.as_deref() != Some("vlm")
+                        && super::catalog::evaluate_model_eligibility(d, &host_hw, active_rknn3)
+                            .eligible
+                })
+            })
+            .map(|d| d.id.clone())
+    } else {
+        None
+    };
+    let def = resolve_model(effective_model_id.as_deref())?;
     // Runtime floor (e.g. LFM3 needs >= b11960): refuse with guidance while
     // the active runtime is older — the error points at the upgrade dialog.
     if let Some(min_runtime) = def
@@ -1892,7 +2536,27 @@ pub async fn download_handler(
     let on_disk = load_manifest(&mdir, &def.id)
         .ok()
         .flatten()
-        .is_some_and(|m| m.model_path(&mdir).exists());
+        .is_some_and(|m| m.all_required_files_exist(&mdir));
+    let mut rknn3_plan: Vec<(ModelPackageFile, String)> = Vec::new();
+    if !on_disk {
+        let elig = super::catalog::evaluate_model_eligibility(&def, &host_hw, active_rknn3);
+        if !elig.eligible {
+            return Err(ErrorResponse::bad_request(elig.reason.unwrap_or_else(
+                || "model is not compatible with this host hardware".into(),
+            )));
+        }
+        if def.format == MODEL_FORMAT_RKNN3 {
+            rknn3_plan = resolve_rknn3_download_plan(&def).map_err(ErrorResponse::bad_request)?;
+        }
+        let (required_bytes, already_on_disk) =
+            existing_bytes_for_download(&def, &rknn3_plan, mmproj_src.as_ref(), &mdir, &dest);
+        check_download_disk_space(
+            super::runtime_manager::available_disk_bytes(&mdir),
+            required_bytes,
+            already_on_disk,
+        )
+        .map_err(ErrorResponse::bad_request)?;
+    }
     if on_disk {
         // Companion on-disk = "make sure it runs", never a main-model
         // switch: the active-model pointer and the main port are untouched.
@@ -2019,6 +2683,7 @@ pub async fn download_handler(
                 format: def.format.clone(),
                 runtime_metadata: def.clone(),
                 mmproj_src: mmproj_src_task,
+                rknn3_files: rknn3_plan,
                 companion: is_vlm,
             },
             _active,
@@ -2045,6 +2710,7 @@ struct DownloadJob {
     /// Model package format (catalog entry; written into the manifest).
     format: String,
     mmproj_src: Option<(String, String, String)>,
+    rknn3_files: Vec<(ModelPackageFile, String)>,
     companion: bool,
 }
 
@@ -2063,6 +2729,7 @@ async fn run_builtin_download(
         quant,
         format: model_format,
         mmproj_src,
+        rknn3_files,
         companion,
     } = job;
     let model_id = model_id.as_str();
@@ -2077,24 +2744,22 @@ async fn run_builtin_download(
     // outer `bus` would be moved in and unavailable for the complete/error
     // events below.
     let bus_for_cb = bus.clone();
-    // The downloader calls on_progress per network chunk (8-64KB) — that can
-    // be 30-250 events/sec. Atomics update cheaply every chunk, but the WS
-    // publish is throttled to ~250ms so the frontend doesn't re-render storm
-    // (that manifested as UI flicker during downloads).
-    //
-    // Phase offset: vision models download two files (GGUF then mmproj)
-    // under ONE progress bar. Phase 2 adds the main file's final size to
-    // both counters so the bar keeps climbing instead of restarting at 0
-    // (a resetting bar reads as "download broke and began again").
     let phase_offset = Arc::new(AtomicU64::new(0));
+    let expected_total_bytes = Arc::new(AtomicU64::new(0));
     let last_publish_ms = Arc::new(AtomicU64::new(0));
     let on_progress = {
         let bus_for_cb = bus_for_cb.clone();
         let phase_offset = phase_offset.clone();
+        let expected_total_bytes = expected_total_bytes.clone();
         move |p: DownloadProgress| {
             let offset = phase_offset.load(Ordering::SeqCst);
             let downloaded = p.downloaded + offset;
-            let total = p.total.map(|t| t + offset);
+            let known_total = expected_total_bytes.load(Ordering::SeqCst);
+            let total = if known_total > 0 {
+                Some(known_total.max(downloaded))
+            } else {
+                p.total.map(|t| t + offset)
+            };
             DL_DOWNLOADED.store(downloaded, Ordering::SeqCst);
             DL_TOTAL.store(total.unwrap_or(0), Ordering::SeqCst);
             let now = std::time::SystemTime::now()
@@ -2118,59 +2783,128 @@ async fn run_builtin_download(
         }
     };
 
-    let result = download_with_resume(&client, url, dest, sha, Some(&on_progress)).await;
-
-    match result {
-        Ok(_) => {
-            let mdir = models_dir(&state.data_dir);
-
-            // Vision projector phase — AFTER the main GGUF so a projector
-            // failure never strands a manifest-less model dir. Failure is a
-            // degrade, not an abort: the text model is installed and usable,
-            // the manifest just records no mmproj (spawn stays text-only,
-            // the wizard shows no vision badge).
-            let mut mmproj_installed: Option<MmprojFile> = None;
-            if let Some((mp_url, mp_sha, mp_file)) = mmproj_src.as_ref() {
-                let mp_dest = mdir.join(model_id).join(mp_file);
-                // metadata (not the downloader's return) is the truth even
-                // when the file already existed (resume-complete returns 0).
-                phase_offset.store(
-                    std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0),
-                    Ordering::SeqCst,
-                );
-                match download_with_resume(&client, mp_url, &mp_dest, mp_sha, Some(&on_progress))
-                    .await
-                {
-                    Ok(_) => {
-                        mmproj_installed = Some(MmprojFile {
-                            file_name: mp_file.clone(),
-                            sha256: mp_sha.clone(),
-                        });
+    let mdir = models_dir(&state.data_dir);
+    let manifest_res: anyhow::Result<ModelManifest> = if model_format == MODEL_FORMAT_RKNN3 {
+        let total_hint: u64 = rknn3_files.iter().map(|(f, _)| f.size_bytes).sum();
+        expected_total_bytes.store(total_hint, Ordering::SeqCst);
+        DL_TOTAL.store(total_hint, Ordering::SeqCst);
+        let mut completed_bytes: u64 = 0;
+        let mut installed_files = Vec::with_capacity(rknn3_files.len());
+        let mut step_res: anyhow::Result<()> = Ok(());
+        for (pkg_file, file_url) in &rknn3_files {
+            if super::download::download_cancel_requested() {
+                step_res = Err(anyhow::anyhow!("cancelled by user"));
+                break;
+            }
+            let file_dest = mdir.join(model_id).join(&pkg_file.file_name);
+            phase_offset.store(completed_bytes, Ordering::SeqCst);
+            match download_with_resume(
+                &client,
+                file_url,
+                &file_dest,
+                &pkg_file.sha256,
+                Some(&on_progress),
+            )
+            .await
+            {
+                Ok(_) => {
+                    let on_disk_len = std::fs::metadata(&file_dest)
+                        .map(|m| m.len())
+                        .unwrap_or(pkg_file.size_bytes);
+                    completed_bytes = completed_bytes.saturating_add(on_disk_len);
+                    DL_DOWNLOADED.store(completed_bytes, Ordering::SeqCst);
+                    let mut saved = pkg_file.clone();
+                    if saved.size_bytes == 0 {
+                        saved.size_bytes = on_disk_len;
                     }
-                    Err(e) => {
-                        tracing::warn!(
-                            error = %e,
-                            model = model_id,
-                            "builtin llm: mmproj download failed — installing text-only"
-                        );
-                        phase_offset.store(0, Ordering::SeqCst);
-                    }
+                    installed_files.push(saved);
+                }
+                Err(e) => {
+                    step_res = Err(e);
+                    break;
                 }
             }
-
-            // Persist the manifest so bootstrap/status know the model exists.
-            let manifest = ModelManifest {
+        }
+        step_res.and_then(|_| {
+            let primary = installed_files
+                .iter()
+                .find(|f| f.role == "model")
+                .or_else(|| {
+                    installed_files
+                        .iter()
+                        .find(|f| f.file_name.ends_with(".rknn"))
+                })
+                .or_else(|| installed_files.first())
+                .ok_or_else(|| anyhow::anyhow!("rknn3 download produced no files"))?;
+            Ok(ModelManifest {
                 id: model_id.to_string(),
                 version: "1.0".to_string(),
-                file_name: dest
-                    .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| model_id.to_string()),
-                sha256: sha.to_string(),
+                file_name: primary.file_name.clone(),
+                sha256: primary.sha256.clone(),
                 quant: quant.to_string(),
-                format: model_format.clone(),
-                mmproj: mmproj_installed,
-            };
+                format: MODEL_FORMAT_RKNN3.to_string(),
+                mmproj: None,
+                files: Some(installed_files),
+                device_id: runtime_metadata.device_id.clone(),
+            })
+        })
+    } else {
+        match download_with_resume(&client, url, dest, sha, Some(&on_progress)).await {
+            Ok(_) => {
+                let mut mmproj_installed: Option<MmprojFile> = None;
+                if let Some((mp_url, mp_sha, mp_file)) = mmproj_src.as_ref() {
+                    let mp_dest = mdir.join(model_id).join(mp_file);
+                    phase_offset.store(
+                        std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0),
+                        Ordering::SeqCst,
+                    );
+                    match download_with_resume(
+                        &client,
+                        mp_url,
+                        &mp_dest,
+                        mp_sha,
+                        Some(&on_progress),
+                    )
+                    .await
+                    {
+                        Ok(_) => {
+                            mmproj_installed = Some(MmprojFile {
+                                file_name: mp_file.clone(),
+                                sha256: mp_sha.clone(),
+                            });
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                error = %e,
+                                model = model_id,
+                                "builtin llm: mmproj download failed — installing text-only"
+                            );
+                            phase_offset.store(0, Ordering::SeqCst);
+                        }
+                    }
+                }
+
+                Ok(ModelManifest {
+                    id: model_id.to_string(),
+                    version: "1.0".to_string(),
+                    file_name: dest
+                        .file_name()
+                        .map(|s| s.to_string_lossy().to_string())
+                        .unwrap_or_else(|| model_id.to_string()),
+                    sha256: sha.to_string(),
+                    quant: quant.to_string(),
+                    format: model_format.clone(),
+                    mmproj: mmproj_installed,
+                    files: None,
+                    device_id: None,
+                })
+            }
+            Err(e) => Err(e),
+        }
+    };
+
+    match manifest_res {
+        Ok(manifest) => {
             runtime_metadata.sha256 = manifest.sha256.clone();
             runtime_metadata.file_name = manifest.file_name.clone();
             runtime_metadata.quant = manifest.quant.clone();
@@ -2256,6 +2990,25 @@ async fn run_builtin_download(
             Ok(())
         }
         Err(e) => {
+            if model_format == MODEL_FORMAT_RKNN3 {
+                let model_dir = mdir.join(model_id);
+                if model_dir.exists() && !model_dir.join("manifest.json").exists() {
+                    if let Err(rm_err) = std::fs::remove_dir_all(&model_dir) {
+                        tracing::warn!(
+                            model = model_id,
+                            dir = %model_dir.display(),
+                            error = %rm_err,
+                            "builtin llm: failed to clean up incomplete rknn3 download directory"
+                        );
+                    } else {
+                        tracing::info!(
+                            model = model_id,
+                            dir = %model_dir.display(),
+                            "builtin llm: removed incomplete rknn3 download directory after failure/cancel"
+                        );
+                    }
+                }
+            }
             // Remember the failure text (status `sources.last_download_error`)
             // unless the user cancelled — a cancel is not a network problem.
             if !super::download::download_cancel_requested() {
@@ -2320,58 +3073,84 @@ async fn spawn_builtin_server(
         None => installed_model_any(&mdir)
             .ok_or_else(|| anyhow::anyhow!("model not installed (no manifest)"))?,
     };
-    let binary = ensure_llama_server(data_dir)
+    let binary = ensure_runtime_for_format(data_dir, &installed.manifest.format)
         .await
         .map_err(|e| anyhow::anyhow!(e))?;
-    let model_path = cfg
-        .model_path
-        .clone()
-        .unwrap_or_else(|| installed.manifest.model_path(&mdir));
-    if !model_path.exists() {
-        anyhow::bail!("model file missing at {}", model_path.display());
+    if !installed.manifest.all_required_files_exist(&mdir) && cfg.model_path.is_none() {
+        anyhow::bail!(
+            "model files missing under {}",
+            mdir.join(&installed.manifest.id).display()
+        );
     }
 
-    // Context: per-model default (128K on RAM-rich hosts) with the RAM
-    // guard capping what the device can fund; an explicit override
-    // (NEOMIND_BUILTIN_LLM_CTX / restart ?ctx=) picks the starting point
-    // but the guard still applies.
     let def = model_def(&installed.manifest.id);
-    let ctx = guarded_ctx(cfg, cfg.port, installed.default_ctx, def);
-    // Vision projector: the manifest must record it AND the file must be
-    // present — a deleted/failed projector degrades to a text-only spawn,
-    // never a failed model. An explicit NEOMIND_BUILTIN_MODEL_PATH override
-    // opts out entirely (the operator owns their file layout).
-    let mmproj = if cfg.model_path.is_some() {
-        None
-    } else {
-        match installed.manifest.mmproj_path(&mdir) {
-            Some(p) if p.exists() => Some(p),
-            Some(p) => {
-                tracing::warn!(
-                    path = %p.display(),
-                    "builtin llm: mmproj recorded but file missing — spawning text-only"
-                );
-                None
+    let (model_path, ctx, mmproj, mmproj_attached, rknn3_has_vision, ngl, rknn3) =
+        if installed.manifest.is_rknn3() {
+            let rk = installed
+                .manifest
+                .rknn3_package_paths(&mdir)
+                .ok_or_else(|| anyhow::anyhow!("invalid rknn3 package manifest"))?;
+            let ctx = cfg.ctx.unwrap_or(installed.default_ctx as usize);
+            let has_vision = rk.vision.as_ref().is_some_and(|p| p.exists());
+            (
+                rk.model.clone(),
+                ctx,
+                None,
+                false,
+                has_vision,
+                None,
+                Some(Rknn3LaunchFiles {
+                    model: rk.model,
+                    weight: rk.weight,
+                    tokenizer: rk.tokenizer,
+                    embed: rk.embed,
+                    rope: rk.rope,
+                    vision: rk.vision,
+                    vision_weight: rk.vision_weight,
+                    audio: rk.audio,
+                    device_id: rk.device_id,
+                    model_alias: installed.display_name.clone(),
+                    thinking: installed.default_thinking,
+                }),
+            )
+        } else {
+            let model_path = cfg
+                .model_path
+                .clone()
+                .unwrap_or_else(|| installed.manifest.model_path(&mdir));
+            if !model_path.exists() {
+                anyhow::bail!("model file missing at {}", model_path.display());
             }
-            None => None,
-        }
-    };
-    // Captured before the config consumes the path (the capability stamp
-    // below needs "did we attach a projector", not the path itself).
-    let mmproj_attached = mmproj.is_some();
-    // GPU offload sizing — same contract as bootstrap: explicit pin wins,
-    // auto-size to free VRAM on discrete NVIDIA GPUs, None elsewhere.
-    let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
-        explicit: cfg.ngl,
-        binary: &binary,
-        model_path: &model_path,
-        mmproj: mmproj.as_deref(),
-        ctx,
-        port: cfg.port,
-        kv_bytes_per_token_f16: def.and_then(|d| d.kv_bytes_per_token),
-        kv_const_bytes: def.and_then(|d| d.kv_const_bytes),
-        kv_quant: cfg.kv_quant,
-    });
+            let ctx = guarded_ctx(cfg, cfg.port, installed.default_ctx, def);
+            let mmproj = if cfg.model_path.is_some() {
+                None
+            } else {
+                match installed.manifest.mmproj_path(&mdir) {
+                    Some(p) if p.exists() => Some(p),
+                    Some(p) => {
+                        tracing::warn!(
+                            path = %p.display(),
+                            "builtin llm: mmproj recorded but file missing — spawning text-only"
+                        );
+                        None
+                    }
+                    None => None,
+                }
+            };
+            let mmproj_attached = mmproj.is_some();
+            let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+                explicit: cfg.ngl,
+                binary: &binary,
+                model_path: &model_path,
+                mmproj: mmproj.as_deref(),
+                ctx,
+                port: cfg.port,
+                kv_bytes_per_token_f16: def.and_then(|d| d.kv_bytes_per_token),
+                kv_const_bytes: def.and_then(|d| d.kv_const_bytes),
+                kv_quant: cfg.kv_quant,
+            });
+            (model_path, ctx, mmproj, mmproj_attached, false, ngl, None)
+        };
     let server_cfg = LlamaServerConfig {
         binary,
         model: model_path,
@@ -2389,6 +3168,7 @@ async fn spawn_builtin_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        rknn3,
     };
     let mut proc = LlamaServerProcess::spawn(&server_cfg)?;
     if let Err(e) = proc.wait_healthy(Duration::from_secs(60)).await {
@@ -2456,7 +3236,7 @@ async fn spawn_builtin_server(
     // values are exempt; user overrides still win over both.
     let multimodal = query_server_modalities_vision(cfg.port)
         .await
-        .unwrap_or(mmproj_attached);
+        .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
     // Per-model sampling: applies both as server-side defaults (above) and
@@ -2504,18 +3284,24 @@ async fn spawn_companion_server(
     let mdir = models_dir(data_dir);
     let installed = installed_companion(&mdir).ok_or(CompanionSkip::NotInstalled)?;
 
-    // Marginal RAM gate: the main model already holds its (guarded) share —
-    // this budget is the SECOND server's weights + projector + headroom
-    // against what is left. Skipping is a status-visible degrade, never an
-    // OOM gamble.
-    const COMPANION_HEADROOM_MB: u64 = 768; // KV (small window on a 1B VLM) + compute buffers
-    let weights_mb = metadata_len_mb(&installed.manifest.model_path(&mdir));
-    let mmproj_mb = installed
-        .manifest
-        .mmproj_path(&mdir)
-        .map(|p| metadata_len_mb(&p))
-        .unwrap_or(0);
-    let need_mb = weights_mb + mmproj_mb + COMPANION_HEADROOM_MB;
+    // Marginal RAM gate: GGUF needs weights + mmproj + headroom; RKNN3 runs
+    // on NPU DDR (external PCIe = 0 MB host RAM needed; native /dev/rknpu3 = 512 MB).
+    const COMPANION_HEADROOM_MB: u64 = 768;
+    let need_mb = if installed.manifest.is_rknn3() {
+        if installed.manifest.device_id.as_deref() == Some("native") {
+            512
+        } else {
+            0
+        }
+    } else {
+        let weights_mb = metadata_len_mb(&installed.manifest.model_path(&mdir));
+        let mmproj_mb = installed
+            .manifest
+            .mmproj_path(&mdir)
+            .map(|p| metadata_len_mb(&p))
+            .unwrap_or(0);
+        weights_mb + mmproj_mb + COMPANION_HEADROOM_MB
+    };
     let (_total_mb, available_mb) = memory_snapshot_mb();
     if !companion_ram_ok(available_mb, need_mb) {
         tracing::warn!(
@@ -2543,17 +3329,17 @@ async fn spawn_companion_server(
         return Err(CompanionSkip::PortBusy(cfg.vlm_port));
     }
 
-    let binary = match ensure_llama_server(data_dir).await {
+    let binary = match ensure_runtime_for_format(data_dir, &installed.manifest.format).await {
         Ok(b) => b,
         Err(e) => {
-            tracing::warn!(error = %e, "builtin llm: vision companion spawn failed (no llama-server)");
+            tracing::warn!(error = %e, format = %installed.manifest.format, "builtin llm: vision companion spawn failed (no runtime)");
             return Err(CompanionSkip::Other(format!(
-                "llama-server unavailable: {e}"
+                "runtime unavailable ({}): {e}",
+                installed.manifest.format
             )));
         }
     };
-    let model_path = installed.manifest.model_path(&mdir);
-    if !model_path.exists() {
+    if !installed.manifest.all_required_files_exist(&mdir) {
         return Err(CompanionSkip::NotInstalled);
     }
     // Dedicated companion overrides DECOUPLE the engine knobs: without
@@ -2572,40 +3358,77 @@ async fn spawn_companion_server(
     } else if let Some(n) = cfg.vlm_ngl {
         ccfg.ngl = Some(n);
     }
-    let ctx = guarded_ctx(
-        &ccfg,
-        cfg.vlm_port,
-        installed.default_ctx,
-        model_def(&installed.manifest.id),
-    );
-    // Same projector resolution rules as the main spawn.
-    let mmproj = match installed.manifest.mmproj_path(&mdir) {
-        Some(p) if p.exists() => Some(p),
-        Some(p) => {
-            tracing::warn!(
-                path = %p.display(),
-                "builtin llm: companion mmproj recorded but file missing — spawning text-only"
-            );
-            None
+    let (model_path, ctx, mmproj, mmproj_attached, rknn3_has_vision, ngl, rknn3) = if installed
+        .manifest
+        .is_rknn3()
+    {
+        let Some(rk) = installed.manifest.rknn3_package_paths(&mdir) else {
+            return Err(CompanionSkip::NotInstalled);
+        };
+        let ctx = ccfg.effective_ctx(installed.default_ctx);
+        let has_vision = rk.vision.as_ref().is_some_and(|p| p.exists());
+        (
+            rk.model.clone(),
+            ctx,
+            None,
+            false,
+            has_vision,
+            None,
+            Some(Rknn3LaunchFiles {
+                model: rk.model,
+                weight: rk.weight,
+                tokenizer: rk.tokenizer,
+                embed: rk.embed,
+                rope: rk.rope,
+                vision: rk.vision,
+                vision_weight: rk.vision_weight,
+                audio: rk.audio,
+                device_id: rk.device_id,
+                model_alias: installed.display_name.clone(),
+                thinking: installed.default_thinking,
+            }),
+        )
+    } else {
+        let model_path = installed.manifest.model_path(&mdir);
+        if !model_path.exists() {
+            return Err(CompanionSkip::NotInstalled);
         }
-        None => None,
+        let ctx = guarded_ctx(
+            &ccfg,
+            cfg.vlm_port,
+            installed.default_ctx,
+            model_def(&installed.manifest.id),
+        );
+        // Same projector resolution rules as the main spawn.
+        let mmproj = match installed.manifest.mmproj_path(&mdir) {
+            Some(p) if p.exists() => Some(p),
+            Some(p) => {
+                tracing::warn!(
+                    path = %p.display(),
+                    "builtin llm: companion mmproj recorded but file missing — spawning text-only"
+                );
+                None
+            }
+            None => None,
+        };
+        let mmproj_attached = mmproj.is_some();
+        // GPU offload sizing with the COMPANION's own scope: its port (reclaim
+        // must not count the still-running main server's VRAM as freeing) and
+        // the merged cfg (dedicated VLM_NGL/KV overrides applied above).
+        let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
+            explicit: ccfg.ngl,
+            binary: &binary,
+            model_path: &model_path,
+            mmproj: mmproj.as_deref(),
+            ctx,
+            port: cfg.vlm_port,
+            kv_bytes_per_token_f16: model_def(&installed.manifest.id)
+                .and_then(|d| d.kv_bytes_per_token),
+            kv_const_bytes: model_def(&installed.manifest.id).and_then(|d| d.kv_const_bytes),
+            kv_quant: ccfg.kv_quant,
+        });
+        (model_path, ctx, mmproj, mmproj_attached, false, ngl, None)
     };
-    let mmproj_attached = mmproj.is_some();
-    // GPU offload sizing with the COMPANION's own scope: its port (reclaim
-    // must not count the still-running main server's VRAM as freeing) and
-    // the merged cfg (dedicated VLM_NGL/KV overrides applied above).
-    let ngl = super::vram::resolve_spawn_ngl(&super::vram::NglQuery {
-        explicit: ccfg.ngl,
-        binary: &binary,
-        model_path: &model_path,
-        mmproj: mmproj.as_deref(),
-        ctx,
-        port: cfg.vlm_port,
-        kv_bytes_per_token_f16: model_def(&installed.manifest.id)
-            .and_then(|d| d.kv_bytes_per_token),
-        kv_const_bytes: model_def(&installed.manifest.id).and_then(|d| d.kv_const_bytes),
-        kv_quant: ccfg.kv_quant,
-    });
     let server_cfg = LlamaServerConfig {
         binary,
         model: model_path,
@@ -2623,6 +3446,7 @@ async fn spawn_companion_server(
         mmproj,
         reasoning_budget: super::server::default_reasoning_budget_from_env(),
         cache_reuse: super::server::default_cache_reuse_from_env(),
+        rknn3,
     };
     let mut proc = match LlamaServerProcess::spawn(&server_cfg) {
         Ok(p) => p,
@@ -2665,7 +3489,7 @@ async fn spawn_companion_server(
     instance.capabilities.max_context = effective_spawn_ctx(cfg.vlm_port, ctx).await;
     let multimodal = query_server_modalities_vision(cfg.vlm_port)
         .await
-        .unwrap_or(mmproj_attached);
+        .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
     let _ = manager.upsert_instance(instance).await;
@@ -2728,16 +3552,146 @@ pub(crate) async fn ensure_companion(
     spawn_companion_server(data_dir, cfg, manager).await
 }
 
+/// Parse listening socket inodes from Linux `/proc/net/tcp` or `/proc/net/tcp6`
+/// where state is `0A` (`TCP_LISTEN`), local hex port matches `port`, and `inode > 0`.
+#[cfg_attr(not(any(test, target_os = "linux")), allow(dead_code))]
+fn parse_proc_net_tcp_listening_inodes(
+    contents: &str,
+    port: u16,
+) -> std::collections::HashSet<u64> {
+    let mut inodes = std::collections::HashSet::new();
+    for line in contents.lines().skip(1) {
+        let cols: Vec<&str> = line.split_whitespace().collect();
+        if cols.len() < 10 {
+            continue;
+        }
+        // State 0x0A = TCP_LISTEN
+        if !cols[3].eq_ignore_ascii_case("0A") {
+            continue;
+        }
+        let Some((_, hex_port)) = cols[1].rsplit_once(':') else {
+            continue;
+        };
+        let Ok(parsed_port) = u16::from_str_radix(hex_port, 16) else {
+            continue;
+        };
+        if parsed_port != port {
+            continue;
+        }
+        if let Ok(inode) = cols[9].parse::<u64>() {
+            if inode > 0 {
+                inodes.insert(inode);
+            }
+        }
+    }
+    inodes
+}
+
+/// Strictly parse `lsof -ti ...` stdout where every non-empty line must be a
+/// single integer PID. Multi-column output (such as BusyBox `lsof`, which
+/// ignores `-ti` and prints `pid\tcmd\tfd\tpath`) is rejected as a whole so we
+/// never pass an FD number (`0`, `1`), PID 1, or our own PID to `kill`.
+#[cfg_attr(not(any(test, all(unix, not(target_os = "linux")))), allow(dead_code))]
+fn parse_lsof_pid_lines(stdout: &str, self_pid: u32) -> Vec<u32> {
+    let mut pids = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for raw_line in stdout.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Ok(pid) = trimmed.parse::<u32>() else {
+            tracing::warn!(
+                line = trimmed,
+                "builtin llm: ignoring malformed lsof output line — refusing to kill arbitrary tokens"
+            );
+            return Vec::new();
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        if seen.insert(pid) {
+            pids.push(pid);
+        }
+    }
+    pids
+}
+
+/// Find PIDs on Linux holding any listening socket inode from `/proc/net/tcp{,6}`
+/// by scanning `/proc/<pid>/fd/* -> socket:[<inode>]`, avoiding external `lsof`/`fuser`.
+#[cfg(target_os = "linux")]
+fn linux_listening_pids_on_port(port: u16, self_pid: u32) -> Vec<u32> {
+    let mut inodes = std::collections::HashSet::new();
+    for path in ["/proc/net/tcp", "/proc/net/tcp6"] {
+        if let Ok(text) = std::fs::read_to_string(path) {
+            inodes.extend(parse_proc_net_tcp_listening_inodes(&text, port));
+        }
+    }
+    if inodes.is_empty() {
+        return Vec::new();
+    }
+
+    let mut pids = Vec::new();
+    let Ok(proc_entries) = std::fs::read_dir("/proc") else {
+        return pids;
+    };
+    for entry in proc_entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let Ok(pid) = name.parse::<u32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid {
+            continue;
+        }
+        let fd_dir = entry.path().join("fd");
+        let Ok(fds) = std::fs::read_dir(&fd_dir) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            let Ok(target) = std::fs::read_link(fd.path()) else {
+                continue;
+            };
+            let Some(target_str) = target.to_str() else {
+                continue;
+            };
+            if let Some(rest) = target_str
+                .strip_prefix("socket:[")
+                .and_then(|s| s.strip_suffix(']'))
+            {
+                if let Ok(inode) = rest.parse::<u64>() {
+                    if inodes.contains(&inode) {
+                        pids.push(pid);
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    pids
+}
+
 /// Best-effort kill of whatever process listens on `port` (unix only).
 ///
-/// Used to free a wedged llama-server port before a fresh spawn. Stops any
-/// tracked child process in `LLAMA_SERVERS` first (cross-platform, works on
-/// Windows and minimal Linux containers without `lsof`), then falls back to
-/// `lsof` on Unix for orphaned processes from a previous run.
+/// Used to free a wedged llama-server/rkllm-server port before a fresh spawn.
+/// Stops any tracked child process in `LLAMA_SERVERS` first, then inspects
+/// `/proc/net/tcp{,6}` + `/proc/<pid>/fd` on Linux (so BusyBox `lsof` can never
+/// dump multi-column FD lines) or strictly validated `lsof -ti` on other Unix.
 pub(crate) fn kill_process_on_port(port: u16) {
     super::server::stop_llama_server_on_port(port);
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Command;
+        let self_pid = std::process::id();
+        for pid in linux_listening_pids_on_port(port, self_pid) {
+            tracing::info!(pid, port, "builtin llm: killing process on port");
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+        }
+    }
+
+    #[cfg(all(unix, not(target_os = "linux")))]
     {
         use std::process::Command;
         if let Ok(out) = Command::new("lsof")
@@ -2747,10 +3701,11 @@ pub(crate) fn kill_process_on_port(port: u16) {
             .output()
         {
             if out.status.success() {
-                if let Ok(pids) = String::from_utf8(out.stdout) {
-                    for pid in pids.split_whitespace() {
+                if let Ok(stdout) = String::from_utf8(out.stdout) {
+                    let self_pid = std::process::id();
+                    for pid in parse_lsof_pid_lines(&stdout, self_pid) {
                         tracing::info!(pid, port, "builtin llm: killing process on port");
-                        let _ = Command::new("kill").arg(pid).status();
+                        let _ = Command::new("kill").arg(pid.to_string()).status();
                     }
                 }
             }
@@ -3904,6 +4859,8 @@ mod tests {
                 quant: cat.quant.clone(),
                 format: "gguf".into(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             };
             save_manifest(dir.path(), &manifest).unwrap();
             std::fs::write(manifest.model_path(dir.path()), b"test weights").unwrap();
@@ -4216,6 +5173,8 @@ mod tests {
                 quant: "q4_k_m".to_string(),
                 format: neomind_core::builtin_llm::manifest::MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
         )
         .expect("save manifest");
@@ -4249,6 +5208,143 @@ mod tests {
         let data = resp.data.unwrap();
         assert_eq!(data["started"], false);
         assert_eq!(data["already_running"], true);
+    }
+}
+
+#[cfg(test)]
+mod rknn3_tests {
+    use super::*;
+
+    #[test]
+    fn discover_rknn3_files_handles_spark_x26_naming_and_rejects_incomplete() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("Spark-X2.6-1.7B-65536.rknn"), b"rknn").unwrap();
+        std::fs::write(dir.path().join("Spark-X2.6-1.7B-65536.weight"), b"weight").unwrap();
+        std::fs::write(dir.path().join("Spark-X2.6-1.7B.tokenizer.gguf"), b"tok").unwrap();
+        std::fs::write(dir.path().join("Spark-X2.6-1.7B.embed.bin"), b"emb").unwrap();
+        std::fs::write(
+            dir.path().join("Spark-X2.6-1.7B-65536.safetensors"),
+            b"rope",
+        )
+        .unwrap();
+
+        let files = discover_rknn3_files(dir.path()).expect("complete rknn3 dir");
+        assert_eq!(files.len(), 5);
+        assert_eq!(files[0].role, "model");
+        assert_eq!(files[1].role, "weight");
+        assert_eq!(files[2].role, "tokenizer");
+        assert_eq!(files[3].role, "embed");
+        assert_eq!(files[4].role, "rope");
+
+        std::fs::remove_file(dir.path().join("Spark-X2.6-1.7B.embed.bin")).unwrap();
+        let err = discover_rknn3_files(dir.path()).expect_err("missing embed must fail");
+        assert!(err.contains("embed"), "{err}");
+    }
+
+    #[test]
+    fn discover_rknn3_files_extracts_minicpm_v_vision_and_keeps_llm_distinct() {
+        let dir = tempfile::tempdir().unwrap();
+        for name in [
+            "vision-native-w8p.rknn",
+            "llm-matrix8-w4.rknn",
+            "llm-matrix8-w4.weight",
+            "llm-matrix8-w4.safetensors",
+            "mcv47-text.tokenizer.gguf",
+            "mcv47-text.embed.bin",
+        ] {
+            std::fs::write(dir.path().join(name), b"x").unwrap();
+        }
+        let files = discover_rknn3_files(dir.path()).expect("minicpm-v rknn3 dir");
+        let role_of = |r: &str| {
+            files
+                .iter()
+                .find(|f| f.role == r)
+                .map(|f| f.file_name.as_str())
+        };
+        assert_eq!(role_of("model"), Some("llm-matrix8-w4.rknn"));
+        assert_eq!(role_of("vision"), Some("vision-native-w8p.rknn"));
+        assert_eq!(role_of("weight"), Some("llm-matrix8-w4.weight"));
+        assert_eq!(role_of("tokenizer"), Some("mcv47-text.tokenizer.gguf"));
+        assert_eq!(role_of("embed"), Some("mcv47-text.embed.bin"));
+        assert_eq!(role_of("rope"), Some("llm-matrix8-w4.safetensors"));
+    }
+
+    #[test]
+    fn rknn3_companion_role_is_isolated_from_main_model_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let pkg = |f: &str, r: &str| ModelPackageFile {
+            file_name: f.into(),
+            role: r.into(),
+            sha256: String::new(),
+            url: None,
+            hf_repo: None,
+            hf_file: None,
+            size_bytes: 1,
+        };
+        let vlm_dir = dir.path().join("minicpm-v-4.7-1b-rk3572");
+        std::fs::create_dir_all(&vlm_dir).unwrap();
+        for name in [
+            "llm.rknn",
+            "llm.weight",
+            "tok.gguf",
+            "emb.bin",
+            "vision.rknn",
+        ] {
+            std::fs::write(vlm_dir.join(name), b"1").unwrap();
+        }
+        let cat = super::super::catalog::CatalogModel {
+            id: "minicpm-v-4.7-1b-rk3572".into(),
+            display_name: "MiniCPM-V-4.7-1B (RK3572 NPU)".into(),
+            file_name: "llm.rknn".into(),
+            sha256: String::new(),
+            quant: "w4a16".into(),
+            format: MODEL_FORMAT_RKNN3.into(),
+            target_hardware: Some(vec!["rk3572".into()]),
+            min_runtime: Some("v0.3.0".into()),
+            hf_repo: String::new(),
+            hf_file: String::new(),
+            size_bytes: 5,
+            default_ctx: 4096,
+            max_ctx: Some(4096),
+            default_thinking: false,
+            min_ram_mb: 1024,
+            notes: String::new(),
+            recommended: false,
+            temperature: Some(0.1),
+            top_p: Some(0.95),
+            top_k: Some(40),
+            min_p: None,
+            repeat_penalty: None,
+            mmproj: None,
+            role: Some("vlm".into()),
+            files: Some(vec![
+                pkg("llm.rknn", "model"),
+                pkg("llm.weight", "weight"),
+                pkg("tok.gguf", "tokenizer"),
+                pkg("emb.bin", "embed"),
+                pkg("vision.rknn", "vision"),
+            ]),
+            device_id: Some("native".into()),
+        };
+        let m = ModelManifest {
+            id: cat.id.clone(),
+            version: "1.0".into(),
+            file_name: "llm.rknn".into(),
+            sha256: String::new(),
+            quant: "w4a16".into(),
+            format: MODEL_FORMAT_RKNN3.into(),
+            mmproj: None,
+            files: cat.files.clone(),
+            device_id: Some("native".into()),
+        };
+        save_catalog_metadata(dir.path(), &cat).unwrap();
+        save_manifest(dir.path(), &m).unwrap();
+        assert!(installed_companion(dir.path()).is_some());
+        assert!(installed_model_any(dir.path()).is_none());
+        assert!(installed_model_by_id(dir.path(), &cat.id)
+            .unwrap()
+            .manifest
+            .has_vision_encoder(dir.path()));
     }
 }
 
@@ -4379,6 +5475,8 @@ mod quant_override_tests {
             repeat_penalty: None,
             mmproj: None,
             role: None,
+            files: None,
+            device_id: None,
         }
     }
 
@@ -4431,5 +5529,323 @@ mod quant_override_tests {
         assert!(companion_ram_ok(3000, 2500));
         assert!(!companion_ram_ok(2000, 2500));
         assert!(companion_ram_ok(2500, 2500), "exactly enough is enough");
+    }
+
+    #[test]
+    fn proc_net_tcp_parser_extracts_only_listening_matching_port() {
+        // 29375 in hex = 0x72BF; 8080 = 0x1F90
+        let sample = "\
+  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
+   0: 0100007F:72BF 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 1409911 1 00000000 100 0 0 10 0
+   1: 0100007F:72BF 0100007F:9999 01 00000000:00000000 00:00000000 00000000     0        0 2222222 1 00000000 100 0 0 10 0
+   2: 00000000:1F90 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 3333333 1 00000000 100 0 0 10 0
+   3: 00000000000000000000000001000000:72BF 00000000000000000000000000000000:0000 0A 00000000:00000000 00:00000000 00000000 0 0 4444444 1
+   4: 0100007F:72BF 00000000:0000 0A 00000000:00000000 00:00000000 00000000     0        0 0 1
+";
+        let inodes = parse_proc_net_tcp_listening_inodes(sample, 29375);
+        assert!(inodes.contains(&1409911), "IPv4 LISTEN on 29375");
+        assert!(inodes.contains(&4444444), "IPv6 LISTEN on 29375");
+        assert!(
+            !inodes.contains(&2222222),
+            "ESTABLISHED state 01 must be ignored"
+        );
+        assert!(
+            !inodes.contains(&3333333),
+            "different port 8080 must be ignored"
+        );
+        assert!(!inodes.contains(&0), "zero inode must be ignored");
+        assert_eq!(inodes.len(), 2);
+    }
+
+    #[test]
+    fn lsof_pid_parser_rejects_busybox_multicolumn_output_and_protects_pid1_and_self() {
+        let busybox =
+            "1\t/usr/bin/busybox\t0\t/dev/console\n24591\t/opt/neomind/bin/neomind\t0\t/dev/null\n";
+        assert!(
+            parse_lsof_pid_lines(busybox, 24591).is_empty(),
+            "BusyBox multi-column lsof output must be rejected completely"
+        );
+
+        let valid = "\n0\n1\n24591\n12345\n12345\n67890\n";
+        assert_eq!(
+            parse_lsof_pid_lines(valid, 24591),
+            vec![12345, 67890],
+            "must drop PID 0, PID 1, self PID, and deduplicate valid PIDs"
+        );
+    }
+
+    #[test]
+    fn rknn3_file_url_resolution_supports_hf_repo_and_explicit_url() {
+        let sha_a = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        let sha_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+        let sha_c = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc";
+        let mut cat = stale_catalog_entry("sparkx2.6-1.7b-rk1828");
+        cat.format = MODEL_FORMAT_RKNN3.to_string();
+        cat.hf_repo = "camthink-ai/Spark-X2.6-1.7B-RKNN3".to_string();
+        cat.files = Some(vec![
+            ModelPackageFile {
+                file_name: "model.rknn".to_string(),
+                role: "model".to_string(),
+                sha256: sha_a.to_string(),
+                url: None,
+                hf_repo: None,
+                hf_file: None,
+                size_bytes: 10,
+            },
+            ModelPackageFile {
+                file_name: "custom.weight".to_string(),
+                role: "weight".to_string(),
+                sha256: sha_b.to_string(),
+                url: None,
+                hf_repo: Some("other-org/weights".to_string()),
+                hf_file: Some("sub/custom.weight".to_string()),
+                size_bytes: 20,
+            },
+            ModelPackageFile {
+                file_name: "direct.bin".to_string(),
+                role: "embed".to_string(),
+                sha256: sha_c.to_string(),
+                url: Some("https://cdn.example.com/direct.bin".to_string()),
+                hf_repo: None,
+                hf_file: None,
+                size_bytes: 30,
+            },
+        ]);
+
+        let plan = resolve_rknn3_download_plan(&cat).expect("all files have sources");
+        assert_eq!(plan.len(), 3);
+        assert!(
+            plan[0]
+                .1
+                .ends_with("/camthink-ai/Spark-X2.6-1.7B-RKNN3/resolve/main/model.rknn"),
+            "inherited model-level hf_repo: {}",
+            plan[0].1
+        );
+        assert!(
+            plan[1]
+                .1
+                .ends_with("/other-org/weights/resolve/main/sub/custom.weight"),
+            "per-file hf_repo/hf_file: {}",
+            plan[1].1
+        );
+        assert_eq!(plan[2].1, "https://cdn.example.com/direct.bin");
+
+        // Loopback HTTP URLs must be allowed for local test/mirror servers, while
+        // plain http:// external URLs and missing/short SHA-256 digests are rejected.
+        let mut loopback_cat = cat.clone();
+        loopback_cat.files.as_mut().unwrap()[2].url =
+            Some("http://127.0.0.1:9999/file.bin".to_string());
+        assert!(resolve_rknn3_download_plan(&loopback_cat).is_ok());
+
+        let mut bad_http_cat = cat.clone();
+        bad_http_cat.files.as_mut().unwrap()[2].url =
+            Some("http://cdn.example.com/direct.bin".to_string());
+        let err = resolve_rknn3_download_plan(&bad_http_cat).expect_err("plain http must fail");
+        assert!(err.contains("https"), "unexpected err: {err}");
+
+        let mut bad_sha_cat = cat.clone();
+        bad_sha_cat.files.as_mut().unwrap()[0].sha256.clear();
+        let err = resolve_rknn3_download_plan(&bad_sha_cat).expect_err("empty sha256 must fail");
+        assert!(err.contains("sha256"), "unexpected err: {err}");
+
+        // Missing both url and hf_repo must fail clearly with import-local guidance.
+        cat.hf_repo.clear();
+        let err = resolve_rknn3_download_plan(&cat).expect_err("missing url must error");
+        assert!(err.contains("import-local"), "unexpected err: {err}");
+    }
+
+    #[test]
+    fn disk_space_check_rejects_shortfall_and_credits_existing_bytes() {
+        let mb = 1024 * 1024;
+        // Unknown filesystem -> fail-open
+        assert!(check_download_disk_space(None, 2000 * mb, 0).is_ok());
+        // Needs remaining (500 MB) + headroom (64 MB) = 564 MB; 500 MB available fails
+        let err = check_download_disk_space(Some(500 * mb), 500 * mb, 0)
+            .expect_err("shortfall must fail");
+        assert!(err.contains("insufficient disk space"), "{err}");
+        // Resume with 300 MB already on disk needs only 200 + 64 = 264 MB -> passes
+        assert!(check_download_disk_space(Some(500 * mb), 500 * mb, 300 * mb).is_ok());
+        // Already complete -> always Ok even when disk is full
+        assert!(check_download_disk_space(Some(10 * mb), 500 * mb, 500 * mb).is_ok());
+    }
+
+    #[tokio::test]
+    #[allow(clippy::await_holding_lock)]
+    async fn rknn3_multi_file_download_end_to_end_via_local_http_and_sha_check() {
+        use crate::server::ServerState;
+        use axum::{http::StatusCode, response::IntoResponse, routing::get, Router};
+        use sha2::{Digest, Sha256};
+
+        let _serial = builtin_llm_test_serial().lock().unwrap();
+        let _dl_guard = download_lock().clone().lock_owned().await;
+        let _stopped_pin = {
+            let prev = std::env::var("NEOMIND_BUILTIN_LLM_STOPPED").ok();
+            std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", "1");
+            struct Reset(Option<String>);
+            impl Drop for Reset {
+                fn drop(&mut self) {
+                    match &self.0 {
+                        Some(v) => std::env::set_var("NEOMIND_BUILTIN_LLM_STOPPED", v),
+                        None => std::env::remove_var("NEOMIND_BUILTIN_LLM_STOPPED"),
+                    }
+                }
+            }
+            Reset(prev)
+        };
+
+        let payloads: Vec<(&str, &str, Vec<u8>)> = vec![
+            ("model.rknn", "model", b"RKNN3_GRAPH_BYTES".to_vec()),
+            (
+                "model.weight",
+                "weight",
+                b"RKNN3_WEIGHT_BYTES_012345".to_vec(),
+            ),
+            ("tok.gguf", "tokenizer", b"GGUF_TOKENIZER_BYTES".to_vec()),
+            ("embed.bin", "embed", b"EMBED_TABLE_BYTES_XYZ".to_vec()),
+            (
+                "rope.safetensors",
+                "rope",
+                b"ROPE_SAFETENSORS_BYTES".to_vec(),
+            ),
+        ];
+
+        let mut file_map: HashMap<String, Vec<u8>> = HashMap::new();
+        for (name, _, bytes) in &payloads {
+            file_map.insert((*name).to_string(), bytes.clone());
+        }
+        let shared_map = Arc::new(file_map);
+        let app = Router::new().route(
+            "/files/:name",
+            get({
+                let map = shared_map.clone();
+                move |axum::extract::Path(name): axum::extract::Path<String>| {
+                    let map = map.clone();
+                    async move {
+                        match map.get(&name) {
+                            Some(b) => (StatusCode::OK, b.clone()).into_response(),
+                            None => (StatusCode::NOT_FOUND, Vec::new()).into_response(),
+                        }
+                    }
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let srv = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+
+        let sha_hex = |b: &[u8]| -> String {
+            let mut h = Sha256::new();
+            h.update(b);
+            format!("{:x}", h.finalize())
+        };
+
+        let pkg_files: Vec<ModelPackageFile> = payloads
+            .iter()
+            .map(|(name, role, bytes)| ModelPackageFile {
+                file_name: (*name).to_string(),
+                role: (*role).to_string(),
+                sha256: sha_hex(bytes),
+                url: Some(format!("http://{addr}/files/{name}")),
+                hf_repo: None,
+                hf_file: None,
+                size_bytes: bytes.len() as u64,
+            })
+            .collect();
+
+        let dir = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = dir.path().to_path_buf();
+        let mdir = models_dir(&state.data_dir);
+
+        let mut cat = stale_catalog_entry("minicpm-v-4.7-dl-test");
+        cat.file_name = "model.rknn".to_string();
+        cat.sha256 = pkg_files[0].sha256.clone();
+        cat.quant = "w4a16".to_string();
+        cat.format = MODEL_FORMAT_RKNN3.to_string();
+        cat.device_id = Some("native".to_string());
+        cat.role = Some("vlm".to_string());
+        cat.files = Some(pkg_files);
+        let plan = resolve_rknn3_download_plan(&cat).expect("plan");
+
+        super::super::download::clear_download_cancel();
+        DL_ACTIVE.store(true, Ordering::SeqCst);
+        DL_DOWNLOADED.store(0, Ordering::SeqCst);
+        DL_TOTAL.store(0, Ordering::SeqCst);
+        let active = DownloadActiveGuard;
+        let cfg = BuiltinConfig {
+            stopped: true,
+            ..Default::default()
+        };
+        run_builtin_download(
+            &state,
+            &cfg,
+            DownloadJob {
+                runtime_metadata: cat.clone(),
+                model_id: cat.id.clone(),
+                dest: mdir.join(&cat.id).join(&cat.file_name),
+                url: String::new(),
+                sha: cat.sha256.clone(),
+                quant: cat.quant.clone(),
+                format: MODEL_FORMAT_RKNN3.to_string(),
+                mmproj_src: None,
+                rknn3_files: plan.clone(),
+                companion: true,
+            },
+            active,
+        )
+        .await
+        .expect("rknn3 multi-file download succeeds");
+
+        let manifest = load_manifest(&mdir, &cat.id)
+            .expect("manifest read")
+            .expect("manifest present");
+        assert!(manifest.is_rknn3());
+        assert_eq!(manifest.device_id.as_deref(), Some("native"));
+        assert_eq!(manifest.files.as_ref().map(|v| v.len()), Some(5));
+        assert!(manifest.all_required_files_exist(&mdir));
+        for (name, _, bytes) in &payloads {
+            assert_eq!(
+                std::fs::read(mdir.join(&cat.id).join(name)).unwrap(),
+                *bytes
+            );
+        }
+
+        // Corrupt SHA on a constituent file must fail and leave no broken manifest.
+        let mut bad_cat = cat.clone();
+        bad_cat.id = "bad-sha-rk".to_string();
+        let mut bad_plan = plan;
+        bad_plan[1].0.sha256 = "0".repeat(64);
+        super::super::download::clear_download_cancel();
+        DL_ACTIVE.store(true, Ordering::SeqCst);
+        let bad_active = DownloadActiveGuard;
+        let err = run_builtin_download(
+            &state,
+            &cfg,
+            DownloadJob {
+                runtime_metadata: bad_cat.clone(),
+                model_id: bad_cat.id.clone(),
+                dest: mdir.join(&bad_cat.id).join(&bad_cat.file_name),
+                url: String::new(),
+                sha: bad_cat.sha256.clone(),
+                quant: bad_cat.quant.clone(),
+                format: MODEL_FORMAT_RKNN3.to_string(),
+                mmproj_src: None,
+                rknn3_files: bad_plan,
+                companion: false,
+            },
+            bad_active,
+        )
+        .await
+        .expect_err("corrupt constituent sha must fail");
+        assert!(err.to_string().contains("sha256 mismatch"), "{err}");
+        assert!(load_manifest(&mdir, &bad_cat.id).unwrap().is_none());
+        assert!(
+            !mdir.join(&bad_cat.id).exists(),
+            "incomplete rknn3 download directory must be removed on failure"
+        );
+
+        srv.abort();
     }
 }

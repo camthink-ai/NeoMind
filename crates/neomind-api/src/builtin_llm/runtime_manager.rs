@@ -17,11 +17,12 @@ use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 use neomind_core::brand::APP_VERSION;
-use neomind_core::builtin_llm::find::find_llama_server;
+use neomind_core::builtin_llm::find::find_runtime_server_for_variant;
 use neomind_core::builtin_llm::runtime::{
-    llama_asset_is_zip, llama_asset_name, llama_pin_for, llama_runtime_expected_sha,
-    llama_server_cache_dir_for_tag, llama_server_url_for, parse_runtime_cache_name, tag_cmp,
-    try_llama_server_url_for_tag, validate_tag, RuntimeVariant,
+    detect_host_hardware, llama_asset_is_zip, llama_asset_name, llama_pin_for,
+    llama_runtime_expected_sha, llama_server_cache_dir_for_tag, llama_server_url_for,
+    parse_runtime_cache_name, tag_cmp, try_llama_server_url_for_tag, validate_semver_tag,
+    validate_tag, validate_tag_for_variant, RuntimeVariant,
 };
 use neomind_core::event::NeoMindEvent;
 use neomind_core::eventbus::EventBus;
@@ -42,6 +43,7 @@ pub const VARIANT_SETTING_KEY: &str = "builtin_runtime_variant";
 fn channel_variant_key(variant: RuntimeVariant) -> Option<&'static str> {
     match variant {
         RuntimeVariant::Jetson => Some("jetson"),
+        RuntimeVariant::Rknn3 => Some("rknn3"),
         RuntimeVariant::Cuda
             if matches!(
                 (std::env::consts::OS, std::env::consts::ARCH),
@@ -139,6 +141,8 @@ fn parse_strict(raw: &str) -> Option<RuntimeVariant> {
         Some(RuntimeVariant::Vulkan)
     } else if t.eq_ignore_ascii_case("jetson") {
         Some(RuntimeVariant::Jetson)
+    } else if t.eq_ignore_ascii_case("rknn3") {
+        Some(RuntimeVariant::Rknn3)
     } else {
         None
     }
@@ -156,7 +160,7 @@ fn load_variant_setting() -> std::io::Result<Option<String>> {
 pub fn set_persisted_variant(value: &str) -> Result<(), String> {
     if !value.trim().is_empty() && parse_strict(value).is_none() {
         return Err(format!(
-            "unknown variant '{value}' — expected cpu | cuda | vulkan | jetson"
+            "unknown variant '{value}' — expected cpu | cuda | vulkan | jetson | rknn3"
         ));
     }
     let store = crate::config::open_settings_store().map_err(|e| format!("open settings: {e}"))?;
@@ -251,13 +255,14 @@ pub fn prune_cache(data_dir: &Path, variant: RuntimeVariant, keep_tag: &str) {
 // Bundled binary identity (exec-parsed once per process)
 // ---------------------------------------------------------------------------
 
-/// Memoized `--version` tag of the bundled binary. `None` inside means
-/// "not probed yet"; `Some(None)` = probed, unparseable.
-static BUNDLED_TAG: OnceLock<Mutex<Option<Option<String>>>> = OnceLock::new();
+type BundledTagCache = Mutex<Option<(PathBuf, Option<String>)>>;
+
+/// Memoized `--version` tag of the bundled binary (keyed by binary path).
+static BUNDLED_TAG: OnceLock<BundledTagCache> = OnceLock::new();
 /// Cache-picked binaries that already passed an exec check this process.
 static VERIFIED: OnceLock<Mutex<HashSet<PathBuf>>> = OnceLock::new();
 
-fn bundled_tag_slot() -> &'static Mutex<Option<Option<String>>> {
+fn bundled_tag_slot() -> &'static BundledTagCache {
     BUNDLED_TAG.get_or_init(|| Mutex::new(None))
 }
 
@@ -292,40 +297,42 @@ pub fn invalidate_resolution_caches() {
         .clear();
 }
 
-/// Exec the bundled binary's `--version` once and extract its `bNNNN` tag.
+/// Exec the bundled binary's `--version` once and extract its version tag.
 pub async fn bundled_tag(path: &Path) -> Option<String> {
     {
         let guard = bundled_tag_slot().lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(cached) = guard.as_ref() {
-            return cached.clone();
+        if let Some((cached_path, cached_tag)) = guard.as_ref() {
+            if cached_path == path {
+                return cached_tag.clone();
+            }
         }
     }
     let probed = exec_version_tag(path).await;
-    *bundled_tag_slot().lock().unwrap_or_else(|e| e.into_inner()) = Some(probed.clone());
+    *bundled_tag_slot().lock().unwrap_or_else(|e| e.into_inner()) =
+        Some((path.to_path_buf(), probed.clone()));
     probed
 }
 
-/// Run `<bin> --version` and pull the first `b\d{4,7}` token out of its
-/// output. Official and our builds both print e.g. `version: 5668 (b11609)`.
+/// Run `<bin> --version` and pull the version tag out of its output.
 async fn exec_version_tag(bin: &Path) -> Option<String> {
-    // kill_on_drop is load-bearing: a binary that does NOT answer --version
-    // by exiting (a wrapper that starts serving anyway, a hung loader, our
-    // integration tests' fake server) would otherwise survive the timeout as
-    // an orphan holding the model port — the next real spawn then fails to
-    // bind. 3s is generous for a real `llama-server --version` (exits in ms).
-    let out = tokio::time::timeout(
-        Duration::from_secs(3),
-        tokio::process::Command::new(bin)
-            .arg("--version")
-            .kill_on_drop(true)
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .output(),
-    )
-    .await
-    .ok()?
-    .ok()?;
+    let mut cmd = tokio::process::Command::new(bin);
+    cmd.arg("--version")
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped());
+    #[cfg(target_os = "linux")]
+    if bin
+        .file_name()
+        .and_then(|s| s.to_str())
+        .is_some_and(|n| n.contains("rkllm"))
+    {
+        cmd.env("LD_LIBRARY_PATH", super::server::rknn3_ld_library_path());
+    }
+    let out = tokio::time::timeout(Duration::from_secs(3), cmd.output())
+        .await
+        .ok()?
+        .ok()?;
     if !out.status.success() {
         return None;
     }
@@ -333,8 +340,11 @@ async fn exec_version_tag(bin: &Path) -> Option<String> {
     first_tag_in(&text)
 }
 
-/// First well-formed `bNNNN` substring — manual scan (no regex dep).
+/// First well-formed `bNNNN`, `(build NNNN)`, or `neomind-rkllm-server version: X.Y.Z` tag.
 pub(crate) fn first_tag_in(text: &str) -> Option<String> {
+    if let Some(t) = rknn3_version_in(text) {
+        return Some(t);
+    }
     if let Some(t) = first_b_tag_in(text) {
         return Some(t);
     }
@@ -343,6 +353,16 @@ pub(crate) fn first_tag_in(text: &str) -> Option<String> {
     // canonical b-tag from a `(build NNNN)` group so bundled-binary version
     // parsing keeps working across the format change.
     build_number_in(text).map(|n| format!("b{n}"))
+}
+
+fn rknn3_version_in(text: &str) -> Option<String> {
+    let marker = "neomind-rkllm-server version:";
+    let idx = text.find(marker)?;
+    let rest = text[idx + marker.len()..].trim_start();
+    let ver_raw = rest.split_whitespace().next()?;
+    let ver = ver_raw.strip_prefix('v').unwrap_or(ver_raw);
+    let candidate = format!("v{ver}");
+    validate_semver_tag(&candidate).then_some(candidate)
 }
 
 fn first_b_tag_in(text: &str) -> Option<String> {
@@ -628,7 +648,7 @@ async fn fetch_channel_now() -> Option<Arc<RuntimeChannelDoc>> {
 
 /// https-only, except explicit loopback (local test fixtures / mirrors on
 /// the same host). Anything else is refused before it reaches a download.
-fn url_allowed(u: &str) -> bool {
+pub(crate) fn url_allowed(u: &str) -> bool {
     if u.starts_with("https://") {
         return true;
     }
@@ -705,7 +725,7 @@ pub fn resolve_upgrade_target(
             .variants
             .get(key)
             .ok_or_else(|| format!("channel has no '{key}' entry yet"))?;
-        if !validate_tag(&entry.tag) {
+        if !validate_tag_for_variant(&entry.tag, variant) {
             return Err(format!(
                 "channel entry '{key}' has an invalid tag '{}' — refusing",
                 entry.tag
@@ -730,9 +750,15 @@ pub fn resolve_upgrade_target(
         {
             u.to_string()
         } else if let Some(asset) = entry.asset.as_deref() {
+            let release_prefix = if variant == RuntimeVariant::Rknn3 {
+                "rknn3"
+            } else {
+                "runtime"
+            };
             format!(
-                "{}/runtime-{}/{}",
+                "{}/{}-{}/{}",
                 neomind_core::builtin_llm::runtime::JETSON_RUNTIME_BASE_URL,
+                release_prefix,
                 entry.tag,
                 asset
             )
@@ -829,7 +855,7 @@ pub async fn runtime_snapshot(data_dir: &Path) -> serde_json::Value {
 
     // Bundled identity (Jetson bundled binaries that can't exec are not a
     // usable candidate; report them as unusable rather than hiding them).
-    let bundled_path = find_llama_server().ok();
+    let bundled_path = find_runtime_server_for_variant(variant).ok();
     let bundled_tag = match &bundled_path {
         Some(p) => bundled_tag(p).await,
         None => None,
@@ -921,6 +947,7 @@ pub async fn runtime_snapshot(data_dir: &Path) -> serde_json::Value {
         "installed": installed,
         "detected_variant": vname,
         "override_variant": persisted_variant_override().map(|v| variant_name(&v)),
+        "host_hardware": detect_host_hardware(),
         "pin": llama_pin_for(std::env::consts::OS, std::env::consts::ARCH, variant),
         "recommended": recommended,
         "update_available": update_available,
@@ -945,6 +972,7 @@ pub fn variant_name(v: &RuntimeVariant) -> &'static str {
         RuntimeVariant::Cuda => "cuda",
         RuntimeVariant::Vulkan => "vulkan",
         RuntimeVariant::Jetson => "jetson",
+        RuntimeVariant::Rknn3 => "rknn3",
     }
 }
 
@@ -1057,11 +1085,11 @@ pub async fn upgrade_runtime(
             ));
         }
     }
-    if !disk_space_ok(data_dir) {
-        return Err(
-            "not enough free disk space for the runtime archive (need ~2x its size free)"
-                .to_string(),
-        );
+    if !disk_space_ok(data_dir, variant) {
+        let min_mb = min_free_bytes_for_variant(variant) / (1024 * 1024);
+        return Err(format!(
+            "not enough free disk space for the runtime archive (need at least {min_mb} MB free)"
+        ));
     }
 
     publish(
@@ -1147,7 +1175,7 @@ pub async fn upgrade_runtime(
 
 /// Tag resolution would hand to a spawn right now (for event payloads).
 async fn current_active_tag(data_dir: &Path, variant: RuntimeVariant) -> Option<String> {
-    let bundled_path = find_llama_server().ok();
+    let bundled_path = find_runtime_server_for_variant(variant).ok();
     let bundled_tag = match &bundled_path {
         Some(p) => bundled_tag(p).await,
         None => None,
@@ -1180,14 +1208,16 @@ pub fn revert_runtime(data_dir: &Path) -> Result<String, String> {
     Ok(tag)
 }
 
-/// ≥ ~400 MB free where the data dir lives (runtime archives are 20-80 MB;
-/// 2x headroom covers extract-while-downloading).
-fn disk_space_ok(data_dir: &Path) -> bool {
+/// Available bytes on the filesystem containing `path` (walks ancestors to handle
+/// not-yet-created subdirectories). Returns `None` when the mount cannot be identified.
+pub(crate) fn available_disk_bytes(path: &Path) -> Option<u64> {
     use sysinfo::Disks;
     let disks = Disks::new_with_refreshed_list();
-    let canonical = data_dir
-        .canonicalize()
-        .unwrap_or_else(|_| data_dir.to_path_buf());
+    let probe = path
+        .ancestors()
+        .find(|p| p.exists())
+        .unwrap_or_else(|| Path::new("."));
+    let canonical = probe.canonicalize().unwrap_or_else(|_| probe.to_path_buf());
     let mut best: Option<(usize, u64)> = None; // (mount prefix len, available)
     for d in disks.list() {
         let mount = d.mount_point();
@@ -1198,10 +1228,23 @@ fn disk_space_ok(data_dir: &Path) -> bool {
             }
         }
     }
-    match best {
-        Some((_, avail)) => avail >= 400 * 1024 * 1024,
-        None => true, // can't tell — don't block the upgrade on it
+    best.map(|(_, avail)| avail)
+}
+
+/// Minimum free disk bytes required before downloading & extracting a runtime archive.
+/// RKNN3 archives are clean-room ~500 KB binaries without bundled `.so`s (32 MB headroom);
+/// llama.cpp / Jetson / CUDA archives are 20-80+ MB with shared libraries (400 MB headroom).
+fn min_free_bytes_for_variant(variant: RuntimeVariant) -> u64 {
+    if variant == RuntimeVariant::Rknn3 {
+        32 * 1024 * 1024
+    } else {
+        400 * 1024 * 1024
     }
+}
+
+fn disk_space_ok(data_dir: &Path, variant: RuntimeVariant) -> bool {
+    let min_bytes = min_free_bytes_for_variant(variant);
+    available_disk_bytes(data_dir).is_none_or(|avail| avail >= min_bytes)
 }
 
 #[cfg(test)]
@@ -1316,13 +1359,45 @@ mod tests {
         assert_eq!(first_tag_in("rebuild 12 times; built 12345678 units"), None);
     }
 
+    #[test]
+    fn rknn3_channel_target_and_gate() {
+        let d = doc(r#"{"recommended":"b12977",
+                "variants":{
+                  "rknn3":{"tag":"v0.2.0","asset":"neomind-rkllm-server-v0.2.0-linux-aarch64-rknn3.tar.gz","sha256":"f192acbd8331b2461b4e6a620a7a7b7e8827d6fd3f8c36f5576f9d922f3f0469"}
+                }}"#);
+        let t = resolve_upgrade_target(&d, RuntimeVariant::Rknn3).expect("rknn3 target");
+        assert_eq!(t.tag, "v0.2.0");
+        assert!(
+            t.url
+                .contains("/rknn3-v0.2.0/neomind-rkllm-server-v0.2.0-linux-aarch64-rknn3.tar.gz"),
+            "{}",
+            t.url
+        );
+        assert!(t.sha256.is_some());
+        assert!(runtime_gate(Some("v0.1.0"), "v0.2.0").is_err());
+        assert!(runtime_gate(Some("v0.2.0"), "v0.2.0").is_ok());
+    }
+
     // ---- strict variant parse ----------------------------------------------
+
+    #[test]
+    fn first_tag_parses_rknn3_banner() {
+        assert_eq!(
+            first_tag_in("neomind-rkllm-server version: 0.2.0 (rknn3)\n"),
+            Some("v0.2.0".to_string())
+        );
+        assert_eq!(
+            first_tag_in("neomind-rkllm-server version: 1.0.3 (rknn3)"),
+            Some("v1.0.3".to_string())
+        );
+    }
 
     #[test]
     fn strict_variant_parse_rejects_garbage() {
         assert_eq!(parse_strict("cuda"), Some(RuntimeVariant::Cuda));
         assert_eq!(parse_strict(" CPU "), Some(RuntimeVariant::Cpu));
         assert_eq!(parse_strict("jetson"), Some(RuntimeVariant::Jetson));
+        assert_eq!(parse_strict("rknn3"), Some(RuntimeVariant::Rknn3));
         assert_eq!(parse_strict(""), None);
         assert_eq!(parse_strict("rockchip"), None);
     }
@@ -1608,5 +1683,21 @@ mod tests {
         assert!(entries_for_variant(tmp.path(), RuntimeVariant::Cpu)
             .first()
             .is_some_and(|(t, _)| t == tag));
+    }
+
+    #[test]
+    fn min_free_bytes_scales_for_rknn3_vs_llama_variants() {
+        assert_eq!(
+            min_free_bytes_for_variant(RuntimeVariant::Rknn3),
+            32 * 1024 * 1024
+        );
+        assert_eq!(
+            min_free_bytes_for_variant(RuntimeVariant::Cpu),
+            400 * 1024 * 1024
+        );
+        assert_eq!(
+            min_free_bytes_for_variant(RuntimeVariant::Jetson),
+            400 * 1024 * 1024
+        );
     }
 }

@@ -3,6 +3,22 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+/// Multi-file launch specification when spawning clean-room `neomind-rkllm-server`.
+#[derive(Debug, Clone)]
+pub struct Rknn3LaunchFiles {
+    pub model: PathBuf,
+    pub weight: PathBuf,
+    pub tokenizer: PathBuf,
+    pub embed: PathBuf,
+    pub rope: Option<PathBuf>,
+    pub vision: Option<PathBuf>,
+    pub vision_weight: Option<PathBuf>,
+    pub audio: Option<PathBuf>,
+    pub device_id: Option<String>,
+    pub model_alias: String,
+    pub thinking: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct LlamaServerConfig {
     pub binary: PathBuf,
@@ -49,6 +65,9 @@ pub struct LlamaServerConfig {
     /// Minimum chunk size for llama-server KV-shift cache reuse (`--cache-reuse N`).
     /// `None` or `Some(0)` omits the flag.
     pub cache_reuse: Option<usize>,
+    /// Non-empty when spawning `neomind-rkllm-server` (`format == "rknn3"`).
+    /// `None` uses the standard llama-server argv dialect.
+    pub rknn3: Option<Rknn3LaunchFiles>,
 }
 
 /// Default `--reasoning-budget` for builtin llama-server spawns.
@@ -493,10 +512,103 @@ fn build_llama_args(cfg: &LlamaServerConfig) -> Vec<String> {
     args
 }
 
+/// Argument vector for clean-room `neomind-rkllm-server` (`rknn3` format).
+pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -> Vec<String> {
+    let mut args = vec![
+        "--model".into(),
+        rk.model.display().to_string(),
+        "--weight".into(),
+        rk.weight.display().to_string(),
+        "--tokenizer".into(),
+        rk.tokenizer.display().to_string(),
+        "--embed".into(),
+        rk.embed.display().to_string(),
+    ];
+    if let Some(rope) = &rk.rope {
+        args.push("--rope".into());
+        args.push(rope.display().to_string());
+    }
+    if let Some(vision) = &rk.vision {
+        args.push("--vision".into());
+        args.push(vision.display().to_string());
+    }
+    if let Some(vision_weight) = &rk.vision_weight {
+        args.push("--vision-weight".into());
+        args.push(vision_weight.display().to_string());
+    }
+    if let Some(audio) = &rk.audio {
+        args.push("--audio".into());
+        args.push(audio.display().to_string());
+    }
+    if let Some(device_id) = &rk.device_id {
+        args.push("--device-id".into());
+        args.push(device_id.clone());
+    }
+    args.extend([
+        "--host".into(),
+        "127.0.0.1".into(),
+        "--port".into(),
+        cfg.port.to_string(),
+        "--ctx".into(),
+        cfg.ctx.to_string(),
+        "--model-alias".into(),
+        rk.model_alias.clone(),
+        "--thinking".into(),
+        if rk.thinking { "on" } else { "off" }.into(),
+    ]);
+    if let Some(t) = cfg.temperature {
+        args.push("--temp".into());
+        args.push(format!("{t:.2}"));
+    }
+    if let Some(p) = cfg.top_p {
+        args.push("--top-p".into());
+        args.push(format!("{p:.2}"));
+    }
+    if let Some(k) = cfg.top_k {
+        args.push("--top-k".into());
+        args.push(k.to_string());
+    }
+    if let Some(b) = cfg.reasoning_budget.filter(|&v| v > 0) {
+        args.push("--reasoning-budget".into());
+        args.push(b.to_string());
+    }
+    args.extend([
+        "--ckpt-interval".into(),
+        "2048".into(),
+        "--default-max-tokens".into(),
+        "4096".into(),
+    ]);
+    args
+}
+
+/// Merge device vendor RKNPU3 library directories into `LD_LIBRARY_PATH`
+/// without overwriting any user-supplied entries.
+#[cfg(target_os = "linux")]
+pub(crate) fn rknn3_ld_library_path() -> String {
+    let mut parts: Vec<String> = std::env::var("LD_LIBRARY_PATH")
+        .unwrap_or_default()
+        .split(':')
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .collect();
+    for dir in ["/userdata/v120/api", "/usr/lib"] {
+        if !parts.iter().any(|p| p == dir) {
+            parts.push(dir.to_string());
+        }
+    }
+    parts.join(":")
+}
+
 impl LlamaServerProcess {
     pub fn spawn(cfg: &LlamaServerConfig) -> anyhow::Result<Self> {
         let mut cmd = tokio::process::Command::new(&cfg.binary);
-        cmd.args(build_llama_args(cfg));
+        if let Some(rk) = &cfg.rknn3 {
+            cmd.args(build_rknn3_args(cfg, rk));
+            #[cfg(target_os = "linux")]
+            cmd.env("LD_LIBRARY_PATH", rknn3_ld_library_path());
+        } else {
+            cmd.args(build_llama_args(cfg));
+        }
         cmd
             // stderr → truncate-on-spawn log next to the binary. /dev/null
             // made every startup death indistinguishable — the b11609 SIGILL
@@ -637,7 +749,68 @@ mod tests {
             mmproj,
             reasoning_budget: Some(1536),
             cache_reuse: Some(256),
+            rknn3: None,
         }
+    }
+
+    #[test]
+    fn build_rknn3_args_emits_expected_flags() {
+        let mut cfg = test_server_config(None);
+        cfg.binary = PathBuf::from("/opt/neomind/bin/neomind-rkllm-server");
+        cfg.ctx = 65536;
+        cfg.temperature = Some(0.6);
+        cfg.top_p = Some(0.85);
+        cfg.top_k = Some(20);
+        let rk = Rknn3LaunchFiles {
+            model: PathBuf::from("/data/models/spark/model.rknn"),
+            weight: PathBuf::from("/data/models/spark/model.weight"),
+            tokenizer: PathBuf::from("/data/models/spark/tokenizer.gguf"),
+            embed: PathBuf::from("/data/models/spark/embed.bin"),
+            rope: Some(PathBuf::from("/data/models/spark/rope.safetensors")),
+            vision: None,
+            vision_weight: None,
+            audio: None,
+            device_id: None,
+            model_alias: "Spark-X2.6-1.7B".into(),
+            thinking: true,
+        };
+        let joined = build_rknn3_args(&cfg, &rk).join(" ");
+        assert!(joined.contains("--model /data/models/spark/model.rknn"));
+        assert!(joined.contains("--weight /data/models/spark/model.weight"));
+        assert!(joined.contains("--tokenizer /data/models/spark/tokenizer.gguf"));
+        assert!(joined.contains("--embed /data/models/spark/embed.bin"));
+        assert!(joined.contains("--rope /data/models/spark/rope.safetensors"));
+        assert!(joined.contains("--host 127.0.0.1 --port 29375 --ctx 65536"));
+        assert!(joined.contains("--model-alias Spark-X2.6-1.7B --thinking on"));
+        assert!(joined.contains("--temp 0.60 --top-p 0.85 --top-k 20"));
+        assert!(joined.contains("--reasoning-budget 1536"));
+        assert!(joined.contains("--ckpt-interval 2048 --default-max-tokens 4096"));
+    }
+
+    #[test]
+    fn build_rknn3_args_emits_multimodal_and_native_device_flags() {
+        let mut cfg = test_server_config(None);
+        cfg.port = 29385;
+        cfg.ctx = 4096;
+        let rk = Rknn3LaunchFiles {
+            model: PathBuf::from("/data/models/vlm/llm.rknn"),
+            weight: PathBuf::from("/data/models/vlm/llm.weight"),
+            tokenizer: PathBuf::from("/data/models/vlm/tokenizer.gguf"),
+            embed: PathBuf::from("/data/models/vlm/embed.bin"),
+            rope: None,
+            vision: Some(PathBuf::from("/data/models/vlm/vision.rknn")),
+            vision_weight: Some(PathBuf::from("/data/models/vlm/vision.weight")),
+            audio: Some(PathBuf::from("/data/models/vlm/audio.rknn")),
+            device_id: Some("native".into()),
+            model_alias: "MiniCPM-V-4.7-1B".into(),
+            thinking: false,
+        };
+        let joined = build_rknn3_args(&cfg, &rk).join(" ");
+        assert!(joined.contains("--vision /data/models/vlm/vision.rknn"));
+        assert!(joined.contains("--vision-weight /data/models/vlm/vision.weight"));
+        assert!(joined.contains("--audio /data/models/vlm/audio.rknn"));
+        assert!(joined.contains("--device-id native"));
+        assert!(joined.contains("--thinking off"));
     }
 
     #[test]

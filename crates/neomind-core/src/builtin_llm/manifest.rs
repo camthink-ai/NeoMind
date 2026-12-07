@@ -43,6 +43,40 @@ pub struct MmprojSource {
 /// a vendor that breaks package compatibility versions its string
 /// ("rkllm" → "rkllm2") rather than redefining it.
 pub const MODEL_FORMAT_GGUF: &str = "gguf";
+pub const MODEL_FORMAT_RKNN3: &str = "rknn3";
+
+/// One constituent file in a multi-file model package (e.g. Rockchip `rknn3`
+/// packages split graph `.rknn`, weights `.weight`, `tokenizer.gguf`,
+/// `embed.bin`, and optional `rope.safetensors`).
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ModelPackageFile {
+    pub file_name: String,
+    pub role: String,
+    #[serde(default)]
+    pub sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_repo: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hf_file: Option<String>,
+    #[serde(default)]
+    pub size_bytes: u64,
+}
+
+/// Resolved constituent paths for spawning `neomind-rkllm-server`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Rknn3ModelPaths {
+    pub model: PathBuf,
+    pub weight: PathBuf,
+    pub tokenizer: PathBuf,
+    pub embed: PathBuf,
+    pub rope: Option<PathBuf>,
+    pub vision: Option<PathBuf>,
+    pub vision_weight: Option<PathBuf>,
+    pub audio: Option<PathBuf>,
+    pub device_id: Option<String>,
+}
 
 fn default_model_format() -> String {
     MODEL_FORMAT_GGUF.to_string()
@@ -64,11 +98,114 @@ pub struct ModelManifest {
     /// those parsing).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mmproj: Option<MmprojFile>,
+    /// Multi-file package entries (used by non-GGUF formats such as `rknn3`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Vec<ModelPackageFile>>,
+    /// Optional target NPU device override for `rknn3` packages
+    /// (e.g. `"native"` for on-chip `/dev/rknpu3`, or `"0001:11:00.0"` for PCIe RK1828).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
 }
 
 impl ModelManifest {
     pub fn model_path(&self, models_dir: &Path) -> PathBuf {
         models_dir.join(&self.id).join(&self.file_name)
+    }
+
+    pub fn is_rknn3(&self) -> bool {
+        self.format == MODEL_FORMAT_RKNN3
+    }
+
+    /// Resolve constituent file paths for an `rknn3` package under
+    /// `models_dir/<id>/`. Returns `None` for non-rknn3 manifests.
+    pub fn rknn3_package_paths(&self, models_dir: &Path) -> Option<Rknn3ModelPaths> {
+        if !self.is_rknn3() {
+            return None;
+        }
+        let dir = models_dir.join(&self.id);
+        let find_role = |role: &str| -> Option<PathBuf> {
+            self.files
+                .as_ref()?
+                .iter()
+                .find(|f| f.role == role)
+                .map(|f| dir.join(&f.file_name))
+        };
+        let model = find_role("model").unwrap_or_else(|| {
+            if self.file_name.is_empty() {
+                dir.join("model.rknn")
+            } else {
+                dir.join(&self.file_name)
+            }
+        });
+        let weight = find_role("weight").unwrap_or_else(|| dir.join("model.weight"));
+        let tokenizer = find_role("tokenizer").unwrap_or_else(|| dir.join("tokenizer.gguf"));
+        let embed = find_role("embed").unwrap_or_else(|| dir.join("embed.bin"));
+        let rope = find_role("rope").or_else(|| {
+            let fallback = dir.join("rope.safetensors");
+            fallback.exists().then_some(fallback)
+        });
+        let vision = find_role("vision");
+        let vision_weight = find_role("vision_weight");
+        let audio = find_role("audio");
+        Some(Rknn3ModelPaths {
+            model,
+            weight,
+            tokenizer,
+            embed,
+            rope,
+            vision,
+            vision_weight,
+            audio,
+            device_id: self.device_id.clone(),
+        })
+    }
+
+    /// True when the manifest carries an existing vision projector (GGUF mmproj)
+    /// or RKNN3 vision encoder (`vision.rknn`).
+    pub fn has_vision_encoder(&self, models_dir: &Path) -> bool {
+        if self.mmproj_path(models_dir).is_some_and(|p| p.exists()) {
+            return true;
+        }
+        self.rknn3_package_paths(models_dir)
+            .and_then(|rk| rk.vision)
+            .is_some_and(|p| p.exists())
+    }
+
+    /// True when every required weight/config file for this package exists on disk.
+    pub fn all_required_files_exist(&self, models_dir: &Path) -> bool {
+        if let Some(rk) = self.rknn3_package_paths(models_dir) {
+            rk.model.exists()
+                && rk.weight.exists()
+                && rk.tokenizer.exists()
+                && rk.embed.exists()
+                && rk.rope.as_ref().is_none_or(|p| p.exists())
+                && rk.vision.as_ref().is_none_or(|p| p.exists())
+                && rk.vision_weight.as_ref().is_none_or(|p| p.exists())
+                && rk.audio.as_ref().is_none_or(|p| p.exists())
+        } else {
+            self.model_path(models_dir).exists()
+        }
+    }
+
+    /// Total on-disk bytes (follows symlinks via `std::fs::metadata`).
+    pub fn total_disk_bytes(&self, models_dir: &Path) -> u64 {
+        if let Some(files) = self.files.as_ref().filter(|f| !f.is_empty()) {
+            let dir = models_dir.join(&self.id);
+            return files
+                .iter()
+                .filter_map(|f| std::fs::metadata(dir.join(&f.file_name)).ok())
+                .map(|m| m.len())
+                .sum();
+        }
+        let main_len = std::fs::metadata(self.model_path(models_dir))
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let mm_len = self
+            .mmproj_path(models_dir)
+            .and_then(|p| std::fs::metadata(p).ok())
+            .map(|m| m.len())
+            .unwrap_or(0);
+        main_len.saturating_add(mm_len)
     }
 
     /// Path of the recorded mmproj file, if any. Existence is the spawn-time
@@ -173,6 +310,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "q4_k_m".to_string(),
             format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "MiniCPM5-2B",
             // Official openbmb card (2026-10 official-first policy):
@@ -224,6 +363,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "q4_k_m".to_string(),
                 format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "Spark-X2.6-1.7B",
             temperature: Some(1.0),
@@ -263,6 +404,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "qad_q4_0".to_string(),
                 format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "LFM2.5-2.6B",
             // Official card (2026-10 official-first policy):
@@ -303,6 +446,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "q4_k_m".to_string(),
             format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "Qwen3.5-4B",
             // Official non-thinking recommendation (qwen.readthedocs.io).
@@ -352,6 +497,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "qat_q4_0".to_string(),
                 format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "Gemma4-E2B",
             // Official Gemma 4 model card (uniform across the family).
@@ -398,6 +545,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "q4_k_m".to_string(),
             format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "Ling-3.0-tiny",
             // Official inclusionAI card (thinking enabled by default).
@@ -448,6 +597,8 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 quant: "q4_k_m".to_string(),
             format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
+                files: None,
+                device_id: None,
             },
             display_name: "MiniCPM-V-4.7-1B",
             // Low-temp VQA point (the field's manual Jetson deployment of
@@ -611,6 +762,8 @@ mod tests {
             quant: "q4_k_m".to_string(),
             format: MODEL_FORMAT_GGUF.to_string(),
             mmproj: None,
+            files: None,
+            device_id: None,
         };
         save_manifest(&dir, &m).expect("save");
         let loaded = load_manifest(&dir, BUILTIN_MODEL_ID)
@@ -666,6 +819,8 @@ mod tests {
                 file_name: "gemma-4-E2B-it-mmproj.gguf".to_string(),
                 sha256: "021059cc".to_string(),
             }),
+            files: None,
+            device_id: None,
         };
         save_manifest(&dir, &m).expect("save");
         let loaded = load_manifest(&dir, "gemma4-e2b")
@@ -786,6 +941,156 @@ mod tests {
             raw.contains("\"format\": \"gguf\""),
             "format persisted: {raw}"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rknn3_manifest_roundtrip_and_paths() {
+        let dir = temp_dir("rknn3");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mdir = dir.join("spark-rk");
+        std::fs::create_dir_all(&mdir).unwrap();
+        for name in [
+            "m.rknn",
+            "m.weight",
+            "tok.gguf",
+            "emb.bin",
+            "rope.safetensors",
+        ] {
+            std::fs::write(mdir.join(name), b"1234").unwrap();
+        }
+        let m = ModelManifest {
+            id: "spark-rk".to_string(),
+            version: "1.0".to_string(),
+            file_name: "m.rknn".to_string(),
+            sha256: String::new(),
+            quant: "w4a16".to_string(),
+            format: MODEL_FORMAT_RKNN3.to_string(),
+            mmproj: None,
+            files: Some(vec![
+                ModelPackageFile {
+                    file_name: "m.rknn".into(),
+                    role: "model".into(),
+                    sha256: String::new(),
+                    url: None,
+                    hf_repo: None,
+                    hf_file: None,
+                    size_bytes: 4,
+                },
+                ModelPackageFile {
+                    file_name: "m.weight".into(),
+                    role: "weight".into(),
+                    sha256: String::new(),
+                    url: None,
+                    hf_repo: None,
+                    hf_file: None,
+                    size_bytes: 4,
+                },
+                ModelPackageFile {
+                    file_name: "tok.gguf".into(),
+                    role: "tokenizer".into(),
+                    sha256: String::new(),
+                    url: None,
+                    hf_repo: None,
+                    hf_file: None,
+                    size_bytes: 4,
+                },
+                ModelPackageFile {
+                    file_name: "emb.bin".into(),
+                    role: "embed".into(),
+                    sha256: String::new(),
+                    url: None,
+                    hf_repo: None,
+                    hf_file: None,
+                    size_bytes: 4,
+                },
+                ModelPackageFile {
+                    file_name: "rope.safetensors".into(),
+                    role: "rope".into(),
+                    sha256: String::new(),
+                    url: None,
+                    hf_repo: None,
+                    hf_file: None,
+                    size_bytes: 4,
+                },
+            ]),
+            device_id: None,
+        };
+        save_manifest(&dir, &m).unwrap();
+        let loaded = load_manifest(&dir, "spark-rk").unwrap().unwrap();
+        assert!(loaded.is_rknn3());
+        assert!(!loaded.has_vision_encoder(&dir));
+        assert!(loaded.all_required_files_exist(&dir));
+        assert_eq!(loaded.total_disk_bytes(&dir), 20);
+        let paths = loaded.rknn3_package_paths(&dir).unwrap();
+        assert_eq!(paths.model, mdir.join("m.rknn"));
+        assert_eq!(paths.weight, mdir.join("m.weight"));
+        assert_eq!(paths.tokenizer, mdir.join("tok.gguf"));
+        assert_eq!(paths.embed, mdir.join("emb.bin"));
+        assert_eq!(paths.rope, Some(mdir.join("rope.safetensors")));
+        std::fs::remove_file(mdir.join("emb.bin")).unwrap();
+        assert!(!loaded.all_required_files_exist(&dir));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rknn3_multimodal_manifest_roundtrip_and_has_vision() {
+        let dir = temp_dir("rknn3-vlm");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mdir = dir.join("minicpm-v-rk3572");
+        std::fs::create_dir_all(&mdir).unwrap();
+        for name in [
+            "llm.rknn",
+            "llm.weight",
+            "tok.gguf",
+            "emb.bin",
+            "vision.rknn",
+            "vision.weight",
+            "audio.rknn",
+        ] {
+            std::fs::write(mdir.join(name), b"abcd").unwrap();
+        }
+        let pkg = |f: &str, r: &str| ModelPackageFile {
+            file_name: f.into(),
+            role: r.into(),
+            sha256: String::new(),
+            url: None,
+            hf_repo: None,
+            hf_file: None,
+            size_bytes: 4,
+        };
+        let m = ModelManifest {
+            id: "minicpm-v-rk3572".to_string(),
+            version: "1.0".to_string(),
+            file_name: "llm.rknn".to_string(),
+            sha256: String::new(),
+            quant: "w4a16".to_string(),
+            format: MODEL_FORMAT_RKNN3.to_string(),
+            mmproj: None,
+            files: Some(vec![
+                pkg("llm.rknn", "model"),
+                pkg("llm.weight", "weight"),
+                pkg("tok.gguf", "tokenizer"),
+                pkg("emb.bin", "embed"),
+                pkg("vision.rknn", "vision"),
+                pkg("vision.weight", "vision_weight"),
+                pkg("audio.rknn", "audio"),
+            ]),
+            device_id: Some("native".to_string()),
+        };
+        save_manifest(&dir, &m).unwrap();
+        let loaded = load_manifest(&dir, "minicpm-v-rk3572").unwrap().unwrap();
+        assert!(loaded.has_vision_encoder(&dir));
+        assert!(loaded.all_required_files_exist(&dir));
+        let paths = loaded.rknn3_package_paths(&dir).unwrap();
+        assert_eq!(paths.vision, Some(mdir.join("vision.rknn")));
+        assert_eq!(paths.vision_weight, Some(mdir.join("vision.weight")));
+        assert_eq!(paths.audio, Some(mdir.join("audio.rknn")));
+        assert_eq!(paths.device_id.as_deref(), Some("native"));
+
+        std::fs::remove_file(mdir.join("vision.rknn")).unwrap();
+        assert!(!loaded.has_vision_encoder(&dir));
+        assert!(!loaded.all_required_files_exist(&dir));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

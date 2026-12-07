@@ -123,9 +123,10 @@ export interface BuiltinModelDef {
   role?: string | null
   /** Locally imported GGUF (open catalog local channel). */
   custom?: boolean
-  /** Model package format — open string ("gguf" today; "rkllm"/vendor
-   * formats when hardware-specific models ship). Absent on older backends. */
+  /** Multi-file package entries (non-GGUF). */
   format?: string
+  /** Optional target NPU device override (e.g. "native" or PCIe BDF). */
+  device_id?: string | null
   /** SoC/board constraints for hardware-specific formats (e.g.
    * ["rk3588","rk3572"]); absent/empty = runs anywhere the format is
    * supported. Display-only until the eligibility filter ships. */
@@ -134,6 +135,9 @@ export interface BuiltinModelDef {
    * badge and the download endpoint refuses with guidance while the active
    * runtime is older. Absent = no floor. */
   min_runtime?: string | null
+  /** False when host hardware lacks required accelerator (e.g. rknn3 on non-RK host). */
+  eligible?: boolean
+  ineligible_reason?: string | null
 
 }
 
@@ -169,6 +173,7 @@ export interface BuiltinRuntimeInfo {
   installed: BuiltinRuntimeEntry[]
   detected_variant: string
   override_variant: string | null
+  host_hardware?: string[]
   pin: string
   recommended: { tag: string; notes_zh?: string | null; notes_en?: string | null } | null
   update_available: boolean

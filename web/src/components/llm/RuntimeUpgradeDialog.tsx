@@ -51,7 +51,7 @@ export interface RuntimeUpgradeDialogProps {
   onChanged: () => void
 }
 
-const VARIANT_CHOICES = ['auto', 'cpu', 'cuda', 'vulkan', 'jetson'] as const
+const VARIANT_CHOICES = ['auto', 'cpu', 'cuda', 'vulkan', 'jetson', 'rknn3'] as const
 
 function fmtBytes(n: number | null | undefined): string {
   if (!n || n <= 0) return '—'
