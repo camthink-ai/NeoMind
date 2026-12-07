@@ -17,15 +17,16 @@ const MASKED_OBSERVATION_PREFIX: &str = "[masked observation:";
 /// Minimum byte length for folding prior-turn `--help` or failed tool results
 /// when transitioning to a new user turn.
 const OBS_MASK_PRIOR_NOISE_MIN_BYTES: usize = 300;
-const OBS_MASK_SMALL_MODEL_ABS_CAP: usize = 8_000;
-const OBS_MASK_MEDIUM_MODEL_ABS_CAP: usize = 16_000;
+const OBS_MASK_SMALL_MODEL_ABS_CAP: usize = 14_000;
+const OBS_MASK_MEDIUM_MODEL_ABS_CAP: usize = 20_000;
 
 /// Determine the absolute token watermark cap for reversible observation masking
 /// based on `NEOMIND_OBS_MASK_ABS_CAP` or the model's parameter scale.
 ///
 /// Small models (≤ 4.5B, e.g. `sparkx2.6-1.7b`) declare large context windows
-/// (32K–64K) while their tool-calling accuracy degrades sharply past ~8K tokens
-/// of noisy tool outputs. Returns `None` for large models or explicit `"none"`.
+/// (32K–64K) while still hitting multi-turn context degradation well below 64K.
+/// Kept at 14K (above typical single-turn working sets) so bulky outputs mask
+/// without evicting active-turn context. Returns `None` for large models or `"none"`.
 pub(crate) fn obs_mask_abs_cap_for_model(model_name: &str) -> Option<usize> {
     obs_mask_abs_cap_for_model_with_env(
         model_name,
@@ -197,9 +198,38 @@ fn looks_like_failed_tool_observation(body: &str) -> bool {
     false
 }
 
+/// Returns the index floor at or above which `skill` guides stay unmasked.
+/// Keeping the current and immediately preceding user turns unmasked lets
+/// single-turn tool loops and immediate `"continue"` follow-ups reuse loaded
+/// skill docs without re-fetching them, while folding stale `skill` docs
+/// that are two or more user turns old.
+fn protected_skill_floor(
+    messages: &[AgentMessage],
+    start: usize,
+    end: usize,
+    keep_turns: usize,
+) -> usize {
+    let mut found = 0usize;
+    for idx in (start..end.min(messages.len())).rev() {
+        if messages[idx].role == "user" {
+            found += 1;
+            if found >= keep_turns {
+                return idx;
+            }
+        }
+    }
+    start
+}
+
+fn is_protected_skill_observation(msg: &AgentMessage, idx: usize, skill_floor: usize) -> bool {
+    idx >= skill_floor && msg.tool_call_name.as_deref() == Some("skill")
+}
+
 /// Deterministically fold noisy tool observations (`--help`, failed tool calls,
 /// and bulky outputs) from completed prior user turns before `prior_end_idx` in
 /// the cloned LLM request window (never mutating persisted `state.memory`).
+/// Preserves the immediately preceding user turn's `skill` guides so follow-up
+/// turns (e.g. `"继续"`) keep active CLI/workflow syntax without re-loading.
 pub(crate) fn fold_prior_turn_tool_observations(
     messages: &mut [AgentMessage],
     unsummarized_start: usize,
@@ -208,9 +238,12 @@ pub(crate) fn fold_prior_turn_tool_observations(
 ) -> usize {
     let end = prior_end_idx.min(messages.len());
     let start = unsummarized_start.min(end);
+    let skill_floor = protected_skill_floor(messages, start, end, 1);
     let mut folded = 0usize;
     for idx in start..end {
-        if messages[idx].role != "tool" {
+        if messages[idx].role != "tool"
+            || is_protected_skill_observation(&messages[idx], idx, skill_floor)
+        {
             continue;
         }
         let body = messages[idx].content.as_ref();
@@ -3354,15 +3387,15 @@ mod tests {
     fn obs_mask_abs_cap_scales_by_model_size_and_respects_override() {
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", None),
-            Some(8_000)
+            Some(14_000)
         );
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("qwen3.5:4b", None),
-            Some(8_000)
+            Some(14_000)
         );
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("qwen2.5-14b-instruct", None),
-            Some(16_000)
+            Some(20_000)
         );
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("qwen3-32b", None),
@@ -3396,9 +3429,13 @@ mod tests {
             AgentMessage::tool_result("shell", &big),
             AgentMessage::assistant("a4"),
             AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a5"),
+            AgentMessage::tool_result("shell", &big),
+            AgentMessage::assistant("a6"),
+            AgentMessage::tool_result("shell", &big),
         ];
         // Under a 64K history_budget (50_000), 65% watermark is 32,500 — without
-        // abs_cap nothing masks here. With abs_cap=Some(8_000), older tool outputs mask!
+        // abs_cap nothing masks here. With abs_cap=Some(14_000), older tool outputs mask!
         let mut mask_up_to_no_cap = 0;
         let count_no_cap = apply_reversible_observation_masking_with_opts(
             &mut messages.clone(),
@@ -3421,10 +3458,69 @@ mod tests {
             2,
             &mut cache,
             false,
-            Some(8_000),
+            Some(14_000),
         );
         assert!(count_capped >= 2, "expected small-model abs cap to fold early, got {count_capped}");
         assert!(messages[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
+    }
+
+    #[test]
+    fn current_and_immediate_prior_turn_skill_stay_unmasked_while_older_folds() {
+        let mut state = AgentInternalState::new("skill-retention".into());
+        let skill_doc_old = serde_json::json!({
+            "action": "load",
+            "id": "device-onboarding",
+            "guide": "old skill syntax ".repeat(40)
+        })
+        .to_string();
+        let skill_doc_recent = serde_json::json!({
+            "action": "load",
+            "id": "rule-authoring",
+            "guide": "recent skill syntax ".repeat(40)
+        })
+        .to_string();
+        let big_shell = "LOG_LINE ".repeat(300); // > 1500B bulky output
+
+        // Turn 0 (older): loaded `device-onboarding`
+        // Turn 1 (immediate prior): loaded `rule-authoring` + ran bulky shell
+        // Turn 2 (starting now): prior turns before idx 9 are folded
+        state.memory = vec![
+            AgentMessage::user("turn 0"),
+            AgentMessage::assistant("loading old skill"),
+            AgentMessage::tool_result("skill", &skill_doc_old),
+            AgentMessage::assistant("done turn 0"),
+            AgentMessage::user("turn 1"),
+            AgentMessage::assistant("loading recent skill"),
+            AgentMessage::tool_result("skill", &skill_doc_recent),
+            AgentMessage::assistant("listing"),
+            AgentMessage::tool_result("shell", &big_shell),
+            AgentMessage::user("turn 2"),
+        ];
+
+        let mut window = state.memory[..9].to_vec();
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut window,
+            0,
+            None,
+            None,
+            50_000,
+            &mut state,
+            false,
+            Some(14_000),
+            Some(9),
+        );
+        assert_eq!(folded, 2, "expected old skill and bulky shell to fold");
+        assert!(
+            window[2].content.contains("\"already_loaded\":true"),
+            "2+ turns old skill guide should fold: {}",
+            window[2].content
+        );
+        assert_eq!(
+            window[6].content.as_ref(),
+            skill_doc_recent,
+            "immediately preceding turn skill guide must stay intact"
+        );
+        assert!(window[8].content.starts_with(MASKED_OBSERVATION_PREFIX));
     }
 
     #[test]
