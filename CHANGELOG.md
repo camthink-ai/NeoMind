@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.4.6] - 2026-12-06 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
+## [1.4.6] - 2026-12-07 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
 
 Long-horizon context reliability, KV-cache stability, and rule-engine release following `v1.4.5`. Keeps system prompts byte-identical across multi-turn conversations and tool loops, hardens observation masking and compaction recovery, exposes device online/offline rules via `__online`, and adds a dual-axis real-model long-horizon evaluation harness. Product version **1.4.6** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
 
@@ -20,8 +20,12 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Deferred observation masking until context occupancy reaches the 65% watermark so prefixes within budget remain byte-identical across tool rounds, paired with reversible masked-observation tracking and `$cached:` search support.
 
 ### Added
-- **Device `__online` virtual metric for online/offline notification rules (`neomind-rules`, `neomind-api`, `neomind-cli-ops`, `SimpleRuleBuilderSplit.tsx`)**:
-  - Added the `__online` virtual metric across rule validation, server metric resolution, CLI commands, frontend simple rule builder (`SimpleRuleBuilderSplit.tsx`), edge-dedup wiring, and hardened `rule-management` / `message-management` built-in skills.
+- **Device `__online` / `__transport_connected` & extension `__online` virtual metrics (`neomind-rules`, `neomind-devices`, `neomind-core`, `neomind-api`, `neomind-cli-ops`, `SimpleRuleBuilderSplit.tsx`)**:
+  - Added the `__online` and `__transport_connected` device virtual metrics plus `extension:<id>:__online` lifecycle virtual metrics across rule validation (`RuleValidator`, async `build_validation_context`), server metric resolution, startup initial-state seeding (`DeviceStatusEmitter::seed_initial`), `DeviceService::update_device_status` online/offline event publishing, extension lifecycle hooks (start, stop, crash detection, crash-recovery restart with boot-time trigger suppression), CLI commands, frontend simple rule builder (`SimpleRuleBuilderSplit.tsx`), edge-dedup wiring, and hardened `rule-management` / `message-management` built-in skills.
+- **Rule builder `system` & `ai` data sources (`SimpleRuleBuilderSplit.tsx`, `automation.tsx`)**:
+  - Added `system` and `ai` data sources to the rule builder with edit-mode fallbacks before resources load, binary-status operator narrowing (`==`/`!=`), stale `threshold_value` clearing on numeric edits, and localized virtual-metric labels.
+- **DataPush connectivity events & `system:` namespace support (`neomind-data-push/src/scheduler.rs`, `PushTargetDialog.tsx`)**:
+  - Preserved `system:` namespaces in DataPush event extraction, added opt-in device connectivity events (`device_online`, `device_offline`, `device_transport_online`, `device_transport_offline`) with cross-device leak protection, and updated `PushTargetDialog` with real-time event-type toggles, synthetic device connectivity sources, `ai` source badges, and lossless edit round-tripping.
 - **Unified EWMA token calibration & context-compaction alignment (`token_calibration.rs`, `history_select.rs`, `summarization.rs`)**:
   - Unified prompt-token EWMA calibration, budget subtraction for `[Turn Context]`, and compaction threshold alignment across streaming and summarization handlers.
 - **Real-model long-horizon & compaction evaluation suite (`long_horizon_context_harness_eval.rs`, `real_context_compaction_eval.rs`, `scripts/eval-long-horizon-context.py`)**:
@@ -35,8 +39,12 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
 - **Mid-turn KV-prefix invalidation & verbatim reasoning replay (`llm.rs`, `task_continuity.rs`, `types.rs`, `llamacpp.rs`, `tokenizer.rs`, `streaming/context.rs`)**:
   - `_new_operation` is now declared statically (parameter only, no description suffix) on mutating protocol tools, so the outbound `tools` schema stays byte-identical after a successful write. Removes the repeated `cached_tokens=1404` KV collapse that forced full re-prefill after every write on all llama.cpp models.
   - Opt-in reasoning replay (`NEOMIND_LLAMACPP_REPLAY_REASONING`) now sends the unmodified stream reasoning (`AgentMessage::raw_thinking`, in-memory only) on all in-window assistant messages as an append-only prefix, with no trimming, truncation or mid-turn cutoff. Replayed reasoning is counted in the context budget and dropped by hard-budget compaction/truncation.
-- **Atomic session compact/clear guards & chat UI recovery (`session.rs`, `handlers/sessions.rs`, `ChatComposer.tsx`, `PanelChatView.tsx`, `useChatStream.ts`, `sessionRedirect.ts`, `chat.tsx`)**:
-  - Enforced atomic session compact/clear guards, compaction recovery, and chat session redirect / composer state handling.
+- **Atomic session compact/clear guards, compaction hardening & chat UI recovery (`session.rs`, `handlers/sessions.rs`, `summarization.rs`, `streaming/context.rs`, `history_select.rs`, `ChatComposer.tsx`, `PanelChatView.tsx`, `useChatStream.ts`, `sessionRedirect.ts`, `chat.tsx`)**:
+  - Enforced atomic session compact/clear guards, 75s compaction timeout, per-backend reasoning replay budget accounting, observation-masking rollback & cache tiering, summary deduplication/cap, and `isCompacting` / HTTP `409` (`SESSION_COMPACTING`, `SESSION_STREAMING`) / WS `session_compacting` frontend/backend synchronization.
+- **System metrics zero-retention decoupling (`system_metrics.rs`, `metric_publish.rs`)**:
+  - Decoupled TSDB persistence from real-time EventBus/RuleEngine publication so setting `system_metrics_retention = 0` skips historical storage writes without disabling real-time `system:*` rules.
+- **Rule inspector string threshold display (`RuleInspectorView.tsx`)**:
+  - Prioritized non-empty `threshold_value` over default wire `threshold: 0` when rendering comparison conditions so `ai` and string-metric rules display their actual string threshold.
 
 ### Verification
 - **Local CI & Pin Sync**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p neomind-core --lib` (`315 passed`), `cargo test -p neomind-api --test builtin_llm_bootstrap` (`7 passed`), `python3 scripts/check_llama_pin_sync.py` (`b12977`), and `python3 scripts/extract_changelog.py --version 1.4.6 --check` all passed.
