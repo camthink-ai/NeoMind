@@ -129,7 +129,7 @@ function formatRuleAction(action: Rule["actions"][number], isZh: boolean) {
   }
 }
 
-export function formatComparisonThreshold(condition: RuleCondition): string {
+function formatComparisonThreshold(condition: RuleCondition): string {
   const rhs =
     condition.threshold_value !== undefined &&
     condition.threshold_value !== null &&

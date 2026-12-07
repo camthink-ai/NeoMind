@@ -10,7 +10,7 @@ import {
   ensureEventTypes,
   withDeviceConnectivitySources,
   derivePatterns,
-} from '../PushTargetDialog'
+} from '../pushTargetHelpers'
 
 function makeSource(
   sourceType: string,

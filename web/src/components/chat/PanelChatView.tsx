@@ -973,7 +973,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       if (pm) pm.focus()
       else inputRef.current?.focus()
     })
-  }, [input, attachedImages, panelReferences, panelContentNodes, isStreaming, isHistoryLoading, addPanelMessage, createPanelSession, imagesAllowed, toast, t, beginTurn, hardReset, pendingAuthorizeConfirms])
+  }, [input, attachedImages, panelReferences, panelContentNodes, isStreaming, isCompacting, isHistoryLoading, addPanelMessage, createPanelSession, imagesAllowed, toast, t, beginTurn, hardReset, pendingAuthorizeConfirms])
 
   const handleConfirmAuthorize = useCallback((confirm: AuthorizeNewOperationConfirm) => {
     const phrase = i18n.language?.startsWith('zh') ? '确认重跑' : 'confirm re-run'
@@ -1064,7 +1064,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     } catch {
       toast({ title: t("chat:context.clearFailed"), variant: "destructive" })
     }
-  }, [t, toast])
+  }, [isCompacting, isStreaming, t, toast])
 
   // Cancel the in-flight request (same channel the chat page uses)
   const handleCancelRequest = useCallback(() => {

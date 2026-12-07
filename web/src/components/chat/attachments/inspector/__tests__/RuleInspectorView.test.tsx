@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import type { Rule, RuleCondition } from '@/types'
-import { RuleInspectorView, formatComparisonThreshold } from '../RuleInspectorView'
+import { RuleInspectorView } from '../RuleInspectorView'
 
 function makeRule(condition: RuleCondition): Rule {
   return {
@@ -32,7 +32,6 @@ describe('RuleInspectorView string threshold formatting', () => {
       threshold: 0,
       threshold_value: 'alert',
     }
-    expect(formatComparisonThreshold(cond)).toBe('alert')
 
     render(
       <RuleInspectorView
@@ -55,7 +54,6 @@ describe('RuleInspectorView string threshold formatting', () => {
       operator: '==',
       threshold: 0,
     }
-    expect(formatComparisonThreshold(cond)).toBe('0')
 
     render(
       <RuleInspectorView
