@@ -1387,3 +1387,57 @@ async fn agent_update_structured_defaults_tool_policy_by_alert_intent() {
     assert_eq!(body3["tool_policy"], json!("unrestricted"));
     assert_eq!(body3["output"]["publish"], json!(false));
 }
+
+#[tokio::test]
+async fn device_types_list_compact_and_full_contract() {
+    let api_payload = json!({
+        "device_types": [
+            {
+                "device_type": "ne101_camera",
+                "name": "CamThink NE101 Sensing Camera",
+                "description": "Low-power battery camera",
+                "categories": ["Camera", "Sensing"],
+                "mode": "full",
+                "metrics": [
+                    { "name": "ts", "display_name": "Timestamp", "data_type": "Integer" },
+                    { "name": "values.battery", "display_name": "Battery", "data_type": "Integer", "unit": "%" }
+                ],
+                "commands": [
+                    { "name": "capture", "display_name": "Capture", "parameters": [] }
+                ]
+            }
+        ]
+    });
+    let (client, stop, thread) = mock_api(vec![
+        (200, leak(envelope(api_payload.clone()))),
+        (200, leak(envelope(api_payload))),
+    ]);
+
+    let compact = device::list_device_types(&client, false)
+        .await
+        .expect("list_device_types compact");
+    assert!(compact.success);
+    let compact_data = data(&compact);
+    assert_eq!(compact_data["count"], json!(1));
+    let entry = &compact_data["device_types"][0];
+    assert_eq!(entry["device_type"], json!("ne101_camera"));
+    assert_eq!(entry["metric_fields"], json!(["ts", "values.battery"]));
+    assert_eq!(entry["command_names"], json!(["capture"]));
+    assert_eq!(entry["metrics_count"], json!(2));
+    assert_eq!(entry["commands_count"], json!(1));
+    assert!(entry.get("metrics").is_none());
+    assert!(entry.get("commands").is_none());
+
+    let full = device::list_device_types(&client, true)
+        .await
+        .expect("list_device_types full");
+    assert!(full.success);
+    let full_data = data(&full);
+    assert_eq!(full_data["device_types"][0]["metrics"].as_array().map(|a| a.len()), Some(2));
+    assert_eq!(full_data["device_types"][0]["commands"].as_array().map(|a| a.len()), Some(1));
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 2);
+    assert!(reqs[0].line.starts_with("GET /api/device-types"));
+    assert!(reqs[1].line.starts_with("GET /api/device-types"));
+}

@@ -43,7 +43,7 @@ For control, inspect supported commands and parameters first (`neomind device ge
 | `neomind device delete <id>` | Delete a device |
 | `neomind device history <id>` | Telemetry history |
 | `neomind device control <id> <COMMAND>` | Send a control command to a device |
-| `neomind device types list` | List existing device-type templates |
+| `neomind device types list [--full]` | List existing device-type templates (compact summary with `metric_fields` & `command_names` by default; `--full` for complete schema) |
 | `neomind device types create --name <N> [--id <T>] [--metric name:type:unit] [--command cmd] [--sample '<JSON>']` | Create an ad-hoc custom device type from flags or raw JSON sample |
 | `neomind device types update <type_id> [--add-metric ...] [--remove-metric ...] [--add-command ...]` | Incrementally evolve a custom device type |
 | `neomind device write-metric <ID> --metric <METRIC> --value <VALUE> [--timestamp <ms_epoch>]` | Write a metric data point — THE tool for virtual-device simulation / test reporting (any metric name, device goes online). ⚠️ `--metric`/`--value` are FLAGS (only `<ID>` is positional); value may be a number or "true"/"false" |
@@ -69,7 +69,7 @@ Use skill(action="load", id="device-onboarding", section="<exact returned title>
 | `neomind device delete <id>` | Delete a device |
 | `neomind device history <id>` | Telemetry history |
 | `neomind device control <id> <COMMAND>` | Send a control command to a device |
-| `neomind device types list` | List device-type templates |
+| `neomind device types list [--full]` | List device-type templates (compact summary by default; `--full` for complete schema) |
 | `neomind device write-metric <ID> --metric <METRIC> --value <VALUE> [--timestamp <ms_epoch>]` | Write a metric data point — THE tool for virtual-device simulation / test reporting (any metric name, device goes online). ⚠️ `--metric`/`--value` are FLAGS (only `<ID>` is positional); value may be a number or "true"/"false" |
 | `neomind device webhook-url <id>` | Get the webhook URL for a device |
 | `neomind device drafts` | Manage auto-discovery drafts |
@@ -509,7 +509,7 @@ Follow **Scenario F (4-tier protocol ladder)** above: (1) check `neomind extensi
 | `neomind device get <ID> [--commands] [--metric <M>]` | Get device details (commands + metrics; `--commands` omits metrics) |
 | `neomind device history <ID> [--metric <M>] [--time-range <R>]` | Telemetry history |
 | `neomind device control <ID> <CMD> [--param k=v]... [--params '<JSON>']` | Send command |
-| `neomind device types list` | List device types |
+| `neomind device types list [--full]` | List device types (compact summary by default; `--full` for complete schema) |
 | `neomind device types create --name <N> --metrics '<JSON>'` | Create device type |
 | `neomind device types get <ID>` | Get device type details |
 | `neomind device webhook-url <ID>` | Get webhook push URL |

@@ -1096,7 +1096,7 @@ pub enum DeviceTypeCommand {
     /// Example: `neomind device types list`
     List {
         /// Include full metric and command schema definitions for every type.
-        #[arg(long, visible_alias = "verbose")]
+        #[arg(long)]
         full: bool,
     },
     /// Get device type details.
