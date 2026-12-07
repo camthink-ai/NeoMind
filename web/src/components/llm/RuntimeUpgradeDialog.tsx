@@ -60,7 +60,7 @@ function fmtBytes(n: number | null | undefined): string {
 }
 
 export function RuntimeUpgradeDialog({ open, onClose, runtime, onChanged }: RuntimeUpgradeDialogProps) {
-  const { t } = useTranslation(['plugins', 'common'])
+  const { t, i18n } = useTranslation(['plugins', 'common'])
   const [stage, setStage] = useState<Stage>('checking')
   const [info, setInfo] = useState<BuiltinRuntimeInfo | null>(runtime)
   const [errorMsg, setErrorMsg] = useState<string | null>(null)
@@ -318,9 +318,11 @@ export function RuntimeUpgradeDialog({ open, onClose, runtime, onChanged }: Runt
             {t('plugins:llm.runtimeChannelUnreachable')}
           </p>
         )}
-        {info?.update_available && rec && (rec.notes_zh || rec.notes_en) && (
+        {info?.update_available && rec && (rec.notes_en || rec.notes_zh) && (
           <p className="text-xs leading-snug text-muted-foreground">
-            {rec.notes_zh || rec.notes_en}
+            {i18n.language?.toLowerCase().startsWith('zh')
+              ? (rec.notes_zh || rec.notes_en)
+              : (rec.notes_en || rec.notes_zh)}
           </p>
         )}
 
