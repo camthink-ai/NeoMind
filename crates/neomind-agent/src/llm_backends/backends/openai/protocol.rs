@@ -22,6 +22,9 @@ pub(crate) struct ChatCompletionRequest {
     /// Tools for function calling (OpenAI-compatible format)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tools: Option<Vec<OpenAiTool>>,
+    /// Protocol-level tool choice constraint (`none` / `required` / object).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tool_choice: Option<serde_json::Value>,
     /// Request usage data in streaming response (OpenAI stream_options)
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) stream_options: Option<StreamOptions>,
@@ -280,6 +283,9 @@ pub(crate) struct AnthropicRequest {
     pub(crate) stream: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) tools: Option<Vec<AnthropicTool>>,
+    /// Protocol-level tool choice constraint (`any` / `tool` / `none`).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) tool_choice: Option<serde_json::Value>,
     /// Extended thinking config. `{type: "disabled"}` when the caller
     /// explicitly disables thinking; `{type: "enabled", budget_tokens: N}`
     /// when enabling. Omitted → Anthropic model default (adaptive).

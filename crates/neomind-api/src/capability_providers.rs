@@ -2140,6 +2140,7 @@ impl LlmCompleteCapabilityProvider {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         tracing::info!(

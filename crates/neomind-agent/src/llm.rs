@@ -2691,6 +2691,7 @@ impl LlmInterface {
             model: Some(model),
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         let llm = self.get_runtime().await?;
@@ -2958,6 +2959,7 @@ impl LlmInterface {
             model: Some(model),
             stream: false,
             tools: tools_input,
+            tool_choice: None,
         };
 
         // Get runtime using instance manager if enabled
@@ -3214,6 +3216,7 @@ impl LlmInterface {
             model: Some(model),
             stream: false,
             tools: tools_input,
+            tool_choice: None,
         };
 
         // Get runtime using instance manager if enabled
@@ -3275,15 +3278,36 @@ impl LlmInterface {
         history: &[Message],
         thinking_override: Option<bool>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.chat_stream_tool_followup_with_choice(
+            original_request,
+            round_context,
+            history,
+            thinking_override,
+            None,
+        )
+        .await
+    }
+
+    /// Continue one user task with an optional protocol-level `ToolChoice` constraint.
+    pub(crate) async fn chat_stream_tool_followup_with_choice(
+        &self,
+        original_request: &str,
+        round_context: &str,
+        history: &[Message],
+        thinking_override: Option<bool>,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         let message = format!(
             "Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"
         );
-        self.chat_stream_internal(
+        self.chat_stream_internal_with_opts(
             message,
             Some(history),
             true,
             thinking_override,
             Some(original_request),
+            false,
+            tool_choice,
         )
         .await
     }
@@ -3576,6 +3600,7 @@ impl LlmInterface {
             model: Some(model),
             stream: true,
             tools: tools_input,
+            tool_choice: None,
         };
 
         // Get runtime using instance manager if enabled
@@ -3652,6 +3677,29 @@ impl LlmInterface {
         thinking_override: Option<bool>,
         task_message: Option<&str>,
         exclude_skill: bool,
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.chat_stream_internal_with_opts(
+            user_message,
+            history,
+            include_tools,
+            thinking_override,
+            task_message,
+            exclude_skill,
+            None,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn chat_stream_internal_with_opts(
+        &self,
+        user_message: impl Into<String>,
+        history: Option<&[Message]>,
+        include_tools: bool,
+        thinking_override: Option<bool>,
+        task_message: Option<&str>,
+        exclude_skill: bool,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         *self.last_finish_reason.lock().await = None;
         let user_message = user_message.into();
@@ -3984,6 +4032,7 @@ impl LlmInterface {
             model: Some(model.clone()),
             stream: true,
             tools: tools_input,
+            tool_choice,
         };
 
         // Get runtime using instance manager if enabled
@@ -4096,6 +4145,7 @@ impl LlmInterface {
                                 model: Some(model.clone()),
                                 stream: true,
                                 tools: None, // Strip tools from retry to save context
+                                tool_choice: None,
                             };
                             let permit2 = limiter_retry.acquire().await;
                             match llm_retry.generate_stream(retry_input).await {

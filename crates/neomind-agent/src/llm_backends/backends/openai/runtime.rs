@@ -457,6 +457,23 @@ impl CloudRuntime {
         };
         let thinking_enabled = matches!(thinking, Some(AnthropicThinking::Enabled { .. }));
 
+        let has_tools = tools.as_ref().is_some_and(|t| !t.is_empty());
+        let tool_choice = if has_tools && self.capabilities().function_calling {
+            input.tool_choice.as_ref().and_then(|tc| {
+                use neomind_core::llm::backend::ToolChoice;
+                match tc {
+                    ToolChoice::Auto => None,
+                    ToolChoice::None => Some(serde_json::json!({ "type": "none" })),
+                    ToolChoice::Required => Some(serde_json::json!({ "type": "any" })),
+                    ToolChoice::Named(name) => {
+                        Some(serde_json::json!({ "type": "tool", "name": name }))
+                    }
+                }
+            })
+        } else {
+            None
+        };
+
         let request = AnthropicRequest {
             model: model.clone(),
             max_tokens,
@@ -479,6 +496,7 @@ impl CloudRuntime {
             stop_sequences: input.params.stop.clone(),
             stream,
             tools,
+            tool_choice,
             thinking,
         };
 
@@ -633,11 +651,30 @@ impl CloudRuntime {
         // every tool-aware turn degraded to plain prose. Computed before
         // `input.tools` is moved into the request below. Native providers
         // produce byte-identical messages.
+        let supports_native = self.capabilities().function_calling;
         let messages = text_tool_calls::prepare_messages(
             input.messages,
             input.tools.as_deref(),
-            self.capabilities().function_calling,
+            supports_native,
         );
+
+        let has_tools = input.tools.as_ref().is_some_and(|t| !t.is_empty());
+        let tool_choice = if has_tools && supports_native {
+            input.tool_choice.as_ref().and_then(|tc| {
+                use neomind_core::llm::backend::ToolChoice;
+                match tc {
+                    ToolChoice::Auto => None,
+                    ToolChoice::None => Some(serde_json::json!("none")),
+                    ToolChoice::Required => Some(serde_json::json!("required")),
+                    ToolChoice::Named(name) => Some(serde_json::json!({
+                        "type": "function",
+                        "function": { "name": name }
+                    })),
+                }
+            })
+        } else {
+            None
+        };
 
         let request = ChatCompletionRequest {
             model,
@@ -652,6 +689,7 @@ impl CloudRuntime {
             tools: input
                 .tools
                 .map(|tools| tools.into_iter().map(OpenAiTool::from).collect()),
+            tool_choice,
             stream_options: if stream {
                 Some(StreamOptions {
                     include_usage: true,

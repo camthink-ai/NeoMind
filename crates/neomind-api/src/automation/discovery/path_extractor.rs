@@ -379,6 +379,7 @@ impl DataPathExtractor {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         let response = self

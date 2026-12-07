@@ -387,6 +387,7 @@ impl VisionTool {
                 model: None,
                 stream: false,
                 tools: None,
+                tool_choice: None,
             };
             match runtime.generate(input).await {
                 Ok(output)

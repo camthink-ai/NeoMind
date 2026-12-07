@@ -293,6 +293,66 @@ impl LlamaCppRuntime {
         self
     }
 
+    fn is_rkllm_endpoint(&self) -> bool {
+        let lower = self.model.to_ascii_lowercase();
+        self.replays_reasoning() || lower.contains("-rk") || lower.contains("rknn")
+    }
+
+    fn apply_tools_and_tool_choice(
+        &self,
+        req_body: &mut serde_json::Value,
+        tools: Option<&[neomind_core::llm::backend::ToolDefinition]>,
+        tool_choice: Option<&neomind_core::llm::backend::ToolChoice>,
+    ) {
+        use neomind_core::llm::backend::ToolChoice;
+        let Some(tools) = tools.filter(|t| !t.is_empty()) else {
+            return;
+        };
+        let supports_native = self.capabilities().function_calling;
+        let supports_object_named = self.is_rkllm_endpoint();
+        let mut filtered_tools: Option<Vec<OpenAiTool>> = None;
+
+        if supports_native {
+            if let Some(choice) = tool_choice {
+                match choice {
+                    ToolChoice::Auto => {}
+                    ToolChoice::None => {
+                        req_body["tool_choice"] = serde_json::json!("none");
+                    }
+                    ToolChoice::Required => {
+                        req_body["tool_choice"] = serde_json::json!("required");
+                    }
+                    ToolChoice::Named(name) => {
+                        if supports_object_named {
+                            req_body["tool_choice"] = serde_json::json!({
+                                "type": "function",
+                                "function": { "name": name }
+                            });
+                        } else {
+                            // llama-server only parses string tool_choice; simulate Named
+                            // via "required" + filtering tools down to the target tool.
+                            let narrowed: Vec<OpenAiTool> = tools
+                                .iter()
+                                .filter(|t| t.name == *name)
+                                .cloned()
+                                .map(OpenAiTool::from)
+                                .collect();
+                            if !narrowed.is_empty() {
+                                filtered_tools = Some(narrowed);
+                            }
+                            req_body["tool_choice"] = serde_json::json!("required");
+                        }
+                    }
+                }
+            }
+        }
+
+        let final_tools = filtered_tools.unwrap_or_else(|| {
+            tools.iter().cloned().map(OpenAiTool::from).collect()
+        });
+        req_body["tools"] = serde_json::json!(final_tools);
+    }
+
     /// Fetch server properties from `/props` endpoint.
     pub async fn fetch_props(&self) -> Option<LlamaCppProps> {
         let url = format!("{}/props", self.config.base_url());
@@ -652,14 +712,12 @@ impl LlmRuntime for LlamaCppRuntime {
             req_body["response_format"] = serde_json::json!({"type": "json_object"});
         }
 
-        // Tools
-        if let Some(ref tools) = input.tools {
-            if !tools.is_empty() {
-                let openai_tools: Vec<OpenAiTool> =
-                    tools.iter().map(|t| OpenAiTool::from(t.clone())).collect();
-                req_body["tools"] = serde_json::json!(openai_tools);
-            }
-        }
+        // Tools & tool_choice
+        self.apply_tools_and_tool_choice(
+            &mut req_body,
+            input.tools.as_deref(),
+            input.tool_choice.as_ref(),
+        );
 
         // Model-loading gate: on 503 "Loading model" wait for /health (≤60s)
         // and resend once before surfacing an error.
@@ -969,14 +1027,12 @@ impl LlmRuntime for LlamaCppRuntime {
             req_body["max_tokens"] = serde_json::json!(max_tokens);
         }
 
-        // Tools
-        if let Some(ref tools) = input.tools {
-            if !tools.is_empty() {
-                let openai_tools: Vec<OpenAiTool> =
-                    tools.iter().map(|t| OpenAiTool::from(t.clone())).collect();
-                req_body["tools"] = serde_json::json!(openai_tools);
-            }
-        }
+        // Tools & tool_choice
+        self.apply_tools_and_tool_choice(
+            &mut req_body,
+            input.tools.as_deref(),
+            input.tool_choice.as_ref(),
+        );
 
         // Capture max_context for error reporting inside spawned task
         let max_context_capture = self.max_context_length();
@@ -2453,6 +2509,7 @@ mod tests {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
         runtime.generate(input).await.unwrap();
         let request = server.join().unwrap();
@@ -2684,5 +2741,82 @@ mod kv_cache_hit_telemetry_tests {
             .collect();
         assert!(!body2.contains("call_bad"), "malformed tool call leaked: {body2}");
         assert!(body2.contains("__NEOMIND_FINISH:length__"));
+    }
+
+    #[test]
+    fn llamacpp_tool_choice_serialization_matrix_and_named_simulation() {
+        use neomind_core::llm::backend::{ToolChoice, ToolDefinition};
+
+        let tools = vec![
+            ToolDefinition {
+                name: "shell".into(),
+                description: "run cmd".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+            ToolDefinition {
+                name: "skill".into(),
+                description: "load skill".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            },
+        ];
+
+        // 1) llama-server endpoint (non-RK): Required -> "required", None -> "none", Auto -> omitted,
+        //    Named("shell") -> simulated with tool_choice="required" + tools filtered to ["shell"].
+        let llama_rt = LlamaCppRuntime::new(LlamaCppConfig::new("qwen3-4b"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 32768);
+
+        let mut body_auto = serde_json::json!({});
+        llama_rt.apply_tools_and_tool_choice(&mut body_auto, Some(&tools), Some(&ToolChoice::Auto));
+        assert!(body_auto.get("tool_choice").is_none());
+        assert_eq!(body_auto["tools"].as_array().unwrap().len(), 2);
+
+        let mut body_none = serde_json::json!({});
+        llama_rt.apply_tools_and_tool_choice(&mut body_none, Some(&tools), Some(&ToolChoice::None));
+        assert_eq!(body_none["tool_choice"], "none");
+
+        let mut body_req = serde_json::json!({});
+        llama_rt.apply_tools_and_tool_choice(&mut body_req, Some(&tools), Some(&ToolChoice::Required));
+        assert_eq!(body_req["tool_choice"], "required");
+        assert_eq!(body_req["tools"].as_array().unwrap().len(), 2);
+
+        let mut body_named = serde_json::json!({});
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_named,
+            Some(&tools),
+            Some(&ToolChoice::Named("shell".into())),
+        );
+        assert_eq!(body_named["tool_choice"], "required");
+        let narrowed = body_named["tools"].as_array().unwrap();
+        assert_eq!(narrowed.len(), 1);
+        assert_eq!(narrowed[0]["function"]["name"], "shell");
+
+        // 2) RK neomind-rkllm-server endpoint sends object format & keeps all tools.
+        let rk_rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b-rk1828"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 65536);
+        let mut body_rk_named = serde_json::json!({});
+        rk_rt.apply_tools_and_tool_choice(
+            &mut body_rk_named,
+            Some(&tools),
+            Some(&ToolChoice::Named("shell".into())),
+        );
+        assert_eq!(
+            body_rk_named["tool_choice"],
+            serde_json::json!({"type": "function", "function": {"name": "shell"}})
+        );
+        assert_eq!(body_rk_named["tools"].as_array().unwrap().len(), 2);
+
+        // 3) Unsupported function_calling omits tool_choice cleanly.
+        let no_fc_rt = LlamaCppRuntime::new(LlamaCppConfig::new("legacy-model"))
+            .unwrap()
+            .with_capabilities_override(false, false, false, 8192);
+        let mut body_no_fc = serde_json::json!({});
+        no_fc_rt.apply_tools_and_tool_choice(
+            &mut body_no_fc,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+        );
+        assert!(body_no_fc.get("tool_choice").is_none());
     }
 }

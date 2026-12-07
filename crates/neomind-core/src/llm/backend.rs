@@ -162,6 +162,19 @@ pub fn sanitize_tool_name(name: &str) -> String {
         .collect()
 }
 
+/// Protocol-level constraint on tool calling for a single LLM request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ToolChoice {
+    /// Model decides whether to emit tool calls or plain text (default when omitted).
+    Auto,
+    /// Disallow tool calls for this request while preserving tool definitions.
+    None,
+    /// Require the model to invoke at least one tool.
+    Required,
+    /// Require the model to invoke a specific tool by name.
+    Named(String),
+}
+
 /// LLM input.
 #[derive(Debug, Clone)]
 pub struct LlmInput {
@@ -179,6 +192,22 @@ pub struct LlmInput {
 
     /// Tool definitions for function calling (optional)
     pub tools: Option<Vec<ToolDefinition>>,
+
+    /// Protocol-level tool-choice constraint (`None` omits `tool_choice` from wire payload).
+    pub tool_choice: Option<ToolChoice>,
+}
+
+impl Default for LlmInput {
+    fn default() -> Self {
+        Self {
+            messages: Vec::new(),
+            params: GenerationParams::default(),
+            model: None,
+            stream: false,
+            tools: None,
+            tool_choice: None,
+        }
+    }
 }
 
 impl LlmInput {
@@ -190,6 +219,7 @@ impl LlmInput {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         }
     }
 
@@ -226,6 +256,12 @@ impl LlmInput {
     /// Set tool definitions for function calling.
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
         self.tools = Some(tools);
+        self
+    }
+
+    /// Set tool choice constraint for function calling.
+    pub fn with_tool_choice(mut self, tool_choice: ToolChoice) -> Self {
+        self.tool_choice = Some(tool_choice);
         self
     }
 

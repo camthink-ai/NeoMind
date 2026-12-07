@@ -755,6 +755,7 @@ impl SemanticInference {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         match llm.generate(input).await {
@@ -850,6 +851,7 @@ impl SemanticInference {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         if let Ok(output) = llm.generate(input).await {
@@ -965,6 +967,7 @@ impl SemanticInference {
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         match tokio::time::timeout(

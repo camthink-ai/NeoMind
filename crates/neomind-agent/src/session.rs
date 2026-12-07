@@ -664,6 +664,7 @@ async fn delegate_images_to_companion(message: &str, images: &[String]) -> Optio
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
         let out =
             tokio::time::timeout(std::time::Duration::from_secs(120), runtime.generate(input))
@@ -2118,6 +2119,7 @@ Assistant: {ar}\n"
                 model: Some(model),
                 stream: false,
                 tools: None,
+                tool_choice: None,
             };
             // [shared-backend contention] This extraction rides the same
             // runtime as the user's chat. On a small local llama-server a

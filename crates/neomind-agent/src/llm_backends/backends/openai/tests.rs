@@ -344,6 +344,7 @@ fn test_qwen_request_emits_enable_thinking_when_disabled() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -369,6 +370,7 @@ fn test_qwen_request_omits_enable_thinking_when_default() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -398,6 +400,7 @@ fn test_non_qwen_request_never_emits_enable_thinking() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -445,6 +448,7 @@ fn test_custom_endpoint_teaches_text_tool_calling() {
         model: None,
         stream: false,
         tools: Some(vec![one_tool()]),
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -482,6 +486,7 @@ fn test_native_tool_provider_skips_text_tool_teaching() {
         model: None,
         stream: false,
         tools: Some(vec![one_tool()]),
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -513,6 +518,7 @@ fn test_function_calling_override_skips_text_tool_teaching() {
         model: None,
         stream: false,
         tools: Some(vec![one_tool()]),
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -543,6 +549,7 @@ fn llm_input_with_thinking_disabled() -> LlmInput {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     }
 }
 
@@ -643,6 +650,7 @@ fn openai_request_carries_system_prompt_as_message_for_sft() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
 
     let request = runtime.build_chat_request(input, false);
@@ -679,6 +687,7 @@ fn anthropic_request_carries_system_prompt_as_field_for_sft() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
 
     let (request, _url) = runtime.build_anthropic_request(&input, false);
@@ -859,6 +868,7 @@ fn test_anthropic_request_thinking_budget_and_sampling_guards() {
         model: None,
         stream: false,
         tools: None,
+        tool_choice: None,
     };
     let (req_on, _) = runtime.build_anthropic_request(&input_on, false);
     let json_on = serde_json::to_value(&req_on).unwrap();
@@ -1096,4 +1106,79 @@ async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args
         .map(|(s, _)| s.as_str())
         .collect();
     assert!(visible3.contains("Hello "));
+}
+
+#[test]
+fn openai_and_anthropic_serialize_tool_choice_matrix_when_capable() {
+    use neomind_core::llm::backend::{ToolChoice, ToolDefinition};
+
+    let tools = vec![ToolDefinition {
+        name: "shell".into(),
+        description: "run cmd".into(),
+        parameters: serde_json::json!({"type": "object"}),
+    }];
+
+    // OpenAI native capable
+    let oai_rt = CloudRuntime::new(CloudConfig::openai("sk-test").with_model("gpt-4o")).unwrap();
+    let req_req = oai_rt.build_chat_request(
+        LlmInput::new("hi")
+            .with_tools(tools.clone())
+            .with_tool_choice(ToolChoice::Required),
+        false,
+    );
+    assert_eq!(req_req.tool_choice, Some(serde_json::json!("required")));
+
+    let req_named = oai_rt.build_chat_request(
+        LlmInput::new("hi")
+            .with_tools(tools.clone())
+            .with_tool_choice(ToolChoice::Named("shell".into())),
+        false,
+    );
+    assert_eq!(
+        req_named.tool_choice,
+        Some(serde_json::json!({"type": "function", "function": {"name": "shell"}}))
+    );
+
+    let req_none = oai_rt.build_chat_request(
+        LlmInput::new("hi")
+            .with_tools(tools.clone())
+            .with_tool_choice(ToolChoice::None),
+        false,
+    );
+    assert_eq!(req_none.tool_choice, Some(serde_json::json!("none")));
+
+    // Custom OpenAI without function_calling override -> omits tool_choice
+    let custom_rt = CloudRuntime::new(
+        CloudConfig::custom("sk-test", "http://127.0.0.1:9999/v1").with_model("custom-model"),
+    )
+    .unwrap();
+    let req_custom = custom_rt.build_chat_request(
+        LlmInput::new("hi")
+            .with_tools(tools.clone())
+            .with_tool_choice(ToolChoice::Required),
+        false,
+    );
+    assert!(req_custom.tool_choice.is_none());
+
+    // Anthropic native
+    let ant_rt =
+        CloudRuntime::new(CloudConfig::anthropic("sk-test").with_model("claude-sonnet")).unwrap();
+    let (ant_req, _) = ant_rt.build_anthropic_request(
+        &LlmInput::new("hi")
+            .with_tools(tools.clone())
+            .with_tool_choice(ToolChoice::Required),
+        false,
+    );
+    assert_eq!(ant_req.tool_choice, Some(serde_json::json!({"type": "any"})));
+
+    let (ant_named, _) = ant_rt.build_anthropic_request(
+        &LlmInput::new("hi")
+            .with_tools(tools)
+            .with_tool_choice(ToolChoice::Named("shell".into())),
+        false,
+    );
+    assert_eq!(
+        ant_named.tool_choice,
+        Some(serde_json::json!({"type": "tool", "name": "shell"}))
+    );
 }

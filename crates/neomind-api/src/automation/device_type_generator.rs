@@ -194,6 +194,7 @@ Respond with a JSON object:
             model: None,
             stream: false,
             tools: None,
+            tool_choice: None,
         };
 
         let response = self.llm.generate(input).await?;

@@ -229,6 +229,7 @@ impl LlmRuntime for CloudRuntime {
                 let supports_function_calling = matches!(
                     self.config.provider,
                     CloudProvider::OpenAI
+                        | CloudProvider::Anthropic
                         | CloudProvider::Qwen
                         | CloudProvider::DeepSeek
                         | CloudProvider::GLM

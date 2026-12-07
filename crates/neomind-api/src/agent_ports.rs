@@ -439,6 +439,7 @@ impl HostLlmPort {
                 model: None,
                 stream: false,
                 tools: round_tools.clone(),
+                tool_choice: None,
             };
 
             let remaining_budget = run_deadline.saturating_duration_since(Instant::now());
@@ -564,6 +565,7 @@ impl HostLlmPort {
                         model: None,
                         stream: false,
                         tools: None,
+                        tool_choice: None,
                     };
                     let retry_timeout = run_deadline
                         .saturating_duration_since(Instant::now())
@@ -624,6 +626,7 @@ impl HostLlmPort {
                         model: None,
                         stream: false,
                         tools: None,
+                        tool_choice: None,
                     };
                     let synth_timeout = run_deadline
                         .saturating_duration_since(Instant::now())
@@ -686,6 +689,7 @@ impl HostLlmPort {
                         model: None,
                         stream: false,
                         tools: None,
+                        tool_choice: None,
                     };
                     let json_timeout = run_deadline
                         .saturating_duration_since(Instant::now())

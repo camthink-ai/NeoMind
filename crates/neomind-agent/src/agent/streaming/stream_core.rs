@@ -765,6 +765,8 @@ pub(super) fn drive_react_stream(
             let mut incomplete_tool_json = false;
             let mut truncation_retries: usize = 0;
             let mut truncation_retry_pending: Option<String> = None;
+            let mut forced_tool_choice_pending: Option<neomind_core::llm::backend::ToolChoice> =
+                None;
 
             // The list-only dead-end forced continuation fires AT MOST ONCE per
             // turn. Re-injecting every round while the condition holds traps the
@@ -1231,6 +1233,7 @@ pub(super) fn drive_react_stream(
                         }
                     };
 
+                    let round_tool_choice = forced_tool_choice_pending.take();
                     let round_stream_result = if guide_recovery_this_round {
                         // Result persistence may have reattached the last guide.
                         // Clear it immediately before constructing this request.
@@ -1239,8 +1242,12 @@ pub(super) fn drive_react_stream(
                             &user_message, &context_msg, &history_for_llm, thinking_override,
                         ).await
                     } else {
-                        llm_interface.chat_stream_tool_followup(
-                            &user_message, &context_msg, &history_for_llm, thinking_override,
+                        llm_interface.chat_stream_tool_followup_with_choice(
+                            &user_message,
+                            &context_msg,
+                            &history_for_llm,
+                            thinking_override,
+                            round_tool_choice,
                         ).await
                     };
 
@@ -3694,6 +3701,16 @@ pub(super) fn drive_react_stream(
                             transient_guard_assistant = Some(said);
                             tool_iteration_count += 1;
                             agent_conclusion_redirect_pending = Some(redirect);
+                            let has_shell = llm_interface
+                                .get_tool_definitions()
+                                .await
+                                .iter()
+                                .any(|t| t.name == "shell");
+                            forced_tool_choice_pending = Some(if has_shell {
+                                neomind_core::llm::backend::ToolChoice::Named("shell".to_string())
+                            } else {
+                                neomind_core::llm::backend::ToolChoice::Required
+                            });
                             yield AgentEvent::IntermediateEnd;
                             continue 'multi_round_loop;
                         }
@@ -3745,6 +3762,16 @@ pub(super) fn drive_react_stream(
                             transient_guard_assistant = Some(said);
                             tool_iteration_count += 1;
                             device_onboarding_redirect_pending = Some(redirect);
+                            let has_shell = llm_interface
+                                .get_tool_definitions()
+                                .await
+                                .iter()
+                                .any(|t| t.name == "shell");
+                            forced_tool_choice_pending = Some(if has_shell {
+                                neomind_core::llm::backend::ToolChoice::Named("shell".to_string())
+                            } else {
+                                neomind_core::llm::backend::ToolChoice::Required
+                            });
                             yield AgentEvent::IntermediateEnd;
                             continue 'multi_round_loop;
                         }
@@ -3868,6 +3895,10 @@ pub(super) fn drive_react_stream(
                             )
                             .to_string(),
                         );
+                        if !no_execution_requested && !greeting_input && !guards_disabled {
+                            forced_tool_choice_pending =
+                                Some(neomind_core::llm::backend::ToolChoice::Required);
+                        }
                         yield AgentEvent::IntermediateEnd;
                         continue 'multi_round_loop;
                     }

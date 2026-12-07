@@ -160,6 +160,7 @@ impl InferenceClient {
                 model: None,
                 stream: false,
                 tools: None,
+                tool_choice: None,
             };
 
             let output = tokio::time::timeout(
