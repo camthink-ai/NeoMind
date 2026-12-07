@@ -1080,10 +1080,9 @@ mod tests {
             assert!(!jpg_bytes.is_empty());
             assert_eq!(&jpg_bytes[..2], &[0xFF, 0xD8]);
 
-            // Clean up
-            crate::testing_helpers::cleanup_test_image_dir(&test_data_dir)
-                .expect("Failed to clean up test directory");
+            // Clean up env var before removing temp dir so concurrent tests do not recreate files inside it.
             std::env::remove_var("NEOMIND_DATA_DIR");
+            let _ = crate::testing_helpers::cleanup_test_image_dir(&test_data_dir);
         }
 
         #[serial_test::serial]
@@ -1109,9 +1108,9 @@ mod tests {
 
             assert!(result.is_err(), "Should fail for non-existent file");
 
-            // Clean up
-            std::fs::remove_dir_all(&test_data_dir).expect("Failed to clean up test directory");
+            // Clean up env var before removing temp dir so concurrent tests do not recreate files inside it.
             std::env::remove_var("NEOMIND_DATA_DIR");
+            let _ = std::fs::remove_dir_all(&test_data_dir);
         }
 
         #[serial_test::serial]
@@ -1141,8 +1140,8 @@ mod tests {
                 );
             }
 
-            std::fs::remove_dir_all(&test_data_dir).expect("Failed to clean up test directory");
             std::env::remove_var("NEOMIND_DATA_DIR");
+            let _ = std::fs::remove_dir_all(&test_data_dir);
         }
 
         #[tokio::test]

@@ -2334,7 +2334,7 @@ function ConditionEditor({ condition, onChange, devices, deviceTypes, extensions
                   {st === 'device' && (
                     <SelectGroup>
                       <SelectLabel className="text-muted-foreground">{tBuilder('systemMetrics')}</SelectLabel>
-                      <SelectItem value="__last_seen_age_secs">Seconds since last data</SelectItem>
+                      <SelectItem value="__last_seen_age_secs">{tBuilder('virtualLastSeenAge')}</SelectItem>
                     </SelectGroup>
                   )}
                 </SelectContent>
