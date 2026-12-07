@@ -252,6 +252,17 @@ fn normalize_trigger_device_id(device: &str, metric: &str) -> String {
     without_prefix.to_string()
 }
 
+fn is_valid_rule_source(source: &str) -> bool {
+    let parts: Vec<&str> = source.split(':').collect();
+    parts.len() >= 3
+        && matches!(
+            parts[0],
+            "device" | "extension" | "transform" | "system" | "ai"
+        )
+        && !parts[1].is_empty()
+        && !parts[2..].join(":").is_empty()
+}
+
 /// Build the rule JSON body from `rule create` flat flags.
 ///
 /// Pure — no I/O, directly unit-testable. Produces the canonical
@@ -306,12 +317,9 @@ pub fn build_rule_body(args: &RuleFastPathArgs<'_>) -> Result<serde_json::Value>
             }
         }
         (None, None, Some(source)) => {
-            let parts: Vec<&str> = source.split(':').collect();
-            let valid =
-                parts.len() >= 3 && matches!(parts[0], "device" | "extension" | "transform");
-            if !valid {
+            if !is_valid_rule_source(source) {
                 anyhow::bail!(
-                    "invalid --source '{}': must be device:<id>:<metric>, extension:<id>:<metric>, or transform:<id>:<field>",
+                    "invalid --source '{}': must be device:<id>:<metric>, extension:<id>:<metric>, transform:<id>:<field>, system:<scope>:<metric>, or ai:<agent_id>:<metric>",
                     source
                 );
             }
@@ -462,12 +470,9 @@ pub fn compose_rule_update_body(
                 }
             }
             (None, None, Some(source)) => {
-                let parts: Vec<&str> = source.split(':').collect();
-                let valid =
-                    parts.len() >= 3 && matches!(parts[0], "device" | "extension" | "transform");
-                if !valid {
+                if !is_valid_rule_source(source) {
                     anyhow::bail!(
-                        "invalid --source '{}': must be device:<id>:<metric>, extension:<id>:<metric>, or transform:<id>:<field>",
+                        "invalid --source '{}': must be device:<id>:<metric>, extension:<id>:<metric>, transform:<id>:<field>, system:<scope>:<metric>, or ai:<agent_id>:<metric>",
                         source
                     );
                 }
@@ -1399,5 +1404,58 @@ mod tests {
             .unwrap_err()
             .to_string();
         assert!(err.contains("Multiple rules match name"), "{err}");
+    }
+
+    #[test]
+    fn build_and_update_rule_accept_system_ai_and_connectivity_sources() {
+        for source in [
+            "system:host:cpu_usage",
+            "ai:agent-1:risk_score",
+            "extension:weather:__online",
+        ] {
+            let args = RuleFastPathArgs {
+                name: "Test Source",
+                trigger_device: None,
+                metric: None,
+                source: Some(source),
+                operator: "equal",
+                threshold: 1.0,
+                notify: None,
+                severity: None,
+                cooldown: Some(60_000),
+            };
+            let body = build_rule_body(&args).expect(source);
+            assert_eq!(body["condition"]["source"], source);
+        }
+
+        let transport_args = RuleFastPathArgs {
+            name: "Transport Down",
+            trigger_device: Some("cam01"),
+            metric: Some("__transport_connected"),
+            source: None,
+            operator: "equal",
+            threshold: 0.0,
+            notify: None,
+            severity: None,
+            cooldown: Some(60_000),
+        };
+        let transport_body = build_rule_body(&transport_args).unwrap();
+        assert_eq!(
+            transport_body["condition"]["source"],
+            "device:cam01:__transport_connected"
+        );
+
+        let mut sys_patch = patch(None, None, None, Some("greater_than"), Some(512.0), None);
+        sys_patch.source = Some("system:neomind:process_memory_mb");
+        let updated_sys = compose_rule_update_body(&existing_rule(), &sys_patch).unwrap();
+        assert_eq!(
+            updated_sys["condition"]["source"],
+            "system:neomind:process_memory_mb"
+        );
+
+        let mut ai_patch = patch(None, None, None, Some("greater_equal"), Some(0.8), None);
+        ai_patch.source = Some("ai:agent-1:risk_score");
+        let updated_ai = compose_rule_update_body(&existing_rule(), &ai_patch).unwrap();
+        assert_eq!(updated_ai["condition"]["source"], "ai:agent-1:risk_score");
     }
 }

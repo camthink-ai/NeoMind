@@ -38,7 +38,7 @@ Use skill(action="load", id="settings-management", section="<exact returned titl
 
 1. **Timezone + retention live under `neomind settings`, NOT `neomind system`.** `neomind system set-timezone` / `neomind system retention` do NOT exist — use `neomind settings set-timezone` / `neomind settings retention`.
 2. **Timezone values are IANA format** — e.g. `Asia/Shanghai`, `America/New_York`, `Europe/London`. List valid ones with `neomind settings timezones`.
-3. **Retention is a number of days** controlling how long telemetry data is kept.
+3. **Retention is configured in hours** controlling how long telemetry data is kept (`--system-metrics-retention 0` disables TSDB writes for `system:*` while keeping real-time EventBus/system rules active).
 
 ## Command Reference
 
@@ -48,7 +48,7 @@ Use skill(action="load", id="settings-management", section="<exact returned titl
 | `neomind settings set-timezone <IANA>` | Set the timezone, e.g. `neomind settings set-timezone Asia/Shanghai` |
 | `neomind settings timezones` | List available timezones |
 | `neomind settings retention` | Get data retention configuration |
-| `neomind settings set-retention --enabled --interval-hours <h> --default-retention <days>` | Update retention (⚠️ all flags — there is NO positional `<days>`; `--default-retention` is the days knob) |
+| `neomind settings set-retention --enabled --interval-hours <h> --default-retention <hours> [--system-metrics-retention <hours>]` | Update retention (0 disables `system:*` historical writes only; real-time system rules stay active) |
 | `neomind settings cleanup` | Trigger a manual data cleanup now |
 
 ### Examples
@@ -58,5 +58,6 @@ neomind settings set-timezone Asia/Shanghai
 neomind settings timezones
 neomind settings retention
 neomind settings set-retention --enabled --interval-hours 1 --default-retention 30
+neomind settings set-retention --enabled --interval-hours 1 --system-metrics-retention 0
 neomind settings cleanup
 ```

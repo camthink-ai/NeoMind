@@ -16,6 +16,98 @@ fn parse_source_patterns(s: &str) -> Vec<String> {
         .collect()
 }
 
+const VALID_EVENT_TYPES: &[&str] = &[
+    "device_metric",
+    "extension_output",
+    "device_online",
+    "device_offline",
+    "device_transport_online",
+    "device_transport_offline",
+    "alert_created",
+];
+
+fn parse_event_types(s: &str) -> std::result::Result<Vec<String>, String> {
+    let mut out = Vec::new();
+    for raw in s.split(',') {
+        let normalized = raw.trim().to_ascii_lowercase();
+        if normalized.is_empty() {
+            continue;
+        }
+        if !VALID_EVENT_TYPES.contains(&normalized.as_str()) {
+            return Err(format!(
+                "Unknown event type '{}'. Valid event types: {}.",
+                raw.trim(),
+                VALID_EVENT_TYPES.join(", ")
+            ));
+        }
+        if !out.contains(&normalized) {
+            out.push(normalized);
+        }
+    }
+    if out.is_empty() {
+        return Err(format!(
+            "--event-types cannot be empty. Valid event types: {}.",
+            VALID_EVENT_TYPES.join(", ")
+        ));
+    }
+    Ok(out)
+}
+
+/// Convert a CLI schedule string + optional `--event-types` + source patterns into
+/// the canonical tagged `Schedule` JSON object accepted by `/api/data-push`.
+fn build_schedule(
+    schedule_type: &str,
+    event_types: Option<&str>,
+    patterns: &[String],
+) -> std::result::Result<serde_json::Value, Box<CliResponse>> {
+    if schedule_type.trim().eq_ignore_ascii_case("interval") {
+        if event_types.is_some() {
+            return Err(Box::new(CliResponse::error_with_suggestion(
+                "--event-types applies only to event-driven schedules, not --schedule interval",
+                "INVALID_SCHEDULE",
+                "Omit --event-types for interval schedules or use --schedule event.",
+            )));
+        }
+        return Ok(json!({
+            "type": "interval",
+            "interval_secs": 60
+        }));
+    }
+
+    let resolved_events = match event_types {
+        Some(raw) => match parse_event_types(raw) {
+            Ok(ev) => ev,
+            Err(msg) => {
+                return Err(Box::new(CliResponse::error_with_suggestion(
+                    msg,
+                    "INVALID_EVENT_TYPES",
+                    "Example: --event-types device_metric,device_online,device_offline",
+                )));
+            }
+        },
+        None => {
+            let mut ev = vec!["device_metric".to_string(), "extension_output".to_string()];
+            if patterns.iter().any(|p| p.ends_with(":__online")) {
+                ev.push("device_online".to_string());
+                ev.push("device_offline".to_string());
+            }
+            if patterns
+                .iter()
+                .any(|p| p.ends_with(":__transport_connected"))
+            {
+                ev.push("device_transport_online".to_string());
+                ev.push("device_transport_offline".to_string());
+            }
+            ev
+        }
+    };
+
+    Ok(json!({
+        "type": "event_driven",
+        "event_types": resolved_events
+    }))
+}
+
 /// Convert a CLI shorthand schedule string (`"event"` / `"interval"`) into the
 /// canonical tagged `Schedule` JSON object accepted by `/api/data-push`.
 fn schedule_from_shorthand(s: &str) -> serde_json::Value {
@@ -146,6 +238,7 @@ pub async fn create_target(
     config: &str,
     schedule_type: &str,
     source_patterns: &str,
+    event_types: Option<&str>,
 ) -> Result<CliResponse> {
     // 1. Validate name is non-empty
     if name.is_empty() {
@@ -192,14 +285,18 @@ pub async fn create_target(
         }
     }
 
-    let schedule = schedule_from_shorthand(schedule_type);
+    let patterns = parse_source_patterns(source_patterns);
+    let schedule = match build_schedule(schedule_type, event_types, &patterns) {
+        Ok(s) => s,
+        Err(resp) => return Ok(*resp),
+    };
 
     let mut body = json!({
         "name": name,
         "target_type": target_type,
         "schedule": schedule,
         "data_filter": {
-            "source_patterns": parse_source_patterns(source_patterns),
+            "source_patterns": patterns,
             "only_changes": false
         }
     });
@@ -259,6 +356,7 @@ pub async fn update_target(
     schedule: Option<&str>,
     template: Option<&str>,
     only_changes: Option<bool>,
+    event_types: Option<&str>,
 ) -> Result<CliResponse> {
     let mut body = json!({});
     if let Some(n) = name {
@@ -294,20 +392,20 @@ pub async fn update_target(
             "Pass both flags, e.g. --sources 'device:temp:' --only-changes",
         ));
     }
-    if let Some(src) = sources {
+    let parsed_patterns = sources.map(parse_source_patterns).unwrap_or_default();
+    if sources.is_some() {
         body["data_filter"] = json!({
-            "source_patterns": parse_source_patterns(src),
+            "source_patterns": parsed_patterns,
             "only_changes": only_changes.unwrap_or(false),
         });
     }
-    if let Some(sched) = schedule {
-        body["schedule"] = match sched {
-            "interval" => json!({ "type": "interval", "interval_secs": 60 }),
-            _ => json!({
-                "type": "event_driven",
-                "event_types": ["device_metric", "extension_output"]
-            }),
+    if event_types.is_some() || schedule.is_some() {
+        let built = match build_schedule(schedule.unwrap_or("event"), event_types, &parsed_patterns)
+        {
+            Ok(s) => s,
+            Err(resp) => return Ok(*resp),
         };
+        body["schedule"] = built;
     }
     if let Some(tpl) = template {
         body["template"] = crate::json_arg::parse_json_arg(tpl).unwrap_or_else(|_| json!(tpl));
@@ -439,11 +537,55 @@ mod tests {
     #[tokio::test]
     async fn create_target_rejects_missing_webhook_url_locally() {
         let client = crate::ApiClient::with_base_url("http://127.0.0.1:9/api");
-        let out = create_target(&client, "push-2", "webhook", "{}", "event", "")
+        let out = create_target(&client, "push-2", "webhook", "{}", "event", "", None)
             .await
             .unwrap();
         assert!(!out.success);
         assert_eq!(out.code.as_deref(), Some("MISSING_URL"));
+    }
+
+    #[test]
+    fn build_schedule_validates_and_infers_connectivity_events() {
+        let explicit = build_schedule(
+            "event",
+            Some("device_online, device_offline, alert_created"),
+            &[],
+        )
+        .unwrap();
+        assert_eq!(
+            explicit["event_types"],
+            json!(["device_online", "device_offline", "alert_created"])
+        );
+
+        let err = build_schedule("event", Some("bogus_event"), &[]).unwrap_err();
+        assert_eq!(err.code.as_deref(), Some("INVALID_EVENT_TYPES"));
+
+        let empty_err = build_schedule("event", Some(" , "), &[]).unwrap_err();
+        assert_eq!(empty_err.code.as_deref(), Some("INVALID_EVENT_TYPES"));
+
+        let conflict = build_schedule("interval", Some("device_online"), &[]).unwrap_err();
+        assert_eq!(conflict.code.as_deref(), Some("INVALID_SCHEDULE"));
+
+        let inferred = build_schedule(
+            "event",
+            None,
+            &[
+                "device:cam01:__online".to_string(),
+                "device:cam01:__transport_connected".to_string(),
+            ],
+        )
+        .unwrap();
+        assert_eq!(
+            inferred["event_types"],
+            json!([
+                "device_metric",
+                "extension_output",
+                "device_online",
+                "device_offline",
+                "device_transport_online",
+                "device_transport_offline",
+            ])
+        );
     }
 }
 
@@ -464,6 +606,7 @@ mod honesty_tests {
             None,
             None,
             Some(true),
+            None,
         )
         .await
         .unwrap();

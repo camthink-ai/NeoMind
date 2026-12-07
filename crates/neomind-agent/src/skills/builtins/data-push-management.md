@@ -91,9 +91,9 @@ neomind push logs <ID> [--limit 20]              # Delivery history for a target
 ### Create Push Target
 
 ```bash
-neomind push create --name <NAME> [--type <TYPE>] --config '<JSON>' [--schedule <SCHEDULE>] [--sources <PATTERNS>]
+neomind push create --name <NAME> [--type <TYPE>] --config '<JSON>' [--schedule <SCHEDULE>] [--event-types <TYPES>] [--sources <PATTERNS>]
 # Webhook shorthand (no JSON needed when only URL is required):
-neomind push create --name <NAME> --url <WEBHOOK_URL> [--schedule event|interval] [--sources <PATTERNS>]
+neomind push create --name <NAME> --url <WEBHOOK_URL> [--schedule event|interval] [--event-types <TYPES>] [--sources <PATTERNS>]
 ```
 
 > **Flag hygiene:** Put `url` (NOT `endpoint`) in webhook `--config`. Keep `--schedule` and `--sources` as top-level CLI flags (not inside `--config`), and NEVER pass `--params` to `neomind push create`.
@@ -104,6 +104,7 @@ neomind push create --name <NAME> --url <WEBHOOK_URL> [--schedule event|interval
 | `--type` | No | webhook | Target type: `webhook` or `mqtt` |
 | `--config` | Yes | — | Type-specific config as JSON |
 | `--schedule` | No | event | Schedule: `event` (real-time) or `interval` (every 60s) |
+| `--event-types` | No | `device_metric,extension_output` | Real-time event filter for `event` schedule (`device_metric`, `extension_output`, `device_online`, `device_offline`, `device_transport_online`, `device_transport_offline`, `alert_created`) |
 | `--sources` | No | (all) | Comma-separated source patterns to filter |
 
 ### Manage Targets
@@ -114,7 +115,7 @@ neomind push disable <ID>                        # Stop a running target (unifie
 neomind push start <ID>                          # Legacy alias for enable (hidden, backward compat)
 neomind push stop <ID>                           # Legacy alias for disable (hidden, backward compat)
 neomind push test <ID>                           # Test delivery (sends sample data)
-neomind push update <ID> [--name <N>] [--config '<JSON>'] [--enabled true|false]
+neomind push update <ID> [--name <N>] [--config '<JSON>'] [--enabled true|false] [--schedule event|interval] [--event-types <TYPES>] [--sources <PATTERNS>]
 neomind push delete <ID>                         # Delete a target
 ```
 
@@ -189,6 +190,12 @@ Use `--sources` to filter which data sources get forwarded. Format: `{type}:{id}
 
 # Push a transform's output metric (transform's id + plain field, NOT output_prefix)
 --sources "transform:<transform_id>:roi_count"
+
+# Push system telemetry or AI outputs
+--sources "system:host:cpu_usage,ai:<agent_id>:<field>"
+
+# Push device connectivity / transport state (event schedule auto-enables matching events when --event-types is omitted)
+--sources "device:sensor-001:__online,device:sensor-001:__transport_connected" --event-types device_online,device_offline,device_transport_online,device_transport_offline
 
 # Push everything (default, omit --sources)
 ```

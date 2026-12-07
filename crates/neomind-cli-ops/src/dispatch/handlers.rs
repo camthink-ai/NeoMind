@@ -1335,6 +1335,7 @@ pub async fn run_push_cmd_with_context(
             config,
             schedule,
             sources,
+            event_types,
         } => {
             let t_type = target_type.as_deref().unwrap_or("webhook");
             let merged_cfg: String = if let Some(u) = url {
@@ -1351,7 +1352,16 @@ pub async fn run_push_cmd_with_context(
             };
             let sched = schedule.as_deref().unwrap_or("event");
             let src = sources.as_deref().unwrap_or("");
-            create_target(&client, &name, t_type, &merged_cfg, sched, src).await?
+            create_target(
+                &client,
+                &name,
+                t_type,
+                &merged_cfg,
+                sched,
+                src,
+                event_types.as_deref(),
+            )
+            .await?
         }
         PushCommand::Update {
             id,
@@ -1362,6 +1372,7 @@ pub async fn run_push_cmd_with_context(
             schedule,
             template,
             only_changes,
+            event_types,
         } => {
             update_target(
                 &client,
@@ -1373,6 +1384,7 @@ pub async fn run_push_cmd_with_context(
                 schedule.as_deref(),
                 template.as_deref(),
                 only_changes,
+                event_types.as_deref(),
             )
             .await?
         }

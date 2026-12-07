@@ -22,9 +22,9 @@ anti_triggers:
 
 Ask vs inspect vs mutate: how-to / "how would I…" questions → answer with zero writes; inspect with `get`/`list`/`explain`/`history`/`test`; mutate only on an explicit create/update/enable/disable/delete request.
 Split intents: rename / notify text / frequency (`cooldown`/`for_duration`) are targeted updates; "why didn't it fire" is diagnosis (enabled → data → condition → cooldown/duration → channels) — do not rewrite the rule while diagnosing unless asked.
-Always inspect with `neomind device list` / `neomind device get <id>` before `rule create` — never guess device IDs or metric names (e.g. `temp` vs `temp_c` vs `soil_moisture`). Use actual source IDs and metric names from device/extension/transform inspection, OR built-in virtual connectivity metrics: `--metric __online --operator equal --threshold 1` (device comes online) / `--threshold 0` (device goes offline), and `--metric __last_seen_age_secs --operator greater_than --threshold 300` (offline for > 5 min; virtual metrics require `--cooldown >= 60000`). If a metric does not exist, stop and ask or report — NEVER substitute an unrelated metric (e.g. `battery_percent > 100`) or fabricate missing channel webhooks/credentials.
-For a simple numeric threshold, use `rule create` flags (`--name "<N>" --trigger-device <id> --metric <m> --operator <op> --threshold <v> [--notify "<msg>"]` OR `--source device:<id>:<m>`; never mix `--trigger-device` with `--body`); for logical/range/multi-action rules use `neomind rule create --body '<JSON>'` where EVERY `source` starts with `device:`, `extension:`, or `transform:` and conditions use `"condition_type"` (never `"type"`). Load the condition/action reference section before constructing an unfamiliar shape.
-Source IDs use device:<id>:<field>, extension:<id>:<field>, or transform:<transform-id>:<field>. Transform ID is not output_prefix.
+Always inspect with `neomind device list` / `neomind device get <id>` before `rule create` — never guess device IDs or metric names (e.g. `temp` vs `temp_c` vs `soil_moisture`). Use actual source IDs and metric names from device/extension/transform/system/AI inspection, OR built-in virtual connectivity metrics: `--metric __online` (`1`/`0`), `--metric __transport_connected` (`1`/`0`), `--metric __last_seen_age_secs --operator greater_than --threshold 300`, and `--source extension:<id>:__online` (`1`/`0`; virtual metrics require `--cooldown >= 60000`). If a metric does not exist, stop and ask or report — NEVER substitute an unrelated metric (e.g. `battery_percent > 100`) or fabricate missing channel webhooks/credentials.
+For a simple numeric threshold, use `rule create` flags (`--name "<N>" --trigger-device <id> --metric <m> --operator <op> --threshold <v> [--notify "<msg>"]` OR `--source <prefix>:<id>:<m>`; never mix `--trigger-device` with `--body`); for logical/range/multi-action rules use `neomind rule create --body '<JSON>'` where EVERY `source` starts with `device:`, `extension:`, `transform:`, `system:`, or `ai:` and conditions use `"condition_type"` (never `"type"`). Load the condition/action reference section before constructing an unfamiliar shape.
+Source IDs use `device:<id>:<field>`, `extension:<id>:<field>`, `transform:<transform-id>:<field>`, `system:<scope>:<field>` (`system:host`, `system:neomind`), or `ai:<agent_id>:<field>`. Transform ID is not output_prefix.
 Actions: notify creates a message routed through configured channels; execute uses a discovered command and parameters; trigger_agent invokes an agent. Inspect channels only when delivery is requested or being diagnosed.
 cooldown and for_duration are milliseconds. A manual rule test does not establish continuous-duration satisfaction or real delivery. Omitted trigger defaults to data_change; explicit trigger is an object with trigger_type.
 Create/update, read back, then verify the requested behavior through explain/test/history as available. Do not inject live test telemetry or actuate a device solely to prove a rule without authorization.
@@ -197,9 +197,12 @@ neomind rule create --name "High Temp" \
   --operator greater_than --threshold 30 \
   --notify "Too hot: {value}"
 
-# Connectivity rules (built-in virtual metrics; require cooldown >= 60000):
+# Connectivity & system/AI rules (virtual connectivity metrics require cooldown >= 60000):
 neomind rule create --name "Device Online" --trigger-device sensor-1 --metric __online --operator equal --threshold 1 --cooldown 60000 --notify "Device {source_id} is online"
+neomind rule create --name "Device Transport Down" --trigger-device sensor-1 --metric __transport_connected --operator equal --threshold 0 --cooldown 60000 --notify "Transport disconnected"
 neomind rule create --name "Device Offline >5m" --trigger-device sensor-1 --metric __last_seen_age_secs --operator greater_than --threshold 300 --cooldown 300000
+neomind rule create --name "Extension Offline" --source extension:weather:__online --operator equal --threshold 0 --cooldown 60000
+neomind rule create --name "High Host CPU" --source system:host:cpu_usage --operator greater_than --threshold 85 --cooldown 60000
 
 # FULL FORM for anything else (range/logical/multi-action/schedule; NEVER pass JSON wrapper {"command":...} to shell, and NEVER mix --trigger-device with --body):
 neomind rule create --body '<your_json>'
@@ -212,7 +215,7 @@ neomind rule test <ID> --input '{"<metric>": <value_above_threshold>}'
 neomind rule history <ID>
 ```
 
-Fast-path variants: `--operator` accepts greater_than | less_than | greater_equal | less_equal | equal | not_equal; `--severity` (info | warning | critical | emergency, default warning) and `--cooldown <ms>` tune the notify action; non-device metrics use `--source extension:<id>:<metric>` (or `transform:<id>:<field>`) instead of `--trigger-device`/`--metric`.
+Fast-path variants: `--operator` accepts greater_than | less_than | greater_equal | less_equal | equal | not_equal; `--severity` (info | warning | critical | emergency, default warning) and `--cooldown <ms>` tune the notify action; non-device metrics use `--source extension:<id>:<metric>` (including `extension:<id>:__online`), `transform:<id>:<field>`, `system:<scope>:<metric>` (`system:host` / `system:neomind`), or `ai:<agent_id>:<metric>` instead of `--trigger-device`/`--metric`.
 
 ## Diagnosis Flow — "Why didn't my rule fire?"
 

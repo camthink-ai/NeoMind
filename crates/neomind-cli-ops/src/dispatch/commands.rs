@@ -1465,13 +1465,15 @@ pub enum RuleCommand {
         #[arg(long, requires = "metric")]
         trigger_device: Option<String>,
         /// Metric name on the trigger device (must match `device get` metric_fields,
-        /// or a built-in connectivity virtual metric: `__online` with `equal 1`/`0` for
-        /// online/offline edge notifications, or `__last_seen_age_secs` with `greater_than`
-        /// seconds for offline duration alerts).
+        /// or a built-in connectivity virtual metric: `__online` / `__transport_connected`
+        /// with `equal 1`/`0` for online/offline or transport edge notifications, or
+        /// `__last_seen_age_secs` with `greater_than` seconds for offline duration alerts).
         #[arg(long, requires = "trigger_device")]
         metric: Option<String>,
         /// Full source form when the metric is not device-based:
-        /// `extension:<ext_id>:<metric>` or `transform:<transform_id>:<field>`.
+        /// `extension:<ext_id>:<metric>` (including `extension:<ext_id>:__online`),
+        /// `transform:<transform_id>:<field>`, `system:<scope>:<metric>`
+        /// (`system:host` / `system:neomind`), or `ai:<agent_id>:<metric>`.
         #[arg(long)]
         source: Option<String>,
         /// Comparison operator: greater_than | less_than | greater_equal |
@@ -1534,10 +1536,11 @@ pub enum RuleCommand {
         /// Re-target: device whose metric the rule watches (with --metric).
         #[arg(long, requires = "metric", conflicts_with = "source")]
         trigger_device: Option<String>,
-        /// Re-target: metric name on the trigger device.
+        /// Re-target: metric name on the trigger device (or `__online`, `__transport_connected`, `__last_seen_age_secs`).
         #[arg(long, requires = "trigger_device")]
         metric: Option<String>,
-        /// Re-target: full source form (`extension:<id>:<metric>` / `transform:<id>:<field>`).
+        /// Re-target: full source form (`extension:<id>:<metric>`, `extension:<id>:__online`,
+        /// `transform:<id>:<field>`, `system:<scope>:<metric>`, or `ai:<agent_id>:<metric>`).
         #[arg(long, conflicts_with = "trigger_device")]
         source: Option<String>,
         /// New comparison operator: greater_than | less_than | greater_equal |
@@ -2516,9 +2519,15 @@ pub enum PushCommand {
         /// Schedule type: event (real-time) or interval (every 60s). Default: event.
         #[arg(long)]
         schedule: Option<String>,
-        /// Comma-separated source patterns to filter (e.g., "device:sensor-001:temperature").
+        /// Comma-separated source patterns to filter (e.g., "device:sensor-001:temperature",
+        /// "device:cam01:__online", "system:host:cpu_usage", or "ai:agent-1:risk_score").
         #[arg(long)]
         sources: Option<String>,
+        /// Comma-separated real-time event types for `event` schedule
+        /// (device_metric, extension_output, device_online, device_offline,
+        /// device_transport_online, device_transport_offline, alert_created).
+        #[arg(long)]
+        event_types: Option<String>,
     },
     /// Update a push target.
     ///
@@ -2553,6 +2562,11 @@ pub enum PushCommand {
         /// data_filter is replaced, so patterns must be supplied with it).
         #[arg(long)]
         only_changes: Option<bool>,
+        /// Comma-separated real-time event types for `event` schedule
+        /// (device_metric, extension_output, device_online, device_offline,
+        /// device_transport_online, device_transport_offline, alert_created).
+        #[arg(long)]
+        event_types: Option<String>,
     },
     /// Delete a push target.
     ///
