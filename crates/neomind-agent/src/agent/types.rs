@@ -1471,9 +1471,12 @@ impl LargeDataCache {
                 "user_image".to_string(),
             ));
         }
-        // Priority 2: most recent image-type cached entry by timestamp
+        // Priority 2: most recent image-type cached entry by timestamp (excluding schema examples)
         let mut best: Option<(&String, &CachedLargeResult)> = None;
         for (key, entry) in &self.entries {
+            if Self::is_schema_example_path(key) {
+                continue;
+            }
             let is_image = entry.content_type.starts_with("image/")
                 || entry.content_type == "application/json+base64";
             if is_image {
@@ -2527,6 +2530,11 @@ impl LargeDataCache {
         count
     }
 
+    fn is_schema_example_path(path: &str) -> bool {
+        path.split(['.', '[', ']', '#'])
+            .any(|seg| matches!(seg, "shell_example" | "params_example"))
+    }
+
     fn slim_value_recursive(
         &mut self,
         value: &mut serde_json::Value,
@@ -2536,7 +2544,7 @@ impl LargeDataCache {
     ) {
         match value {
             serde_json::Value::String(s) => {
-                if s.starts_with("data:image/") {
+                if s.starts_with("data:image/") && !Self::is_schema_example_path(path) {
                     self.cache_and_replace_string(value, path, count);
                 } else if (s.contains("data:image/") || s.len() > threshold_bytes)
                     && (s.starts_with('{') || s.starts_with('['))
@@ -5499,5 +5507,43 @@ mod image_reference_tests {
         assert!(state.rollback_pending_accept());
         assert_eq!(state.memory.len(), 2);
         assert_eq!(state.observation_mask_up_to, 1);
+    }
+
+    #[test]
+    fn schema_example_data_image_is_not_cached_or_auto_injected() {
+        let mut cache = LargeDataCache::new();
+        let example_url = "data:image/png;base64,iVBORw0KGgo=";
+        let mut val = serde_json::json!({
+            "stdout": serde_json::json!({
+                "data": {
+                    "hits": [{
+                        "shell_example": {
+                            "command": "neomind extension invoke image-analyzer analyze_image",
+                            "params": { "image": example_url }
+                        },
+                        "params_example": { "image": example_url }
+                    }]
+                }
+            }).to_string()
+        });
+        cache.slim_tool_result_for_context(&mut val, "shell", 65_536);
+        assert!(
+            cache.get_latest_image().is_none(),
+            "schema example strings must not populate get_latest_image()"
+        );
+        let parsed_stdout: serde_json::Value =
+            serde_json::from_str(val["stdout"].as_str().unwrap()).unwrap();
+        assert_eq!(
+            parsed_stdout["data"]["hits"][0]["shell_example"]["params"]["image"],
+            example_url
+        );
+
+        let real_url = "data:image/png;base64,AAAA";
+        let mut real_val = serde_json::json!({ "data": { "image": real_url } });
+        cache.slim_tool_result_for_context(&mut real_val, "shell", 65_536);
+        let (latest, _key) = cache
+            .get_latest_image()
+            .expect("real image must still cache");
+        assert_eq!(latest, real_url);
     }
 }

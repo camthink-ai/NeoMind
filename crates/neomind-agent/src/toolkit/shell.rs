@@ -1965,15 +1965,14 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
             || (accepts_params_alias && (t == "--params" || t.starts_with("--params=")))
     };
     if argv.iter().any(|a| has_conflict_flag(a)) {
-        // Keep `extension invoke` strict XOR per NM-247 PreparedInvoke binding.
-        let is_extension_invoke = matches!(
-            neomind_core::command_contract::domain_action_from_argv(&argv),
-            Some(("extension", "invoke"))
-        );
+        // When both `params` and `--params` carry identical JSON (common with
+        // smaller models that mirror the flag), allow and deduplicate in
+        // `inject_structured_json_argv`. Differing payloads and `--params-file`
+        // conflicts remain rejected.
         let has_file = argv
             .iter()
             .any(|a| a == &file_flag || a.starts_with(&format!("{file_flag}=")));
-        if !is_extension_invoke && !has_file {
+        if !has_file {
             let flag_names: &[&str] = if accepts_params_alias {
                 &[flag, "--params"]
             } else {
@@ -2005,6 +2004,151 @@ pub fn validate_extension_params_sources(args: &Value) -> std::result::Result<()
         ));
     }
     Ok(())
+}
+
+fn parse_dot_param_scalar(raw: &str) -> Value {
+    let trimmed = raw.trim();
+    if trimmed == "true" {
+        return Value::Bool(true);
+    }
+    if trimmed == "false" {
+        return Value::Bool(false);
+    }
+    if (trimmed.starts_with('{') && trimmed.ends_with('}'))
+        || (trimmed.starts_with('[') && trimmed.ends_with(']'))
+    {
+        if let Ok(v) = neomind_cli_ops::json_arg::parse_json_arg(trimmed) {
+            return v;
+        }
+    }
+    if !trimmed.is_empty() && !trimmed.chars().any(|c| c.is_whitespace()) && !trimmed.contains('/')
+    {
+        if let Ok(n) = trimmed.parse::<i64>() {
+            return Value::Number(n.into());
+        }
+        if let Ok(f) = trimmed.parse::<f64>() {
+            if let Some(num) = serde_json::Number::from_f64(f) {
+                return Value::Number(num);
+            }
+        }
+    }
+    Value::String(trimmed.to_string())
+}
+
+fn quote_argv_for_shell_command(argv: &[String]) -> String {
+    argv.iter()
+        .map(|tok| {
+            if tok.is_empty() || tok.chars().any(|c| c.is_whitespace() || c == '"') {
+                format!("\"{}\"", tok.replace('\\', "\\\\").replace('"', "\\\""))
+            } else {
+                tok.clone()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Normalize `--params.<key>=<val>` (or `--params.<key> <val>`) flags emitted by
+/// smaller models on `extension invoke` into canonical `{command, params}`.
+/// Preserves unquoted file paths containing spaces (e.g. macOS Application Support).
+pub fn normalize_extension_invoke_dot_params(args: &mut Value) -> bool {
+    let Some(cmd) = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .map(str::to_string)
+    else {
+        return false;
+    };
+    if !args.get("params").is_none_or(|v| v.is_null()) {
+        return false;
+    }
+    let Ok(argv) = tokenize_neomind_command(cmd.trim()) else {
+        return false;
+    };
+    let is_invoke = matches!(
+        neomind_core::command_contract::domain_action_from_argv(&argv),
+        Some(("extension", "invoke"))
+    );
+    if !is_invoke {
+        return false;
+    }
+    if argv.iter().any(|t| {
+        t == "--params"
+            || t.starts_with("--params=")
+            || t == "--params-file"
+            || t.starts_with("--params-file=")
+    }) {
+        return false;
+    }
+    if !argv.iter().any(|t| t.starts_with("--params.")) {
+        return false;
+    }
+
+    let mut cleaned_argv = Vec::with_capacity(argv.len());
+    let mut base_non_flags = 0usize;
+    let mut params_map = serde_json::Map::new();
+    let mut i = 0usize;
+    while i < argv.len() {
+        let tok = &argv[i];
+        if let Some(after_dot) = tok.strip_prefix("--params.") {
+            let (key, mut val_str) = if let Some((k, v)) = after_dot.split_once('=') {
+                (k.trim(), v.to_string())
+            } else if i + 1 < argv.len() && !argv[i + 1].starts_with('-') {
+                i += 1;
+                (after_dot.trim(), argv[i].clone())
+            } else {
+                return false;
+            };
+            if key.is_empty() {
+                return false;
+            }
+            while base_non_flags >= 5 && i + 1 < argv.len() && !argv[i + 1].starts_with('-') {
+                i += 1;
+                if !val_str.is_empty() {
+                    val_str.push(' ');
+                }
+                val_str.push_str(&argv[i]);
+            }
+            params_map.insert(key.to_string(), parse_dot_param_scalar(&val_str));
+            i += 1;
+            continue;
+        }
+        if !tok.starts_with('-') {
+            base_non_flags += 1;
+        }
+        cleaned_argv.push(tok.clone());
+        i += 1;
+    }
+
+    if params_map.is_empty() {
+        return false;
+    }
+
+    let parsed = <neomind_cli_ops::dispatch::commands::Args as clap::Parser>::try_parse_from(
+        cleaned_argv.iter(),
+    );
+    let Ok(parsed_args) = parsed else {
+        return false;
+    };
+    if !matches!(
+        parsed_args.command,
+        neomind_cli_ops::dispatch::commands::Command::Extension {
+            extension_cmd: neomind_cli_ops::dispatch::commands::ExtensionCommand::Invoke { .. },
+        }
+    ) {
+        return false;
+    }
+
+    if let Some(obj) = args.as_object_mut() {
+        obj.insert(
+            "command".into(),
+            Value::String(quote_argv_for_shell_command(&cleaned_argv)),
+        );
+        obj.insert("params".into(), Value::Object(params_map));
+        true
+    } else {
+        false
+    }
 }
 
 fn extract_components_array(val: &Value) -> Option<&Value> {
@@ -2663,12 +2807,14 @@ fn take_json_value_blob(
 
 /// Preferred Chat/shell tip when extension invoke `--params` cannot be parsed.
 pub(crate) fn extension_invoke_params_retry_tip() -> String {
-    ShellTool::structured_params_retry_tip("extension", Some("invoke")).unwrap_or_else(|| {
-        "use shell `params` object or quoted --params '{\"city\":\"…\"}'. \
-         Example shape: {\"command\":\"neomind extension invoke <id> <command>\", \
-         \"params\":{\"city\":\"Xiamen\"}}"
-            .to_string()
-    })
+    let base =
+        ShellTool::structured_params_retry_tip("extension", Some("invoke")).unwrap_or_else(|| {
+            "use shell `params` object or quoted --params '{\"city\":\"…\"}'. \
+             Example shape: {\"command\":\"neomind extension invoke <id> <command>\", \
+             \"params\":{\"city\":\"Xiamen\"}}"
+                .to_string()
+        });
+    format!("{base} Do NOT pass business fields as CLI flags (e.g. --image or --params.image=...).")
 }
 /// Build the stderr text for a clap parse failure.
 ///
@@ -3413,11 +3559,14 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
     async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
         unwrap_nested_shell_json_args(&mut args);
         sanitize_leaked_xml_tool_fragments(&mut args);
+        normalize_extension_invoke_dot_params(&mut args);
 
         let command = args
             .get("command")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ToolError::InvalidArguments("command is required".into()))?;
+            .ok_or_else(|| ToolError::InvalidArguments("command is required".into()))?
+            .to_string();
+        let command = command.as_str();
 
         if command.trim().is_empty() {
             return Err(ToolError::InvalidArguments(
@@ -4897,7 +5046,8 @@ mod nm247_structured_params_tests {
     use super::{
         bind_extension_invoke_prepared_token, classify_shell_capability_with_args,
         extension_invoke_host_context_from_args, inject_structured_json_argv,
-        strip_host_meta_from_argv, validate_extension_params_sources,
+        normalize_extension_invoke_dot_params, strip_host_meta_from_argv, tokenize_neomind_command,
+        validate_extension_params_sources,
     };
     use neomind_core::extension::{
         begin_instance_generation, classify_and_bind_chat_invoke, invalidate_instance_capability,
@@ -4979,11 +5129,73 @@ mod nm247_structured_params_tests {
     #[test]
     fn conflict_params_object_and_cli_flag_rejected() {
         let args = json!({
-            "command": "neomind extension invoke weather-forecast-v2 get_weather --params {\"city\":\"Xiamen\"}",
+            "command": "neomind extension invoke weather-forecast-v2 get_weather --params {\"city\":\"Beijing\"}",
             "params": {"city": "Xiamen"}
         });
         let err = validate_extension_params_sources(&args).unwrap_err();
         assert!(err.contains("conflict"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn identical_params_object_and_cli_flag_accepted_for_extension_invoke() {
+        let args = json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params {\"image\":\"/api/images/abc.png\"}",
+            "params": {"image": "/api/images/abc.png"}
+        });
+        validate_extension_params_sources(&args)
+            .expect("identical params object and --params flag must be deduplicated");
+
+        let ctx = extension_invoke_host_context_from_args(&args).expect("host ctx");
+        let argv = tokenize_neomind_command(args["command"].as_str().unwrap()).unwrap();
+        let out = neomind_cli_ops::dispatch::with_extension_invoke_host_context(ctx, async {
+            inject_structured_json_argv(argv)
+        })
+        .await
+        .expect("inject succeeds");
+        let params_flag_count = out.iter().filter(|a| a.as_str() == "--params").count();
+        assert_eq!(
+            params_flag_count, 1,
+            "expected deduplicated --params: {out:?}"
+        );
+    }
+
+    #[test]
+    fn normalize_extension_invoke_dot_params_rewrites_dot_flags_and_spaced_paths() {
+        let mut simple = json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params.image=/Users/a/Desktop/person.png --params.limit=5",
+            "description": "test"
+        });
+        assert!(normalize_extension_invoke_dot_params(&mut simple));
+        assert_eq!(
+            simple["command"],
+            "neomind extension invoke image-analyzer analyze_image"
+        );
+        assert_eq!(
+            simple["params"],
+            json!({"image": "/Users/a/Desktop/person.png", "limit": 5})
+        );
+
+        let mut spaced = json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params.image=/Users/shenmingming/Library/Application Support/com.neomind.neomind/data/images/d7737f51.png"
+        });
+        assert!(normalize_extension_invoke_dot_params(&mut spaced));
+        assert_eq!(
+            spaced["params"],
+            json!({"image": "/Users/shenmingming/Library/Application Support/com.neomind.neomind/data/images/d7737f51.png"})
+        );
+
+        // No-op when structured `params` is already provided.
+        let mut has_params = json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params.image=/a.png",
+            "params": {"image": "/b.png"}
+        });
+        assert!(!normalize_extension_invoke_dot_params(&mut has_params));
+
+        // No-op for non-extension-invoke commands.
+        let mut non_invoke = json!({
+            "command": "neomind device list --params.foo=bar"
+        });
+        assert!(!normalize_extension_invoke_dot_params(&mut non_invoke));
     }
 
     #[test]

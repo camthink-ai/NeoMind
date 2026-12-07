@@ -5219,6 +5219,7 @@ pub fn attach_chat_prepared_invoke(
 }
 
 fn attach_shell_prepared_invoke(arguments: &mut serde_json::Value) -> ToolCapability {
+    crate::toolkit::shell::normalize_extension_invoke_dot_params(arguments);
     let cmd = arguments
         .get("command")
         .and_then(|v| v.as_str())
@@ -5425,7 +5426,7 @@ fn parse_extension_invoke_argv(argv: &[String]) -> Option<(String, String, serde
     } else {
         match params.as_deref() {
             None => serde_json::json!({}),
-            Some(s) => serde_json::from_str(s).ok()?,
+            Some(s) => neomind_cli_ops::json_arg::parse_json_arg(s).ok()?,
         }
     };
     Some((extension_id, command, raw))
@@ -11710,5 +11711,35 @@ mod tests {
         assert_eq!(ts.status, TaskStatus::Idle);
         assert!(ts.method.is_none());
         assert!(ts.excluded_routes.is_empty());
+    }
+
+    #[test]
+    fn attach_shell_prepared_invoke_handles_dot_params_and_identical_payload() {
+        let mut dot_args = serde_json::json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params.image=/Users/shenmingming/Desktop/person.png"
+        });
+        let _ = attach_shell_prepared_invoke(&mut dot_args);
+        assert!(
+            dot_args.get(HOST_ATTACH_ERROR_ARG).is_none(),
+            "dot-params must normalize cleanly without attach error: {dot_args}"
+        );
+        assert_eq!(
+            dot_args["command"],
+            "neomind extension invoke image-analyzer analyze_image"
+        );
+        assert_eq!(
+            dot_args["params"],
+            serde_json::json!({"image": "/Users/shenmingming/Desktop/person.png"})
+        );
+
+        let mut dup_args = serde_json::json!({
+            "command": "neomind extension invoke image-analyzer analyze_image --params {\"image\":\"/api/images/d7737f51.png\"}",
+            "params": {"image": "/api/images/d7737f51.png"}
+        });
+        let _ = attach_shell_prepared_invoke(&mut dup_args);
+        assert!(
+            dup_args.get(HOST_ATTACH_ERROR_ARG).is_none(),
+            "identical params + --params must not emit attach error: {dup_args}"
+        );
     }
 }
