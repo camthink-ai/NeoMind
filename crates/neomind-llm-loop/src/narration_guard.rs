@@ -15,6 +15,7 @@
 /// Only matched against the HEAD of the reply (see [`PROMISE_HEAD_CHARS`]):
 /// narration collapse LEADS with the promise; politeness closings ("随时
 /// 告诉我，我来帮你实现！") live at the tail of a complete answer.
+// FROZEN (P1-c-3): do not add new phrases; use TurnPolicy + TaskState signals.
 const ACTION_PROMISE_PATTERNS: &[&str] = &[
     // Chinese
     "我将使用",

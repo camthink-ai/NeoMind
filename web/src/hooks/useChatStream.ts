@@ -538,6 +538,14 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "IntermediateEnd":
       case "intermediate_end": {
+        if (data.transient) {
+          // Transient forced-retry boundary: discard buffered bare-promise prose
+          // so it does not appear in roundContents or the restored assistant bubble.
+          accRef.current.content = ""
+          accRef.current.thinking = ""
+          flushNow(epochRef.current)
+          break
+        }
         if (accRef.current.content) {
           roundContentsAccRef.current[currentRoundRef.current] = accRef.current.content
         }

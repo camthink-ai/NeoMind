@@ -110,6 +110,10 @@ pub enum AgentEvent {
     /// Intermediate end (for multi-round tool calling)
     /// Indicates the current round is complete but more processing is coming
     IntermediateEnd,
+    /// Transient intermediate end (for forced guard/truncation retry rounds)
+    /// Indicates the prior round's text was transient and should be discarded
+    /// by the UI and pending stream recovery before the replacement round streams.
+    TransientIntermediateEnd,
     /// Intent classification result
     Intent {
         /// Intent category (e.g., "Device", "Rule", "Data")
@@ -415,9 +419,12 @@ impl AgentEvent {
         matches!(self, Self::End { .. })
     }
 
-    /// Check if this event is any kind of end (End or IntermediateEnd).
+    /// Check if this event is any kind of end (End, IntermediateEnd, or TransientIntermediateEnd).
     pub fn is_any_end(&self) -> bool {
-        matches!(self, Self::End { .. } | Self::IntermediateEnd)
+        matches!(
+            self,
+            Self::End { .. } | Self::IntermediateEnd | Self::TransientIntermediateEnd
+        )
     }
 
     /// Convert to JSON for WebSocket transmission.

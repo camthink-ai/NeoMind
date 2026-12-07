@@ -119,7 +119,7 @@ pub mod mock_llm {
 
     use neomind_core::llm::backend::{
         BackendCapabilities, BackendId, FinishReason, LlmError, LlmInput, LlmOutput, LlmRuntime,
-        StreamChunk, TokenUsage,
+        StreamChunk, TokenUsage, ToolChoice,
     };
 
     /// One scripted LLM response. Returned in order, one per `generate` /
@@ -139,6 +139,8 @@ pub mod mock_llm {
         /// text/tools. Stored as a `String` (not `LlmError`) so `MockResponse`
         /// stays `Clone` — `LlmError` itself is not `Clone`.
         pub error_msg: Option<String>,
+        /// Optional explicit finish reason override (e.g. `FinishReason::Length`).
+        pub finish_reason: Option<FinishReason>,
         /// Append the serialized `tool_calls` to `text`, exactly as every real
         /// backend does (ollama.rs / openai runtime.rs / llamacpp.rs — no
         /// separator). Off by default so scripted-text assertions keep their
@@ -154,6 +156,7 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![],
                 error_msg: None,
+                finish_reason: None,
                 append_tool_calls_to_text: false,
             }
         }
@@ -165,6 +168,7 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![serde_json::json!({ "name": name, "arguments": arguments })],
                 error_msg: None,
+                finish_reason: None,
                 append_tool_calls_to_text: false,
             }
         }
@@ -188,6 +192,12 @@ pub mod mock_llm {
             self
         }
 
+        /// Override the finish reason for this response (e.g. `FinishReason::Length`).
+        pub fn with_finish_reason(mut self, reason: FinishReason) -> Self {
+            self.finish_reason = Some(reason);
+            self
+        }
+
         /// An error response — the call returns `LlmError::Network(msg)`.
         pub fn error(msg: impl Into<String>) -> Self {
             Self {
@@ -195,6 +205,7 @@ pub mod mock_llm {
                 thinking: None,
                 tool_calls: vec![],
                 error_msg: Some(msg.into()),
+                finish_reason: None,
                 append_tool_calls_to_text: false,
             }
         }
@@ -236,6 +247,8 @@ pub mod mock_llm {
         captured_messages: Vec<serde_json::Value>,
         /// Tool names advertised on each call, in call order.
         captured_tools: Vec<Vec<String>>,
+        /// `LlmInput::tool_choice` recorded on each call, in call order.
+        captured_tool_choices: Vec<Option<ToolChoice>>,
     }
 
     impl MockLlmRuntime {
@@ -256,6 +269,7 @@ pub mod mock_llm {
                     msg_counts: Vec::new(),
                     captured_messages: Vec::new(),
                     captured_tools: Vec::new(),
+                    captured_tool_choices: Vec::new(),
                     max_context: 4096,
                 })),
                 function_calling: false,
@@ -309,6 +323,11 @@ pub mod mock_llm {
             self.state.lock().unwrap().captured_tools.clone()
         }
 
+        /// `LlmInput::tool_choice` recorded on each call, in call order.
+        pub fn captured_tool_choices(&self) -> Vec<Option<ToolChoice>> {
+            self.state.lock().unwrap().captured_tool_choices.clone()
+        }
+
         /// Pop the next scripted response (or the default), recording the call.
         fn next_response(&self, msg_count: usize) -> MockResponse {
             let mut st = self.state.lock().unwrap();
@@ -330,11 +349,11 @@ pub mod mock_llm {
             };
             LlmOutput {
                 text,
-                finish_reason: if has_tools {
+                finish_reason: resp.finish_reason.unwrap_or(if has_tools {
                     FinishReason::ToolCalls
                 } else {
                     FinishReason::Stop
-                },
+                }),
                 usage: Some(TokenUsage::new(0, 0)),
                 thinking: resp.thinking,
                 tool_calls: if has_tools {
@@ -389,6 +408,7 @@ pub mod mock_llm {
                         .map(|tool| tool.name.clone())
                         .collect(),
                 );
+                st.captured_tool_choices.push(input.tool_choice.clone());
             }
             let resp = self.next_response(msg_count);
             if let Some(msg) = resp.error_msg {
@@ -417,6 +437,7 @@ pub mod mock_llm {
                         .map(|tool| tool.name.clone())
                         .collect(),
                 );
+                st.captured_tool_choices.push(input.tool_choice.clone());
             }
             let resp = self.next_response(msg_count);
             if let Some(msg) = resp.error_msg {
@@ -436,6 +457,12 @@ pub mod mock_llm {
                 let arr = serde_json::Value::Array(resp.tool_calls.clone());
                 let json = serde_json::to_string(&arr).unwrap_or_default();
                 chunks.push(Ok((json, false)));
+            }
+            if resp.finish_reason == Some(FinishReason::Length) {
+                chunks.push(Ok((
+                    crate::llm_backends::backends::FINISH_LENGTH_MARKER.to_string(),
+                    false,
+                )));
             }
             Ok(Box::pin(futures::stream::iter(chunks)))
         }

@@ -188,7 +188,7 @@ export type ServerMessage =
   // Tool call completed - result is a string (JSON or plain text)
   | { type: 'ToolCallEnd'; tool: string; result: string; sessionId: string; success?: boolean; round?: number }
   // Intermediate end for multi-round tool calling
-  | { type: 'IntermediateEnd'; sessionId: string }
+  | { type: 'IntermediateEnd'; sessionId: string; transient?: boolean }
   // Progress event during long-running operations
   // Note: stage is optional and can be any string (collecting, analyzing, executing, etc.)
   | { type: 'Progress'; elapsed: number; stage?: string; message?: string; remainingTime?: number; sessionId: string }
@@ -283,7 +283,7 @@ export type ServerMessage =
   // 'end' is guaranteed on this path, so stream state must reset HERE.
   | { type: 'cancelled'; message?: string; sessionId?: string }
   // Intermediate end for multi-round tool calling (indicates more content coming)
-  | { type: 'intermediate_end'; sessionId: string }
+  | { type: 'intermediate_end'; sessionId: string; transient?: boolean }
   // Non-streaming response (fallback)
   | { type: 'response'; content: string; sessionId: string; toolsUsed?: string[]; processingTimeMs?: number }
 

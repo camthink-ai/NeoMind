@@ -533,6 +533,9 @@ async fn run_chat(session_id: Option<String>) -> Result<()> {
                             // Intermediate end - more content coming, don't break
                             println!("[Continuing...]");
                         }
+                        neomind_agent::AgentEvent::TransientIntermediateEnd => {
+                            println!("[Retrying...]");
+                        }
                         neomind_agent::AgentEvent::ContextUsage { .. } => {}
                         // Host/UI confirm chips — no interactive surface in
                         // the terminal chat path; ignore so the stream continues.

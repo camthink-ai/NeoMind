@@ -516,6 +516,12 @@ impl PendingStreamState {
         self.content.clear();
     }
 
+    /// Discard buffered transient prose before a forced guard/truncation retry
+    /// round without storing it into `round_contents` or advancing `current_round`.
+    pub fn discard_transient_content(&mut self) {
+        self.content.clear();
+    }
+
     /// Pending state is a display/recovery artifact — the completed turn is
     /// persisted in full by `persist_history`. Beyond the cap the OLDEST
     /// text is dropped (char-boundary-safe) so a pathological stream cannot

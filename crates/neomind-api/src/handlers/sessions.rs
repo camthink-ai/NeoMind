@@ -250,6 +250,19 @@ async fn process_stream_to_channel(
                             "sessionId": session_id,
                         })
                     }
+                    AgentEvent::TransientIntermediateEnd => {
+                        pending_state.discard_transient_content();
+                        save_pending_now(&pending_state);
+                        tracing::debug!(
+                            "*** Sending transient intermediate_end event (event {}) ***",
+                            event_count
+                        );
+                        json!({
+                            "type": "intermediate_end",
+                            "transient": true,
+                            "sessionId": session_id,
+                        })
+                    }
                     AgentEvent::End {
                         prompt_tokens,
                         system_prompt_tokens,

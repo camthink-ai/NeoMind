@@ -1256,14 +1256,16 @@ pub(super) fn drive_react_stream(
                         Err(e) => {
                             tracing::error!("Round {} LLM call failed: {}", tool_iteration_count + 1, e);
 
-                            // Instead of just erroring out, try to summarize what we have so far.
-                            // This gives the user a meaningful response instead of a blank cutoff.
-                            if !all_round_tool_results.is_empty() {
-    let deduped_results = deduplicate_tool_results(&all_round_tool_results);
-                                let has_errors = deduped_results.iter().any(|(_, result)| {
-                                    let lower = result.to_lowercase();
-                                    lower.contains("error") || lower.contains("failed") || lower.contains("invalid")
-                                });
+                            // P1-c-4: Route backend failure through TurnPolicy + structured
+                            // `any_failed_tool_call` (never string-scan `error`/`failed`/`invalid`
+                            // on device field names).
+                            if matches!(
+                                super::turn_policy::decide_backend_error(!all_round_tool_results.is_empty()),
+                                super::turn_policy::NextAction::FinalizeWithSummary {
+                                    reason: super::turn_policy::FinalizeReason::BackendUnavailable
+                                }
+                            ) {
+                                let has_errors = any_failed_tool_call;
 
                                 let fallback_base = if has_errors {
                                     "The tool calls above encountered errors and the LLM failed to generate a follow-up response. \
@@ -1279,7 +1281,7 @@ pub(super) fn drive_react_stream(
                                         .task_state
                                         .build_summary_goal_status_fact_block(
                                             current_turn_id,
-                                            any_failed_tool_call || has_errors,
+                                            has_errors,
                                         )
                                 };
                                 let fallback_prompt = match fallback_fact_block {
@@ -1810,33 +1812,59 @@ pub(super) fn drive_react_stream(
                     llm_interface.take_last_finish_reason().await,
                     Some(neomind_core::llm::backend::FinishReason::Length)
                 );
+                let trunc_budget = super::turn_policy::TurnBudget {
+                    iteration: tool_iteration_count,
+                    max_iterations: MAX_TOOL_ITERATIONS,
+                    wall_clock_exhausted: turn_started_at.elapsed() >= turn_wall_clock_budget,
+                    truncation_retries,
+                    max_truncation_retries: 1,
+                    narration_nudges,
+                    max_narration_nudges: NARRATION_NUDGE_MAX,
+                    foreshadow_continues,
+                    max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
+                    consecutive_foreshadow_stalls,
+                    device_onboarding_redirects,
+                    max_device_onboarding_redirects: DEVICE_ONBOARDING_REDIRECT_MAX,
+                    agent_conclusion_redirect_sent,
+                    forced_continue_max: FORCED_CONTINUE_MAX,
+                };
+                let trunc_policy = super::turn_policy::GuardPolicy {
+                    behavioral_guards,
+                    guards_disabled,
+                    no_execution_requested,
+                    greeting_input,
+                    native_tools: llm_interface.supports_native_tools().await,
+                    prefers_chinese: crate::agent::text_prefers_chinese(&user_message),
+                    task_state_primary_signal: true,
+                };
                 if saw_finish_length && !tool_calls_detected {
                     incomplete_tool_json = true;
-                    let can_retry_truncation = truncation_retries < 1
-                        && !guards_disabled
-                        && tool_iteration_count < MAX_TOOL_ITERATIONS - 1
-                        && turn_started_at.elapsed() < turn_wall_clock_budget
-                        && (yielded_up_to == 0 || buffer.trim().chars().count() < 200);
-                    if can_retry_truncation {
-                        truncation_retries += 1;
-                        tracing::warn!(
-                            round = tool_iteration_count + 1,
-                            "Stream hit finish_reason=length with no valid tool calls — retrying once concisely"
-                        );
-                        yield AgentEvent::progress(
-                            "Retrying after truncated response...".to_string(),
-                            "executing",
-                            0,
-                        );
-                        tool_iteration_count += 1;
-                        truncation_retry_pending = Some(
-                            "Your previous output was truncated before completing. Emit one complete, concise tool call or a concise direct answer."
-                                .to_string(),
-                        );
-                        incomplete_tool_json = false;
-                        yield AgentEvent::IntermediateEnd;
-                        continue 'multi_round_loop;
-                    }
+                }
+                if let Some(super::turn_policy::NextAction::RecoverTruncated { directive }) =
+                    super::turn_policy::decide_truncation_recovery(
+                        saw_finish_length,
+                        tool_calls_detected,
+                        yielded_up_to,
+                        buffer.trim().chars().count(),
+                        &trunc_budget,
+                        &trunc_policy,
+                    )
+                {
+                    truncation_retries += 1;
+                    tracing::warn!(
+                        round = tool_iteration_count + 1,
+                        "Stream hit finish_reason=length with no valid tool calls — retrying once concisely"
+                    );
+                    yield AgentEvent::progress(
+                        "Retrying after truncated response...".to_string(),
+                        "executing",
+                        0,
+                    );
+                    tool_iteration_count += 1;
+                    truncation_retry_pending = Some(directive.to_string());
+                    incomplete_tool_json = false;
+                    yield AgentEvent::TransientIntermediateEnd;
+                    continue 'multi_round_loop;
                 }
 
                 // Release any held-back content if it turned out NOT to be a tool call.
@@ -3302,10 +3330,20 @@ pub(super) fn drive_react_stream(
                             0,
                         );
                     }
-                    let force_summary = wall_clock_exhausted || chat_repeating
-                        || read_only_loop_terminated || skill_exploration_exhausted
-                        || thrash_loop_terminated
-                        || tool_iteration_count >= MAX_TOOL_ITERATIONS - 1;
+                    let post_obs = super::turn_policy::PostToolObservation {
+                        wall_clock_exhausted,
+                        chat_repeating,
+                        read_only_loop_terminated,
+                        try_guide_recovery,
+                        skill_exploration_exhausted,
+                        thrash_loop_terminated,
+                        iteration_at_cap: tool_iteration_count >= MAX_TOOL_ITERATIONS - 1,
+                    };
+                    let post_decision = super::turn_policy::decide_post_tool(&post_obs);
+                    let force_summary = matches!(
+                        post_decision,
+                        super::turn_policy::NextAction::FinalizeWithSummary { .. }
+                    );
                     let should_continue = !force_summary;
                     // Pre-exhaustion action-exit hint: if the user asked for a
                     // concrete mutation and the matching domain guide is already
@@ -3610,48 +3648,26 @@ pub(super) fn drive_react_stream(
                     //      Does NOT enable list-only coercion / explore recovery.
                     let is_narration_reply =
                         crate::agent::is_narration_without_action(&raw_response);
-                    let iteration_budget_left =
-                        tool_iteration_count < MAX_TOOL_ITERATIONS - 1;
-                    let wall_clock_left =
-                        turn_started_at.elapsed() < turn_wall_clock_budget;
-                    let behavioral_nudge_allowed = behavioral_guards
-                        && !guards_disabled
-                        && super::guard::should_nudge_narration(
-                            is_narration_reply,
-                            narration_nudges,
-                            NARRATION_NUDGE_MAX,
-                            no_execution_requested,
-                            iteration_budget_left,
-                            wall_clock_left,
-                        );
-                    let turn_end_forced_used = foreshadow_continues
-                        + narration_nudges
-                        + device_onboarding_redirects
-                        + usize::from(agent_conclusion_redirect_sent);
-                    let shared_continue_budget_left =
-                        turn_end_forced_used < FORCED_CONTINUE_MAX;
-                    let foreshadow_continue_allowed = !behavioral_guards
-                        && !guards_disabled
-                        && shared_continue_budget_left
-                        && super::guard::should_foreshadow_continue(
-                            is_narration_reply,
-                            foreshadow_continues < FORESHADOW_CONTINUE_MAX
-                                && consecutive_foreshadow_stalls == 0,
-                            no_execution_requested,
-                            greeting_input,
-                            iteration_budget_left,
-                            wall_clock_left,
-                        );
-                    let nudge_allowed = shared_continue_budget_left
-                        && (behavioral_nudge_allowed || foreshadow_continue_allowed);
-
-                    // Agent status → latest-execution: model answered without
-                    // reading a conclusion (zero tools, or ignored mid-turn
-                    // redirect). One bounded continue under default policy.
+                    let turn_budget = super::turn_policy::TurnBudget {
+                        iteration: tool_iteration_count,
+                        max_iterations: MAX_TOOL_ITERATIONS,
+                        wall_clock_exhausted: turn_started_at.elapsed() >= turn_wall_clock_budget,
+                        truncation_retries,
+                        max_truncation_retries: 1,
+                        narration_nudges,
+                        max_narration_nudges: NARRATION_NUDGE_MAX,
+                        foreshadow_continues,
+                        max_foreshadow_continues: FORESHADOW_CONTINUE_MAX,
+                        consecutive_foreshadow_stalls,
+                        device_onboarding_redirects,
+                        max_device_onboarding_redirects: DEVICE_ONBOARDING_REDIRECT_MAX,
+                        agent_conclusion_redirect_sent,
+                        forced_continue_max: FORCED_CONTINUE_MAX,
+                    };
                     let cmds_for_redirect: Vec<&str> =
                         recently_executed_commands.iter().map(|s| s.as_str()).collect();
                     let redirect_prompt = if guards_disabled
-                        || turn_end_forced_used >= FORCED_CONTINUE_MAX
+                        || turn_budget.turn_end_forced_used() >= FORCED_CONTINUE_MAX
                     {
                         None
                     } else {
@@ -3661,97 +3677,166 @@ pub(super) fn drive_react_stream(
                             &all_round_tool_results,
                         )
                     };
-                    let conclusion_redirect_allowed =
-                        super::guard::should_redirect_agent_conclusion(
-                            agent_conclusion_redirect_sent,
-                            no_execution_requested,
-                            iteration_budget_left,
-                            wall_clock_left,
-                            redirect_prompt.is_some(),
-                        );
-                    if conclusion_redirect_allowed {
-                        if let Some(redirect) = redirect_prompt {
-                            agent_conclusion_redirect_sent = true;
-                            guard_ledger.record(
-                                super::guard::GuardKind::AgentConclusionRedirect,
-                                super::guard::GuardOutcome::Fired,
-                                tool_iteration_count + 1,
-                                "status_answer_without_conclusion",
-                            );
-                            tracing::info!(
-                                round = tool_iteration_count + 1,
-                                chars = raw_response.chars().count(),
-                                "Agent status answer without conclusion — bounded redirect once"
-                            );
-                            yield AgentEvent::progress(
-                                "Retrying — agent conclusion not read yet...".to_string(),
-                                "executing",
-                                0,
-                            );
-                            let said = remove_tool_calls_from_response(&raw_response);
-                            // Do NOT overwrite nudge_saved_narration — redirects
-                            // must not pollute DegenerateRestore's restore source.
-                            {
-                                let mut state = internal_state.write().await;
-                                if let Some(prev) = transient_guard_assistant.take() {
-                                    state.pop_trailing_transient_assistant(&prev);
-                                }
-                                state.push_message(AgentMessage::assistant(&said));
-                            }
-                            transient_guard_assistant = Some(said);
-                            tool_iteration_count += 1;
-                            agent_conclusion_redirect_pending = Some(redirect);
-                            let has_shell = llm_interface
-                                .get_tool_definitions()
-                                .await
-                                .iter()
-                                .any(|t| t.name == "shell");
-                            forced_tool_choice_pending = Some(if has_shell {
-                                neomind_core::llm::backend::ToolChoice::Named("shell".to_string())
-                            } else {
-                                neomind_core::llm::backend::ToolChoice::Required
-                            });
-                            yield AgentEvent::IntermediateEnd;
-                            continue 'multi_round_loop;
-                        }
-                    }
-
                     let onboarding_prompt = if guards_disabled
-                        || turn_end_forced_used >= FORCED_CONTINUE_MAX
+                        || turn_budget.turn_end_forced_used() >= FORCED_CONTINUE_MAX
                     {
                         None
                     } else {
                         build_device_onboarding_redirect(&user_message, &cmds_for_redirect)
                     };
-                    let onboarding_redirect_allowed =
-                        super::guard::should_redirect_device_onboarding(
-                            device_onboarding_redirects >= DEVICE_ONBOARDING_REDIRECT_MAX,
-                            no_execution_requested,
-                            iteration_budget_left,
-                            wall_clock_left,
-                            onboarding_prompt.is_some(),
-                        );
-                    if onboarding_redirect_allowed {
-                        if let Some(redirect) = onboarding_prompt {
-                            device_onboarding_redirects += 1;
-                            guard_ledger.record(
-                                super::guard::GuardKind::DeviceOnboardingRedirect,
-                                super::guard::GuardOutcome::Fired,
-                                tool_iteration_count + 1,
-                                "onboarding_answer_without_create",
-                            );
+                    let has_shell_tool = llm_interface
+                        .get_tool_definitions()
+                        .await
+                        .iter()
+                        .any(|t| t.name == "shell");
+                    let native_tools = llm_interface.supports_native_tools().await;
+                    let policy_cfg = super::turn_policy::GuardPolicy {
+                        behavioral_guards,
+                        guards_disabled,
+                        no_execution_requested,
+                        greeting_input,
+                        native_tools,
+                        prefers_chinese: crate::agent::text_prefers_chinese(&user_message),
+                        task_state_primary_signal: true,
+                    };
+                    let (ts_active_unfinished, ts_unknown_current) = {
+                        let st = internal_state.read().await;
+                        let active = st.task_state.status == crate::agent::task_continuity::TaskStatus::Active
+                            && (st.task_state.next_action.is_some()
+                                || st.task_state.operations.iter().any(|op| {
+                                    op.origin_turn_id == current_turn_id
+                                        && matches!(
+                                            op.status,
+                                            crate::agent::task_continuity::OperationStatus::Prepared
+                                                | crate::agent::task_continuity::OperationStatus::Running
+                                        )
+                                }));
+                        let cur_op_id = st.task_state.current_operation_id.as_str();
+                        let unknown = st.task_state.operation(cur_op_id).is_some_and(|op| {
+                            op.status == crate::agent::task_continuity::OperationStatus::Unknown
+                        });
+                        (active, unknown)
+                    };
+                    let trimmed_reply = raw_response.trim();
+                    let is_clarifying_q = trimmed_reply.ends_with('?') || trimmed_reply.ends_with('？');
+                    let undelivered_action = !guards_disabled
+                        && !no_execution_requested
+                        && !greeting_input
+                        && !is_clarifying_q
+                        && trimmed_reply.chars().count() < 260
+                        && super::intent::build_incomplete_action_note_with_results(
+                            &user_message,
+                            &cmds_for_redirect,
+                            &successful_mutations,
+                            &all_round_tool_results,
+                        )
+                        .is_some();
+                    let task_view = super::turn_policy::TaskStateView {
+                        has_active_unfinished_op: !no_execution_requested
+                            && !greeting_input
+                            && !is_clarifying_q
+                            && (ts_active_unfinished || undelivered_action),
+                        has_successful_mutations: !successful_mutations.is_empty(),
+                        any_failed_tool_call,
+                        has_unknown_current_op: ts_unknown_current,
+                    };
+                    let no_tool_obs = super::turn_policy::NoToolObservation {
+                        is_narration_reply,
+                        is_degenerate_output: is_degenerate_final_output(&raw_response),
+                        round_is_nudge,
+                        has_saved_nudge_narration: nudge_saved_narration
+                            .as_deref()
+                            .is_some_and(|s| !s.trim().is_empty()),
+                        has_shell_tool,
+                        conclusion_redirect_prompt: redirect_prompt,
+                        onboarding_redirect_prompt: onboarding_prompt,
+                    };
+                    let decision = super::turn_policy::decide_no_tool(
+                        &no_tool_obs,
+                        &turn_budget,
+                        &task_view,
+                        &policy_cfg,
+                        &user_message,
+                        &raw_response,
+                    );
+                    let mut post_mutation_summary_requested = false;
+                    let mut label_allowed_from_policy = false;
+
+                    // Record ledger events except DegenerateRestore/NarrationLabel if a
+                    // restore triggers a fresh label evaluation on the restored text below.
+                    let is_restore = matches!(
+                        decision.action,
+                        super::turn_policy::NextAction::RestoreDegenerateNudge
+                    );
+                    for (kind, outcome, reason) in &decision.ledger_events {
+                        if is_restore && matches!(kind, super::guard::GuardKind::NarrationLabel) {
+                            continue;
+                        }
+                        if matches!(kind, super::guard::GuardKind::NarrationLabel)
+                            && *outcome == super::guard::GuardOutcome::Fired
+                        {
+                            label_allowed_from_policy = true;
+                        }
+                        guard_ledger.record(*kind, *outcome, tool_iteration_count + 1, reason);
+                    }
+
+                    match decision.action {
+                        super::turn_policy::NextAction::ForceToolRound {
+                            kind,
+                            tool_choice,
+                            directive,
+                            reason: _,
+                            save_as_nudge_source,
+                        } => {
+                            let (progress_msg, log_msg) = match kind {
+                                super::guard::GuardKind::AgentConclusionRedirect => {
+                                    agent_conclusion_redirect_sent = true;
+                                    agent_conclusion_redirect_pending = Some(directive);
+                                    (
+                                        "Retrying — agent conclusion not read yet...",
+                                        "Agent status answer without conclusion — bounded redirect once",
+                                    )
+                                }
+                                super::guard::GuardKind::DeviceOnboardingRedirect => {
+                                    device_onboarding_redirects += 1;
+                                    device_onboarding_redirect_pending = Some(directive);
+                                    (
+                                        "Retrying — device not created yet...",
+                                        "Guided onboarding answer without create — bounded redirect once",
+                                    )
+                                }
+                                super::guard::GuardKind::ForeshadowContinue => {
+                                    foreshadow_continues += 1;
+                                    consecutive_foreshadow_stalls += 1;
+                                    narration_nudge_pending = Some(directive);
+                                    (
+                                        "Retrying — promised action was not executed...",
+                                        "Foreshadow without tool — bounded foreshadow continue",
+                                    )
+                                }
+                                _ => {
+                                    narration_nudges += 1;
+                                    narration_nudge_pending = Some(directive);
+                                    (
+                                        "Retrying — promised action was not executed...",
+                                        "Narration without tool call — nudging once",
+                                    )
+                                }
+                            };
                             tracing::info!(
                                 round = tool_iteration_count + 1,
                                 chars = raw_response.chars().count(),
-                                "Guided onboarding answer without create — bounded redirect once"
+                                "{log_msg}"
                             );
                             yield AgentEvent::progress(
-                                "Retrying — device not created yet...".to_string(),
+                                progress_msg.to_string(),
                                 "executing",
                                 0,
                             );
                             let said = remove_tool_calls_from_response(&raw_response);
-                            // Do NOT overwrite nudge_saved_narration (see above).
+                            if save_as_nudge_source {
+                                nudge_saved_narration = Some(said.clone());
+                            }
                             {
                                 let mut state = internal_state.write().await;
                                 if let Some(prev) = transient_guard_assistant.take() {
@@ -3761,232 +3846,66 @@ pub(super) fn drive_react_stream(
                             }
                             transient_guard_assistant = Some(said);
                             tool_iteration_count += 1;
-                            device_onboarding_redirect_pending = Some(redirect);
-                            let has_shell = llm_interface
-                                .get_tool_definitions()
-                                .await
-                                .iter()
-                                .any(|t| t.name == "shell");
-                            forced_tool_choice_pending = Some(if has_shell {
-                                neomind_core::llm::backend::ToolChoice::Named("shell".to_string())
-                            } else {
-                                neomind_core::llm::backend::ToolChoice::Required
-                            });
-                            yield AgentEvent::IntermediateEnd;
+                            forced_tool_choice_pending = tool_choice;
+                            yield AgentEvent::TransientIntermediateEnd;
                             continue 'multi_round_loop;
                         }
-                    }
-
-                    if !nudge_allowed && is_narration_reply {
-                        let (kind, outcome, reason) = if guards_disabled {
-                            (
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Suppressed,
-                                "guard_mode_off",
-                            )
-                        } else if no_execution_requested {
-                            (
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Suppressed,
-                                "plan_only",
-                            )
-                        } else if !behavioral_guards {
-                            let reason = if !shared_continue_budget_left {
-                                "shared_budget_exhausted"
-                            } else if consecutive_foreshadow_stalls > 0 {
-                                "consecutive_stall"
-                            } else if foreshadow_continues >= FORESHADOW_CONTINUE_MAX {
-                                "budget_exhausted"
-                            } else if greeting_input {
-                                "greeting_input"
-                            } else if !iteration_budget_left {
-                                "iteration_cap"
-                            } else {
-                                "wall_clock"
-                            };
-                            (
-                                super::guard::GuardKind::ForeshadowContinue,
-                                super::guard::GuardOutcome::Skipped,
-                                reason,
-                            )
-                        } else if narration_nudges >= NARRATION_NUDGE_MAX {
-                            (
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Skipped,
-                                "budget_exhausted",
-                            )
-                        } else if !iteration_budget_left {
-                            (
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Skipped,
-                                "iteration_cap",
-                            )
-                        } else {
-                            (
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Skipped,
-                                "wall_clock",
-                            )
-                        };
-                        guard_ledger.record(kind, outcome, tool_iteration_count + 1, reason);
-                    }
-                    if nudge_allowed {
-                        if foreshadow_continue_allowed {
-                            guard_ledger.record(
-                                super::guard::GuardKind::ForeshadowContinue,
-                                super::guard::GuardOutcome::Fired,
-                                tool_iteration_count + 1,
-                                "foreshadow_without_tool",
-                            );
-                            foreshadow_continues += 1;
-                            consecutive_foreshadow_stalls += 1;
-                            tracing::info!(
-                                round = tool_iteration_count + 1,
-                                chars = raw_response.chars().count(),
-                                "Foreshadow without tool — bounded foreshadow continue"
-                            );
-                        } else {
-                            guard_ledger.record(
-                                super::guard::GuardKind::NarrationNudge,
-                                super::guard::GuardOutcome::Fired,
-                                tool_iteration_count + 1,
-                                "promise_without_action",
-                            );
-                            narration_nudges += 1;
-                            tracing::info!(
-                                round = tool_iteration_count + 1,
-                                chars = raw_response.chars().count(),
-                                "Narration without tool call — nudging once"
-                            );
-                        }
-                        yield AgentEvent::progress(
-                            "Retrying — promised action was not executed...".to_string(),
-                            "executing",
-                            0,
-                        );
-                        // The narration was already streamed to the user; record
-                        // it so the retry round sees what was said.
-                        let said = remove_tool_calls_from_response(&raw_response);
-                        // Keep it as the restore source in case the nudged
-                        // round degenerates (bare `[]`).
-                        nudge_saved_narration = Some(said.clone());
-                        {
-                            let mut state = internal_state.write().await;
-                            if let Some(prev) = transient_guard_assistant.take() {
-                                state.pop_trailing_transient_assistant(&prev);
+                        super::turn_policy::NextAction::RestoreDegenerateNudge => {
+                            if let Some(restored) = nudge_saved_narration.take() {
+                                if restored.trim().is_empty() {
+                                    tracing::warn!(
+                                        "Post-nudge round degenerated, but the saved narration cleaned to empty — falling through to the retry path"
+                                    );
+                                } else {
+                                    tracing::warn!(
+                                        restored_chars = restored.chars().count(),
+                                        degenerate_chars = raw_response.chars().count(),
+                                        "Post-nudge round degenerated to an empty JSON container — restoring the pre-nudge narration as the final reply"
+                                    );
+                                    raw_response = restored;
+                                }
                             }
-                            state.push_message(AgentMessage::assistant(&said));
-                        }
-                        transient_guard_assistant = Some(said);
-                        tool_iteration_count += 1;
-                        // One language per turn: prefer the user's language
-                        // when Chinese so a small model's English narration
-                        // doesn't lock the retry into English.
-                        let nudge_lang_hint = if crate::agent::text_prefers_chinese(&user_message) {
-                            user_message.as_str()
-                        } else {
-                            raw_response.as_str()
-                        };
-                        let native_tools = llm_interface.supports_native_tools().await;
-                        narration_nudge_pending = Some(
-                            crate::agent::narration_nudge_prompt_for_mode(
-                                nudge_lang_hint,
-                                native_tools,
-                            )
-                            .to_string(),
-                        );
-                        if !no_execution_requested && !greeting_input && !guards_disabled {
-                            forced_tool_choice_pending =
-                                Some(neomind_core::llm::backend::ToolChoice::Required);
-                        }
-                        yield AgentEvent::IntermediateEnd;
-                        continue 'multi_round_loop;
-                    }
-
-                    // === RECOVERY: post-nudge degenerate round — restore the narration ===
-                    // The nudged round answered the "output the tool calls"
-                    // directive with a bare empty JSON container instead of
-                    // either a tool call or a real final answer (live
-                    // 2026-10-20: the nudged round's entire output was `[]`).
-                    // The narration recorded before the nudge was already a
-                    // complete streamed reply — restore it deterministically,
-                    // with no extra LLM call, so the turn keeps the real
-                    // answer instead of a 2-char `[]`. Runs BEFORE the
-                    // promise backstop so a restored promise-shaped narration
-                    // still gets its progress label.
-                    //
-                    // Scoped to the NUDGE round only: a LATER round (after the
-                    // nudge recovered real tool calls and they executed) can
-                    // also end degenerate, and restoring the round-1 narration
-                    // there would discard the tool results and resurrect a
-                    // promise as the final answer — the exact failure the
-                    // guard exists to prevent. Later rounds go through the
-                    // no-thinking retry / summary paths instead.
-                    if round_is_nudge && is_degenerate_final_output(&raw_response) {
-                        if let Some(restored) = nudge_saved_narration.take() {
-                            if restored.trim().is_empty() {
-                                tracing::warn!(
-                                    "Post-nudge round degenerated, but the saved narration cleaned to empty — falling through to the retry path"
+                            let label_narration =
+                                crate::agent::is_narration_without_action(&raw_response);
+                            label_allowed_from_policy = !guards_disabled
+                                && super::guard::should_label_narration(
+                                    label_narration,
+                                    no_execution_requested,
+                                    greeting_input,
                                 );
-                            } else {
-                                tracing::warn!(
-                                    restored_chars = restored.chars().count(),
-                                    degenerate_chars = raw_response.chars().count(),
-                                    "Post-nudge round degenerated to an empty JSON container — restoring the pre-nudge narration as the final reply"
-                                );
+                            if label_narration {
                                 guard_ledger.record(
-                                    super::guard::GuardKind::DegenerateRestore,
-                                    super::guard::GuardOutcome::Fired,
+                                    super::guard::GuardKind::NarrationLabel,
+                                    if label_allowed_from_policy {
+                                        super::guard::GuardOutcome::Fired
+                                    } else {
+                                        super::guard::GuardOutcome::Suppressed
+                                    },
                                     tool_iteration_count + 1,
-                                    "nudge_round_degenerate",
+                                    if label_allowed_from_policy {
+                                        "turn_ends_on_promise"
+                                    } else if guards_disabled {
+                                        "guard_mode_off"
+                                    } else if no_execution_requested {
+                                        "plan_only"
+                                    } else {
+                                        "greeting_input"
+                                    },
                                 );
-                                raw_response = restored;
                             }
+                            post_mutation_summary_requested =
+                                label_allowed_from_policy && !successful_mutations.is_empty();
                         }
+                        super::turn_policy::NextAction::FinalizeWithSummary {
+                            reason: super::turn_policy::FinalizeReason::PostMutationSummary,
+                        } => {
+                            post_mutation_summary_requested = true;
+                        }
+                        _ => {}
                     }
-
-                    // === TURN-END PROMISE BACKSTOP ===
-                    // The narration guard above could not fire (nudge budget
-                    // spent, iteration cap, or wall clock) yet the final reply
-                    // STILL ends on an action promise. Accept it — but LABEL it:
-                    // a bare "Let me proceed with the installation:" as the last
-                    // message reads to the user like the task finished silently.
-                    // Emitted as a SystemNote event (rendered as a callout,
-                    // persisted on the message) — NOT merged into the reply
-                    // text (user feedback 2026-10-10).
-                    //
-                    // Suppressed when the user asked for a plan only: that
-                    // promise-shaped reply is the requested output, not a
-                    // failed turn.
-                    let label_narration = crate::agent::is_narration_without_action(&raw_response);
-                    let label_allowed = !guards_disabled
-                        && super::guard::should_label_narration(
-                            label_narration,
-                            no_execution_requested,
-                            greeting_input,
-                        );
-                    if label_narration {
-                        guard_ledger.record(
-                            super::guard::GuardKind::NarrationLabel,
-                            if label_allowed {
-                                super::guard::GuardOutcome::Fired
-                            } else {
-                                super::guard::GuardOutcome::Suppressed
-                            },
-                            tool_iteration_count + 1,
-                            if label_allowed {
-                                "turn_ends_on_promise"
-                            } else if guards_disabled {
-                                "guard_mode_off"
-                            } else if no_execution_requested {
-                                "plan_only"
-                            } else {
-                                "greeting_input"
-                            },
-                        );
-                    }
+                    let label_allowed = label_allowed_from_policy;
                     let mut recovered_foreshadow_via_summary = false;
-                    if label_allowed && !successful_mutations.is_empty() {
+                    if post_mutation_summary_requested {
                         let summary_base = if crate::agent::text_prefers_chinese(&user_message) {
                             "工具调用阶段已结束。请严格基于上方已执行的工具结果，直接用中文简明总结已经完成的操作、关键返回数据，以及尚未验证或未完成的部分。不要承诺后续工具调用，也不要输出 JSON 或工具调用。"
                         } else {
@@ -4024,7 +3943,7 @@ pub(super) fn drive_react_stream(
                                     mutations = successful_mutations.len(),
                                     "Foreshadow stall after completed mutations recovered via tool-free summary"
                                 );
-                                yield AgentEvent::IntermediateEnd;
+                                yield AgentEvent::TransientIntermediateEnd;
                                 raw_response = cleaned.clone();
                                 buffer = cleaned.clone();
                                 yielded_up_to = buffer.len();

@@ -201,6 +201,25 @@ describe('useChatStream', () => {
     expect(result.thinking).toBeUndefined()
   })
 
+  it('transient intermediate_end discards bare-promise prose without polluting roundContents', async () => {
+    const onEnd = vi.fn()
+    render(<Harness onEnd={onEnd} />)
+
+    act(() => latest.beginTurn())
+    await act(async () => {
+      emit({ type: 'Content', content: 'Let me check that right away.', sessionId: 's1' })
+      emit({ type: 'intermediate_end', transient: true, sessionId: 's1' })
+      emit({ type: 'ToolCallStart', tool: 'shell', arguments: { command: 'neomind device list' }, sessionId: 's1' })
+      emit({ type: 'ToolCallEnd', tool: 'shell', result: 'ok', success: true, sessionId: 's1' })
+      emit({ type: 'Content', content: 'Found 2 devices.', sessionId: 's1' })
+      emit({ type: 'end', sessionId: 's1' })
+    })
+
+    const result = onEnd.mock.calls[0][0] as StreamEndResult
+    expect(result.content).toBe('Found 2 devices.')
+    expect(result.roundContents).toBeUndefined()
+  })
+
   it('session filter: events from another session are dropped; control-plane events pass', async () => {
     const onEnd = vi.fn()
     const onRawEvent = vi.fn()

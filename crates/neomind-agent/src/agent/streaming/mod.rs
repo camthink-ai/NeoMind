@@ -28,6 +28,7 @@ mod stream_multimodal;
 mod thinking;
 mod tool_detect;
 mod tool_exec;
+mod turn_policy;
 
 // Re-exports from neomind_core
 pub use neomind_core::llm::compaction::{CompactionConfig, MessagePriority};

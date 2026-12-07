@@ -2001,6 +2001,9 @@ fn agent_event_to_json(event: &AgentEvent) -> Value {
         }),
         AgentEvent::Plan { step, stage } => json!({ "type": "Plan", "step": step, "stage": stage }),
         AgentEvent::IntermediateEnd => json!({ "type": "intermediate_end" }),
+        AgentEvent::TransientIntermediateEnd => {
+            json!({ "type": "intermediate_end", "transient": true })
+        }
         AgentEvent::End { prompt_tokens, .. } => {
             let mut v = json!({ "type": "end" });
             if let Some(pt) = prompt_tokens {

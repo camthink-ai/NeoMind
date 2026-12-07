@@ -214,9 +214,13 @@ async fn default_chat_ends_repeated_guide_loads_but_allows_new_guides() {
 #[tokio::test]
 async fn text_path_foreshadow_continue_once_then_no_result_note() {
     let narration = "好的，我现在使用 echo 工具来处理。";
+    let retry_1 = "Let me check the echo tool now.";
+    let retry_2 = "I will run the echo command shortly.";
     let still_foreshadow = "I'll try fetching the result next.";
     let rt = MockLlmRuntime::new(vec![
         MockResponse::text(narration),
+        MockResponse::text(retry_1),
+        MockResponse::text(retry_2),
         MockResponse::text(still_foreshadow),
     ]);
     let (iface, state, registry) = harness(&rt);
@@ -237,8 +241,8 @@ async fn text_path_foreshadow_continue_once_then_no_result_note() {
 
     assert_eq!(
         rt.call_count(),
-        2,
-        "default chat must bounded-continue once on foreshadow-only"
+        4,
+        "default chat must bounded-continue up to FORESHADOW_CONTINUE_MAX (3 retries -> 4 calls)"
     );
     assert!(
         !has_tool_call_start(&events, "echo"),
@@ -403,6 +407,8 @@ async fn tools_then_foreshadow_twice_ends_with_no_result_note() {
             serde_json::json!({ "msg": "irrelevant search hit" }),
         ),
         MockResponse::text("I'll try fetching the weather for you."),
+        MockResponse::text("Let me call the weather tool now."),
+        MockResponse::text("I will call the weather tool shortly."),
         MockResponse::text(second),
     ]);
     let (iface, state, registry) = harness(&rt);
@@ -423,8 +429,8 @@ async fn tools_then_foreshadow_twice_ends_with_no_result_note() {
 
     assert_eq!(
         rt.call_count(),
-        3,
-        "tool + foreshadow + one continue only; got {}",
+        5,
+        "tool + foreshadow + FORESHADOW_CONTINUE_MAX (3 retries -> 5 calls); got {}",
         rt.call_count()
     );
     let guard = state.read().await;
@@ -1628,6 +1634,7 @@ mod multimodal_shell_deny {
                     }),
                 ],
                 error_msg: None,
+                finish_reason: None,
                 append_tool_calls_to_text: false,
             },
             MockResponse::text("").with_thinking("thinking through results..."),
@@ -2431,11 +2438,15 @@ async fn foreshadow_continue_pops_transient_promise_from_memory() {
     );
     drop(guard_a);
 
-    // Case B: foreshadow -> foreshadow -> only the final assistant turn persists.
+    // Case B: consecutive foreshadows through budget exhaustion -> only the final assistant turn persists.
     let first = "I'll check the device state now.";
+    let retry_1 = "I will check the device status right away.";
+    let retry_2 = "Let me check the device parameters next.";
     let second = "Let me check the device state now.";
     let rt_b = MockLlmRuntime::new(vec![
         MockResponse::text(first),
+        MockResponse::text(retry_1),
+        MockResponse::text(retry_2),
         MockResponse::text(second),
     ]);
     let (iface_b, state_b, registry_b) = harness(&rt_b);
