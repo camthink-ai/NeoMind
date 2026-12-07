@@ -450,7 +450,7 @@ pub async fn run_device_type_cmd(
     use crate::device::*;
 
     let response = match cmd {
-        DeviceTypeCommand::List => list_device_types(&client).await?,
+        DeviceTypeCommand::List { full } => list_device_types(&client, full).await?,
         DeviceTypeCommand::Get { id } => get_device_type(&client, &id).await?,
         DeviceTypeCommand::Create {
             id_pos,

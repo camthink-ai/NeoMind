@@ -1381,10 +1381,57 @@ pub async fn control_device(
     Ok(CliResponse::success(data, msg))
 }
 
-/// List device types
-pub async fn list_device_types(client: &ApiClient) -> Result<CliResponse> {
+fn compact_device_types_payload(data: serde_json::Value) -> serde_json::Value {
+    let Some(types) = data.get("device_types").and_then(|v| v.as_array()) else {
+        return data;
+    };
+    let compact: Vec<serde_json::Value> = types
+        .iter()
+        .map(|item| {
+            let metrics = item.get("metrics").and_then(|v| v.as_array());
+            let commands = item.get("commands").and_then(|v| v.as_array());
+            let metric_fields: Vec<serde_json::Value> = metrics
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|m| m.get("name").and_then(|n| n.as_str()).map(|s| json!(s)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let command_names: Vec<serde_json::Value> = commands
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|c| c.get("name").and_then(|n| n.as_str()).map(|s| json!(s)))
+                        .collect()
+                })
+                .unwrap_or_default();
+            let mut obj = serde_json::Map::new();
+            for key in ["device_type", "name", "description", "categories", "mode"] {
+                if let Some(v) = item.get(key) {
+                    obj.insert(key.to_string(), v.clone());
+                }
+            }
+            obj.insert("metrics_count".to_string(), json!(metrics.map(|a| a.len()).unwrap_or(0)));
+            obj.insert("metric_fields".to_string(), json!(metric_fields));
+            obj.insert("commands_count".to_string(), json!(commands.map(|a| a.len()).unwrap_or(0)));
+            obj.insert("command_names".to_string(), json!(command_names));
+            serde_json::Value::Object(obj)
+        })
+        .collect();
+    json!({
+        "count": compact.len(),
+        "device_types": compact,
+    })
+}
+
+/// List device types (compact by default so all types fit in one view).
+pub async fn list_device_types(client: &ApiClient, full: bool) -> Result<CliResponse> {
     let data = client.get("/device-types").await?;
-    Ok(CliResponse::success(data, "Device types listed"))
+    let payload = if full {
+        data
+    } else {
+        compact_device_types_payload(data)
+    };
+    Ok(CliResponse::success(payload, "Device types listed"))
 }
 
 /// Get device type by ID
@@ -3143,5 +3190,42 @@ mod tests {
             .map(|d| d["id"].as_str().unwrap())
             .collect();
         assert_eq!(first_two, vec!["chiller-168", "valve-174"]);
+    }
+
+    #[test]
+    fn compact_device_types_payload_strips_verbose_schemas_and_preserves_summary() {
+        let raw = json!({
+            "device_types": [
+                {
+                    "device_type": "ne101_camera",
+                    "name": "CamThink NE101",
+                    "description": "Low-power camera",
+                    "categories": ["Camera", "Sensing"],
+                    "mode": "full",
+                    "metrics": [
+                        {"name": "ts", "display_name": "Timestamp", "data_type": "Integer"},
+                        {"name": "values.battery", "display_name": "Battery", "data_type": "Integer", "unit": "%"}
+                    ],
+                    "commands": [
+                        {"name": "capture", "display_name": "Capture", "parameters": []}
+                    ],
+                    "uplink_samples": [{"huge": "blob"}]
+                }
+            ]
+        });
+        let compact = compact_device_types_payload(raw);
+        assert_eq!(compact["count"], 1);
+        let entry = &compact["device_types"][0];
+        assert_eq!(entry["device_type"], "ne101_camera");
+        assert_eq!(entry["name"], "CamThink NE101");
+        assert_eq!(entry["description"], "Low-power camera");
+        assert_eq!(entry["categories"], json!(["Camera", "Sensing"]));
+        assert_eq!(entry["metrics_count"], 2);
+        assert_eq!(entry["metric_fields"], json!(["ts", "values.battery"]));
+        assert_eq!(entry["commands_count"], 1);
+        assert_eq!(entry["command_names"], json!(["capture"]));
+        assert!(entry.get("metrics").is_none());
+        assert!(entry.get("commands").is_none());
+        assert!(entry.get("uplink_samples").is_none());
     }
 }

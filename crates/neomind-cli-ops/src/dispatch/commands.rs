@@ -1087,13 +1087,18 @@ pub enum DraftCommand {
 /// Device type subcommands.
 #[derive(Subcommand, Debug)]
 pub enum DeviceTypeCommand {
-    /// List all device types.
+    /// List all device types (compact summary by default).
     ///
-    /// Shows all registered device types including built-in and custom ones.
-    /// Use this before `device create` to pick the right --device-type value.
+    /// Shows all registered device types including built-in and custom ones,
+    /// with metric field names and command names. Use `device types get <ID>`
+    /// or `--full` for full metric/command schema definitions.
     ///
     /// Example: `neomind device types list`
-    List,
+    List {
+        /// Include full metric and command schema definitions for every type.
+        #[arg(long, visible_alias = "verbose")]
+        full: bool,
+    },
     /// Get device type details.
     ///
     /// Shows metrics, commands, and sample data for a device type.

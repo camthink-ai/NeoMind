@@ -572,9 +572,11 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
         args.push("--reasoning-budget".into());
         args.push(b.to_string());
     }
+    // Do not force `--ckpt-interval`: on <= 4 GB hosts (e.g. RK3572),
+    // librknn3_api_rkcp's SAVE_CHECKPOINT leaks host RAM per checkpoint, and
+    // neomind-rkllm-server v0.5.1+ automatically disables checkpoints there
+    // only when `--ckpt-interval` is omitted.
     args.extend([
-        "--ckpt-interval".into(),
-        "2048".into(),
         "--default-max-tokens".into(),
         "4096".into(),
     ]);
@@ -784,7 +786,8 @@ mod tests {
         assert!(joined.contains("--model-alias Spark-X2.6-1.7B --thinking on"));
         assert!(joined.contains("--temp 0.60 --top-p 0.85 --top-k 20"));
         assert!(joined.contains("--reasoning-budget 1536"));
-        assert!(joined.contains("--ckpt-interval 2048 --default-max-tokens 4096"));
+        assert!(joined.contains("--default-max-tokens 4096"));
+        assert!(!joined.contains("--ckpt-interval"));
     }
 
     #[test]

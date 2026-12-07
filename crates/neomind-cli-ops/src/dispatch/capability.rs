@@ -217,7 +217,7 @@ fn classify_device(device_cmd: &DeviceCommand) -> CliSideEffect {
         | DeviceCommand::History { .. }
         | DeviceCommand::WebhookUrl { .. } => ProvenReadOnly,
         DeviceCommand::Types {
-            type_cmd: DeviceTypeCommand::List | DeviceTypeCommand::Get { .. },
+            type_cmd: DeviceTypeCommand::List { .. } | DeviceTypeCommand::Get { .. },
         }
         | DeviceCommand::Drafts {
             draft_cmd: DraftCommand::List { .. } | DraftCommand::Get { .. },
