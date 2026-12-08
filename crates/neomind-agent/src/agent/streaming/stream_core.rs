@@ -975,6 +975,14 @@ pub(super) fn drive_react_stream(
                         // builder as the initial call. Outer builder may
                         // auto-recover once before marking drop.
                         let (compacted, outer_feedback_dropped) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
+                        // Keep the per-turn skill dedupe honest: a guide whose body
+                        // no longer reaches the model (compacted/evicted) must be
+                        // re-served in full on the next `load`, not acked.
+                        if !guide_recovery_this_round {
+                            turn_loaded_skills.retain_visible(
+                                &crate::toolkit::skill_tool::TurnLoadedSkills::visible_guide_keys(&compacted),
+                            );
+                        }
                         if outer_feedback_dropped {
                             // Tool-capable request follows: feed the assemble gate so tools
                             // are refused when the newest tool feedback was evicted (the inner
@@ -2898,7 +2906,12 @@ pub(super) fn drive_react_stream(
                                 &real_name, output,
                             )
                         );
-                        round_had_skill |= real_name == "skill";
+                        let is_skill_mutation = real_name == "skill"
+                            && matches!(
+                                exec_arguments.get("action").and_then(|v| v.as_str()),
+                                Some("create" | "update" | "delete")
+                            );
+                        round_had_skill |= real_name == "skill" && !is_skill_mutation;
                         if succeeded {
                             if !matches!(real_name.as_str(), "file_write" | "file_edit") {
                                 round_had_verified_success = true;
@@ -2914,7 +2927,7 @@ pub(super) fn drive_react_stream(
                                     }
                                 }
                             }
-                            if real_name == "skill" {
+                            if real_name == "skill" && !is_skill_mutation {
                                 round_had_skill = true;
                                 if let Ok(output) = &execution.result {
                                     skill_exploration.observe(&exec_arguments, &output.data);
@@ -2930,7 +2943,8 @@ pub(super) fn drive_react_stream(
                                 };
                                 round_other_progress |= seen_non_skill_outcomes.insert(progress_key);
                                 round_had_successful_mutation |= (real_name == "shell" && super::intent::is_mutation_command(&command.to_lowercase()))
-                                    || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit");
+                                    || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit")
+                                    || is_skill_mutation;
                             }
                         }
                         round_has_errors |= !succeeded;
@@ -3519,11 +3533,15 @@ pub(super) fn drive_react_stream(
                         }
 
                         let mut final_content = String::new();
-                        // Build compact history for the summary call
-                        let summary_history: Vec<neomind_core::Message> = if skill_exploration_exhausted {
+                        // Build compact history for the summary call. Even when the
+                        // guide-exploration budget is exhausted the summary still
+                        // sees this turn's (masked/compacted) tool results, so the
+                        // reply can report what was actually found instead of being
+                        // generated from the bare user message alone.
+                        if skill_exploration_exhausted {
                             llm_interface.clear_skill_context().await;
-                            Vec::new()
-                        } else {
+                        }
+                        let summary_history: Vec<neomind_core::Message> = {
                             let mut state_guard = internal_state.write().await;
                             let (compacted, _) = turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, &llm_interface);
                             compacted.iter().map(|msg| msg.to_core()).collect()
@@ -4562,7 +4580,7 @@ fn failing_or_similar_shell_streak(
 /// and the standard exploration hint every `LOOP_STREAK_THRESHOLD` otherwise.
 fn shell_loop_hint(key: &str, streak: usize, round_has_errors: bool) -> Option<String> {
     if round_has_errors {
-        if streak >= 2 && streak % 2 == 0 {
+        if streak >= 2 && streak.is_multiple_of(2) {
             return Some(format!(
                 "\n\nLOOP HINT: {streak} consecutive failing \"{key}\" calls without succeeding. STOP guessing flags — run `neomind {key} --help` NOW to verify the required positional `<ID>` and exact options, pass JSON via shell `params` OR a single CLI flag (never both), or re-read the skill/original request."
             ));
@@ -4570,7 +4588,7 @@ fn shell_loop_hint(key: &str, streak: usize, round_has_errors: bool) -> Option<S
         return None;
     }
     if streak >= super::dedup::LOOP_STREAK_THRESHOLD
-        && streak % super::dedup::LOOP_STREAK_THRESHOLD == 0
+        && streak.is_multiple_of(super::dedup::LOOP_STREAK_THRESHOLD)
     {
         return Some(format!(
             "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."

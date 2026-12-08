@@ -666,9 +666,11 @@ mod tests {
 
         // Mutation already succeeded and no unfinished op -> keep ForceToolRound
         // advisory (`tool_choice: None`) so the model isn't forced into a redundant write.
-        let mut mut_done = TaskStateView::default();
-        mut_done.has_successful_mutations = true;
-        mut_done.has_active_unfinished_op = false;
+        let mut_done = TaskStateView {
+            has_successful_mutations: true,
+            has_active_unfinished_op: false,
+            ..Default::default()
+        };
         let d_done = decide_no_tool(
             &obs,
             &default_budget(),
@@ -686,9 +688,11 @@ mod tests {
         ));
 
         // Mutation succeeded earlier, but an unfinished op remains -> require tool call.
-        let mut mut_unfinished = TaskStateView::default();
-        mut_unfinished.has_successful_mutations = true;
-        mut_unfinished.has_active_unfinished_op = true;
+        let mut_unfinished = TaskStateView {
+            has_successful_mutations: true,
+            has_active_unfinished_op: true,
+            ..Default::default()
+        };
         let d_unfinished = decide_no_tool(
             &obs,
             &default_budget(),

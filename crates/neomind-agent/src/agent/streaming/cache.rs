@@ -123,7 +123,7 @@ mod tests {
         assert!(!is_tool_cacheable("shell", &rm_args));
 
         // Skills include mutations and mutable guides/search results.
-        for action in ["load", "search", "create", "update", "delete"] {
+        for action in ["list", "load", "search", "create", "update", "delete"] {
             assert!(!is_tool_cacheable(
                 "skill",
                 &serde_json::json!({"action": action})

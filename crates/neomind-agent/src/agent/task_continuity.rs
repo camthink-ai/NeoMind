@@ -5145,7 +5145,7 @@ pub fn derive_tool_capability_resolved(
             .and_then(|v| v.as_str())
             .unwrap_or("")
         {
-            "search" | "load" => ToolCapability::read_query(),
+            "list" | "search" | "load" => ToolCapability::read_query(),
             "create" | "update" | "delete" => ToolCapability::mutating_write(),
             _ => ToolCapability::mutating_unknown_sensitive(),
         },
@@ -8208,7 +8208,7 @@ mod tests {
 
     #[test]
     fn skill_tool_capability_classifies_by_action() {
-        for action in ["search", "load"] {
+        for action in ["list", "search", "load"] {
             let cap = derive_tool_capability(
                 "skill",
                 &serde_json::json!({"action": action, "query": "device"}),

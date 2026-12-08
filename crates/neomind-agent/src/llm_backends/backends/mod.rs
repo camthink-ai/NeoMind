@@ -60,6 +60,7 @@ where
 /// backend stopped with `finish_reason == "length"` (or dropped all malformed
 /// tool call arguments). Replaced by `StreamEvent::Finish` on the native event
 /// stream path.
+#[cfg(feature = "test-utils")]
 pub(crate) use neomind_core::llm::backend::FINISH_LENGTH_MARKER;
 
 /// Default pre-body retry backoff schedule for streaming requests (1s, 3s).
@@ -268,7 +269,7 @@ where
                     }
 
                     let is_retryable_status = status == reqwest::StatusCode::TOO_MANY_REQUESTS
-                        || matches!(status.as_u16(), 502 | 503 | 504);
+                        || matches!(status.as_u16(), 502..=504);
 
                     let delay = if is_retryable_status && attempt < backoffs.len() {
                         let d = if status == reqwest::StatusCode::TOO_MANY_REQUESTS {

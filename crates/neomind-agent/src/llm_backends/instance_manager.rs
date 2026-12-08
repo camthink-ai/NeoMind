@@ -1519,6 +1519,14 @@ pub fn get_instance_manager() -> Result<Arc<LlmBackendInstanceManager>, LlmError
     Ok(manager)
 }
 
+/// Return the already-installed process-global instance manager without lazily
+/// opening `data/llm_backends.redb` on disk.
+pub fn try_get_instance_manager() -> Option<Arc<LlmBackendInstanceManager>> {
+    let rwlock = INSTANCE_MANAGER.get()?;
+    let guard = rwlock.read().ok()?;
+    guard.as_ref().cloned()
+}
+
 /// Install a specific process-global instance manager, replacing any existing
 /// one.
 ///

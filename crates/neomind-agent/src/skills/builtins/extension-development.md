@@ -1,7 +1,7 @@
 ---
 id: extension-development
 summary: Write extension code from scratch.
-not_for: [installing/uninstalling from the market (extension-management)]
+not_for: [installing/uninstalling from the market (extension-management), creating/writing a user prompt skill (call skill(action="create") with YAML+Markdown directly — never neomind extension create)]
 name: Extension Development Guide
 aliases: [extension-dev]
 description: Use when the user wants to DEVELOP a custom extension — creating/building a .nep package, using the extension SDK, FFI/native extensions, capability registration, extension Rust code. Covers extension create/build/validate even without saying 'extension' (e.g. '写个自定义扩展', '开发一个 .nep'). Includes 扩展开发/构建/SDK/FFI.
@@ -19,6 +19,8 @@ anti_triggers:
 ---
 
 # extension-development
+
+NOT for creating/writing a user prompt skill (e.g. a weather or device workflow skill) — user skills are Markdown guides created directly via `skill(action="create", content="---\nid: ...\nname: ...\ndescription: ...\n---\n...")`, NOT Rust/Python extensions.
 
 Use this guide for coding a new extension, not routine installation/configuration. Inspect existing SDK examples and current ABI before writing code.
 Define the extension's commands, parameter schemas, output fields and metric provenance. Use the official SDK and package format; do not invent ABI or platform binary keys.

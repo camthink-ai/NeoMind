@@ -4,9 +4,14 @@ use super::super::types::{
 };
 use crate::agent::streaming::{CompactionConfig, MessagePriority};
 
-/// Soft occupancy watermark (% of history budget) above which an older batch of
-/// bulky tool observations is archived & masked before invoking LLM summarization.
-pub(crate) const OBS_MASK_SOFT_WATERMARK_PCT: usize = 65;
+/// High occupancy watermark (% of the window-derived history budget) above which
+/// the oldest bulky tool observations start being archived & masked. The history
+/// budget already reserves room for the system prompt, tool schemas and the
+/// response, so the conversation is allowed to fill most of the opened window.
+pub(crate) const OBS_MASK_SOFT_WATERMARK_PCT: usize = 85;
+/// Low watermark (% of history budget): progressive masking stops as soon as the
+/// window drops back under this level instead of folding everything at once.
+pub(crate) const OBS_MASK_LOW_WATERMARK_PCT: usize = 70;
 /// Minimum raw byte size before a normal `role == "tool"` observation is masked.
 pub(crate) const OBS_MASK_MIN_BYTES: usize = 1_500;
 /// Minimum raw byte size before a `skill` tool result is masked to `already_loaded`.
@@ -17,16 +22,15 @@ const MASKED_OBSERVATION_PREFIX: &str = "[masked observation:";
 /// Minimum byte length for folding prior-turn `--help` or failed tool results
 /// when transitioning to a new user turn.
 const OBS_MASK_PRIOR_NOISE_MIN_BYTES: usize = 300;
-const OBS_MASK_SMALL_MODEL_ABS_CAP: usize = 14_000;
-const OBS_MASK_MEDIUM_MODEL_ABS_CAP: usize = 20_000;
 
-/// Determine the absolute token watermark cap for reversible observation masking
-/// based on `NEOMIND_OBS_MASK_ABS_CAP` or the model's parameter scale.
+/// Optional absolute token cap for the masking watermark.
 ///
-/// Small models (≤ 4.5B, e.g. `sparkx2.6-1.7b`) declare large context windows
-/// (32K–64K) while still hitting multi-turn context degradation well below 64K.
-/// Kept at 14K (above typical single-turn working sets) so bulky outputs mask
-/// without evicting active-turn context. Returns `None` for large models or `"none"`.
+/// By default the watermark is derived purely from the opened context window
+/// (via the history budget), so a 32K/64K window is actually used instead of
+/// being folded at a fixed size. `NEOMIND_OBS_MASK_ABS_CAP=<tokens>` can still
+/// bound it (e.g. on prefill-bound edge devices); `none`/`off`/`0` disables it.
+/// The model name is accepted for call-site compatibility but no longer decides
+/// the cap.
 pub(crate) fn obs_mask_abs_cap_for_model(model_name: &str) -> Option<usize> {
     obs_mask_abs_cap_for_model_with_env(
         model_name,
@@ -49,20 +53,7 @@ fn obs_mask_abs_cap_for_model_with_env(
             }
         }
     }
-    let lower = model_name.to_ascii_lowercase();
-    for tok in lower.split(|c: char| !c.is_ascii_alphanumeric() && c != '.') {
-        if let Some(num_str) = tok.strip_suffix('b') {
-            if let Ok(params_b) = num_str.parse::<f32>() {
-                if params_b <= 4.5 {
-                    return Some(OBS_MASK_SMALL_MODEL_ABS_CAP);
-                }
-                if params_b <= 14.5 {
-                    return Some(OBS_MASK_MEDIUM_MODEL_ABS_CAP);
-                }
-                return None;
-            }
-        }
-    }
+    let _ = model_name;
     None
 }
 
@@ -107,10 +98,6 @@ fn is_maskable_tool_observation_with_min(msg: &AgentMessage, min_bytes: usize) -
         return false;
     }
     body.len() >= min_bytes
-}
-
-fn is_maskable_tool_observation(msg: &AgentMessage) -> bool {
-    is_maskable_tool_observation_with_min(msg, OBS_MASK_MIN_BYTES)
 }
 
 fn mask_single_tool_observation_with_min(
@@ -249,12 +236,19 @@ pub(crate) fn fold_prior_turn_tool_observations(
         let body = messages[idx].content.as_ref();
         let is_help = looks_like_help_tool_observation(messages, idx);
         let is_failed = looks_like_failed_tool_observation(body);
-        let min_bytes = if is_help || is_failed {
-            OBS_MASK_PRIOR_NOISE_MIN_BYTES
-        } else {
-            OBS_MASK_MIN_BYTES
-        };
-        if mask_single_tool_observation_with_min(&mut messages[idx], cache, min_bytes) {
+        // Only pure noise (`--help`, failed calls) and stale skill guides are
+        // folded at the turn boundary. Successful data results stay verbatim and
+        // are only masked by the window-derived watermark, so earlier findings
+        // remain usable in later turns.
+        let is_skill = messages[idx].tool_call_name.as_deref() == Some("skill");
+        if !(is_help || is_failed || is_skill) {
+            continue;
+        }
+        if mask_single_tool_observation_with_min(
+            &mut messages[idx],
+            cache,
+            OBS_MASK_PRIOR_NOISE_MIN_BYTES,
+        ) {
             folded += 1;
         }
     }
@@ -290,6 +284,7 @@ pub(crate) fn apply_reversible_observation_masking(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn apply_reversible_observation_masking_with_replay(
     messages: &mut [AgentMessage],
     unsummarized_start: usize,
@@ -356,10 +351,17 @@ pub(crate) fn apply_reversible_observation_masking_with_opts(
     *mask_up_to = (*mask_up_to).min(protect_from);
 
     let clamped_start = unsummarized_start.min(messages.len());
+    // Skill guides loaded in the current or immediately preceding user turn are
+    // never masked: masking them mid-task forces re-loads that only return an
+    // `already_present` ack, leaving the model without the guide body.
+    let skill_floor = protected_skill_floor(messages, clamped_start, messages.len(), 2);
     let mut total_masked = 0usize;
     if *mask_up_to > clamped_start {
-        for msg in &mut messages[clamped_start..*mask_up_to] {
-            if mask_single_tool_observation(msg, cache) {
+        for idx in clamped_start..*mask_up_to {
+            if is_protected_skill_observation(&messages[idx], idx, skill_floor) {
+                continue;
+            }
+            if mask_single_tool_observation(&mut messages[idx], cache) {
                 total_masked += 1;
             }
         }
@@ -369,43 +371,59 @@ pub(crate) fn apply_reversible_observation_masking_with_opts(
         .iter()
         .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
         .sum();
-    let pct_mark = (history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT)) / 100;
-    let watermark = obs_mask_abs_cap.map_or(pct_mark, |cap| pct_mark.min(cap));
+    let (watermark, low_watermark) = masking_watermarks(history_budget, obs_mask_abs_cap);
     let batch_start = (*mask_up_to).max(clamped_start);
 
-    if history_budget > 0
-        && tokens_after_existing > watermark
-        && protect_from > batch_start
-        && messages[batch_start..protect_from]
-            .iter()
-            .any(is_maskable_tool_observation)
-    {
+    if history_budget > 0 && tokens_after_existing > watermark && protect_from > batch_start {
+        // Progressive, oldest-first: fold only as many observations as needed
+        // to get back under the low watermark, keeping the rest verbatim.
         let old_up_to = *mask_up_to;
-        *mask_up_to = protect_from;
+        let mut tokens = tokens_after_existing;
         let mut newly_masked = 0usize;
-        for msg in &mut messages[batch_start..protect_from] {
-            if mask_single_tool_observation(msg, cache) {
+        let mut last_masked: Option<usize> = None;
+        for idx in batch_start..protect_from {
+            if tokens <= low_watermark {
+                break;
+            }
+            if is_protected_skill_observation(&messages[idx], idx, skill_floor) {
+                continue;
+            }
+            let before = estimate_message_tokens_for_replay(&messages[idx], replay_reasoning);
+            if mask_single_tool_observation(&mut messages[idx], cache) {
+                let after = estimate_message_tokens_for_replay(&messages[idx], replay_reasoning);
+                tokens = tokens.saturating_sub(before).saturating_add(after);
                 newly_masked += 1;
+                last_masked = Some(idx);
             }
         }
-        total_masked += newly_masked;
-        let tokens_after: usize = messages[clamped_start..]
-            .iter()
-            .map(|m| estimate_message_tokens_for_replay(m, replay_reasoning))
-            .sum();
-        tracing::info!(
-            category = "context",
-            old_up_to,
-            new_up_to = *mask_up_to,
-            newly_masked,
-            tokens_before = tokens_after_existing,
-            tokens_after,
-            watermark,
-            "reversible_observation_mask_batch"
-        );
+        if let Some(last) = last_masked {
+            *mask_up_to = (last + 1).min(protect_from).max(old_up_to);
+            total_masked += newly_masked;
+            tracing::info!(
+                category = "context",
+                old_up_to,
+                new_up_to = *mask_up_to,
+                newly_masked,
+                tokens_before = tokens_after_existing,
+                tokens_after = tokens,
+                watermark,
+                low_watermark,
+                "reversible_observation_mask_batch"
+            );
+        }
     }
 
     total_masked
+}
+
+/// `(high, low)` masking watermarks in tokens, derived from the history budget
+/// (i.e. from the opened context window). An optional absolute cap bounds the
+/// high mark and scales the low mark proportionally.
+pub(crate) fn masking_watermarks(history_budget: usize, abs_cap: Option<usize>) -> (usize, usize) {
+    let high_pct = history_budget.saturating_mul(OBS_MASK_SOFT_WATERMARK_PCT) / 100;
+    let high = abs_cap.map_or(high_pct, |cap| high_pct.min(cap));
+    let low = high.saturating_mul(OBS_MASK_LOW_WATERMARK_PCT) / OBS_MASK_SOFT_WATERMARK_PCT;
+    (high, low)
 }
 
 /// Shared wrapper called by both `prepare_turn_history_and_budget` and
@@ -432,6 +450,7 @@ pub(crate) fn apply_turn_observation_masking(
     )
 }
 
+#[cfg(test)]
 pub(crate) fn apply_turn_observation_masking_with_replay(
     messages: &mut [AgentMessage],
     drained: usize,
@@ -3243,15 +3262,15 @@ mod tests {
             &mut cache,
         );
         assert_eq!(
-            count, 1,
-            "only the eligible unsummarized skill should be masked"
+            count, 0,
+            "current-turn skill guide is protected; nothing else is eligible"
         );
         assert!(
             cache.entry_keys().is_empty(),
             "summarized prefix must not be archived into LargeDataCache"
         );
         assert_eq!(messages[2].content.as_ref(), big_old_summarized);
-        assert!(messages[5].content.contains("\"already_loaded\":true"));
+        assert_eq!(messages[5].content.as_ref(), big_skill);
         assert_eq!(messages[7].content.as_ref(), tiny_tool);
         assert_eq!(messages[9].content.as_ref(), recent_big);
         assert_eq!(messages[11].content.as_ref(), recent_big);
@@ -3384,27 +3403,11 @@ mod tests {
     }
 
     #[test]
-    fn obs_mask_abs_cap_scales_by_model_size_and_respects_override() {
-        assert_eq!(
-            obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", None),
-            Some(14_000)
-        );
-        assert_eq!(
-            obs_mask_abs_cap_for_model_with_env("qwen3.5:4b", None),
-            Some(14_000)
-        );
-        assert_eq!(
-            obs_mask_abs_cap_for_model_with_env("qwen2.5-14b-instruct", None),
-            Some(20_000)
-        );
-        assert_eq!(
-            obs_mask_abs_cap_for_model_with_env("qwen3-32b", None),
-            None
-        );
-        assert_eq!(
-            obs_mask_abs_cap_for_model_with_env("claude-sonnet-4-6", None),
-            None
-        );
+    fn obs_mask_abs_cap_defaults_to_window_and_respects_override() {
+        // No fixed per-model cap: the watermark follows the opened window.
+        for model in ["sparkx2.6-1.7b", "qwen3.5:4b", "qwen2.5-14b-instruct", "qwen3-32b", "claude-sonnet-4-6"] {
+            assert_eq!(obs_mask_abs_cap_for_model_with_env(model, None), None, "{model}");
+        }
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", Some("6000")),
             Some(6_000)
@@ -3413,6 +3416,71 @@ mod tests {
             obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", Some("none")),
             None
         );
+    }
+
+    #[test]
+    fn masking_watermarks_scale_with_history_budget() {
+        // 32K window (~24K history budget) -> high 85%, low 70%.
+        assert_eq!(masking_watermarks(24_000, None), (20_400, 16_800));
+        // 64K window (~48K history budget).
+        assert_eq!(masking_watermarks(48_000, None), (40_800, 33_600));
+        // An explicit cap bounds high and scales low proportionally.
+        assert_eq!(masking_watermarks(48_000, Some(17_000)), (17_000, 14_000));
+    }
+
+    #[test]
+    fn progressive_masking_stops_at_low_watermark_and_keeps_newer_outputs() {
+        let mut cache = LargeDataCache::new();
+        let big = "METRIC_DUMP ".repeat(900); // ~2.7K tokens each
+        let mut messages = vec![AgentMessage::user("u1")];
+        for i in 0..8 {
+            messages.push(AgentMessage::assistant(&format!("a{i}")));
+            messages.push(AgentMessage::tool_result("shell", &big));
+        }
+        let total: usize = messages.iter().map(|m| estimate_message_tokens_for_replay(m, false)).sum();
+        // Budget so that the window is just over the high watermark.
+        let budget = (total * 100) / 90;
+        let (_, low) = masking_watermarks(budget, None);
+        let mut up_to = 0;
+        let masked = apply_reversible_observation_masking_with_opts(
+            &mut messages, 0, &mut up_to, budget, 2, &mut cache, false, None,
+        );
+        assert!(masked >= 1, "expected at least one fold");
+        let after: usize = messages.iter().map(|m| estimate_message_tokens_for_replay(m, false)).sum();
+        assert!(after <= low, "should fold down to low watermark: after={after} low={low}");
+        // Oldest folds first; the newest outputs stay verbatim (not an all-at-once batch).
+        assert!(messages[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert!(!messages[12].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert!(!messages[16].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert_eq!(up_to, (0..messages.len()).rev().find(|&i| messages[i].content.starts_with(MASKED_OBSERVATION_PREFIX)).unwrap() + 1);
+    }
+
+    #[test]
+    fn current_turn_skill_guide_is_never_masked_by_watermark() {
+        let mut cache = LargeDataCache::new();
+        let guide = serde_json::json!({
+            "action": "load",
+            "id": "extension-development",
+            "guide": "template syntax ".repeat(400)
+        })
+        .to_string();
+        let big = "LOG_LINE ".repeat(1200);
+        let mut messages = vec![
+            AgentMessage::user("write a weather skill"),
+            AgentMessage::assistant("loading guide"),
+            AgentMessage::tool_result("skill", &guide),
+        ];
+        for i in 0..6 {
+            messages.push(AgentMessage::assistant(&format!("explore {i}")));
+            messages.push(AgentMessage::tool_result("shell", &big));
+        }
+        let mut up_to = 0;
+        let masked = apply_reversible_observation_masking_with_opts(
+            &mut messages, 0, &mut up_to, 6_000, 2, &mut cache, false, None,
+        );
+        assert!(masked >= 1);
+        assert_eq!(messages[2].content.as_ref(), guide, "current-turn skill guide must stay intact");
+        assert!(messages[4].content.starts_with(MASKED_OBSERVATION_PREFIX));
     }
 
     #[test]
@@ -3509,7 +3577,7 @@ mod tests {
             Some(14_000),
             Some(9),
         );
-        assert_eq!(folded, 2, "expected old skill and bulky shell to fold");
+        assert_eq!(folded, 1, "expected only the stale skill guide to fold");
         assert!(
             window[2].content.contains("\"already_loaded\":true"),
             "2+ turns old skill guide should fold: {}",
@@ -3520,7 +3588,11 @@ mod tests {
             skill_doc_recent,
             "immediately preceding turn skill guide must stay intact"
         );
-        assert!(window[8].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert_eq!(
+            window[8].content.as_ref(),
+            big_shell,
+            "successful prior-turn data stays verbatim below the watermark"
+        );
     }
 
     #[test]

@@ -61,6 +61,35 @@ impl TurnLoadedSkills {
             .unwrap_or_else(|e| e.into_inner())
             .retain(|(k, _)| k != id);
     }
+
+    /// Drop every recorded `(id, section)` whose full guide body is no longer
+    /// visible in the request window (masked, compacted or evicted), so the
+    /// next `load` returns the body again instead of an `already_present` ack
+    /// pointing at text the model can no longer see. Section names compare
+    /// case-insensitively (the tracker stores the requested spelling).
+    pub fn retain_visible(&self, visible: &HashSet<SkillLoadKey>) {
+        let norm = |k: &SkillLoadKey| (k.0.clone(), k.1.as_ref().map(|s| s.trim().to_lowercase()));
+        let visible_norm: HashSet<SkillLoadKey> = visible.iter().map(norm).collect();
+        self.loaded
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|k| visible_norm.contains(&norm(k)));
+    }
+
+    /// Keys of full (unmasked) skill guide bodies present in `messages`.
+    pub fn visible_guide_keys(messages: &[crate::agent::types::AgentMessage]) -> HashSet<SkillLoadKey> {
+        messages
+            .iter()
+            .filter(|m| m.role == "tool" && m.tool_call_name.as_deref() == Some("skill"))
+            .filter_map(|m| serde_json::from_str::<Value>(m.content.as_ref()).ok())
+            .filter(|v| v.get("guide").and_then(|g| g.as_str()).is_some_and(|g| !g.is_empty()))
+            .filter_map(|v| {
+                let id = v.get("id")?.as_str()?.to_string();
+                let section = v.get("section").and_then(|s| s.as_str()).map(str::to_string);
+                Some((id, section))
+            })
+            .collect()
+    }
 }
 
 tokio::task_local! {
@@ -356,6 +385,14 @@ impl SkillTool {
             .to_string()
     }
 
+    /// Detect queries asking how to create/author a user prompt skill (e.g.
+    /// "weather skill", "编写技能") so `search` redirects straight to
+    /// `skill(action="create")` instead of misrouting into extension code.
+    fn is_skill_authoring_query(query: &str) -> bool {
+        let lower = query.to_ascii_lowercase();
+        lower.contains("skill") || query.contains("技能")
+    }
+
     /// Persist a skill file atomically. `Ok(())` when no data dir is
     /// configured (no persistence expected — e.g. the builtin-only tests).
     fn persist(&self, id: &str, content: &str) -> std::result::Result<(), String> {
@@ -391,7 +428,7 @@ impl Tool for SkillTool {
     fn description(&self) -> &str {
         // PURPOSE CATALOG: one line per skill matching frontmatter `summary`
         // (pinned by `description_catalog_matches_frontmatter_summaries`).
-        r#"Load workflow guides on demand (skip for plain reads/`--help`). Pick an id/alias below for `load`; `search` only if unsure:
+        r#"Load guides or write Markdown skills via `action="create"` (not `extension-development`):
 - device-onboarding (device): Register devices and verify telemetry arrival (MQTT/webhook/BLE); send device control commands.
 - connector-management (connector): Configure and diagnose external broker connections.
 - data-push-management (push): Forward data OUT to external systems (outbound webhook/mqtt; not device onboarding).
@@ -414,8 +451,8 @@ impl Tool for SkillTool {
             serde_json::json!({
                 "action": {
                     "type": "string",
-                    "enum": ["search", "load", "create", "update", "delete"],
-                    "description": "load=guide; create=prompt skill only (never AI agent; use shell)."
+                    "enum": ["list", "search", "load", "create", "update", "delete"],
+                    "description": "list/search/load; create/update/delete prompt skill (not AI agent)."
                 },
                 "id": {
                     "type": "string",
@@ -427,7 +464,7 @@ impl Tool for SkillTool {
                 },
                 "section": {
                     "type": "string",
-                    "description": "Exact section title from load."
+                    "description": "Section title from load."
                 },
                 "limit": {
                     "type": "integer",
@@ -435,7 +472,7 @@ impl Tool for SkillTool {
                 },
                 "content": {
                     "type": "string",
-                    "description": "YAML+Markdown body (ASCII id); no CLI."
+                    "description": "YAML(id,name)+Markdown (create/update, ASCII id); no CLI."
                 }
             }),
             vec!["action".to_string()],
@@ -452,6 +489,41 @@ impl Tool for SkillTool {
             .ok_or_else(|| ToolError::InvalidArguments("action is required".into()))?;
 
         match action {
+            "list" => {
+                let registry_guard = self.registry.read().await;
+                let mut all: Vec<&skills::Skill> = registry_guard.list();
+                all.sort_by(|a, b| {
+                    let a_rank = usize::from(a.metadata.origin != crate::skills::types::SkillOrigin::User);
+                    let b_rank = usize::from(b.metadata.origin != crate::skills::types::SkillOrigin::User);
+                    a_rank
+                        .cmp(&b_rank)
+                        .then_with(|| a.metadata.id.cmp(&b.metadata.id))
+                });
+                let user_count = all
+                    .iter()
+                    .filter(|s| s.metadata.origin == crate::skills::types::SkillOrigin::User)
+                    .count();
+                let builtin_count = all.len() - user_count;
+                let skills: Vec<serde_json::Value> = all
+                    .iter()
+                    .map(|s| {
+                        serde_json::json!({
+                            "id": s.metadata.id,
+                            "name": s.metadata.name,
+                            "origin": s.metadata.origin.as_str(),
+                            "category": format!("{:?}", s.metadata.category).to_lowercase(),
+                            "purpose": Self::purpose_of(s),
+                        })
+                    })
+                    .collect();
+                Ok(ToolOutput::success(serde_json::json!({
+                    "count": skills.len(),
+                    "user_count": user_count,
+                    "builtin_count": builtin_count,
+                    "skills": skills,
+                    "hint": "Use action='load' with id to read a skill, or create/update/delete for user skills (builtin skills are read-only)."
+                })))
+            }
             "search" => {
                 let query = args["query"]
                     .as_str()
@@ -495,7 +567,11 @@ impl Tool for SkillTool {
                         "matches": [],
                         "skills": [],
                         "message": "No matching workflow guide was found.",
-                        "hint": "Use another available capability if it can answer the request; otherwise explain what is missing or ask for the required details."
+                        "hint": if Self::is_skill_authoring_query(query) {
+                            "To write or create a user prompt skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
+                        } else {
+                            "Use another available capability if it can answer the request; otherwise explain what is missing or ask for the required details."
+                        }
                     })))
                 } else {
                     // Stable total order: score desc, then id asc — the same
@@ -552,7 +628,11 @@ impl Tool for SkillTool {
                         "total_matches": total,
                         "more_available": total > matches.len(),
                         "matches": matches,
-                        "hint": "Use action='load' with the exact id (a declared alias also resolves); add 'section' for a listed reference chapter."
+                        "hint": if Self::is_skill_authoring_query(query) {
+                            "To write or create a user prompt skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
+                        } else {
+                            "Use action='load' with the exact id (a declared alias also resolves); add 'section' for a listed reference chapter."
+                        }
                     })))
                 }
             }
@@ -821,7 +901,7 @@ impl Tool for SkillTool {
                 }
             }
             _ => Err(ToolError::InvalidArguments(format!(
-                "Unknown action '{}' for skill. Available actions: search, load, create, update, delete",
+                "Unknown action '{}' for skill. Available actions: list, search, load, create, update, delete",
                 action
             ))),
         }
@@ -1702,6 +1782,42 @@ mod tests {
         assert!(repeat.data.get("hard_gated").is_none());
     }
 
+    /// A guide whose body was compacted out of the request window is re-served
+    /// in full instead of being acked as `already_present`.
+    #[tokio::test]
+    async fn turn_loaded_skills_reserve_guide_after_it_leaves_the_window() {
+        use crate::agent::types::AgentMessage;
+        let tool = builtin_tool();
+        let tracker = Arc::new(TurnLoadedSkills::new());
+        let first = with_turn_loaded_skills(
+            tracker.clone(),
+            tool.execute(serde_json::json!({"action": "load", "id": "dashboard-management"})),
+        )
+        .await
+        .unwrap();
+        let body = serde_json::to_string(&first.data).unwrap();
+
+        // Guide still visible verbatim -> tracker keeps it -> repeat is acked.
+        let visible = vec![AgentMessage::tool_result("skill", &body)];
+        tracker.retain_visible(&TurnLoadedSkills::visible_guide_keys(&visible));
+        assert!(tracker.contains("dashboard-management", None));
+
+        // Guide replaced by a compact reference -> tracker forgets it.
+        let compact = serde_json::json!({"id": "dashboard-management", "already_loaded": true}).to_string();
+        let masked = vec![AgentMessage::tool_result("skill", &compact)];
+        tracker.retain_visible(&TurnLoadedSkills::visible_guide_keys(&masked));
+        assert!(!tracker.contains("dashboard-management", None));
+
+        let reload = with_turn_loaded_skills(
+            tracker.clone(),
+            tool.execute(serde_json::json!({"action": "load", "id": "dashboard-management"})),
+        )
+        .await
+        .unwrap();
+        assert!(reload.data.get("already_present").is_none());
+        assert!(reload.data["guide"].as_str().is_some_and(|g| g.len() > 50));
+    }
+
     #[tokio::test]
     async fn turn_loaded_skills_invalidated_after_skill_update() {
         let (_dir, tool) = writable_dir_tool();
@@ -1741,5 +1857,104 @@ mod tests {
             .as_str()
             .unwrap()
             .contains("second body"));
+    }
+
+    #[tokio::test]
+    async fn list_surfaces_user_skills_first_across_crud_lifecycle() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SkillRegistry::load_all(None);
+        let builtin_total = registry.list().len();
+        let tool =
+            SkillTool::with_data_dir(Arc::new(RwLock::new(registry)), dir.path().to_path_buf());
+
+        // Initially only builtin skills exist.
+        let initial = tool
+            .execute(serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert!(initial.success);
+        assert_eq!(initial.data["user_count"], 0);
+        assert_eq!(initial.data["builtin_count"], builtin_total);
+        assert_eq!(initial.data["count"], builtin_total);
+
+        // Create a user skill -> listed first with origin="user".
+        let created = tool
+            .execute(serde_json::json!({"action": "create", "content": USER_SKILL_A}))
+            .await
+            .unwrap();
+        assert!(created.success);
+
+        let after_create = tool
+            .execute(serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert_eq!(after_create.data["user_count"], 1);
+        assert_eq!(after_create.data["builtin_count"], builtin_total);
+        assert_eq!(after_create.data["count"], builtin_total + 1);
+        let skills = after_create.data["skills"].as_array().unwrap();
+        assert_eq!(skills[0]["id"], "user-guide-a");
+        assert_eq!(skills[0]["origin"], "user");
+
+        // Update reflects new content / metadata cleanly in list & load.
+        let updated_content =
+            "---\nid: user-guide-a\nname: Guide A Updated\nsummary: Updated custom guide.\n---\n\n# A\nsecond body.";
+        let updated = tool
+            .execute(serde_json::json!({
+                "action": "update",
+                "id": "user-guide-a",
+                "content": updated_content,
+            }))
+            .await
+            .unwrap();
+        assert!(updated.success);
+
+        let after_update = tool
+            .execute(serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        let skills = after_update.data["skills"].as_array().unwrap();
+        assert_eq!(skills[0]["id"], "user-guide-a");
+        assert_eq!(skills[0]["name"], "Guide A Updated");
+        assert_eq!(skills[0]["purpose"], "Updated custom guide");
+
+        // Delete removes the user skill from list.
+        let deleted = tool
+            .execute(serde_json::json!({"action": "delete", "id": "user-guide-a"}))
+            .await
+            .unwrap();
+        assert!(deleted.success);
+
+        let after_delete = tool
+            .execute(serde_json::json!({"action": "list"}))
+            .await
+            .unwrap();
+        assert_eq!(after_delete.data["user_count"], 0);
+        assert_eq!(after_delete.data["count"], builtin_total);
+    }
+
+    #[tokio::test]
+    async fn skill_authoring_routing_redirects_away_from_extension_development() {
+        let tool = builtin_tool();
+        let desc = tool.description();
+        assert!(desc.contains("action=\"create\""));
+        assert!(desc.contains("extension-development"));
+
+        let search_out = tool
+            .execute(serde_json::json!({"action": "search", "query": "weather skill"}))
+            .await
+            .unwrap();
+        let hint = search_out.data["hint"].as_str().unwrap_or("");
+        assert!(hint.contains("action='create'"), "expected create redirect in hint: {hint}");
+        assert!(hint.contains("extension-development"), "expected extension-dev warning in hint: {hint}");
+
+        let created = tool
+            .execute(serde_json::json!({
+                "action": "create",
+                "content": "---\nid: weather-query\nname: Weather Query\ndescription: Query weather via weather-forecast-v2\n---\n# Weather Query\nUse `neomind extension commands --search \"weather\"`."
+            }))
+            .await
+            .unwrap();
+        assert!(created.success, "expected user skill create to succeed: {created:?}");
+        assert_eq!(created.data["id"], "weather-query");
     }
 }
