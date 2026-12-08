@@ -102,7 +102,7 @@ impl CapabilityIndex {
   - `--metric`: a field name from device list `metric_fields` (e.g. `values.battery`, `temperature`)
   - `--compress=true` for an AI-friendly compact series; image metrics are auto-summarized regardless
 - device get <id> [--metric <field>] [--commands] — returns device metadata, available commands (`data.commands` with `params_example`/`shell_example`), and current metrics (`data.metrics.{name}.{value,unit,timestamp}`). Pass `--commands` before `device control` for a compact commands-only view (omits metrics). Pass `--metric values.battery` to get only that field's current value (avoids pulling all metrics, e.g. AI-camera inference fields); omit for all. For a metric's time series use `device history <id> --metric <field>`. For webhook devices, get the ingest URL with `device webhook-url <id>` (only for webhook adapter devices).
-- Image metrics (e.g. ne101 `values.image`, ne301 `image_data`): `device get <id>` returns image values as `/api/images/...` URLs. Pass the URL directly to `vision(image="/api/images/...", prompt=...)`. Do NOT pipe to python or save-to-file — the URL works as-is.
+- Device images (e.g. ne101 `values.image`, ne301 `image_data`, EK410 `frame_preview_b64`): run `neomind device list` → `neomind device get <id>` to get the `/api/images/...` URL (never `find`/`ls` host folders for device images; if one device has no image yet, check another image device). Pass `/api/images/...` directly to `vision(image="/api/images/...", prompt=...)` (when the `vision` tool is available) for scene/content analysis, or in `extension invoke` `params` for image extensions (e.g. YOLO/OCR) — the host auto-encodes it. Avoid manual `base64`/`python3` encoding unless a target truly requires raw bytes.
 - Output is structured JSON (NEOMIND_JSON=1); errors carry a `suggestion` field with recovery hints
 - `neomind` commands run in-process with no shell pipes/redirects (`|`, `>`, `2>&1`) — filter/limit with built-in flags (`--device-type`, `--status`, `--limit`) instead of `| grep/jq`. Only native host commands support shell pipes and redirections.
 - For create/update commands with many unfamiliar fields, `skill load` the matching skill (rule-management, agent-management, etc.) — field schemas live there. For simple create/update with known fields, run the CLI directly.
@@ -180,6 +180,14 @@ mod tests {
         assert!(
             c.contains("/api/images/"),
             "must teach the /api/images/ URL flow (device get -> vision)"
+        );
+        assert!(
+            c.contains("extension invoke"),
+            "must mention passing /api/images/ directly to extension invoke"
+        );
+        assert!(
+            c.contains("host auto-encodes"),
+            "must clarify host auto-encodes /api/images/ for extensions"
         );
         assert!(
             c.contains("device get <id> [--metric"),

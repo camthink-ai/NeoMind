@@ -402,6 +402,77 @@ pub fn resolve_capability(
 // Schema build + recursive validate + normalize
 // ---------------------------------------------------------------------------
 
+/// Parameter names that carry image payloads into extension commands.
+/// Keep in sync with `neomind_devices::image_storage::IMAGE_PARAM_KEYS`.
+const IMAGE_INPUT_PARAM_KEYS: &[&str] = &[
+    "image",
+    "images",
+    "image_base64",
+    "base64_data",
+    "image_data",
+    "img",
+];
+
+fn is_image_input_param_key(name: &str) -> bool {
+    IMAGE_INPUT_PARAM_KEYS.contains(&name)
+}
+
+fn looks_like_base64_sample_string(s: &str) -> bool {
+    let trimmed = s.trim();
+    trimmed.starts_with("data:image/")
+        || trimmed.contains(";base64,")
+        || trimmed.starts_with("iVBORw0KGgo")
+        || trimmed.starts_with("/9j/")
+        || trimmed.starts_with("R0lGOD")
+        || trimmed.starts_with("UklGR")
+}
+
+fn sanitize_image_example_value(val: &Value, in_image_field: bool) -> Value {
+    match val {
+        Value::String(s) if in_image_field && looks_like_base64_sample_string(s) => {
+            json!("/api/images/<path>")
+        }
+        Value::Object(map) => {
+            let mut out = Map::with_capacity(map.len());
+            for (k, v) in map {
+                let is_img = is_image_input_param_key(k) || in_image_field;
+                out.insert(k.clone(), sanitize_image_example_value(v, is_img));
+            }
+            Value::Object(out)
+        }
+        Value::Array(items) => Value::Array(
+            items
+                .iter()
+                .map(|v| sanitize_image_example_value(v, in_image_field))
+                .collect(),
+        ),
+        _ => val.clone(),
+    }
+}
+
+fn format_image_schema_description(name: &str, raw_desc: &str) -> String {
+    if is_image_input_param_key(name) && !raw_desc.contains("/api/images/") {
+        let trimmed = raw_desc.trim();
+        if trimmed.is_empty() {
+            "Image handle (/api/images/...; host auto-encodes, no manual base64 needed)".to_string()
+        } else {
+            format!(
+                "{trimmed} (prefer passing /api/images/... directly; host auto-encodes, manual base64 only if needed)"
+            )
+        }
+    } else {
+        raw_desc.to_string()
+    }
+}
+
+fn format_image_search_param_description(name: &str, raw_desc: &str) -> String {
+    if is_image_input_param_key(name) && !raw_desc.contains("/api/images/") {
+        "/api/images/... ref (host auto-encodes; manual base64 unnecessary)".to_string()
+    } else {
+        raw_desc.chars().take(80).collect()
+    }
+}
+
 pub fn build_input_schema(parameters: &[ParameterDefinition]) -> Value {
     let mut properties = Map::new();
     let mut required = Vec::new();
@@ -417,7 +488,7 @@ pub fn build_input_schema(parameters: &[ParameterDefinition]) -> Value {
 
         let mut param_schema = json!({
             "type": param_type,
-            "description": param.description,
+            "description": format_image_schema_description(&param.name, &param.description),
         });
 
         // Only MetricDataType::Enum is a closed set. Plain `options` are
@@ -1203,6 +1274,7 @@ zero hits allowed).\n\
      - Known id+command from this session: reuse → shell invoke with `params` (skip re-search).\n\
      - Full schema when id known / `requires_schema_lookup`: `neomind extension commands <id>`.\n\
      - @ one extension: `neomind extension commands --search \"<task>\" <id>` (scoped).\n\
+     - Image params (image/image_base64/etc.): pass `/api/images/...` directly (host auto-encodes; only use manual base64 as a last resort). For general image content analysis/description, use the `vision` tool first.\n\
      - Web/announcement intent: use web tools; skip extension search.\n\
      - Uninstall/disable/reload may reject invoke — search again.\n"
         .to_string()
@@ -1279,7 +1351,7 @@ pub fn search_ai_extension_commands(
                     .filter(|p| p.required)
                     .map(|p| AiCommandSearchParam {
                         name: p.name.clone(),
-                        description: p.description.chars().take(80).collect(),
+                        description: format_image_search_param_description(&p.name, &p.description),
                     })
                     .collect();
                 let shell_example = Some(shell_example_for_command(id, cmd));
@@ -1452,6 +1524,7 @@ fn search_params_with_placeholders(cmd: &ExtensionCommand) -> Value {
             json!(hints.first().cloned().unwrap_or_else(|| format!("<{key}>")))
         } else {
             match prop.get("type").and_then(|t| t.as_str()) {
+                Some("string") if is_image_input_param_key(key) => json!("/api/images/<path>"),
                 Some("string") => json!(format!("<{key}>")),
                 Some("number") | Some("integer") => json!(0),
                 Some("boolean") => json!(false),
@@ -1763,6 +1836,10 @@ pub fn validated_params_example_for_command(cmd: &ExtensionCommand) -> Option<Va
     let schema = build_input_schema(&cmd.parameters);
     for sample in &cmd.samples {
         if validate_and_normalize(&schema, sample).is_ok() {
+            let sanitized = sanitize_image_example_value(sample, false);
+            if validate_and_normalize(&schema, &sanitized).is_ok() {
+                return Some(sanitized);
+            }
             return Some(sample.clone());
         }
     }
@@ -4211,5 +4288,83 @@ mod tests {
             !catalog.contains("noise-nm252-"),
             "clear_nm252_search_fixtures must purge all noise entries: {catalog}"
         );
+    }
+
+    #[test]
+    #[serial_test::serial]
+    fn nm314_image_param_example_and_search_use_api_images_ref() {
+        clear_nm252_search_fixtures();
+        let id = "image-analyzer-nm314-test";
+        let id_no_sample = "image-analyzer-nm314-nosample";
+        invalidate_instance_capability(id);
+        invalidate_instance_capability(id_no_sample);
+
+        let image_param = ParameterDefinition {
+            name: "image".to_string(),
+            display_name: "Image".to_string(),
+            description: "Base64 encoded image data".to_string(),
+            param_type: MetricDataType::String,
+            required: true,
+            default_value: None,
+            min: None,
+            max: None,
+            options: vec![],
+        };
+
+        let mut cmd_with_sample = ExtensionCommand {
+            name: "analyze_image".to_string(),
+            display_name: "Analyze Image".to_string(),
+            description: "Analyze an image and return detected objects".to_string(),
+            parameters: vec![image_param.clone()],
+            samples: vec![json!({
+                "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJ"
+            })],
+            ..Default::default()
+        };
+
+        let ex = validated_params_example_for_command(&cmd_with_sample).expect("sanitized example");
+        assert_eq!(ex["image"], "/api/images/<path>");
+
+        let schema = build_input_schema(&cmd_with_sample.parameters);
+        let desc = schema["properties"]["image"]["description"]
+            .as_str()
+            .unwrap();
+        assert!(desc.contains("/api/images/..."), "schema desc: {desc}");
+        assert!(desc.contains("host auto-encodes"), "schema desc: {desc}");
+
+        let gen = begin_instance_generation(id);
+        ExtensionCommandSnapshot::build(id, "1.0.0", None, vec![cmd_with_sample.clone()], gen)
+            .publish_capabilities()
+            .unwrap();
+        set_instance_ai_visibility(id, true, vec![]);
+
+        let search = search_ai_extension_commands("image", Some(id), 3, 2000);
+        let hit = search.hits.first().expect("hit");
+        let shell_ex = hit.shell_example.as_ref().expect("shell_example");
+        assert_eq!(shell_ex.params["image"], "/api/images/<path>");
+        let param_desc = &hit.required_params[0].description;
+        assert!(param_desc.contains("/api/images/..."), "{param_desc}");
+        assert!(param_desc.contains("host auto-encodes"), "{param_desc}");
+
+        cmd_with_sample.samples.clear();
+        let gen2 = begin_instance_generation(id_no_sample);
+        ExtensionCommandSnapshot::build(id_no_sample, "1.0.0", None, vec![cmd_with_sample], gen2)
+            .publish_capabilities()
+            .unwrap();
+        set_instance_ai_visibility(id_no_sample, true, vec![]);
+
+        let search_no_sample = search_ai_extension_commands("image", Some(id_no_sample), 3, 2000);
+        let hit2 = search_no_sample.hits.first().expect("hit2");
+        assert_eq!(
+            hit2.shell_example.as_ref().unwrap().params["image"],
+            "/api/images/<path>"
+        );
+
+        let rules = format_extension_discovery_rules();
+        assert!(rules.contains("/api/images/..."), "{rules}");
+        assert!(rules.contains("vision"), "{rules}");
+
+        invalidate_instance_capability(id);
+        invalidate_instance_capability(id_no_sample);
     }
 }

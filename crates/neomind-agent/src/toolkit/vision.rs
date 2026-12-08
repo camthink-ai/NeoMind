@@ -446,7 +446,7 @@ impl Tool for VisionTool {
     }
 
     fn description(&self) -> &str {
-        "Analyze images or locate objects via VLM (returns analysis + width/height). Accepts /api/images/…, $cached:…, http(s) URL, path, or base64."
+        "Analyze/describe images via VLM (returns analysis + width/height). Accepts /api/images/…, $cached:…, http(s) URL, path, or base64."
     }
 
     fn parameters(&self) -> Value {

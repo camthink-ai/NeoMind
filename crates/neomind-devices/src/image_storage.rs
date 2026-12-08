@@ -562,6 +562,88 @@ pub fn materialize_internal_image_refs_in_value(
     materialize_image_value(args, data_dir, false)
 }
 
+fn resolve_internal_path_to_api_url(
+    s: &str,
+    data_dir: &Path,
+) -> std::result::Result<Option<String>, String> {
+    if let Some(rest) = s
+        .strip_prefix("$NEOMIND_IMAGES_DIR/")
+        .or_else(|| s.strip_prefix("${NEOMIND_IMAGES_DIR}/"))
+    {
+        return Ok(Some(format!(
+            "/api/images/{}",
+            rest.trim_start_matches('/')
+        )));
+    }
+
+    // Never misclassify raw JPEG base64 (`/9j/...`) as an absolute filesystem path.
+    if s.starts_with("/9j/") {
+        return Ok(None);
+    }
+
+    let candidate = Path::new(s);
+    if !candidate.is_absolute() {
+        return Ok(None);
+    }
+
+    let images_dir = data_dir.join("images");
+    let canon_images = images_dir.canonicalize().ok();
+
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        let prefix_before_parent: std::path::PathBuf = candidate
+            .components()
+            .take_while(|c| !matches!(c, std::path::Component::ParentDir))
+            .collect();
+        let touches_images = prefix_before_parent.starts_with(&images_dir)
+            || canon_images.as_ref().is_some_and(|ci| {
+                prefix_before_parent.starts_with(ci)
+                    || prefix_before_parent
+                        .canonicalize()
+                        .ok()
+                        .is_some_and(|cp| cp.starts_with(ci))
+            });
+        if touches_images {
+            return Err(format!(
+                "Cannot read internal image reference {s}: path traversal is not allowed"
+            ));
+        }
+        return Ok(None);
+    }
+
+    let rel = candidate
+        .strip_prefix(&images_dir)
+        .ok()
+        .map(Path::to_path_buf)
+        .or_else(|| {
+            canon_images
+                .as_ref()
+                .and_then(|ci| candidate.strip_prefix(ci).ok().map(Path::to_path_buf))
+        })
+        .or_else(|| {
+            let ci = canon_images.as_ref()?;
+            let cf = candidate.canonicalize().ok()?;
+            cf.strip_prefix(ci).ok().map(Path::to_path_buf)
+        });
+
+    let Some(rel) = rel else {
+        return Ok(None);
+    };
+    let parts: Vec<String> = rel
+        .components()
+        .filter_map(|c| match c {
+            std::path::Component::Normal(p) => Some(p.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    if parts.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(format!("/api/images/{}", parts.join("/"))))
+}
+
 fn materialize_image_value(
     args: &serde_json::Value,
     data_dir: &Path,
@@ -572,19 +654,24 @@ fn materialize_image_value(
 
     match args {
         Value::String(s) => {
-            if in_image_field && s.starts_with("/api/images/") {
-                let (bytes, _) = read_internal_image_url(s, data_dir).map_err(|e| {
-                    format!(
-                        "Cannot read internal image reference {s}: {e}. \
-                         Pass the /api/images/... reference unchanged; the host \
-                         resolves it before extension dispatch (no curl / domain)."
-                    )
-                })?;
-                return Ok(Value::String(
-                    base64::engine::general_purpose::STANDARD.encode(bytes),
-                ));
-            }
             if in_image_field {
+                let internal_url = if s.starts_with("/api/images/") {
+                    Some(s.clone())
+                } else {
+                    resolve_internal_path_to_api_url(s, data_dir)?
+                };
+                if let Some(url) = internal_url {
+                    let (bytes, _) = read_internal_image_url(&url, data_dir).map_err(|e| {
+                        format!(
+                            "Cannot read internal image reference {s}: {e}. \
+                             Pass the /api/images/... reference unchanged; the host \
+                             resolves it before extension dispatch (no curl / domain)."
+                        )
+                    })?;
+                    return Ok(Value::String(
+                        base64::engine::general_purpose::STANDARD.encode(bytes),
+                    ));
+                }
                 if let Some(comma_pos) = s.find(";base64,") {
                     let data = &s[comma_pos + 8..];
                     if !data.is_empty() {
@@ -1065,6 +1152,82 @@ mod tests {
             err.contains("Cannot read internal image reference"),
             "got: {err}"
         );
+    }
+
+    #[test]
+    fn test_materialize_internal_image_refs_accepts_images_dir_local_path_and_env_ref() {
+        use base64::Engine as _;
+        use serde_json::json;
+
+        let temp_dir = TempDir::new().unwrap();
+        let data_dir = temp_dir.path();
+        let png = [
+            0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x00, 0x00, 0x0D, 0x49, 0x48,
+            0x44, 0x52,
+        ];
+        let images_dir = data_dir.join("images");
+        let nested = images_dir.join("cam").join("frame");
+        std::fs::create_dir_all(&nested).unwrap();
+        let img_file = nested.join("1.png");
+        std::fs::write(&img_file, png).unwrap();
+        let expected_b64 = base64::engine::general_purpose::STANDARD.encode(png);
+
+        // 1. Absolute path under data_dir/images
+        let out_abs =
+            materialize_internal_image_refs_in_value(&json!({ "image": img_file }), data_dir)
+                .unwrap();
+        assert_eq!(out_abs["image"], expected_b64);
+
+        // 2. $NEOMIND_IMAGES_DIR/... and ${NEOMIND_IMAGES_DIR}/...
+        let out_env1 = materialize_internal_image_refs_in_value(
+            &json!({ "image": "$NEOMIND_IMAGES_DIR/cam/frame/1.png" }),
+            data_dir,
+        )
+        .unwrap();
+        assert_eq!(out_env1["image"], expected_b64);
+        let out_env2 = materialize_internal_image_refs_in_value(
+            &json!({ "image": "${NEOMIND_IMAGES_DIR}/cam/frame/1.png" }),
+            data_dir,
+        )
+        .unwrap();
+        assert_eq!(out_env2["image"], expected_b64);
+
+        // 3. Symlinked images directory pointing at data_dir/images (like /tmp/neomind-images-*)
+        #[cfg(unix)]
+        {
+            let link_dir = data_dir.join("symlink-images");
+            std::os::unix::fs::symlink(&images_dir, &link_dir).unwrap();
+            let linked_file = link_dir.join("cam").join("frame").join("1.png");
+            let out_sym = materialize_internal_image_refs_in_value(
+                &json!({ "image": linked_file }),
+                data_dir,
+            )
+            .unwrap();
+            assert_eq!(out_sym["image"], expected_b64);
+        }
+
+        // 4. Raw JPEG base64 (`/9j/...`) must NOT be treated as an absolute local path
+        let raw_jpeg_b64 = "/9j/4AAQSkZJRg==";
+        let out_b64 =
+            materialize_internal_image_refs_in_value(&json!({ "image": raw_jpeg_b64 }), data_dir)
+                .unwrap();
+        assert_eq!(out_b64["image"], raw_jpeg_b64);
+
+        // 5. Path traversal under images_dir fails closed
+        let traversal = images_dir.join("..").join("secret.txt");
+        std::fs::write(data_dir.join("secret.txt"), b"TOPSECRET").unwrap();
+        let err =
+            materialize_internal_image_refs_in_value(&json!({ "image": traversal }), data_dir)
+                .unwrap_err();
+        assert!(err.contains("path traversal"), "got: {err}");
+
+        // 6. Files outside data_dir/images are untouched
+        let outside = data_dir.join("outside.png");
+        std::fs::write(&outside, png).unwrap();
+        let out_outside =
+            materialize_internal_image_refs_in_value(&json!({ "image": outside }), data_dir)
+                .unwrap();
+        assert_eq!(out_outside["image"], outside.to_string_lossy().as_ref());
     }
 
     #[test]

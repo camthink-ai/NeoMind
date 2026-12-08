@@ -2222,16 +2222,20 @@ impl LlmInterface {
     async fn build_base_system_prompt(&self) -> String {
         use crate::prompts::PromptBuilder;
 
-        // Check cache first
+        let supports_vision = self.any_vlm_available().await;
+        let cache_key = format!("base_prompt_v:{}", supports_vision);
+
+        // Check cache first — key includes vision flag to invalidate on VLM/model change
         {
             let cache_read = self.system_prompt_cache.read().await;
-            if let Some((_, cached)) = cache_read.as_ref() {
-                return cached.clone();
+            if let Some((cached_key, cached)) = cache_read.as_ref() {
+                if cached_key == &cache_key {
+                    return cached.clone();
+                }
             }
         }
 
         // Build base prompt using PromptBuilder
-        let supports_vision = self.supports_multimodal().await;
         let base_prompt = PromptBuilder::new()
             .with_thinking(true)
             .with_vision(supports_vision)
@@ -2239,8 +2243,6 @@ impl LlmInterface {
 
         let prompt = base_prompt;
 
-        // Cache the result — key includes vision flag to invalidate on model change
-        let cache_key = format!("base_prompt_v:{}", supports_vision);
         {
             let mut cache_write = self.system_prompt_cache.write().await;
             *cache_write = Some((cache_key, prompt.clone()));
@@ -3282,6 +3284,7 @@ impl LlmInterface {
     }
 
     /// Continue one user task without reclassifying tool output as a new intent.
+    #[cfg(all(test, feature = "test-utils"))]
     pub(crate) async fn chat_stream_tool_followup(
         &self,
         original_request: &str,
@@ -3580,9 +3583,10 @@ impl LlmInterface {
         // contains images; `_new_operation` is declared statically on mutating
         // protocol tools (KV-prefix stable).
         let has_session_images = has_user_images
-            || messages
-                .iter()
-                .any(|m| m.has_images() || m.content.as_text().contains("/api/images/"));
+            || messages.iter().any(|m| {
+                m.role != neomind_core::MessageRole::System
+                    && (m.has_images() || m.content.as_text().contains("/api/images/"))
+            });
         let tools_input = self
             .build_request_tools_input(attach_tools, false, has_user_images, has_session_images)
             .await;
@@ -4014,9 +4018,10 @@ impl LlmInterface {
 
         // Get tool definitions (`_new_operation` declared statically on mutating
         // protocol tools for KV-prefix stability).
-        let has_session_images = messages
-            .iter()
-            .any(|m| m.has_images() || m.content.as_text().contains("/api/images/"));
+        let has_session_images = messages.iter().any(|m| {
+            m.role != neomind_core::MessageRole::System
+                && (m.has_images() || m.content.as_text().contains("/api/images/"))
+        });
         let tools_input = self
             .build_request_tools_input(attach_tools, exclude_skill, false, has_session_images)
             .await;
@@ -5696,6 +5701,104 @@ mod tests {
         assert!(
             refreshed > stale,
             "timestamp past 15-minute TTL must refresh"
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    // The guard is held across the whole test ON PURPOSE: it serializes tests
+    // that swap the process-global instance manager (test_global_manager_serial).
+    #[allow(clippy::await_holding_lock)]
+    async fn vlm_companion_exposes_vision_tool_and_prompt_for_text_only_active_model() {
+        let _serial = test_global_manager_serial().lock().unwrap();
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("vlm-companion")));
+
+        let mut text_model = neomind_storage::LlmBackendInstance::new(
+            "text-active".to_string(),
+            "Spark-X2.6".to_string(),
+            neomind_storage::LlmBackendType::LlamaCpp,
+        );
+        text_model.model = "sparkx2.6-1.7b".to_string();
+        text_model.capabilities.supports_multimodal = false;
+        text_model.capabilities.supports_tools = true;
+        text_model.capabilities.max_context = 65_536;
+        manager
+            .upsert_instance(text_model)
+            .await
+            .expect("upsert text-active");
+        manager.set_active("text-active").await.expect("set active");
+
+        crate::llm_backends::set_instance_manager(manager.clone());
+
+        // Production Agent builds LlmInterface::new (self.instance_manager == None).
+        let interface = LlmInterface::new(ChatConfig::default());
+        interface
+            .set_tool_definitions(vec![neomind_core::llm::backend::ToolDefinition {
+                name: "vision".to_string(),
+                description: "Analyze image via VLM".to_string(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {
+                        "image": { "type": "string" },
+                        "prompt": { "type": "string" }
+                    },
+                    "required": ["image", "prompt"]
+                }),
+            }])
+            .await;
+
+        // Before any VLM companion exists, a text-only active model must NOT
+        // see `## Vision` or expose the `vision` tool.
+        assert!(
+            !interface.any_vlm_available().await,
+            "without any multimodal model, any_vlm_available() must be false"
+        );
+        let no_vlm_prompt = interface.build_base_system_prompt().await;
+        assert!(
+            !no_vlm_prompt.contains("## Vision"),
+            "without any multimodal model, base prompt must omit ## Vision"
+        );
+        let no_vlm_tools = interface
+            .build_request_tools_input(true, false, false, false)
+            .await;
+        assert!(
+            no_vlm_tools
+                .as_ref()
+                .is_none_or(|tools| !tools.iter().any(|t| t.name == "vision")),
+            "without any multimodal model, vision tool must not be exposed"
+        );
+
+        // Once a VLM companion is added (without manual cache invalidation),
+        // cache key + tool gating dynamically expose both `## Vision` and `vision`.
+        let mut vlm_companion = neomind_storage::LlmBackendInstance::new(
+            "builtin-vlm-minicpm-v".to_string(),
+            "MiniCPM-V".to_string(),
+            neomind_storage::LlmBackendType::LlamaCpp,
+        );
+        vlm_companion.model = "minicpm-v-4.7-1b".to_string();
+        vlm_companion.capabilities.supports_multimodal = true;
+        vlm_companion.capabilities.max_context = 32_768;
+        manager
+            .upsert_instance(vlm_companion)
+            .await
+            .expect("upsert vlm companion");
+
+        assert!(
+            interface.any_vlm_available().await,
+            "global multimodal companion must make any_vlm_available() true"
+        );
+        let base_prompt = interface.build_base_system_prompt().await;
+        assert!(
+            base_prompt.contains("## Vision") && base_prompt.contains("vision(image="),
+            "base prompt must expose ## Vision section when companion VLM exists: {base_prompt}"
+        );
+        let req_tools = interface
+            .build_request_tools_input(true, false, false, false)
+            .await
+            .expect("tools input");
+        assert!(
+            req_tools.iter().any(|t| t.name == "vision"),
+            "vision tool must be exposed in request tools when companion VLM exists"
         );
     }
 }

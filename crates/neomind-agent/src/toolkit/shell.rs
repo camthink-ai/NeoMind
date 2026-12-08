@@ -3497,7 +3497,7 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
 - Extensions: `extension list` (overview), `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>` (schema).
 - NEVER guess IDs, metrics, or subcommands — read before write when facts are missing or stale.
 - COMPLETE THE FULL FLOW and verify results (e.g. `connector create`, `connector enable`, then `connector test`). On error check `suggestion`.
-- Images: `/api/images/<f>` ↔ `$NEOMIND_IMAGES_DIR/<f>`."#;
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; local: `$NEOMIND_IMAGES_DIR/<f>`)."#;
         SLIM
     }
 
