@@ -592,13 +592,7 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
         args.push("--top-k".into());
         args.push(k.to_string());
     }
-    // Forward explicit repeat_penalty, or apply a gentle 1.05 default on
-    // thinking RKNN3 models (e.g. Spark-X2.6-1.7B) so 1.7B quantized models
-    // don't slide into zero-penalty local repetition loops in long contexts.
-    let effective_repeat_penalty = cfg
-        .repeat_penalty
-        .or_else(|| if rk.thinking { Some(1.05) } else { None });
-    if let Some(r) = effective_repeat_penalty.filter(|&v| v > 1.0) {
+    if let Some(r) = cfg.repeat_penalty {
         args.push("--repeat-penalty".into());
         args.push(format!("{r:.2}"));
     }
@@ -816,10 +810,13 @@ mod tests {
         assert!(joined.contains("--host 127.0.0.1 --port 29375 --ctx 65536"));
         assert!(joined.contains("--model-alias Spark-X2.6-1.7B --thinking on"));
         assert!(joined.contains("--temp 0.60 --top-p 0.85 --top-k 20"));
-        assert!(joined.contains("--repeat-penalty 1.05"));
+        assert!(!joined.contains("--repeat-penalty"));
         assert!(joined.contains("--reasoning-budget 1536"));
         assert!(joined.contains("--default-max-tokens 4096"));
         assert!(!joined.contains("--ckpt-interval"));
+
+        cfg.repeat_penalty = Some(1.05);
+        assert!(build_rknn3_args(&cfg, &rk).join(" ").contains("--repeat-penalty 1.05"));
     }
 
     #[test]

@@ -911,11 +911,7 @@ pub fn sanitize_repetitive_loop_for_history(text: &str) -> String {
             break;
         }
     }
-    if kept.is_empty() {
-        "[truncated repetitive output]".to_string()
-    } else {
-        format!("{}\n[truncated repetitive output]", kept.join("\n"))
-    }
+    kept.join("\n")
 }
 
 pub fn is_narration_without_action(text: &str) -> bool {
@@ -1302,8 +1298,9 @@ mod tests {
         assert!(is_narration_without_action(&rk_loop));
 
         let sanitized = sanitize_repetitive_loop_for_history(&rk_loop);
-        assert!(sanitized.contains("[truncated repetitive output]"));
-        assert!(sanitized.chars().count() < 300);
+        assert!(!sanitized.contains("[truncated"));
+        assert!(!is_repetitive_output_loop(&sanitized));
+        assert!(sanitized.chars().count() < 260);
     }
 
     #[test]
