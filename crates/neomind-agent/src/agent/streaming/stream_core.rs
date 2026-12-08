@@ -2554,7 +2554,15 @@ pub(super) fn drive_react_stream(
                                             &real_name, out,
                                         ) =>
                                     {
-                                        failed_map.lock().unwrap().remove(&failure_sig);
+                                        let mut m = failed_map.lock().unwrap();
+                                        if tracked_operation_id.is_some() {
+                                            // A successful mutation changes system state and
+                                            // invalidates prior failure strikes (e.g. 404 reads
+                                            // before a resource was created).
+                                            m.clear();
+                                        } else {
+                                            m.remove(&failure_sig);
+                                        }
                                         None
                                     }
                                     Ok(out) => Some(
@@ -3088,12 +3096,9 @@ pub(super) fn drive_react_stream(
                     // agents only). Fires at streak 4 and every +4 after that.
                     if shell_ran_this_round {
                         if let Some((key, streak)) =
-                            super::dedup::similar_command_streak(&recently_executed_commands)
+                            failing_or_similar_shell_streak(&recently_executed_commands, round_has_errors)
                         {
-                            if streak % super::dedup::LOOP_STREAK_THRESHOLD == 0 {
-                                let hint = format!(
-                                    "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."
-                                );
+                            if let Some(hint) = shell_loop_hint(&key, streak, round_has_errors) {
                                 if let Some(last_shell) = tool_call_results
                                     .iter_mut()
                                     .rev()
@@ -3101,8 +3106,8 @@ pub(super) fn drive_react_stream(
                                 {
                                     last_shell.1.push_str(&hint);
                                     tracing::info!(
-                                        "[streaming] loop-steering hint injected (streak {} of '{}')",
-                                        streak, key
+                                        "[streaming] loop-steering hint injected (streak {} of '{}', errors={})",
+                                        streak, key, round_has_errors
                                     );
                                 }
                             }
@@ -4531,24 +4536,73 @@ fn is_clap_usage_error_result(body: &str) -> bool {
     has_exit_2 && has_usage_marker
 }
 
+/// Return the trailing shell subcommand streak (`>= 2` when the current round
+/// had errors, otherwise `>= LOOP_STREAK_THRESHOLD`).
+fn failing_or_similar_shell_streak(
+    commands: &std::collections::VecDeque<String>,
+    round_has_errors: bool,
+) -> Option<(String, usize)> {
+    if !round_has_errors {
+        return super::dedup::similar_command_streak(commands);
+    }
+    let last_key = super::dedup::command_similarity_key(commands.back()?);
+    if last_key.is_empty() {
+        return None;
+    }
+    let streak = commands
+        .iter()
+        .rev()
+        .map(|c| super::dedup::command_similarity_key(c))
+        .take_while(|k| k == &last_key)
+        .count();
+    (streak >= 2).then_some((last_key, streak))
+}
+
+/// Format an earlier, sharper recovery hint on failing shell streaks (`2, 4, …`)
+/// and the standard exploration hint every `LOOP_STREAK_THRESHOLD` otherwise.
+fn shell_loop_hint(key: &str, streak: usize, round_has_errors: bool) -> Option<String> {
+    if round_has_errors {
+        if streak >= 2 && streak % 2 == 0 {
+            return Some(format!(
+                "\n\nLOOP HINT: {streak} consecutive failing \"{key}\" calls without succeeding. STOP guessing flags — run `neomind {key} --help` NOW to verify the required positional `<ID>` and exact options, pass JSON via shell `params` OR a single CLI flag (never both), or re-read the skill/original request."
+            ));
+        }
+        return None;
+    }
+    if streak >= super::dedup::LOOP_STREAK_THRESHOLD
+        && streak % super::dedup::LOOP_STREAK_THRESHOLD == 0
+    {
+        return Some(format!(
+            "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."
+        ));
+    }
+    None
+}
+
 impl ChatLoopProgress {
     /// Returns the consecutive count of "zero new calls AND this round's
     /// result-set already appeared within the recent ring" — i.e. pure
     /// re-exploration of already-seen state.
     ///
-    /// Rounds where every result is a clap exit-2 usage error are excluded from
-    /// advancing `repeated_set_rounds` (`P2-2`) so flag correction can recover.
+    /// Distinct clap exit-2 usage errors (`new_calls > 0` or a new error
+    /// fingerprint) reset `repeated_set_rounds` (`P2-2`) so flag correction can
+    /// recover, whereas repeating the IDENTICAL clap exit-2 command with
+    /// `new_calls == 0` still counts toward `HaltNoProgress`.
     fn observe(&mut self, new_calls: usize, results: &[(String, String)]) -> usize {
-        if !results.is_empty()
-            && results
-                .iter()
-                .all(|(_, result)| is_clap_usage_error_result(result))
-        {
-            self.repeated_set_rounds = 0;
-            return 0;
-        }
         let fingerprint = tool_round_fingerprint(results);
         let seen_before = new_calls == 0 && self.ring.contains(&fingerprint);
+        let all_clap_usage = !results.is_empty()
+            && results
+                .iter()
+                .all(|(_, result)| is_clap_usage_error_result(result));
+        if all_clap_usage && !seen_before {
+            self.repeated_set_rounds = 0;
+            self.ring.push_back(fingerprint);
+            if self.ring.len() > LOOP_FINGERPRINT_RING {
+                self.ring.pop_front();
+            }
+            return 0;
+        }
         self.repeated_set_rounds = if seen_before {
             self.repeated_set_rounds + 1
         } else {
@@ -4952,18 +5006,29 @@ mod history_budget_tests {
     #[test]
     fn clap_exit_2_usage_errors_do_not_advance_halt_no_progress() {
         let mut progress = ChatLoopProgress::default();
-        let clap_err = vec![(
-            "shell:bad".to_string(),
+        let clap_err_1 = vec![(
+            "shell:bad1".to_string(),
             serde_json::json!({
                 "exit_code": 2,
                 "stderr": "error: unexpected argument '--bad' found\n\nUsage: neomind device list"
             })
             .to_string(),
         )];
-        // Repeating a clap exit-2 usage error must never trigger HaltNoProgress
-        assert_eq!(progress.observe(0, &clap_err), 0);
-        assert_eq!(progress.observe(0, &clap_err), 0);
-        assert_eq!(progress.observe(0, &clap_err), 0);
+        let clap_err_2 = vec![(
+            "shell:bad2".to_string(),
+            serde_json::json!({
+                "exit_code": 2,
+                "stderr": "error: unexpected argument '--other' found\n\nUsage: neomind device list"
+            })
+            .to_string(),
+        )];
+        // Distinct clap exit-2 flag retries (active syntax exploration) do not advance the streak
+        assert_eq!(progress.observe(1, &clap_err_1), 0);
+        assert_eq!(progress.observe(1, &clap_err_2), 0);
+
+        // Repeating the IDENTICAL clap exit-2 call with zero new calls DOES advance the streak
+        assert_eq!(progress.observe(0, &clap_err_2), 1);
+        assert_eq!(progress.observe(0, &clap_err_2), 2);
 
         // Non-clap identical results still count normally
         let ok_same = vec![(
@@ -4973,5 +5038,30 @@ mod history_budget_tests {
         assert_eq!(progress.observe(1, &ok_same), 0);
         assert_eq!(progress.observe(0, &ok_same), 1);
         assert_eq!(progress.observe(0, &ok_same), 2);
+    }
+
+    #[test]
+    fn shell_loop_hint_fires_early_on_failing_streaks() {
+        let mut cmds = std::collections::VecDeque::from([
+            "neomind dashboard remove-components --id d1".to_string(),
+            "neomind dashboard remove-components --ids d1".to_string(),
+        ]);
+        // Failing round triggers sharper syntax hint right at streak == 2
+        let (key, streak) = failing_or_similar_shell_streak(&cmds, true).unwrap();
+        assert_eq!(key, "dashboard remove-components");
+        assert_eq!(streak, 2);
+        let hint = shell_loop_hint(&key, streak, true).unwrap();
+        assert!(hint.contains("neomind dashboard remove-components --help"));
+        assert!(hint.contains("params"));
+
+        // Non-failing round still waits for LOOP_STREAK_THRESHOLD (4)
+        assert!(failing_or_similar_shell_streak(&cmds, false).is_none());
+        cmds.push_back("neomind dashboard remove-components d1".to_string());
+        assert!(shell_loop_hint(&key, 3, true).is_none());
+        assert!(shell_loop_hint(&key, 3, false).is_none());
+        cmds.push_back("neomind dashboard remove-components d1 --ids a".to_string());
+        let (_, streak4) = failing_or_similar_shell_streak(&cmds, false).unwrap();
+        assert_eq!(streak4, 4);
+        assert!(shell_loop_hint(&key, streak4, false).is_some());
     }
 }

@@ -6115,6 +6115,12 @@ fn text_indicates_pre_submission_rejection(text: &str) -> bool {
     if l.contains("api error (422") {
         return true;
     }
+    // HTTP 404 Not Found performs no mutation (missing target or prerequisite
+    // such as a device type template not yet created). Allow immediate retry once
+    // the missing prerequisite is created without requiring `_new_operation: true`.
+    if l.contains("api error (404") {
+        return true;
+    }
     // HTTP 400 Bad Request when paired with validation/schema/parse markers
     // (excludes runtime adapter send errors wrapped in 400 like "no adapter connected").
     if l.contains("api error (400")
@@ -10793,6 +10799,14 @@ mod tests {
                     "exit_code": 1,
                     "stdout": "",
                     "stderr": "API error (422 Unprocessable Entity): Rule error: missing field condition"
+                }))),
+            ),
+            (
+                "api 404 missing prerequisite",
+                Ok(ToolOutput::success(serde_json::json!({
+                    "exit_code": 1,
+                    "stdout": "",
+                    "stderr": "API error (404 Not Found): Failed to add device: Not found: Device type template 'temp_sensor' not found"
                 }))),
             ),
             (
