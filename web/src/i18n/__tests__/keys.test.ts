@@ -280,7 +280,10 @@ describe('translation keys referenced from source', () => {
     // home (the nested object in dashboard-components.json) instead of a non-existent
     // visualDashboard.json — screenshot.aiPrompt, selectPlaceholder, metricIndex and
     // deviceIndex were translated all along; ratchet down.
-    const FROZEN = 239
+    // 239 -> 223 (1.4.6 i18n copy audit): added missing EN/ZH keys for dataPush,
+    // MemoryPanel, MemorySettingsSection, AboutTab, MobileNav, ToolsPanel,
+    // RulesList, data-explorer, and devices — ratchet down.
+    const FROZEN = 223
     const soft = [...referenced.values()].filter(
       (r) => r.bare.length === 0 && resolve(bundleOf('en', r.ns) ?? {}, r.key) === undefined,
     )

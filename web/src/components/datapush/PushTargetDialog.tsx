@@ -569,8 +569,8 @@ export function PushTargetDialog() {
                         </div>
                         <p className={cn(textMini, "text-muted-foreground pl-10")}>
                           {type === 'webhook'
-                            ? t('common:dataPush.webhookUrl', 'Send data via HTTP POST')
-                            : t('common:dataPush.mqttBroker', 'Publish to MQTT topic')}
+                            ? t('common:dataPush.webhookDesc', 'Send data via HTTP POST')
+                            : t('common:dataPush.mqttDesc', 'Publish to MQTT topic')}
                         </p>
                       </button>
                     )

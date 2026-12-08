@@ -1181,8 +1181,8 @@
     "methodWebhook": "Webhook"
   },
   "empty": {
-    "title": "Discover the Extension Ecosystem",
-    "description": "Browse and install extensions to add AI vision, industrial protocols, IoT integrations, and more to your NeoMind edge platform."
+    "title": "No devices",
+    "description": "Add your first device to get started"
   },
   "emptyType": {
     "title": "No device types",
@@ -1195,5 +1195,7 @@
   "deleteTypeConfirmWithDevices": "This type still has {{count}} device(s) attached. Deleting it does not delete the devices, but they lose their metric/command definitions until reassigned. Delete anyway?",
   "searchDevices": "Search devices...",
   "searchNoResults": "No devices match your search",
-  "searchNoResultsHint": "Try a different name, type or adapter"
+  "searchNoResultsHint": "Try a different name, type or adapter",
+  "overwriteTitle": "Replace existing device?",
+  "detailTitle": "Device detail"
 }

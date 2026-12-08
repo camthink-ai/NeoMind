@@ -407,5 +407,8 @@
   "processCpu": "进程 CPU",
   "ofOneCore": "单核占比",
   "threads": "线程",
-  "processUptime": "进程运行时长"
+  "processUptime": "进程运行时长",
+  "disk": "磁盘",
+  "free": "可用",
+  "network": "网络"
 }

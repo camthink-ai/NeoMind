@@ -503,6 +503,7 @@
     "unknown": "Unknown"
   },
   "theme": {
+    "label": "Theme",
     "title": "Appearance",
     "light": "Light",
     "dark": "Dark",
@@ -546,7 +547,15 @@
     "namePlaceholder": "My Push Target",
     "targetType": "Target Type",
     "webhookUrl": "Webhook URL",
+    "webhookDesc": "Send data via HTTP POST",
     "mqttBroker": "MQTT Broker",
+    "mqttDesc": "Publish to MQTT topic",
+    "mqttBrokerPasswordPlaceholder": "Enter broker password (not pre-filled for security)",
+    "mqttBrokerPasswordHint": "Saved broker passwords are masked by the server. Re-enter the password if this broker requires authentication.",
+    "payloadCopied": "Payload copied to clipboard",
+    "preview": "Preview",
+    "payloadPreview": "Payload Preview",
+    "bytes": "bytes",
     "schedule": "Schedule",
     "eventDriven": "Event-driven",
     "eventTypes": "Event Types",
@@ -864,5 +873,6 @@
   "totalRecords": "{{count}} records",
   "viewMode": "View mode",
   "listView": "List view",
-  "gridView": "Card view"
+  "gridView": "Card view",
+  "noResults": "No matching results"
 }

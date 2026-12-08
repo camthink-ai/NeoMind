@@ -614,7 +614,7 @@
       "fieldName": "e.g. missing_count",
       "fieldUnit": "e.g. ℃ / pcs",
       "fieldDescription": "Injected into prompt",
-      "enumValues": "Allowed values, comma-separated (e.g. 正常, 待检, 停线)",
+      "enumValues": "Allowed values, comma-separated (e.g. normal, pending, stopped)",
       "typeNumber": "Number",
       "typeText": "Text",
       "typeBoolean": "Boolean",
@@ -883,7 +883,9 @@
       "summaryIntervalHint": "How often to summarize conversation history",
       "summaryBackend": "Summary Backend",
       "useActive": "Use Active",
-      "summaryBackendHint": "LLM backend used for summarization"
+      "summaryBackendHint": "LLM backend used for summarization",
+      "saveFailed": "Failed to save",
+      "activeBackend": "Active backend"
     },
     "viewEdit": "View/Edit",
     "export": "Export",
@@ -894,8 +896,8 @@
     "edit": "Edit",
     "lines": "lines",
     "empty": {
-      "title": "No Agents",
-      "description": "Description"
+      "title": "No memory files",
+      "description": "Memory files will appear here once configured"
     },
     "noContent": "No content yet",
     "custom": {

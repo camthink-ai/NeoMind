@@ -499,6 +499,7 @@
     "unknown": "未知"
   },
   "theme": {
+    "label": "主题",
     "title": "外观主题",
     "light": "浅色",
     "dark": "深色",
@@ -542,7 +543,15 @@
     "namePlaceholder": "我的推送目标",
     "targetType": "目标类型",
     "webhookUrl": "Webhook URL",
+    "webhookDesc": "通过 HTTP POST 发送数据",
     "mqttBroker": "MQTT 代理",
+    "mqttDesc": "发布数据到 MQTT 主题",
+    "mqttBrokerPasswordPlaceholder": "输入 Broker 密码（出于安全原因不回填）",
+    "mqttBrokerPasswordHint": "已保存的 Broker 密码由服务端脱敏隐藏；如果该 Broker 需要认证，请重新输入密码。",
+    "payloadCopied": "载荷已复制到剪贴板",
+    "preview": "预览",
+    "payloadPreview": "载荷预览",
+    "bytes": "字节",
     "schedule": "调度方式",
     "eventDriven": "事件驱动",
     "eventTypes": "触发事件类型",
@@ -864,5 +873,6 @@
   "totalRecords": "共 {{count}} 条",
   "viewMode": "视图模式",
   "listView": "列表视图",
-  "gridView": "卡片视图"
+  "gridView": "卡片视图",
+  "noResults": "没有匹配的结果"
 }

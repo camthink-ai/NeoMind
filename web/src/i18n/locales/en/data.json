@@ -67,5 +67,6 @@
     "min": "Min",
     "max": "Max",
     "avg": "Avg"
-  }
+  },
+  "noData": "No current data"
 }

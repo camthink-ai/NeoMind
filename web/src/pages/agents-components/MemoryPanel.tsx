@@ -623,7 +623,7 @@ export const MemoryPanel = forwardRef<MemoryPanelRef, MemoryPanelProps>(function
                 <ReactMarkdown>{content}</ReactMarkdown>
               ) : (
                 <p className="text-muted-foreground italic">
-                  {t("systemMemory.empty", "No content yet")}
+                  {t("systemMemory.noContent", "No content yet")}
                 </p>
               )}
             </div>

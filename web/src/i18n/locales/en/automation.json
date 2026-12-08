@@ -838,5 +838,6 @@
     "description": "Create your first rule to automate responses to device events"
   },
   "searchRules": "Search rules...",
-  "searchTransforms": "Search transforms..."
+  "searchTransforms": "Search transforms...",
+  "detail": "Detail"
 }

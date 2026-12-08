@@ -407,5 +407,8 @@
   "processCpu": "Process CPU",
   "ofOneCore": "of one core",
   "threads": "Threads",
-  "processUptime": "Process uptime"
+  "processUptime": "Process uptime",
+  "disk": "Disk",
+  "free": "free",
+  "network": "Network"
 }

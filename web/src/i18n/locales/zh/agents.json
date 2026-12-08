@@ -856,7 +856,7 @@
     "fileDescriptions": {
       "user": "用户偏好、习惯和个人设置",
       "knowledge": "系统资源、领域知识和智能体经验",
-      "procedures": "跨会话沉淀的 SOP、操作手册和how-to"
+      "procedures": "跨会话沉淀的 SOP、操作手册与操作指南"
     },
     "headers": {
       "file": "记忆文件",
@@ -883,7 +883,9 @@
       "summaryIntervalHint": "对话历史摘要的频率",
       "summaryBackend": "摘要后端",
       "useActive": "使用活跃后端",
-      "summaryBackendHint": "用于生成摘要的 LLM 后端"
+      "summaryBackendHint": "用于生成摘要的 LLM 后端",
+      "saveFailed": "保存失败",
+      "activeBackend": "当前激活后端"
     },
     "viewEdit": "查看/编辑",
     "export": "导出",
@@ -894,8 +896,8 @@
     "edit": "编辑",
     "lines": "行",
     "empty": {
-      "title": "暂无智能体",
-      "description": "暂无智能体，创建一个来自动执行任务"
+      "title": "暂无记忆文件",
+      "description": "配置后将在此显示记忆文件"
     },
     "noContent": "暂无内容",
     "custom": {
