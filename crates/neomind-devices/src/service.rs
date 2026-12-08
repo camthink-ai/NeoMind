@@ -613,7 +613,10 @@ impl DeviceService {
                         // We still write them to telemetry storage below.
                         let synthetic =
                             metric.starts_with("transform.") || device_id.starts_with("transform:");
-                        if !synthetic && registry.get_device(&device_id).is_some() {
+                        if let Some(dev_cfg) = (!synthetic)
+                            .then(|| registry.get_device(&device_id))
+                            .flatten()
+                        {
                             let mut status = device_status.write().await;
                             let entry = status.entry(device_id.clone()).or_default();
                             let now_ts = chrono::Utc::now().timestamp();
@@ -627,7 +630,7 @@ impl DeviceService {
                                 );
                                 drop(status);
                                 // Publish DeviceOnline event so frontend can refresh
-                                let device_type = "_unknown".to_string(); // Will be looked up by frontend
+                                let device_type = dev_cfg.device_type.clone();
                                 event_bus_for_publish
                                     .publish(neomind_core::NeoMindEvent::DeviceOnline {
                                         device_id: device_id.clone(),

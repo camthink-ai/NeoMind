@@ -188,13 +188,18 @@ pub(crate) fn infer_metric_data_type(value: &MetricValue) -> &'static str {
     }
 }
 
-/// Request body for writing a metric data point.
+/// Request body for writing one or a batch of metric data points.
 #[derive(utoipa::ToSchema, Debug, Deserialize)]
 pub struct WriteMetricRequest {
-    /// Metric name.
-    pub metric: String,
-    /// Value (number, string, boolean, or null).
+    /// Metric name (required for single-metric writes; mutually exclusive with `data`).
+    #[serde(default)]
+    pub metric: Option<String>,
+    /// Value (number, string, boolean, or null) for single-metric writes.
+    #[serde(default)]
     pub value: serde_json::Value,
+    /// Batch metric map `{metric: value}` (or webhook envelope `{"data": {...}}`); mutually exclusive with `metric`.
+    #[serde(default)]
+    pub data: Option<serde_json::Value>,
     /// Timestamp in milliseconds (defaults to now).
     pub timestamp: Option<i64>,
     /// Mark as virtual/derived metric (does not refresh device liveness or re-trigger event agents).
@@ -214,26 +219,8 @@ pub struct WriteMetricRequest {
     pub unit: Option<String>,
 }
 
-/// Write a metric data point for a device.
-///
-/// POST /api/devices/:id/metrics
-#[utoipa::path(
-    post,
-    path = "/api/devices/{id}/metrics",
-    tag = "telemetry",
-    params(("id" = String, Path, description = "Device id")),
-    request_body = WriteMetricRequest,
-    responses(
-        (status = 200, description = "Point written (timestamp in the response is milliseconds; storage uses seconds)"),
-        (status = 400, description = "Invalid metric/value"),
-    )
-)]
-pub async fn write_metric_handler(
-    Path(device_id): Path<String>,
-    State(state): State<ServerState>,
-    Json(req): Json<WriteMetricRequest>,
-) -> HandlerResult<serde_json::Value> {
-    let metric_name = req.metric.trim();
+fn validate_metric_name(raw: &str) -> Result<String, ErrorResponse> {
+    let metric_name = raw.trim();
     if metric_name.is_empty()
         || metric_name == "_raw"
         || metric_name.chars().count() > 128
@@ -243,8 +230,87 @@ pub async fn write_metric_handler(
             "Invalid metric name: must be 1..=128 non-control characters and cannot be '_raw'",
         ));
     }
+    Ok(metric_name.to_string())
+}
 
-    let metric_value = json_to_metric_value(&req.value);
+fn extract_batch_entries(
+    raw: &serde_json::Value,
+) -> Result<Vec<(String, serde_json::Value)>, ErrorResponse> {
+    let top = raw.as_object().ok_or_else(|| {
+        ErrorResponse::bad_request(
+            "Invalid 'data' payload: expected a JSON object of {metric: value}",
+        )
+    })?;
+    let source_map = if let Some(inner) = top.get("data").and_then(|v| v.as_object()) {
+        let is_webhook_envelope = top
+            .keys()
+            .all(|k| matches!(k.as_str(), "data" | "timestamp" | "quality"));
+        if is_webhook_envelope {
+            inner
+        } else {
+            top
+        }
+    } else {
+        top
+    };
+    let mut entries = Vec::with_capacity(source_map.len());
+    for (k, v) in source_map {
+        let trimmed = k.trim();
+        if trimmed == "_raw" {
+            continue;
+        }
+        let metric_name = validate_metric_name(trimmed)?;
+        entries.push((metric_name, v.clone()));
+    }
+    if entries.is_empty() {
+        return Err(ErrorResponse::bad_request(
+            "Invalid 'data' payload: object must contain at least one metric",
+        ));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+fn resolve_metric_entries(
+    req: &WriteMetricRequest,
+) -> Result<(bool, Vec<(String, serde_json::Value)>), ErrorResponse> {
+    if let Some(ref batch) = req.data {
+        if req.metric.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+            return Err(ErrorResponse::bad_request(
+                "Specify either 'metric'+'value' or 'data', not both",
+            ));
+        }
+        return Ok((true, extract_batch_entries(batch)?));
+    }
+    let metric = req
+        .metric
+        .as_deref()
+        .ok_or_else(|| ErrorResponse::bad_request("Provide either 'metric'+'value' or 'data'"))?;
+    let metric_name = validate_metric_name(metric)?;
+    Ok((false, vec![(metric_name, req.value.clone())]))
+}
+
+/// Write one or a batch of metric data points for a device.
+///
+/// POST /api/devices/:id/metrics
+#[utoipa::path(
+    post,
+    path = "/api/devices/{id}/metrics",
+    tag = "telemetry",
+    params(("id" = String, Path, description = "Device id")),
+    request_body = WriteMetricRequest,
+    responses(
+        (status = 200, description = "Single ({metric, value}) or batch ({data: {...}}) point(s) written, flushed, and non-virtual writes sync device online status"),
+        (status = 400, description = "Invalid metric/value or conflicting metric/data fields"),
+    )
+)]
+pub async fn write_metric_handler(
+    Path(device_id): Path<String>,
+    State(state): State<ServerState>,
+    Json(req): Json<WriteMetricRequest>,
+) -> HandlerResult<serde_json::Value> {
+    let (is_batch, entries) = resolve_metric_entries(&req)?;
+
     // The API contract documents milliseconds, but telemetry storage is
     // SECONDS (every other write path uses Utc::now().timestamp()) — the
     // old default (timestamp_millis) wrote millis into the seconds store,
@@ -304,36 +370,43 @@ pub async fn write_metric_handler(
         }
         let meta_val = serde_json::Value::Object(meta);
 
-        let core_value = metric_publish::devices_to_core(&metric_value);
-        if let Some(bus) = &state.core.event_bus {
-            let publisher = metric_publish::VirtualMetricPublisher {
-                event_bus: bus.clone(),
-                time_series: state.devices.telemetry.clone(),
-                value_provider: state.automation.value_provider.clone(),
-                rule_engine: state.automation.rule_engine.clone(),
-            };
-            publisher
-                .publish_virtual_metric_with_metadata(
-                    &source_id,
-                    None,
-                    metric_name,
-                    &core_value,
-                    timestamp_secs,
-                    Some(1.0),
-                    Some(("device", device_id.as_str())),
-                    Some(meta_val),
-                )
-                .await;
-        } else {
-            let mut point = DataPoint::new(timestamp_secs, metric_value);
-            point.quality = Some(1.0);
-            point.metadata = Some(meta_val);
-            state
-                .devices
-                .telemetry
-                .write(&source_id, metric_name, point)
-                .await
-                .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
+        let mut written_metrics = Vec::with_capacity(entries.len());
+        for (metric_name, val) in entries {
+            let metric_value = json_to_metric_value(&val);
+            let core_value = metric_publish::devices_to_core(&metric_value);
+            if let Some(bus) = &state.core.event_bus {
+                let publisher = metric_publish::VirtualMetricPublisher {
+                    event_bus: bus.clone(),
+                    time_series: state.devices.telemetry.clone(),
+                    value_provider: state.automation.value_provider.clone(),
+                    rule_engine: state.automation.rule_engine.clone(),
+                };
+                publisher
+                    .publish_virtual_metric_with_metadata(
+                        &source_id,
+                        None,
+                        &metric_name,
+                        &core_value,
+                        timestamp_secs,
+                        Some(1.0),
+                        Some(("device", device_id.as_str())),
+                        Some(meta_val.clone()),
+                    )
+                    .await;
+            } else {
+                let mut point = DataPoint::new(timestamp_secs, metric_value);
+                point.quality = Some(1.0);
+                point.metadata = Some(meta_val.clone());
+                state
+                    .devices
+                    .telemetry
+                    .write(&source_id, &metric_name, point)
+                    .await
+                    .map_err(|e| {
+                        ErrorResponse::internal(format!("Failed to write metric: {:?}", e))
+                    })?;
+            }
+            written_metrics.push(metric_name);
         }
 
         // Flush buffered writes immediately so follow-up range queries and current-metrics
@@ -341,26 +414,60 @@ pub async fn write_metric_handler(
         let telemetry = state.devices.telemetry.clone();
         let _ = tokio::task::spawn_blocking(move || telemetry.flush()).await;
 
+        let effective_source = source_tag.unwrap_or_else(|| "virtual".to_string());
+        if is_batch {
+            return ok(json!({
+                "device_id": device_id,
+                "written": true,
+                "written_count": written_metrics.len(),
+                "metrics": written_metrics,
+                "timestamp": timestamp_ms,
+                "is_virtual": true,
+                "source": effective_source,
+                "unit": req.unit,
+            }));
+        }
         return ok(json!({
             "device_id": device_id,
-            "metric": metric_name,
+            "metric": written_metrics.into_iter().next().unwrap_or_default(),
             "timestamp": timestamp_ms,
             "written": true,
             "is_virtual": true,
-            "source": source_tag.unwrap_or_else(|| "virtual".to_string()),
+            "source": effective_source,
             "unit": req.unit,
         }));
     }
 
-    // Clone for the event publish below; the point takes ownership.
-    let point = DataPoint::new(timestamp_secs, metric_value.clone());
+    let mut written_pairs = Vec::with_capacity(entries.len());
+    for (metric_name, val) in entries {
+        let metric_value = json_to_metric_value(&val);
+        let point = DataPoint::new(timestamp_secs, metric_value.clone());
+        state
+            .devices
+            .telemetry
+            .write(&source_id, &metric_name, point)
+            .await
+            .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
+        written_pairs.push((metric_name, metric_value));
+    }
 
+    // Flush buffered writes and synchronously mark the device online with fresh
+    // last_seen so immediate `device get` / `device list` / UI reads see both the
+    // new metric and online status with zero async event-loop lag.
+    let telemetry = state.devices.telemetry.clone();
+    let _ = tokio::task::spawn_blocking(move || telemetry.flush()).await;
+
+    let now_secs = chrono::Utc::now().timestamp();
     state
         .devices
-        .telemetry
-        .write(&source_id, metric_name, point)
-        .await
-        .map_err(|e| ErrorResponse::internal(format!("Failed to write metric: {:?}", e)))?;
+        .service
+        .update_device_status(&device_id, neomind_devices::ConnectionStatus::Connected)
+        .await;
+    state
+        .devices
+        .service
+        .update_last_seen(&device_id, now_secs)
+        .await;
 
     // Publish DeviceMetric so REST-ingested data behaves like every other
     // ingestion path. The MQTT and webhook adapters both publish this event;
@@ -371,25 +478,35 @@ pub async fn write_metric_handler(
     // device's last_seen never advanced (a REST-fed device showed offline
     // despite fresh data).
     if let Some(bus) = &state.core.event_bus {
-        let core_value = metric_publish::devices_to_core(&metric_value);
-        let event_device_id = device_id.clone();
-        let event_metric = metric_name.to_string();
-        let event_ts = timestamp_secs;
-        let _ = bus
-            .publish(neomind_core::NeoMindEvent::DeviceMetric {
-                device_id: event_device_id,
-                metric: event_metric,
-                value: core_value,
-                timestamp: event_ts,
-                quality: None,
-                is_virtual: Some(false),
-            })
-            .await;
+        for (metric_name, metric_value) in &written_pairs {
+            let core_value = metric_publish::devices_to_core(metric_value);
+            let _ = bus
+                .publish(neomind_core::NeoMindEvent::DeviceMetric {
+                    device_id: device_id.clone(),
+                    metric: metric_name.clone(),
+                    value: core_value,
+                    timestamp: timestamp_secs,
+                    quality: None,
+                    is_virtual: Some(false),
+                })
+                .await;
+        }
+    }
+
+    if is_batch {
+        let metric_names: Vec<String> = written_pairs.into_iter().map(|(m, _)| m).collect();
+        return ok(json!({
+            "device_id": device_id,
+            "written": true,
+            "written_count": metric_names.len(),
+            "metrics": metric_names,
+            "timestamp": timestamp_ms,
+        }));
     }
 
     ok(json!({
         "device_id": device_id,
-        "metric": metric_name,
+        "metric": written_pairs.into_iter().next().map(|(m, _)| m).unwrap_or_default(),
         "timestamp": timestamp_ms,
         "written": true,
     }))
@@ -468,8 +585,9 @@ mod event_publish_tests {
             Path("rest-write-dev".to_string()),
             State(state.clone()),
             Json(WriteMetricRequest {
-                metric: "temperature".to_string(),
+                metric: Some("temperature".to_string()),
                 value: serde_json::json!(42.5),
+                data: None,
                 timestamp: Some(1786890000000i64), // millis per the API contract
                 is_virtual: None,
                 source: None,
@@ -519,8 +637,9 @@ mod event_publish_tests {
             Path("cam-zone-a".to_string()),
             State(state.clone()),
             Json(WriteMetricRequest {
-                metric: "person_count".to_string(),
+                metric: Some("person_count".to_string()),
                 value: serde_json::json!(4),
+                data: None,
                 timestamp: Some(1786890100000i64),
                 is_virtual: None,
                 source: Some("ai".to_string()),
@@ -574,8 +693,9 @@ mod event_publish_tests {
             Path("dev-virt-1".to_string()),
             State(state.clone()),
             Json(WriteMetricRequest {
-                metric: "health_score".to_string(),
+                metric: Some("health_score".to_string()),
                 value: serde_json::json!(98.5),
+                data: None,
                 timestamp: Some(1786890200000i64),
                 is_virtual: Some(true),
                 source: Some("virtual".to_string()),
@@ -600,5 +720,310 @@ mod event_publish_tests {
         assert!(!prov.is_ai());
         assert!(prov.source_agent_id.is_none());
         assert_eq!(super::infer_metric_data_type(&pt.value), "float");
+    }
+
+    #[tokio::test]
+    async fn write_metric_syncs_current_metrics_online_status_and_events() {
+        let state = ServerState::new_for_testing().await;
+        let bus = state
+            .core
+            .event_bus
+            .clone()
+            .expect("test state has an event bus");
+
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        let template = DeviceTypeTemplate::new("xiamenweather", "Xiamen Weather")
+            .with_metric(MetricDefinition {
+                name: "temperature".to_string(),
+                display_name: "Temperature".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "°C".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            })
+            .with_metric(MetricDefinition {
+                name: "humidity".to_string(),
+                display_name: "Humidity".to_string(),
+                data_type: MetricDataType::Integer,
+                unit: "%".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            });
+        let _ = state.devices.registry.register_template(template).await;
+
+        let added = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some("xiamen-weather-01".to_string()),
+                name: "XiamenWeatherSensor".to_string(),
+                device_type: "xiamenweather".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await;
+        assert!(added.is_ok(), "device create failed: {:?}", added.err());
+
+        // Initially never connected -> disconnected.
+        let initial = super::super::crud::get_device_current_handler(
+            State(state.clone()),
+            Path("xiamen-weather-01".to_string()),
+        )
+        .await
+        .expect("initial current handler");
+        let initial_data = initial.0.data.as_ref().expect("initial current data");
+        assert_eq!(initial_data["device"]["status"], "disconnected");
+
+        let mut rx = bus.subscribe();
+
+        for (metric, value) in [
+            ("temperature", serde_json::json!(30.0)),
+            ("humidity", serde_json::json!(60)),
+        ] {
+            let resp = write_metric_handler(
+                Path("xiamen-weather-01".to_string()),
+                State(state.clone()),
+                Json(WriteMetricRequest {
+                    metric: Some(metric.to_string()),
+                    value,
+                    data: None,
+                    timestamp: None,
+                    is_virtual: None,
+                    source: None,
+                    source_id: None,
+                    source_name: None,
+                    unit: None,
+                }),
+            )
+            .await;
+            assert!(resp.is_ok(), "write {metric} failed: {:?}", resp.err());
+        }
+
+        // Immediately verify /current without sleeping.
+        let current = super::super::crud::get_device_current_handler(
+            State(state.clone()),
+            Path("xiamen-weather-01".to_string()),
+        )
+        .await
+        .expect("post-write current handler");
+        let current_data = current.0.data.as_ref().expect("post-write current data");
+        assert_eq!(current_data["device"]["status"], "online");
+        assert!(current_data["device"]["last_seen"].is_string());
+        assert_eq!(
+            current_data["metrics"]["temperature"]["value"],
+            serde_json::json!(30.0)
+        );
+        assert_eq!(
+            current_data["metrics"]["humidity"]["value"],
+            serde_json::json!(60)
+        );
+
+        let stored = state
+            .devices
+            .service
+            .get_device("xiamen-weather-01")
+            .expect("device exists in service");
+        assert!(stored.last_seen > 0);
+
+        let mut online_events = Vec::new();
+        let mut metric_events = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await {
+                Ok(Some((event, _))) => match event {
+                    neomind_core::NeoMindEvent::DeviceOnline {
+                        device_id,
+                        device_type,
+                        ..
+                    } if device_id == "xiamen-weather-01" => {
+                        online_events.push(device_type);
+                    }
+                    neomind_core::NeoMindEvent::DeviceMetric {
+                        device_id, metric, ..
+                    } if device_id == "xiamen-weather-01" => {
+                        metric_events.push(metric);
+                    }
+                    _ => {}
+                },
+                _ => break,
+            }
+        }
+        assert_eq!(online_events, vec!["xiamenweather".to_string()]);
+        assert!(metric_events.contains(&"temperature".to_string()));
+        assert!(metric_events.contains(&"humidity".to_string()));
+    }
+
+    #[tokio::test]
+    async fn write_metric_batch_data_syncs_metrics_online_status_and_events() {
+        let state = ServerState::new_for_testing().await;
+        let bus = state
+            .core
+            .event_bus
+            .clone()
+            .expect("test state has an event bus");
+
+        use neomind_devices::{
+            DeviceTypeTemplate, MdlMetricDefinition as MetricDefinition, MetricDataType,
+        };
+        let template = DeviceTypeTemplate::new("xiamenweather", "Xiamen Weather")
+            .with_metric(MetricDefinition {
+                name: "temperature".to_string(),
+                display_name: "Temperature".to_string(),
+                data_type: MetricDataType::Float,
+                unit: "°C".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            })
+            .with_metric(MetricDefinition {
+                name: "humidity".to_string(),
+                display_name: "Humidity".to_string(),
+                data_type: MetricDataType::Integer,
+                unit: "%".to_string(),
+                min: None,
+                max: None,
+                required: false,
+            });
+        let _ = state.devices.registry.register_template(template).await;
+
+        let added = super::super::crud::add_device_handler(
+            State(state.clone()),
+            Json(super::super::models::AddDeviceRequest {
+                device_id: Some("xiamen-weather-batch".to_string()),
+                name: "XiamenWeatherBatch".to_string(),
+                device_type: "xiamenweather".to_string(),
+                adapter_type: "webhook".to_string(),
+                connection_config: serde_json::json!({}),
+                adapter_id: None,
+                offline_timeout_secs: None,
+            }),
+        )
+        .await;
+        assert!(added.is_ok(), "device create failed: {:?}", added.err());
+
+        // Reject conflicting metric + data and empty data.
+        let conflict = write_metric_handler(
+            Path("xiamen-weather-batch".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: Some("temperature".to_string()),
+                value: serde_json::json!(30.0),
+                data: Some(serde_json::json!({"temperature": 30.0})),
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await;
+        assert!(conflict.is_err(), "metric + data must be rejected");
+
+        let empty = write_metric_handler(
+            Path("xiamen-weather-batch".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: None,
+                value: serde_json::Value::Null,
+                data: Some(serde_json::json!({})),
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await;
+        assert!(empty.is_err(), "empty data must be rejected");
+
+        let mut rx = bus.subscribe();
+        let resp = write_metric_handler(
+            Path("xiamen-weather-batch".to_string()),
+            State(state.clone()),
+            Json(WriteMetricRequest {
+                metric: None,
+                value: serde_json::Value::Null,
+                data: Some(serde_json::json!({
+                    "data": {
+                        "temperature": 30.0,
+                        "humidity": 60,
+                        "wind": "Southeast 2"
+                    }
+                })),
+                timestamp: None,
+                is_virtual: None,
+                source: None,
+                source_id: None,
+                source_name: None,
+                unit: None,
+            }),
+        )
+        .await
+        .expect("batch write succeeds");
+        let resp_data = resp.0.data.as_ref().expect("batch response data");
+        assert_eq!(resp_data["written"], serde_json::json!(true));
+        assert_eq!(resp_data["written_count"], serde_json::json!(3));
+        assert_eq!(
+            resp_data["metrics"],
+            serde_json::json!(["humidity", "temperature", "wind"])
+        );
+
+        let current = super::super::crud::get_device_current_handler(
+            State(state.clone()),
+            Path("xiamen-weather-batch".to_string()),
+        )
+        .await
+        .expect("post-batch current handler");
+        let current_data = current.0.data.as_ref().expect("post-batch current data");
+        assert_eq!(current_data["device"]["status"], "online");
+        assert!(current_data["device"]["last_seen"].is_string());
+        assert_eq!(
+            current_data["metrics"]["temperature"]["value"],
+            serde_json::json!(30.0)
+        );
+        assert_eq!(
+            current_data["metrics"]["humidity"]["value"],
+            serde_json::json!(60)
+        );
+        assert_eq!(
+            current_data["metrics"]["wind"]["value"],
+            serde_json::json!("Southeast 2")
+        );
+
+        let mut online_events = Vec::new();
+        let mut metric_events = Vec::new();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(800);
+        while std::time::Instant::now() < deadline {
+            match tokio::time::timeout(std::time::Duration::from_millis(150), rx.recv()).await {
+                Ok(Some((event, _))) => match event {
+                    neomind_core::NeoMindEvent::DeviceOnline {
+                        device_id,
+                        device_type,
+                        ..
+                    } if device_id == "xiamen-weather-batch" => {
+                        online_events.push(device_type);
+                    }
+                    neomind_core::NeoMindEvent::DeviceMetric {
+                        device_id, metric, ..
+                    } if device_id == "xiamen-weather-batch" => {
+                        metric_events.push(metric);
+                    }
+                    _ => {}
+                },
+                _ => break,
+            }
+        }
+        assert_eq!(online_events, vec!["xiamenweather".to_string()]);
+        assert!(metric_events.contains(&"humidity".to_string()));
+        assert!(metric_events.contains(&"temperature".to_string()));
+        assert!(metric_events.contains(&"wind".to_string()));
     }
 }

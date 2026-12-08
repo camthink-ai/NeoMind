@@ -49,6 +49,8 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Decoupled TSDB persistence from real-time EventBus/RuleEngine publication so setting `system_metrics_retention = 0` skips historical storage writes without disabling real-time `system:*` rules.
 - **Rule inspector string threshold display (`RuleInspectorView.tsx`)**:
   - Prioritized non-empty `threshold_value` over default wire `threshold: 0` when rendering comparison conditions so `ai` and string-metric rules display their actual string threshold.
+- **One-step virtual device creation & batch telemetry ingestion (`neomind-cli-ops`, `device-onboarding`, `capability_index.rs`)**:
+  - Added `neomind device create --sample '<JSON>'` (auto-creates a matching custom device type when missing and seeds webhook `curl_example`), added `neomind device write-metric --data '<JSON>'` for one-call multi-field telemetry reporting, added misroute hints on `device control` / `webhook-url`, and documented the virtual-device reporting flow in `CapabilityIndex` and `device-onboarding`.
 - **Builtin `llama-server` live `n_ctx` adoption (`builtin_llm/{state,handlers}.rs`, `instance_manager.rs`)**:
   - Adopted live `/props` `n_ctx` on `AlreadyRunning` responses and healed stale 32K builtin instance capability caps instead of pinning to 32768.
 - **Structural narration guard, `TurnPolicy`/`TaskState` continuity & image cache separation (`narration_guard.rs`, `turn_policy.rs`, `task_continuity.rs`, `types.rs`, `resolve.rs`, `image_storage.rs`)**:

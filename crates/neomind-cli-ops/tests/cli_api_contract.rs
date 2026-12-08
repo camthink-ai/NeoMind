@@ -1451,3 +1451,117 @@ async fn device_types_list_compact_and_full_contract() {
     assert!(reqs[0].line.starts_with("GET /api/device-types"));
     assert!(reqs[1].line.starts_with("GET /api/device-types"));
 }
+
+#[tokio::test]
+async fn device_create_sample_auto_registers_type_and_populates_webhook_curl() {
+    let (client, stop, thread) = mock_api(vec![
+        (
+            404,
+            r#"{"success":false,"error":{"message":"Device type not found"}}"#,
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "uplink": {
+                    "metrics": [
+                        {"name": "temperature", "display_name": "Temperature", "data_type": "Float", "unit": "°C"},
+                        {"name": "humidity", "display_name": "Humidity", "data_type": "Integer", "unit": "%"}
+                    ]
+                },
+                "downlink": { "commands": [] }
+            }))),
+        ),
+        (200, leak(envelope(json!({"device_type": "xiamenweather"})))),
+        (
+            200,
+            leak(envelope(json!({"device_id": "xiamen-weather-01"}))),
+        ),
+        (
+            200,
+            leak(envelope(json!({
+                "webhook_url": "http://127.0.0.1:9375/api/devices/xiamen-weather-01/webhook"
+            }))),
+        ),
+    ]);
+
+    let resp = device::create_device_with_sample(
+        &client,
+        "XiamenWeather",
+        "xiamenweather",
+        "webhook",
+        Some("xiamen-weather-01"),
+        None,
+        None,
+        Some(r#"{"temperature":30,"humidity":60}"#),
+    )
+    .await
+    .expect("create_device_with_sample");
+
+    assert!(resp.success);
+    let d = data(&resp);
+    assert_eq!(
+        d["webhook_url"],
+        json!("http://127.0.0.1:9375/api/devices/xiamen-weather-01/webhook")
+    );
+    let curl = d["curl_example"].as_str().expect("curl_example");
+    assert!(curl.contains("\"temperature\":30"), "{curl}");
+    assert!(curl.contains("\"humidity\":60"), "{curl}");
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 5);
+    assert!(reqs[0]
+        .line
+        .starts_with("GET /api/device-types/xiamenweather"));
+    assert!(reqs[1].line.starts_with("POST /api/devices/generate-mdl"));
+    assert!(reqs[2].line.starts_with("POST /api/device-types"));
+    assert!(reqs[3].line.starts_with("POST /api/devices"));
+    assert!(reqs[4]
+        .line
+        .starts_with("GET /api/devices/xiamen-weather-01/webhook-url"));
+}
+
+#[tokio::test]
+async fn device_write_metric_batch_data_posts_each_metric_contract() {
+    let ok_resp = r#"{"success":true,"data":{"device_id":"xiamen-weather-01","written":true,"written_count":3,"metrics":["humidity","temperature","wind"]}}"#;
+    let (client, stop, thread) = mock_api(vec![(200, ok_resp)]);
+
+    let resp = device::write_metrics_batch(
+        &client,
+        "xiamen-weather-01",
+        json!({
+            "data": {
+                "temperature": 30,
+                "humidity": 60,
+                "wind": "Southeast 2"
+            }
+        }),
+        None,
+        None,
+        None,
+    )
+    .await
+    .expect("write_metrics_batch");
+
+    assert!(resp.success);
+    assert_eq!(data(&resp)["written_count"], json!(3));
+    assert_eq!(
+        data(&resp)["metrics"],
+        json!(["humidity", "temperature", "wind"])
+    );
+
+    let reqs = finish(stop, thread);
+    assert_eq!(reqs.len(), 1);
+    assert!(reqs[0]
+        .line
+        .starts_with("POST /api/devices/xiamen-weather-01/metrics"));
+    let b: Value = serde_json::from_str(reqs[0].body.as_deref().unwrap()).unwrap();
+    assert_eq!(
+        b["data"],
+        json!({
+            "humidity": 60,
+            "temperature": 30,
+            "wind": "Southeast 2"
+        })
+    );
+    assert!(b.get("metric").is_none());
+}

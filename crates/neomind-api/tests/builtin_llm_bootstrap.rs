@@ -63,6 +63,7 @@ esac
 if [ -f "$_script_dir/REPORT_VISION" ]; then
     export FAKE_VISION=1
 fi
+export FAKE_SCRIPT_DIR="$_script_dir"
 # "$@" is forwarded so the python payload can bind the REAL --port from the
 # spawn argv — one binary then serves any port (the dual-model tests spawn
 # the main server AND the vision companion through the same script).
@@ -78,11 +79,16 @@ class H(http.server.BaseHTTPRequestHandler):
         if self.path == "/health":
             body = b"ok"
         elif self.path == "/props":
-            # slot_n_ctx + slot count: the instance stamps the PER-SLOT
-            # share (32768 / 2 = 16384), not the raw server n_ctx.
-            # modalities.vision mirrors what a projector-mounted llama-server
-            # reports (off unless the test planted REPORT_VISION).
-            body = json.dumps({{"model_path": "{model}", "n_ctx": 32768, "total_slots": 2, "modalities": {{"vision": os.environ.get("FAKE_VISION") == "1"}}}}).encode()
+            props = {{"model_path": "{model}", "total_slots": 2, "modalities": {{"vision": os.environ.get("FAKE_VISION") == "1"}}}}
+            sdir = os.environ.get("FAKE_SCRIPT_DIR", "")
+            if sdir and os.path.exists(os.path.join(sdir, "OMIT_N_CTX")):
+                pass
+            elif sdir and os.path.exists(os.path.join(sdir, "FAKE_N_CTX")):
+                with open(os.path.join(sdir, "FAKE_N_CTX"), "r") as fh:
+                    props["n_ctx"] = int(fh.read().strip())
+            else:
+                props["n_ctx"] = 32768
+            body = json.dumps(props).encode()
         else:
             self.send_error(404); return
         self.send_response(200)
@@ -416,6 +422,26 @@ async fn already_running_refresh_honors_ctx_override() {
         "PATH",
         format!("{}:{}", fx.bin_dir.path().display(), saved_path),
     );
+    // 1. Live /props reports n_ctx=32768: AlreadyRunning adopts live /props over
+    // both stale 4096 and cold override.
+    let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
+    assert!(
+        matches!(outcome, BootstrapOutcome::ServerAlreadyRunning),
+        "healthy + instance record must short-circuit, got {outcome:?}"
+    );
+    let inst = fx.manager.get_instance(BUILTIN_INSTANCE_ID).unwrap();
+    assert_eq!(
+        inst.capabilities.max_context, 32768,
+        "refresh must adopt live /props n_ctx when server reports it"
+    );
+
+    // 2. When /props omits n_ctx, AlreadyRunning falls back to guarded_ctx (override
+    // honored, RAM-capped), never the stale 4096.
+    std::fs::write(fx.bin_dir.path().join("OMIT_N_CTX"), "1").unwrap();
+    let mut stale = fx.manager.get_instance(BUILTIN_INSTANCE_ID).unwrap();
+    stale.capabilities.max_context = 4096;
+    fx.manager.upsert_instance(stale).await.unwrap();
+
     let outcome = bootstrap(fx.data_dir.path(), &cfg, &fx.manager).await;
     std::env::set_var("PATH", &saved_path);
 
@@ -424,11 +450,6 @@ async fn already_running_refresh_honors_ctx_override() {
         "healthy + instance record must short-circuit, got {outcome:?}"
     );
     let inst = fx.manager.get_instance(BUILTIN_INSTANCE_ID).unwrap();
-    // Contract: the refresh stamps the OVERRIDE run through the host-RAM
-    // guard — not the bare per-model default. Assert against the guard's own
-    // answer: on a memory-tight host BOTH the override and the bare default
-    // clamp to the 8192 floor, so a hard-coded 65536 made this test flap
-    // with whatever else the machine was running.
     let def = neomind_core::builtin_llm::manifest::model_def("minicpm5-2b")
         .expect("minicpm5-2b is a registry model");
     let expected = neomind_api::builtin_llm::handlers::guarded_ctx_quiet(
@@ -439,8 +460,8 @@ async fn already_running_refresh_honors_ctx_override() {
     );
     assert_eq!(
         inst.capabilities.max_context, expected,
-        "refresh must stamp the guarded effective ctx (override 65536, RAM-capped), \
-         not the bare default; expected {expected}"
+        "refresh must stamp the guarded effective ctx (override 65536, RAM-capped) \
+         when /props omits n_ctx; expected {expected}"
     );
     // The stale 4096 must never survive the refresh either.
     assert_ne!(inst.capabilities.max_context, 4096);

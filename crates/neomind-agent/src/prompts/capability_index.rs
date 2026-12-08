@@ -95,17 +95,15 @@ impl CapabilityIndex {
     pub fn build_data_conventions() -> String {
         r###"
 ### Data Conventions
-- Run `neomind device list` first for the overview — read `summary`, `types[].type`, `types[].metric_fields` (field names per type), and `types[].devices.list` (id/name/status). Filter with `--device-type <type>` (not `--type`) or `--status`. Fetch a device's current values with `device get <id>`, history with `device history <id> --metric <field> --time-range 7d`.
-- Boolean flags take a value with `=`: `--enabled=true`, `--tls=false`, `--compress=true`, `--public=false` (NOT bare `--enabled`). Applies across rule/agent/transform/push/connector/device enable·tls·compress·public.
-- device history: `neomind device history <ID> --metric <field> --time-range <range> [--compress=true]`
-  - `--time-range`: `1h`, `24h`, `7d`, `30d` (there is no --start/--end)
-  - `--metric`: a field name from device list `metric_fields` (e.g. `values.battery`, `temperature`)
-  - `--compress=true` for an AI-friendly compact series; image metrics are auto-summarized regardless
-- device get <id> [--metric <field>] [--commands] — returns device metadata, available commands (`data.commands` with `params_example`/`shell_example`), and current metrics (`data.metrics.{name}.{value,unit,timestamp}`). Pass `--commands` before `device control` for a compact commands-only view (omits metrics). Pass `--metric values.battery` to get only that field's current value (avoids pulling all metrics, e.g. AI-camera inference fields); omit for all. For a metric's time series use `device history <id> --metric <field>`. For webhook devices, get the ingest URL with `device webhook-url <id>` (only for webhook adapter devices).
-- Device images (e.g. ne101 `values.image`, ne301 `image_data`, EK410 `frame_preview_b64`): run `neomind device list` → `neomind device get <id>` to get the `/api/images/...` URL (never `find`/`ls` host folders for device images; if one device has no image yet, check another image device). Pass `/api/images/...` directly to `vision(image="/api/images/...", prompt=...)` (when the `vision` tool is available) for scene/content analysis, or in `extension invoke` `params` for image extensions (e.g. YOLO/OCR) — the host auto-encodes it. Avoid manual `base64`/`python3` encoding unless a target truly requires raw bytes.
-- Output is structured JSON (NEOMIND_JSON=1); errors carry a `suggestion` field with recovery hints
-- `neomind` commands run in-process with no shell pipes/redirects (`|`, `>`, `2>&1`) — filter/limit with built-in flags (`--device-type`, `--status`, `--limit`) instead of `| grep/jq`. Only native host commands support shell pipes and redirections.
-- For create/update commands with many unfamiliar fields, `skill load` the matching skill (rule-management, agent-management, etc.) — field schemas live there. For simple create/update with known fields, run the CLI directly.
+- Run `neomind device list` first: read `summary`, `types[].type`, `types[].metric_fields`, and `types[].devices.list` (id/name/status); filter via `--device-type` (not `--type`) or `--status`.
+- Booleans use `=`: `--enabled=true`, `--tls=false`, `--compress=true`, `--public=false` (never bare flags).
+- Virtual device & telemetry: NEVER reuse unrelated hardware templates (e.g. camera) or `device control` for telemetry. Create custom virtual device: `neomind device create --name "<N>" --id <id> --adapter-type webhook --sample '{"temp":25}'`; push/simulate readings: `neomind device write-metric <id> --data '{"temp":25}'` (online immediately, no `curl`).
+- `neomind device history <ID> --metric <field> --time-range <1h|24h|7d|30d> [--compress=true]` (no `--start/--end`; use `metric_fields` name; `--compress=true` compacts series).
+- `device get <id> [--metric <field>] [--commands]`: metadata + commands (`shell_example`) + metrics (`data.metrics`). Pass `--commands` before `device control`, `--metric <f>` for one field, or `device webhook-url <id>` (webhook only).
+- Device images: `neomind device list` → `device get <id>` gives `/api/images/...` URLs (never `find`/`ls` host). Pass URL directly to `vision(image="/api/images/...", prompt=...)` or `extension invoke` `params` (host auto-encodes; avoid manual `base64`).
+- Output is structured JSON (NEOMIND_JSON=1); errors carry a `suggestion` field with recovery hints.
+- `neomind` runs in-process with no shell pipes/redirects (`|`, `>`) — use built-in flags (`--device-type`, `--status`, `--limit`). Only native host commands support shell pipes.
+- For complex create/update schemas, `skill load` the matching skill first; for simple ones, run CLI directly.
 "###
             .to_string()
     }

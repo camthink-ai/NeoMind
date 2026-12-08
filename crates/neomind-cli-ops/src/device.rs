@@ -854,6 +854,60 @@ pub async fn create_device(
     connection_config: Option<serde_json::Value>,
     adapter_id: Option<&str>,
 ) -> Result<CliResponse> {
+    create_device_with_sample(
+        client,
+        name,
+        device_type,
+        adapter_type,
+        device_id,
+        connection_config,
+        adapter_id,
+        None,
+    )
+    .await
+}
+
+/// Create a new device, optionally inferring/creating a missing custom device type
+/// from `sample_uplink` JSON and seeding webhook `curl_example` with it.
+#[allow(clippy::too_many_arguments)]
+pub async fn create_device_with_sample(
+    client: &ApiClient,
+    name: &str,
+    device_type: &str,
+    adapter_type: &str,
+    device_id: Option<&str>,
+    connection_config: Option<serde_json::Value>,
+    adapter_id: Option<&str>,
+    sample_uplink: Option<&str>,
+) -> Result<CliResponse> {
+    let trimmed_sample = sample_uplink.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(sample) = trimmed_sample {
+        let type_path = format!("/device-types/{}", encode_path_segment(device_type));
+        let type_missing = matches!(
+            client.get(&type_path).await,
+            Err(ref e)
+                if e.to_string().contains("404")
+                    || e.to_string().to_ascii_lowercase().contains("not found")
+        );
+        if type_missing {
+            let type_resp = create_device_type(
+                client,
+                Some(device_type),
+                name,
+                None,
+                None,
+                &[],
+                &[],
+                Some(sample),
+                None,
+            )
+            .await?;
+            if !type_resp.success {
+                return Ok(type_resp);
+            }
+        }
+    }
+
     let conn_cfg = build_connection_config(connection_config, None, None);
     let mut body = json!({
         "name": name,
@@ -908,7 +962,7 @@ pub async fn create_device(
         if msg.contains("Device type template") && msg.contains("not found") {
             let base = msg.split("\nHint:").next().unwrap_or(&msg);
             anyhow::anyhow!(
-                "{base}\nHint: Built-in device types only cover preloaded hardware. Register a custom template first with `neomind device types create --id {device_type} --name \"{device_type}\" --metric temp_c:float:°C` (or `--sample '{{\"temp\":25}}'`; see `neomind device types create --help`), then re-run `neomind device create`."
+                "{base}\nHint: Built-in device types only cover preloaded hardware. Either re-run 'neomind device create' with --sample '{{\"temp\":25}}' to auto-register a custom type in one step, or register one explicitly with `neomind device types create --id {device_type} --name \"{device_type}\" --metric temp_c:float:°C`."
             )
         } else {
             e
@@ -933,12 +987,22 @@ pub async fn create_device(
                     .and_then(|v| v.as_str())
                 {
                     if let Some(obj) = data.as_object_mut() {
+                        let sample_payload_str = trimmed_sample
+                            .and_then(|raw| serde_json::from_str::<serde_json::Value>(raw).ok())
+                            .map(|val| {
+                                if val.as_object().is_some_and(|m| m.contains_key("data")) {
+                                    val.to_string()
+                                } else {
+                                    json!({ "data": val }).to_string()
+                                }
+                            })
+                            .unwrap_or_else(|| r#"{"data":{}}"#.to_string());
                         obj.insert("webhook_url".to_string(), json!(url));
                         obj.insert(
                             "curl_example".to_string(),
                             json!(format!(
-                                "curl -X POST '{}' -H 'Content-Type: application/json' -d '{{\"data\":{{}}}}'",
-                                url
+                                "curl -X POST '{}' -H 'Content-Type: application/json' -d '{}'",
+                                url, sample_payload_str
                             )),
                         );
                     }
@@ -1367,7 +1431,17 @@ pub async fn control_device(
     let body = json!({ "params": params });
     let data = client
         .post(&format!("/devices/{}/command/{}", id, command), &body)
-        .await?;
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("write-metric") {
+                e
+            } else {
+                anyhow::anyhow!(
+                    "{msg}\nHint: 'device control' is ONLY for downlink device commands (check supported commands with 'neomind device get {id} --commands'). To report/push telemetry data to a device, use 'neomind device write-metric {id} --data '{{\"temp\":25}}'' (or HTTP POST to 'neomind device webhook-url {id}' for webhook devices)."
+                )
+            }
+        })?;
     let dispatched = data
         .get("sent")
         .or_else(|| data.pointer("/data/sent"))
@@ -1449,7 +1523,7 @@ pub async fn get_device_type(client: &ApiClient, id: &str) -> Result<CliResponse
 /// Convert a display name to a snake_case ASCII device type ID.
 /// Non-ASCII names (e.g., "温湿度传感器") fall back to a deterministic slug
 /// (`custom_<8-hex>`) so `--id` omission never produces an empty ID.
-fn name_to_type_id(name: &str) -> String {
+pub(crate) fn name_to_type_id(name: &str) -> String {
     let id: String = name
         .chars()
         .map(|c| {
@@ -1988,9 +2062,116 @@ pub async fn write_metric_with_options(
     Ok(CliResponse::success(data, "Metric written"))
 }
 
+/// Extract sorted `(metric_name, value)` pairs from a batch JSON telemetry object.
+/// Unwraps a webhook-style `{"data": {...}}` envelope when only envelope keys
+/// (`data`, `timestamp`, `quality`) are present at the top level. Nested objects
+/// and arrays are serialized to compact JSON strings for telemetry storage.
+pub fn extract_batch_metric_entries(
+    payload: serde_json::Value,
+) -> Result<Vec<(String, serde_json::Value)>> {
+    let top = payload.as_object().ok_or_else(|| {
+        anyhow::anyhow!(
+            "Batch --data must be a JSON object, e.g. '{{\"temperature\":30,\"humidity\":60}}'"
+        )
+    })?;
+    let source_map = if let Some(inner) = top.get("data").and_then(|v| v.as_object()) {
+        let is_webhook_envelope = top
+            .keys()
+            .all(|k| matches!(k.as_str(), "data" | "timestamp" | "quality"));
+        if is_webhook_envelope {
+            inner
+        } else {
+            top
+        }
+    } else {
+        top
+    };
+    let mut entries: Vec<(String, serde_json::Value)> = source_map
+        .iter()
+        .filter_map(|(k, v)| {
+            let key = k.trim();
+            if key.is_empty() || key == "_raw" {
+                return None;
+            }
+            let norm = match v {
+                serde_json::Value::Object(_) | serde_json::Value::Array(_) => {
+                    serde_json::Value::String(v.to_string())
+                }
+                other => other.clone(),
+            };
+            Some((key.to_string(), norm))
+        })
+        .collect();
+    if entries.is_empty() {
+        anyhow::bail!(
+            "Batch --data JSON object has no metric fields (example: '{{\"temperature\":30,\"humidity\":60}}')"
+        );
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(entries)
+}
+
+/// Write multiple metrics from a JSON object in a single CLI command and API request.
+pub async fn write_metrics_batch(
+    client: &ApiClient,
+    id: &str,
+    payload: serde_json::Value,
+    timestamp: Option<i64>,
+    source: Option<&str>,
+    unit: Option<&str>,
+) -> Result<CliResponse> {
+    let entries = extract_batch_metric_entries(payload)?;
+    let count = entries.len();
+    let mut metric_names: Vec<String> = Vec::with_capacity(count);
+    let mut data_map = serde_json::Map::with_capacity(count);
+    for (metric, value) in entries {
+        metric_names.push(metric.clone());
+        data_map.insert(metric, value);
+    }
+    let mut body = json!({
+        "data": serde_json::Value::Object(data_map),
+    });
+    if let Some(ts) = timestamp {
+        body["timestamp"] = json!(ts);
+    }
+    if let Some(src) = source.map(str::trim).filter(|s| !s.is_empty()) {
+        body["source"] = json!(src);
+        if matches!(src, "ai" | "virtual") {
+            body["is_virtual"] = json!(true);
+        }
+    }
+    if let Some(u) = unit.map(str::trim).filter(|s| !s.is_empty()) {
+        body["unit"] = json!(u);
+    }
+    let resp_data = client
+        .post(&format!("/devices/{}/metrics", id), &body)
+        .await?;
+    Ok(CliResponse::success(
+        resp_data,
+        format!(
+            "Wrote {} metric(s) to device '{}' ({})",
+            count,
+            id,
+            metric_names.join(", ")
+        ),
+    ))
+}
+
 /// Get webhook URL for a device
 pub async fn get_webhook_url(client: &ApiClient, id: &str) -> Result<CliResponse> {
-    let data = client.get(&format!("/devices/{}/webhook-url", id)).await?;
+    let data = client
+        .get(&format!("/devices/{}/webhook-url", id))
+        .await
+        .map_err(|e| {
+            let msg = e.to_string();
+            if msg.contains("write-metric") {
+                e
+            } else {
+                anyhow::anyhow!(
+                    "{msg}\nHint: Only '--adapter-type webhook' devices have a webhook URL. Create with '--adapter-type webhook', or push simulated telemetry directly with 'neomind device write-metric {id} --data '{{\"temp\":25}}''."
+                )
+            }
+        })?;
     Ok(CliResponse::success(data, "Webhook URL retrieved"))
 }
 
@@ -3233,5 +3414,31 @@ mod tests {
         assert!(entry.get("metrics").is_none());
         assert!(entry.get("commands").is_none());
         assert!(entry.get("uplink_samples").is_none());
+    }
+
+    #[test]
+    fn extract_batch_metric_entries_handles_flat_envelope_and_nested() {
+        let flat = extract_batch_metric_entries(json!({
+            "temperature": 30,
+            "humidity": 60,
+            "condition": "Sunny",
+            "nested": {"pm25": 7}
+        }))
+        .expect("flat batch payload must parse");
+        assert_eq!(flat.len(), 4);
+        assert_eq!(flat[0], ("condition".to_string(), json!("Sunny")));
+        assert_eq!(flat[1], ("humidity".to_string(), json!(60)));
+        assert_eq!(flat[2], ("nested".to_string(), json!(r#"{"pm25":7}"#)));
+        assert_eq!(flat[3], ("temperature".to_string(), json!(30)));
+
+        let wrapped = extract_batch_metric_entries(json!({
+            "timestamp": 1700000000,
+            "data": {"temp": 25.5}
+        }))
+        .expect("webhook envelope must unwrap data");
+        assert_eq!(wrapped, vec![("temp".to_string(), json!(25.5))]);
+
+        assert!(extract_batch_metric_entries(json!({})).is_err());
+        assert!(extract_batch_metric_entries(json!(42)).is_err());
     }
 }

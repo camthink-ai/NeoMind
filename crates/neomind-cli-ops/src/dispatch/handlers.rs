@@ -245,6 +245,7 @@ pub async fn run_device_cmd_with_context(
             command_topic,
             connector,
             config,
+            sample,
         } => {
             let parsed_cfg = if let Some(config_str) = config {
                 Some(crate::json_arg::parse_json_arg(&config_str)?)
@@ -256,15 +257,18 @@ pub async fn run_device_cmd_with_context(
                 topic.as_deref(),
                 command_topic.as_deref(),
             ));
+            let resolved_type =
+                device_type.unwrap_or_else(|| crate::device::name_to_type_id(&name));
             (
-                create_device(
+                create_device_with_sample(
                     &client,
                     &name,
-                    &device_type,
+                    &resolved_type,
                     &adapter_type,
                     device_id.as_deref(),
                     connection_config,
                     connector.as_deref(),
+                    sample.as_deref(),
                 )
                 .await?,
                 base_format,
@@ -359,6 +363,7 @@ pub async fn run_device_cmd_with_context(
             id_flag,
             metric,
             value,
+            data,
             timestamp,
             source,
             unit,
@@ -366,15 +371,30 @@ pub async fn run_device_cmd_with_context(
             let id = id
                 .or(id_flag)
                 .ok_or_else(|| anyhow::anyhow!("device ID is required"))?;
-            // Try parsing value as number, bool, then fallback to string
-            let value_json = if let Ok(n) = value.parse::<f64>() {
-                serde_json::json!(n)
-            } else if let Ok(b) = value.parse::<bool>() {
-                serde_json::json!(b)
+            let resp = if let Some(raw_data) = data {
+                let payload = crate::json_arg::parse_json_arg(&raw_data)?;
+                write_metrics_batch(
+                    &client,
+                    &id,
+                    payload,
+                    timestamp,
+                    source.as_deref(),
+                    unit.as_deref(),
+                )
+                .await?
             } else {
-                serde_json::json!(value)
-            };
-            (
+                let metric = metric
+                    .ok_or_else(|| anyhow::anyhow!("--metric (or --data '<JSON>') is required"))?;
+                let value = value
+                    .ok_or_else(|| anyhow::anyhow!("--value (or --data '<JSON>') is required"))?;
+                // Try parsing value as number, bool, then fallback to string
+                let value_json = if let Ok(n) = value.parse::<f64>() {
+                    serde_json::json!(n)
+                } else if let Ok(b) = value.parse::<bool>() {
+                    serde_json::json!(b)
+                } else {
+                    serde_json::json!(value)
+                };
                 write_metric_with_options(
                     &client,
                     &id,
@@ -384,9 +404,9 @@ pub async fn run_device_cmd_with_context(
                     source.as_deref(),
                     unit.as_deref(),
                 )
-                .await?,
-                base_format,
-            )
+                .await?
+            };
+            (resp, base_format)
         }
         DeviceCommand::WebhookUrl { id } => (get_webhook_url(&client, &id).await?, base_format),
         DeviceCommand::Drafts { draft_cmd } => {

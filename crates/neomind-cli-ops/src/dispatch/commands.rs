@@ -785,22 +785,23 @@ pub enum DeviceCommand {
     /// Create a new device.
     ///
     /// First run `neomind device types list` to see available device types,
-    /// or use any custom name. Default adapter is "mqtt".
+    /// pass `--sample '<JSON>'` to infer a custom type automatically in one step,
+    /// or name any existing custom type. Default adapter is "mqtt".
     ///
     /// Workflow:
-    ///   1. `neomind device types list` — pick a device type
-    ///   2. `neomind device create --name "My Sensor" --device-type temp_sensor --adapter-type mqtt --id my-sensor-01`
-    ///   3. Send data via MQTT to the configured topic, or use `device write-metric`
+    ///   1. Real hardware: `neomind device create --name "My Sensor" --device-type temp_sensor --adapter-type mqtt --id my-sensor-01`
+    ///   2. Virtual / simulated device (one step): `neomind device create --name "WeatherSim" --id weather-01 --adapter-type webhook --sample '{"temperature":30,"humidity":60}'`
+    ///   3. Push telemetry: `neomind device write-metric weather-01 --data '{"temperature":30,"humidity":60}'` (or POST to `webhook_url`)
     ///   4. Verify with `device get <ID>`
     Create {
         /// Device name.
         #[arg(short, long)]
         name: String,
         /// Device type name. Run `neomind device types list` to see built-in types,
-        /// or use any custom name (e.g., "sensor", "camera", "switch").
-        #[arg(short, long)]
-        device_type: String,
-        /// Adapter type: mqtt (default) | webhook.
+        /// or omit when passing `--sample '<JSON>'` to auto-create a matching custom type.
+        #[arg(short, long, required_unless_present = "sample")]
+        device_type: Option<String>,
+        /// Adapter type: mqtt (default) | webhook. Use `webhook` for HTTP/curl push devices.
         #[arg(short, long, default_value = "mqtt")]
         adapter_type: String,
         /// Optional explicit device ID. Auto-generated if omitted. Use this when
@@ -821,6 +822,11 @@ pub enum DeviceCommand {
         /// For webhook: omit (auto-generated URL).
         #[arg(short, long)]
         config: Option<String>,
+        /// Optional raw uplink JSON sample (e.g. `'{"temperature":30,"humidity":60}'`).
+        /// When `--device-type` does not exist yet (or is omitted), auto-creates a matching
+        /// custom device type before registering the device and populates `curl_example`.
+        #[arg(long)]
+        sample: Option<String>,
     },
     /// Update device.
     ///
@@ -935,19 +941,19 @@ pub enum DeviceCommand {
         #[command(subcommand)]
         type_cmd: DeviceTypeCommand,
     },
-    /// Write a metric data point.
+    /// Write one metric data point or a batch JSON telemetry payload to a device.
     ///
-    /// Manually push a metric value to a device, or write an AI/virtual derived metric.
-    /// When `--source ai` or `--source virtual` is set, free-named new metrics are
-    /// accepted with provenance metadata without altering device online heartbeat.
+    /// Use `--data '<JSON>'` to ingest a multi-field JSON telemetry payload in one call
+    /// (brings virtual/simulated devices online immediately without needing curl), or
+    /// `--metric <name> --value <v>` for a single metric or `--source ai|virtual` derived metric.
     ///
     /// Workflow:
-    ///   1. `device types get <type>` — check existing template metric names
-    ///   2. `device write-metric <ID> --metric temp --value 23.5`
-    ///   3. `device write-metric <ID> --metric person_count --value 3 --source ai --unit 人`
-    ///   4. `device get <ID>` — verify the value was recorded
+    ///   1. Batch telemetry report: `neomind device write-metric <ID> --data '{"temperature":30,"humidity":60}'`
+    ///   2. Single metric: `neomind device write-metric <ID> --metric temp --value 23.5`
+    ///   3. Derived AI metric: `neomind device write-metric <ID> --metric person_count --value 3 --source ai --unit 人`
+    ///   4. Verify: `neomind device get <ID>`
     ///
-    /// Example: `neomind device write-metric <ID> --metric temperature --value 25.5`
+    /// Example: `neomind device write-metric <ID> --data '{"temperature":30,"humidity":60}'`
     WriteMetric {
         /// Device ID.
         #[arg(required_unless_present = "id_flag")]
@@ -961,13 +967,22 @@ pub enum DeviceCommand {
             conflicts_with = "id"
         )]
         id_flag: Option<String>,
-        /// Metric name (template metric, or any free-named derived metric when `--source ai|virtual`).
-        #[arg(long)]
-        metric: String,
-        /// Value (number, string, or "true"/"false"; supports negative numbers like -20).
+        /// Metric name (single-metric mode; omit when using `--data '<JSON>'`).
+        #[arg(long, required_unless_present = "data", conflicts_with = "data")]
+        metric: Option<String>,
+        /// Value (single-metric mode; supports negative numbers like -20).
         // `allow_negative_numbers`: frozen-chain HACCP writes use `--value -20`.
-        #[arg(long, allow_negative_numbers = true)]
-        value: String,
+        #[arg(
+            long,
+            allow_negative_numbers = true,
+            required_unless_present = "data",
+            conflicts_with = "data"
+        )]
+        value: Option<String>,
+        /// Batch JSON telemetry object (e.g. `'{"temperature":30,"humidity":60}'` or
+        /// `'{"data":{"temperature":30}}'`). Writes every key in one call and marks device online.
+        #[arg(long, alias = "payload", conflicts_with_all = ["metric", "value"])]
+        data: Option<String>,
         /// Timestamp in milliseconds (defaults to now).
         #[arg(long)]
         timestamp: Option<i64>,
@@ -3254,15 +3269,105 @@ mod rule_threshold_hyphen_tests {
                         id_flag: None,
                         metric,
                         value,
+                        data: None,
                         ..
                     },
             } => {
                 assert_eq!(id, "fridge-1");
-                assert_eq!(metric, "temp_c");
-                assert_eq!(value, "-20");
+                assert_eq!(metric.as_deref(), Some("temp_c"));
+                assert_eq!(value.as_deref(), Some("-20"));
             }
             other => panic!("expected Device::WriteMetric, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn device_create_sample_and_batch_write_metric_parse() {
+        use super::DeviceCommand;
+        let create = Args::try_parse_from([
+            "neomind",
+            "device",
+            "create",
+            "--name",
+            "XiamenWeather",
+            "--id",
+            "xiamen-weather-01",
+            "--adapter-type",
+            "webhook",
+            "--sample",
+            r#"{"temperature":30,"humidity":60}"#,
+        ])
+        .expect("device create --sample without --device-type must parse");
+        match create.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::Create {
+                        name,
+                        device_type,
+                        adapter_type,
+                        device_id,
+                        sample,
+                        ..
+                    },
+            } => {
+                assert_eq!(name, "XiamenWeather");
+                assert_eq!(device_type, None);
+                assert_eq!(adapter_type, "webhook");
+                assert_eq!(device_id.as_deref(), Some("xiamen-weather-01"));
+                assert!(sample.unwrap().contains("temperature"));
+            }
+            other => panic!("expected Device::Create, got {other:?}"),
+        }
+
+        let batch = Args::try_parse_from([
+            "neomind",
+            "device",
+            "write-metric",
+            "xiamen-weather-01",
+            "--data",
+            r#"{"temperature":30,"humidity":60}"#,
+        ])
+        .expect("write-metric --data must parse");
+        match batch.command {
+            Command::Device {
+                device_cmd:
+                    DeviceCommand::WriteMetric {
+                        id,
+                        metric,
+                        value,
+                        data,
+                        ..
+                    },
+            } => {
+                assert_eq!(id.as_deref(), Some("xiamen-weather-01"));
+                assert_eq!(metric, None);
+                assert_eq!(value, None);
+                assert_eq!(data.as_deref(), Some(r#"{"temperature":30,"humidity":60}"#));
+            }
+            other => panic!("expected Device::WriteMetric --data, got {other:?}"),
+        }
+
+        let payload_alias = Args::try_parse_from([
+            "neomind",
+            "device",
+            "write-metric",
+            "xiamen-weather-01",
+            "--payload",
+            r#"{"data":{"temp":25}}"#,
+        ])
+        .expect("write-metric --payload alias must parse");
+        assert!(matches!(
+            payload_alias.command,
+            Command::Device {
+                device_cmd: DeviceCommand::WriteMetric { data: Some(_), .. }
+            }
+        ));
+
+        assert!(
+            Args::try_parse_from(["neomind", "device", "write-metric", "xiamen-weather-01"])
+                .is_err(),
+            "missing both --metric/--value and --data must fail"
+        );
     }
 
     #[test]

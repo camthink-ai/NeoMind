@@ -92,7 +92,7 @@ impl CommandOutput {
 const DOMAIN_INDEX: &str = r#"
 
 [neomind CLI domain index — the exact subcommands that exist (one line per domain; `neomind <domain> --help` for flags)]
-- device: list get create update delete history latest control <ID> <CMD> types write-metric webhook-url drafts (`device get <ID> --commands` for fast command discovery before `device control`; `write-metric` writes/simulates a data point — the way to feed a virtual-device test report; no broker or connection involved)
+- device: list get create update delete history latest control <ID> <CMD> types write-metric webhook-url drafts (`device create --adapter-type webhook --sample '<JSON>'` for virtual devices; `write-metric <ID> --data '<JSON>'` pushes simulated telemetry and marks device online; `device get <ID> --commands` before `device control`)
 - agent: list get create update delete control <ID> <active|paused> invoke test plan-preview memory clear-memory executions <ID> latest-execution conversation <ID> send-message <ID> (talking to an agent, NOT `message`; "is X OK right now" → `agent list` then `latest-execution <ID>`, not device/system)
 - rule: list get create update delete enable disable test history explain
 - dashboard: list get create update delete add-components update-component remove-components share snapshot (ADD widgets → add-components (append); TWEAK one widget → update-component; `update --components` replaces ALL and needs --replace-all — almost never what you want; `dashboard get <ID>` first to see layout/ids)

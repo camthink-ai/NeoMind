@@ -1278,6 +1278,9 @@ mod narration_tests {
     #[test]
     fn detects_plan_only_requests() {
         assert!(user_requested_no_execution(
+            "只给方案不执行，告诉我怎么排查设备离线"
+        ));
+        assert!(user_requested_no_execution(
             "先不要执行，只告诉我你打算怎么做"
         ));
         assert!(user_requested_no_execution("帮我创建设备，但先说明步骤"));
@@ -1292,8 +1295,9 @@ mod narration_tests {
         assert!(!user_requested_no_execution("帮我创建设备"));
         assert!(!user_requested_no_execution("create a device for me"));
         assert!(!user_requested_no_execution("检查一下设备状态"));
-        // Past-tense report is not an instruction not to execute.
+        // Past-tense report or diagnostic question is not an instruction not to execute.
         assert!(!user_requested_no_execution("刚才没有执行成功"));
+        assert!(!user_requested_no_execution("为什么规则不执行"));
     }
 }
 
