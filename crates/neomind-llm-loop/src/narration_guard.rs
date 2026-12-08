@@ -749,8 +749,180 @@ fn has_structural_chinese_action_promise(text: &str) -> bool {
     false
 }
 
+fn normalize_clause_for_loop_check(raw: &str) -> String {
+    let trimmed = raw
+        .trim()
+        .trim_end_matches(['.', '!', '?', '。', '！', '？', ':', '：'])
+        .trim();
+    let mut out = String::with_capacity(trimmed.len());
+    let mut prev_ws = false;
+    for ch in trimmed.chars() {
+        if ch.is_whitespace() {
+            if !prev_ws {
+                out.push(' ');
+                prev_ws = true;
+            }
+        } else {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            prev_ws = false;
+        }
+    }
+    out
+}
+
+fn split_prose_sentences(line: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let mut start = 0usize;
+    let bytes = line.as_bytes();
+    let mut i = 0usize;
+    while i < line.len() {
+        let ch = line[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        let is_cjk_end = matches!(ch, '。' | '！' | '？');
+        let is_ascii_end = matches!(ch, '.' | '!' | '?')
+            && (i + ch_len == line.len() || bytes.get(i + ch_len) == Some(&b' '));
+        if is_cjk_end || is_ascii_end {
+            let end = i + ch_len;
+            parts.push(&line[start..end]);
+            start = end;
+            while start < line.len() && line[start..].starts_with(' ') {
+                start += 1;
+            }
+            i = start;
+            continue;
+        }
+        i += ch_len;
+    }
+    if start < line.len() {
+        parts.push(&line[start..]);
+    }
+    parts
+}
+
+fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
+    let mut clauses = Vec::new();
+    let mut in_fence = false;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("```") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence || line.starts_with('|') {
+            continue;
+        }
+        for seg in split_prose_sentences(line) {
+            let orig = seg.trim();
+            let non_ws = orig.chars().filter(|c| !c.is_whitespace()).count();
+            if non_ws < 12 {
+                continue;
+            }
+            let norm = normalize_clause_for_loop_check(orig);
+            if norm.chars().filter(|c| !c.is_whitespace()).count() >= 12 {
+                clauses.push((orig.to_string(), norm));
+            }
+        }
+    }
+    clauses
+}
+
+/// Detect degenerate prose outputs stuck repeating the same sentence/clause many
+/// times (observed on small edge models spilling repetitive monologues after
+/// thinking budget exhaustion or in-context imitation of prior loops).
+pub fn is_repetitive_output_loop(text: &str) -> bool {
+    let clauses = extract_normalized_prose_clauses(text);
+    if clauses.len() < 6 {
+        return false;
+    }
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut max_count = 0usize;
+    for (_, norm) in &clauses {
+        let c = counts.entry(norm.as_str()).or_insert(0);
+        *c += 1;
+        if *c > max_count {
+            max_count = *c;
+        }
+    }
+    let unique_count = counts.len();
+    max_count >= 3 || (unique_count as f64 / clauses.len() as f64) <= 0.45
+}
+
+/// True when a degenerate repetition loop is repeating unexecuted action /
+/// tool-call promises (so `TurnPolicy` can recover via a forced tool round even
+/// though total response length exceeded `NARRATION_MAX_CHARS`).
+pub fn is_repetitive_narration_loop(text: &str) -> bool {
+    if !is_repetitive_output_loop(text) {
+        return false;
+    }
+    let clauses = extract_normalized_prose_clauses(text);
+    let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (_, norm) in &clauses {
+        *counts.entry(norm.as_str()).or_insert(0) += 1;
+    }
+    for (orig, norm) in &clauses {
+        if counts.get(norm.as_str()).copied().unwrap_or(0) < 2 {
+            continue;
+        }
+        if has_structural_english_action_promise(norm)
+            || has_structural_chinese_action_promise(orig)
+            || norm.contains("call the shell tool")
+            || norm.contains("call the tool")
+            || norm.contains("invoke the tool")
+            || orig.contains("调用工具")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// Truncate detected repetition loops before feeding them back into retry
+/// contexts or persisting them into session history so small models cannot
+/// imitate their own prior loop on subsequent turns.
+pub fn sanitize_repetitive_loop_for_history(text: &str) -> String {
+    if !is_repetitive_output_loop(text) {
+        return text.to_string();
+    }
+    let mut kept = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut chars_used = 0usize;
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('|') || line.starts_with("```") {
+            continue;
+        }
+        let norm = normalize_clause_for_loop_check(line);
+        if norm.is_empty() || !seen.insert(norm) {
+            continue;
+        }
+        let remaining = 240usize.saturating_sub(chars_used);
+        if remaining == 0 {
+            break;
+        }
+        let clipped: String = line.chars().take(remaining).collect();
+        chars_used += clipped.chars().count();
+        kept.push(clipped);
+        if kept.len() >= 2 || chars_used >= 240 {
+            break;
+        }
+    }
+    if kept.is_empty() {
+        "[truncated repetitive output]".to_string()
+    } else {
+        format!("{}\n[truncated repetitive output]", kept.join("\n"))
+    }
+}
+
 pub fn is_narration_without_action(text: &str) -> bool {
     let trimmed = text.trim();
+    if is_repetitive_narration_loop(trimmed) {
+        return true;
+    }
     if tail_promises_next_tool_action(trimmed) {
         return true;
     }
@@ -982,7 +1154,9 @@ pub fn narration_nudge_prompt(language_hint: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::{
-        is_narration_without_action, narration_nudge_prompt_for_mode, user_requested_no_execution,
+        is_narration_without_action, is_repetitive_narration_loop, is_repetitive_output_loop,
+        narration_nudge_prompt_for_mode, sanitize_repetitive_loop_for_history,
+        user_requested_no_execution,
     };
 
     #[test]
@@ -1097,5 +1271,61 @@ mod tests {
             "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
         ));
         assert!(is_narration_without_action("我来重新打上品种名水印。"));
+    }
+
+    #[test]
+    fn repetitive_narration_loop_catches_long_monologue_and_sanitizes_history() {
+        let rk_loop = [
+            "I'll create the weather station device now.",
+            "Let me proceed with creating the weather station device.",
+            "I'll call the shell tool to create the weather station device.",
+            "Let me create the weather station device now.",
+            "I'll proceed with creating the weather station device.",
+            "I'll call the shell tool to create the weather station device.",
+            "Let me create the weather station device now.",
+            "I'll call the shell tool to create the weather station device.",
+            "Let me create the weather station device with a descriptive name and type.",
+            "I'll proceed with the create operation.",
+            "I'll call the shell tool to create the weather station device.",
+            "Let me create the weather station device now.",
+            "I'll call the shell tool to create it.",
+            "Let me create the weather station device with a descriptive name and type.",
+            "I'll proceed with the create operation.",
+            "I'll call the shell tool to create the weather station device.",
+            "Let me create the weather station device now.",
+            "I'll call the shell tool to create the weather",
+        ]
+        .join("\n\n");
+        assert!(rk_loop.chars().count() > 900);
+        assert!(is_repetitive_output_loop(&rk_loop));
+        assert!(is_repetitive_narration_loop(&rk_loop));
+        assert!(is_narration_without_action(&rk_loop));
+
+        let sanitized = sanitize_repetitive_loop_for_history(&rk_loop);
+        assert!(sanitized.contains("[truncated repetitive output]"));
+        assert!(sanitized.chars().count() < 300);
+    }
+
+    #[test]
+    fn repetitive_loop_helpers_ignore_normal_tables_prose_and_non_action_repeats() {
+        let table = [
+            "All 6 edge devices are online:",
+            "| Device | ID | Status | Latest Reading |",
+            "|---|---|---|---|",
+            "| NE301 Gate Camera | ne301-gate-01 | Online | Battery 94% |",
+            "| NE101 Lobby Sensor | ne101-lobby-01 | Online | Battery 98% |",
+            "| Warehouse Climate | warehouse-climate-01 | Online | 22.4 °C |",
+            "| Smart Water Pump A | pump-a-01 | Online | 18.5 L/min |",
+            "| EK410 Meeting Display | ek410-room-01 | Online | Battery 91% |",
+            "| Xiamen Weather Sim | xiamen-weather-01 | Online | 30 °C |",
+        ]
+        .join("\n");
+        assert!(!is_repetitive_output_loop(&table));
+        assert!(!is_repetitive_narration_loop(&table));
+        assert_eq!(sanitize_repetitive_loop_for_history(&table), table);
+
+        let non_action_repeat = format!("分析结果：{}", "设备读数正常。".repeat(200));
+        assert!(!is_repetitive_narration_loop(&non_action_repeat));
+        assert!(!is_narration_without_action(&non_action_repeat));
     }
 }

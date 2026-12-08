@@ -1922,6 +1922,17 @@ impl TurnContext {
         let up_to = crate::agent::adjust_summary_index_after_drain(self.up_to, drained);
         let max_ctx_hint = if budget <= 8_000 { Some(8_192) } else { None };
         crate::agent::strip_stale_images(&mut messages, max_ctx_hint);
+        for msg in &mut messages {
+            if msg.role == "assistant"
+                && neomind_llm_loop::narration_guard::is_repetitive_output_loop(&msg.content)
+            {
+                msg.content =
+                    neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
+                        &msg.content,
+                    )
+                    .into();
+            }
+        }
         apply_turn_observation_masking_with_opts(
             &mut messages,
             drained,

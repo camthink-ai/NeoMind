@@ -229,6 +229,24 @@ pub fn stop_all_llama_servers() {
     }
 }
 
+/// Stop every llama-server this process spawned and wait up to `timeout` per
+/// child handle for the OS process to exit and release its listening socket /
+/// NPU device handles before a replacement spawns.
+pub async fn stop_all_llama_servers_and_wait(timeout: Duration) {
+    let servers: Vec<LlamaServerProcess> = {
+        let mut guard = LLAMA_SERVERS.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *guard)
+    };
+    for s in servers {
+        if let Ok(mut child) = s.child.try_lock() {
+            let _ = child.start_kill();
+            let _ = tokio::time::timeout(timeout, child.wait()).await;
+        } else if let Some(pid) = s.pid {
+            kill_pid_force(pid);
+        }
+    }
+}
+
 /// Stop every llama-server this process spawned on `port`, leaving servers on
 /// other ports (e.g. the vision companion vs. main server) untouched.
 pub fn stop_llama_server_on_port(port: u16) {
@@ -396,15 +414,21 @@ async fn wait_healthy_loop_checking_child(
     false
 }
 
-/// stderr sink for the spawned llama-server: a truncate-on-each-spawn
-/// `server.log` beside the binary, falling back to null only if the file
-/// can't be opened (read-only FS). One spawn's log — the current boot's
-/// crash cause — is what matters; rotation is not worth the complexity.
-fn server_stderr_stdio(binary: &std::path::Path) -> std::process::Stdio {
-    let log_path = binary
+/// Compute the per-port stderr log file path (`server-<port>.log` beside the
+/// binary) so concurrent main and vision companion spawns never overwrite each
+/// other's startup crash output.
+pub(crate) fn server_log_path(binary: &std::path::Path, port: u16) -> std::path::PathBuf {
+    binary
         .parent()
         .unwrap_or(std::path::Path::new("."))
-        .join("server.log");
+        .join(format!("server-{port}.log"))
+}
+
+/// stderr sink for the spawned llama-server: a truncate-on-each-spawn
+/// `server-<port>.log` beside the binary, falling back to null only if the
+/// file can't be opened (read-only FS).
+fn server_stderr_stdio(binary: &std::path::Path, port: u16) -> std::process::Stdio {
+    let log_path = server_log_path(binary, port);
     match std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -568,6 +592,16 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
         args.push("--top-k".into());
         args.push(k.to_string());
     }
+    // Forward explicit repeat_penalty, or apply a gentle 1.05 default on
+    // thinking RKNN3 models (e.g. Spark-X2.6-1.7B) so 1.7B quantized models
+    // don't slide into zero-penalty local repetition loops in long contexts.
+    let effective_repeat_penalty = cfg
+        .repeat_penalty
+        .or_else(|| if rk.thinking { Some(1.05) } else { None });
+    if let Some(r) = effective_repeat_penalty.filter(|&v| v > 1.0) {
+        args.push("--repeat-penalty".into());
+        args.push(format!("{r:.2}"));
+    }
     if let Some(b) = cfg.reasoning_budget.filter(|&v| v > 0) {
         args.push("--reasoning-budget".into());
         args.push(b.to_string());
@@ -613,7 +647,7 @@ impl LlamaServerProcess {
             // made every startup death indistinguishable — the b11609 SIGILL
             // on NG4520 (2026-10-14) was only diagnosable by running the
             // binary by hand; the log makes the next one visible in place.
-            .stderr(server_stderr_stdio(&cfg.binary))
+            .stderr(server_stderr_stdio(&cfg.binary, cfg.port))
             .stdout(std::process::Stdio::null());
         // [deterministic cleanup] The process must die with the server even
         // on abnormal termination (crash, kill -9, force-quit): without
@@ -660,8 +694,8 @@ impl LlamaServerProcess {
         if let Ok(mut child) = self.child.try_lock() {
             if let Ok(Some(status)) = child.try_wait() {
                 why = format!(
-                    "exited during startup: {} (see server.log beside the binary)",
-                    status
+                    "exited during startup: {} (see server-{}.log beside the binary)",
+                    status, self.port
                 );
             }
         }
@@ -782,6 +816,7 @@ mod tests {
         assert!(joined.contains("--host 127.0.0.1 --port 29375 --ctx 65536"));
         assert!(joined.contains("--model-alias Spark-X2.6-1.7B --thinking on"));
         assert!(joined.contains("--temp 0.60 --top-p 0.85 --top-k 20"));
+        assert!(joined.contains("--repeat-penalty 1.05"));
         assert!(joined.contains("--reasoning-budget 1536"));
         assert!(joined.contains("--default-max-tokens 4096"));
         assert!(!joined.contains("--ckpt-interval"));
@@ -811,6 +846,7 @@ mod tests {
         assert!(joined.contains("--audio /data/models/vlm/audio.rknn"));
         assert!(joined.contains("--device-id native"));
         assert!(joined.contains("--thinking off"));
+        assert!(!joined.contains("--repeat-penalty"));
     }
 
     #[test]
@@ -1062,5 +1098,44 @@ mod tests {
         // Explicit async stop removes h2 from LLAMA_SERVERS and kills it.
         h2.stop().await.unwrap();
         assert!(!is_llama_server_alive_on_port(p2));
+    }
+
+    #[test]
+    fn server_log_path_isolates_ports() {
+        let bin = std::path::Path::new("/opt/neomind/bin/neomind-rkllm-server");
+        let main_log = server_log_path(bin, 29375);
+        let companion_log = server_log_path(bin, 29385);
+        assert_eq!(
+            main_log,
+            std::path::PathBuf::from("/opt/neomind/bin/server-29375.log")
+        );
+        assert_eq!(
+            companion_log,
+            std::path::PathBuf::from("/opt/neomind/bin/server-29385.log")
+        );
+        assert_ne!(main_log, companion_log);
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stop_all_llama_servers_and_wait_reaps_registered_child() {
+        let _llama_test_guard = LLAMA_SERVERS_TEST_LOCK.lock().await;
+        let mut cmd = tokio::process::Command::new("/bin/sleep");
+        cmd.arg("30").kill_on_drop(true);
+        let child = cmd.spawn().expect("spawn sleep");
+        let pid = child.id();
+        let proc = LlamaServerProcess {
+            port: 59123,
+            child: std::sync::Arc::new(tokio::sync::Mutex::new(child)),
+            pid,
+        };
+        LLAMA_SERVERS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(proc);
+
+        assert!(is_llama_server_alive_on_port(59123));
+        stop_all_llama_servers_and_wait(Duration::from_secs(3)).await;
+        assert!(!is_llama_server_alive_on_port(59123));
     }
 }

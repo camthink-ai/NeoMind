@@ -3895,7 +3895,10 @@ pub(super) fn drive_react_stream(
                             "executing",
                             0,
                         );
-                        let said = remove_tool_calls_from_response(&raw_response);
+                        let said =
+                            neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
+                                &remove_tool_calls_from_response(&raw_response),
+                            );
                         if save_as_nudge_source {
                             nudge_saved_narration = Some(said.clone());
                         }
@@ -4269,8 +4272,11 @@ pub(super) fn drive_react_stream(
                     }
                 }
 
-                // Clean any embedded tool call JSON from response
-                let response_to_save = remove_tool_calls_from_response(&raw_response);
+                // Clean any embedded tool call JSON and truncate repetitive loop poison before saving
+                let response_to_save =
+                    neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
+                        &remove_tool_calls_from_response(&raw_response),
+                    );
 
                 let mut initial_msg = if !thinking_content.is_empty() {
                     let cleaned_thinking = cleanup_thinking_content(&thinking_content);

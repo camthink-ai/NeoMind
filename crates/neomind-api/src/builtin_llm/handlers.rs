@@ -3682,25 +3682,12 @@ fn linux_listening_pids_on_port(port: u16, self_pid: u32) -> Vec<u32> {
     pids
 }
 
-/// Best-effort kill of whatever process listens on `port` (unix only).
-///
-/// Used to free a wedged llama-server/rkllm-server port before a fresh spawn.
-/// Stops any tracked child process in `LLAMA_SERVERS` first, then inspects
-/// `/proc/net/tcp{,6}` + `/proc/<pid>/fd` on Linux (so BusyBox `lsof` can never
-/// dump multi-column FD lines) or strictly validated `lsof -ti` on other Unix.
-pub(crate) fn kill_process_on_port(port: u16) {
-    super::server::stop_llama_server_on_port(port);
-
+/// Return PIDs (excluding `self_pid` and PID 1) currently listening on `port`.
+fn list_listening_pids_on_port(port: u16) -> Vec<u32> {
     #[cfg(target_os = "linux")]
     {
-        use std::process::Command;
-        let self_pid = std::process::id();
-        for pid in linux_listening_pids_on_port(port, self_pid) {
-            tracing::info!(pid, port, "builtin llm: killing process on port");
-            let _ = Command::new("kill").arg(pid.to_string()).status();
-        }
+        linux_listening_pids_on_port(port, std::process::id())
     }
-
     #[cfg(all(unix, not(target_os = "linux")))]
     {
         use std::process::Command;
@@ -3712,15 +3699,148 @@ pub(crate) fn kill_process_on_port(port: u16) {
         {
             if out.status.success() {
                 if let Ok(stdout) = String::from_utf8(out.stdout) {
-                    let self_pid = std::process::id();
-                    for pid in parse_lsof_pid_lines(&stdout, self_pid) {
-                        tracing::info!(pid, port, "builtin llm: killing process on port");
-                        let _ = Command::new("kill").arg(pid.to_string()).status();
-                    }
+                    return parse_lsof_pid_lines(&stdout, std::process::id());
                 }
             }
         }
+        Vec::new()
     }
+    #[cfg(not(unix))]
+    {
+        let _ = port;
+        Vec::new()
+    }
+}
+
+fn send_signal_pid(pid: u32, force: bool) {
+    #[cfg(unix)]
+    {
+        use std::process::Command;
+        let mut cmd = Command::new("kill");
+        if force {
+            cmd.arg("-9");
+        }
+        let _ = cmd.arg(pid.to_string()).status();
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (pid, force);
+    }
+}
+
+fn pid_is_alive(pid: u32) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        std::path::Path::new(&format!("/proc/{pid}")).exists()
+    }
+    #[cfg(all(unix, not(target_os = "linux")))]
+    {
+        use std::process::Command;
+        Command::new("kill")
+            .args(["-0", &pid.to_string()])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = pid;
+        false
+    }
+}
+
+fn port_is_free_local(port: u16) -> bool {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).is_ok()
+}
+
+/// Best-effort kill of whatever process listens on `port` (unix only).
+///
+/// Used to free a wedged llama-server/rkllm-server port before a fresh spawn.
+/// Stops any tracked child process in `LLAMA_SERVERS` first, then inspects
+/// `/proc/net/tcp{,6}` + `/proc/<pid>/fd` on Linux (so BusyBox `lsof` can never
+/// dump multi-column FD lines) or strictly validated `lsof -ti` on other Unix.
+pub(crate) fn kill_process_on_port(port: u16) {
+    super::server::stop_llama_server_on_port(port);
+
+    for pid in list_listening_pids_on_port(port) {
+        tracing::info!(pid, port, "builtin llm: killing process on port");
+        send_signal_pid(pid, false);
+    }
+}
+
+/// Stop all managed llama/rkllm child processes, signal any remaining listeners
+/// on `ports` (e.g. main + companion), and wait up to 6s (escalating to `SIGKILL`
+/// after 3s) for both PIDs and local sockets to be released before spawning.
+async fn stop_and_wait_ports(ports: &[u16]) {
+    crate::builtin_llm::server::stop_all_llama_servers_and_wait(Duration::from_secs(5)).await;
+
+    let mut unique_ports = Vec::new();
+    for &port in ports {
+        if port != 0 && !unique_ports.contains(&port) {
+            unique_ports.push(port);
+        }
+    }
+
+    let mut killed_pids = Vec::new();
+    for &port in &unique_ports {
+        for pid in list_listening_pids_on_port(port) {
+            tracing::info!(pid, port, "builtin llm: killing process on port");
+            send_signal_pid(pid, false);
+            if !killed_pids.contains(&pid) {
+                killed_pids.push(pid);
+            }
+        }
+    }
+
+    let started = std::time::Instant::now();
+    let mut escalated = false;
+    loop {
+        let all_pids_gone = killed_pids.iter().all(|&pid| !pid_is_alive(pid));
+        let all_ports_free = unique_ports.iter().all(|&port| port_is_free_local(port));
+        if all_pids_gone && all_ports_free {
+            break;
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= Duration::from_secs(6) {
+            tracing::warn!(
+                ports = ?unique_ports,
+                ?killed_pids,
+                "builtin llm: timed out waiting for old server processes/ports to clear"
+            );
+            break;
+        }
+        if elapsed >= Duration::from_secs(3) && !escalated {
+            for &pid in &killed_pids {
+                if pid_is_alive(pid) {
+                    tracing::warn!(pid, "builtin llm: escalating lingering process to SIGKILL");
+                    send_signal_pid(pid, true);
+                }
+            }
+            for &port in &unique_ports {
+                for pid in list_listening_pids_on_port(port) {
+                    tracing::warn!(
+                        pid,
+                        port,
+                        "builtin llm: escalating lingering port listener to SIGKILL"
+                    );
+                    send_signal_pid(pid, true);
+                    if !killed_pids.contains(&pid) {
+                        killed_pids.push(pid);
+                    }
+                }
+            }
+            escalated = true;
+        }
+        tokio::time::sleep(Duration::from_millis(150)).await;
+    }
+
+    // Brief settle so kernel NPU/GPU device handles and transfer proxies finish
+    // tearing down closed sockets before the replacement binds.
+    tokio::time::sleep(Duration::from_millis(500)).await;
+}
+
+fn is_transient_startup_exit(err: &str) -> bool {
+    err.contains("exited during startup")
 }
 
 // ---------------------------------------------------------------------------
@@ -4237,9 +4357,7 @@ pub async fn restart_handler(
     // replacement binds, leaving an orphan that eats nvmap and confuses the
     // next restart; observed 2026-10-15), and the port kill catches
     // foreign/legacy listeners.
-    crate::builtin_llm::server::stop_all_llama_servers();
-    kill_process_on_port(cfg.port);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
 
     let manager = get_manager()?;
     match spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await {
@@ -4609,11 +4727,21 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
         );
         return Ok(());
     }
-    crate::builtin_llm::server::stop_all_llama_servers();
-    kill_process_on_port(cfg.port);
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
     let manager = get_manager().map_err(|e| e.message)?;
-    match spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await {
+    let mut spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
+    if let Err(ref first_err) = spawn_res {
+        if is_transient_startup_exit(&first_err.to_string()) {
+            tracing::warn!(
+                error = %first_err,
+                "builtin llm: respawn exited during startup after runtime change — retrying once"
+            );
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            stop_and_wait_ports(&[cfg.port, cfg.vlm_port]).await;
+            spawn_res = spawn_builtin_server(&state.data_dir, &cfg, &manager, None).await;
+        }
+    }
+    match spawn_res {
         Ok(_) => {
             // The builtin may be the ACTIVE chat backend — re-push so its
             // session-manager snapshot (endpoint/capabilities) refreshes.
@@ -5882,5 +6010,29 @@ mod quant_override_tests {
         );
 
         srv.abort();
+    }
+
+    #[tokio::test]
+    async fn stop_and_wait_ports_waits_for_local_listener_release() {
+        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        assert!(!port_is_free_local(port));
+
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            drop(listener);
+        });
+
+        stop_and_wait_ports(&[port]).await;
+        assert!(port_is_free_local(port));
+    }
+
+    #[test]
+    fn transient_startup_exit_matches_only_startup_exit_errors() {
+        assert!(is_transient_startup_exit(
+            "server unhealthy: llama-server on :29375 exited during startup: exit status: 1 (see server-29375.log beside the binary)"
+        ));
+        assert!(!is_transient_startup_exit("did not become healthy in 120s"));
+        assert!(!is_transient_startup_exit("no manifest"));
     }
 }

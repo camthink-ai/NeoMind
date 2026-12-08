@@ -706,14 +706,19 @@ export function BuiltinModelWizard({
                         key={m.id}
                         onClick={() => setSelectedModelId(m.id)}
                         className={cn(
-                          'flex flex-col items-start gap-2 rounded-lg border p-3 text-left transition-colors',
+                          'flex w-full min-w-0 flex-col items-start gap-2 overflow-hidden rounded-lg border p-3 text-left transition-colors',
                           selected
                             ? 'border-primary bg-primary-light'
                             : 'border-border hover:border-primary'
                         )}
                       >
-                        <div className="flex items-center gap-2 min-w-0">
-                          <span className="min-w-0 flex-1 truncate text-sm font-medium">{modelName}</span>
+                        <div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
+                          <span
+                            className="min-w-0 max-w-full truncate text-sm font-medium"
+                            title={modelName}
+                          >
+                            {modelName}
+                          </span>
                           {m.format && m.format !== 'gguf' && (
                             <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
                               {m.format}
@@ -743,10 +748,10 @@ export function BuiltinModelWizard({
                             every card is exactly the same height regardless
                             of notes length (one-liners would otherwise make
                             shorter cards in the same grid row). */}
-                        <p className="min-h-10 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
+                        <p className="w-full min-h-10 line-clamp-2 text-xs text-muted-foreground leading-relaxed">
                           {modelNotes}
                         </p>
-                        <div className="mt-auto flex items-center gap-2">
+                        <div className="mt-auto flex w-full flex-wrap items-center gap-2">
                           <span className="text-xs text-muted-foreground">
                             {(m.size_bytes / 1e9).toFixed(1)} GB · {m.quant}
                           </span>
@@ -819,28 +824,32 @@ export function BuiltinModelWizard({
                       .map((m) => {
                         const isInstalledCompanion = m.installed
                         const running = status?.companion?.model_id === m.id && status.companion.running
+                        const companionName = t(`plugins:llm.models.${m.id}.name`, { defaultValue: m.name })
                         return (
                           <div
                             key={m.id}
-                            className="flex items-center gap-2 rounded-md border border-border bg-card px-3 py-2"
+                            className="flex min-w-0 items-center gap-2 overflow-hidden rounded-md border border-border bg-card px-3 py-2"
                           >
                             <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-2">
-                                <span className="truncate text-sm font-medium">
-                                  {t(`plugins:llm.models.${m.id}.name`, { defaultValue: m.name })}
+                              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                                <span
+                                  className="min-w-0 max-w-full truncate text-sm font-medium"
+                                  title={companionName}
+                                >
+                                  {companionName}
                                 </span>
                                 {m.format && m.format !== 'gguf' && (
-                                  <span className="rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
+                                  <span className="shrink-0 rounded-full bg-muted px-1.5 py-0.5 text-nano font-mono uppercase text-muted-foreground">
                                     {m.format}
                                   </span>
                                 )}
                                 {isInstalledCompanion && (
-                                  <span className="rounded-full bg-success-light px-1.5 py-0.5 text-nano font-medium text-success">
+                                  <span className="shrink-0 rounded-full bg-success-light px-1.5 py-0.5 text-nano font-medium text-success">
                                     {t('plugins:llm.installed')}
                                   </span>
                                 )}
                                 {running && (
-                                  <span className="rounded-full bg-info-light px-1.5 py-0.5 text-nano font-medium text-info">
+                                  <span className="shrink-0 rounded-full bg-info-light px-1.5 py-0.5 text-nano font-medium text-info">
                                     {t('plugins:llm.companionRunning')}
                                   </span>
                                 )}
@@ -855,7 +864,7 @@ export function BuiltinModelWizard({
                               <Button
                                 size="sm"
                                 variant="ghost"
-                                className="h-7 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
+                                className="h-7 shrink-0 px-2 text-xs text-destructive hover:text-destructive sm:h-7"
                                 onClick={() => {
                                   api
                                     .deleteBuiltinLlmModel(m.id)
