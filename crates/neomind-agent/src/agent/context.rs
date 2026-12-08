@@ -1220,6 +1220,25 @@ mod narration_tests {
         assert!(!is_narration_without_action(
             "已完成查询，设备当前状态如下：\n- temp: 25\n全部正常。"
         ));
+
+        assert!(!is_narration_without_action(
+            "I will not delete the device."
+        ));
+        assert!(!is_narration_without_action(
+            "I will never overwrite your configuration."
+        ));
+        assert!(!is_narration_without_action(
+            "If the temperature rises, I'll alert you."
+        ));
+        assert!(!is_narration_without_action(
+            "When you upload a new photo, I'll process it."
+        ));
+        assert!(!is_narration_without_action("系统不让我删除这个设备。"));
+        assert!(!is_narration_without_action("不要让我自动重启生产设备。"));
+        assert!(!is_narration_without_action("如果超过阈值，我会发送提醒。"));
+        assert!(!is_narration_without_action("一旦设备上线，我会通知你。"));
+        assert!(!is_narration_without_action("我现在看到设备温度是 25°C。"));
+        assert!(!is_narration_without_action("我现在无法连接该设备。"));
     }
 
     /// The nudge prompt must be ONE language, matching the narration being

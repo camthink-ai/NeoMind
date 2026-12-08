@@ -370,6 +370,30 @@ const TAIL_ACTION_PROMISE_PATTERNS: &[&str] = &[
     "i will add",
 ];
 
+fn chinese_prefix_negated(text: &str, idx: usize) -> bool {
+    const NEGATION_PREFIXES: &[&str] = &[
+        "不要",
+        "不能",
+        "无法",
+        "没法",
+        "不会",
+        "无需",
+        "不用",
+    ];
+    const NEGATION_CHARS: &[char] = &['不', '没', '别', '非', '勿', '未'];
+    let prefix = text[..idx].trim_end();
+    prefix
+        .chars()
+        .next_back()
+        .is_some_and(|c| NEGATION_CHARS.contains(&c))
+        || NEGATION_PREFIXES.iter().any(|p| prefix.ends_with(p))
+}
+
+fn chinese_promise_pattern_hits(text: &str, pattern: &str) -> bool {
+    text.match_indices(pattern)
+        .any(|(idx, _)| !chinese_prefix_negated(text, idx))
+}
+
 fn tail_promises_next_tool_action(trimmed: &str) -> bool {
     if trimmed.chars().count() > 900 {
         return false;
@@ -401,7 +425,7 @@ fn tail_promises_next_tool_action(trimmed: &str) -> bool {
         if p.is_ascii() {
             english_promise_pattern_hits(&tail_lower, p)
         } else {
-            tail_lower.contains(*p)
+            chinese_promise_pattern_hits(&tail_lower, p)
         }
     }) {
         return true;
@@ -418,6 +442,7 @@ fn tail_promises_next_tool_action(trimmed: &str) -> bool {
 /// silently drop turns.
 const ENGLISH_NON_TOOL_VERBS: &[&str] = &[
     "address",
+    "always",
     "answer",
     "apologize",
     "appreciate",
@@ -467,8 +492,12 @@ const ENGLISH_NON_TOOL_VERBS: &[&str] = &[
     "might",
     "must",
     "need",
+    "never",
+    "no",
+    "not",
     "note",
     "offer",
+    "only",
     "outline",
     "pass",
     "pause",
@@ -500,6 +529,7 @@ const ENGLISH_NON_TOOL_VERBS: &[&str] = &[
     "start",
     "state",
     "stay",
+    "still",
     "stop",
     "suggest",
     "summarise",
@@ -542,7 +572,18 @@ fn has_structural_english_action_promise(lower: &str) -> bool {
         " once you",
         " unless ",
     ];
-    if CONDITIONAL_OR_POLITE.iter().any(|p| lower.contains(p)) {
+    let lead_trimmed = lower.trim_start();
+    const LEADING_CONDITIONALS: &[&str] = &[
+        "if ",
+        "when ",
+        "once ",
+        "unless ",
+        "whenever ",
+        "should ",
+    ];
+    if CONDITIONAL_OR_POLITE.iter().any(|p| lower.contains(p))
+        || LEADING_CONDITIONALS.iter().any(|p| lead_trimmed.starts_with(p))
+    {
         return false;
     }
     const MODALS: &[&str] = &[
@@ -633,6 +674,14 @@ const CHINESE_NON_TOOL_VERBS: &[&str] = &[
     "举例",
     "分析一下原因",
     "已经",
+    "看到",
+    "处于",
+    "只能",
+    "无法",
+    "不能",
+    "没有",
+    "暂无",
+    "收到",
 ];
 
 fn has_structural_chinese_action_promise(text: &str) -> bool {
@@ -642,9 +691,12 @@ fn has_structural_chinese_action_promise(text: &str) -> bool {
     }
     const POLITE_OR_DONE: &[&str] = &[
         "随时",
-        "如果有",
-        "如果您",
-        "如果你",
+        "如果",
+        "一旦",
+        "倘若",
+        "假如",
+        "每当",
+        "只要",
         "如需",
         "需要的话",
         "告诉我",
@@ -696,6 +748,9 @@ fn has_structural_chinese_action_promise(text: &str) -> bool {
     ];
     for modal in MODALS {
         for (idx, _) in text.match_indices(modal) {
+            if chinese_prefix_negated(text, idx) {
+                continue;
+            }
             let mut rest = text[idx + modal.len()..].trim_start();
             for _ in 0..3 {
                 if let Some(filler) = FILLERS.iter().find(|f| rest.starts_with(**f)) {
@@ -800,7 +855,7 @@ pub fn is_narration_without_action(text: &str) -> bool {
         if p.is_ascii() {
             english_promise_pattern_hits(&lower, p)
         } else {
-            lower.contains(*p)
+            chinese_promise_pattern_hits(&lower, p)
         }
     }) {
         return true;
@@ -1036,5 +1091,32 @@ mod tests {
         assert!(!is_narration_without_action(
             "已完成查询，设备当前状态如下：\n- temp: 25\n全部正常。"
         ));
+    }
+
+    #[test]
+    fn structural_promise_detector_rejects_negations_conditionals_and_present_state() {
+        assert!(!is_narration_without_action(
+            "I will not delete the device."
+        ));
+        assert!(!is_narration_without_action(
+            "I will never overwrite your configuration."
+        ));
+        assert!(!is_narration_without_action(
+            "If the temperature rises, I'll alert you."
+        ));
+        assert!(!is_narration_without_action(
+            "When you upload a new photo, I'll process it."
+        ));
+        assert!(!is_narration_without_action("系统不让我删除这个设备。"));
+        assert!(!is_narration_without_action("不要让我自动重启生产设备。"));
+        assert!(!is_narration_without_action("如果超过阈值，我会发送提醒。"));
+        assert!(!is_narration_without_action("一旦设备上线，我会通知你。"));
+        assert!(!is_narration_without_action("我现在看到设备温度是 25°C。"));
+        assert!(!is_narration_without_action("我现在无法连接该设备。"));
+
+        assert!(is_narration_without_action(
+            "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
+        ));
+        assert!(is_narration_without_action("我来重新打上品种名水印。"));
     }
 }
