@@ -34,6 +34,22 @@ pub(crate) fn resolve_probed_max_context(
     }
 }
 
+/// Builtin `llama-server` / `neomind-rkllm-server` instances are managed by NeoMind
+/// itself, so live `/props` `n_ctx` is authoritative and heals any stale cold-catalog
+/// fallback (`32_768`) left in storage. External backends retain explicit smaller budgets.
+pub(crate) fn resolve_llamacpp_probed_max_context(
+    is_builtin: bool,
+    stored_ctx: usize,
+    detected_ctx: usize,
+    env_cap: usize,
+) -> usize {
+    if is_builtin {
+        detected_ctx.min(env_cap)
+    } else {
+        resolve_probed_max_context(stored_ctx, detected_ctx, env_cap)
+    }
+}
+
 /// Ensure an instance has correct capabilities.
 ///
 /// Synchronizes the stored `supports_multimodal` flag with neomind-core's
@@ -396,7 +412,8 @@ impl LlmBackendInstanceManager {
                             .ok()
                             .and_then(|v| v.parse::<usize>().ok())
                             .unwrap_or(usize::MAX);
-                        let effective_ctx = resolve_probed_max_context(
+                        let effective_ctx = resolve_llamacpp_probed_max_context(
+                            instance.is_builtin,
                             instance.capabilities.max_context,
                             caps.max_context,
                             cap,
@@ -1891,5 +1908,24 @@ mod tests {
         );
         assert_eq!(resolve_probed_max_context(65_536, 8_192, usize::MAX), 8_192);
         assert_eq!(resolve_probed_max_context(65_536, 131_072, 32_768), 32_768);
+    }
+
+    #[test]
+    fn resolve_llamacpp_probed_max_context_heals_builtin_and_preserves_external() {
+        // Builtin adopts live /props n_ctx (heals stale 32K fallback -> 128K)
+        assert_eq!(
+            resolve_llamacpp_probed_max_context(true, 32_768, 131_072, usize::MAX),
+            131_072
+        );
+        // Still honors NEOMIND_MAX_CONTEXT cap
+        assert_eq!(
+            resolve_llamacpp_probed_max_context(true, 32_768, 131_072, 65_536),
+            65_536
+        );
+        // External backend keeps explicit smaller configured budget
+        assert_eq!(
+            resolve_llamacpp_probed_max_context(false, 32_768, 131_072, usize::MAX),
+            32_768
+        );
     }
 }

@@ -221,11 +221,17 @@ pub async fn bootstrap(
                 // can fund — stamping the bare default here used to
                 // silently rewrite a raised ctx back down (and the agent's
                 // history budget shrank to match the phantom smaller window).
-                updated.capabilities.max_context = if def.manifest.is_rknn3() {
+                // Record what the server ACTUALLY runs with: probe `/props`
+                // via `effective_spawn_ctx` (matching the fresh spawn path)
+                // so a cold catalog fallback never overwrites a larger live
+                // server window down to 32K on restart.
+                let fallback_ctx = if def.manifest.is_rknn3() {
                     cfg.ctx.unwrap_or(def.default_ctx as usize)
                 } else {
                     super::handlers::guarded_ctx(cfg, cfg.port, def.default_ctx, Some(&def))
                 };
+                updated.capabilities.max_context =
+                    super::handlers::effective_spawn_ctx(cfg.port, fallback_ctx).await;
                 let _ = manager.upsert_instance(updated).await;
             }
         }

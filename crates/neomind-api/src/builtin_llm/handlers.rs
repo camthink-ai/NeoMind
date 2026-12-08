@@ -4198,6 +4198,31 @@ pub async fn restart_handler(
     }
 
     if scope == RestartScope::AlreadyRunning {
+        if let Ok(manager) = get_manager() {
+            if let Some(mut instance) = manager.get_instance(BUILTIN_INSTANCE_ID) {
+                let live_ctx =
+                    effective_spawn_ctx(cfg.port, instance.capabilities.max_context).await;
+                if live_ctx > 0 && instance.capabilities.max_context != live_ctx {
+                    instance.capabilities.max_context = live_ctx;
+                    let _ = manager.upsert_instance(instance.clone()).await;
+                    let builtin_active = manager
+                        .get_active_instance()
+                        .map(|i| i.id == BUILTIN_INSTANCE_ID)
+                        .unwrap_or(false);
+                    if builtin_active {
+                        let backend = LlmBackend::LlamaCpp {
+                            endpoint: instance
+                                .endpoint
+                                .clone()
+                                .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port)),
+                            model: instance.model.clone(),
+                            capabilities: Some(convert_capabilities(&instance.capabilities)),
+                        };
+                        let _ = state.agents.session_manager.set_llm_backend(backend).await;
+                    }
+                }
+            }
+        }
         return ok(json!({
             "restarted": true,
             "already_running": true,
