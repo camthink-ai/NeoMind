@@ -749,14 +749,66 @@ fn has_structural_chinese_action_promise(text: &str) -> bool {
     false
 }
 
+fn contains_cjk(s: &str) -> bool {
+    s.chars()
+        .any(|c| matches!(c, '\u{3400}'..='\u{4dbf}' | '\u{4e00}'..='\u{9fff}'))
+}
+
+fn strip_enclosing_brackets(s: &str) -> Option<&str> {
+    let mut chars = s.chars();
+    let first = chars.next()?;
+    let last = chars.next_back()?;
+    let pair = match (first, last) {
+        ('(', ')') => ('(', ')'),
+        ('（', '）') => ('（', '）'),
+        ('[', ']') => ('[', ']'),
+        ('【', '】') => ('【', '】'),
+        _ => return None,
+    };
+    let mut depth = 0usize;
+    let total_chars = s.chars().count();
+    for (idx, ch) in s.chars().enumerate() {
+        if ch == pair.0 {
+            depth += 1;
+        } else if ch == pair.1 {
+            depth = depth.saturating_sub(1);
+            if depth == 0 && idx + 1 < total_chars {
+                return None;
+            }
+        }
+    }
+    if depth == 0 {
+        Some(&s[first.len_utf8()..s.len() - last.len_utf8()])
+    } else {
+        None
+    }
+}
+
 fn normalize_clause_for_loop_check(raw: &str) -> String {
-    let trimmed = raw
-        .trim()
-        .trim_end_matches(['.', '!', '?', '。', '！', '？', ':', '：'])
-        .trim();
-    let mut out = String::with_capacity(trimmed.len());
+    let mut current = raw.trim();
+    loop {
+        let mut next = current.trim();
+        for prefix in ["- ", "* ", "• "] {
+            if let Some(stripped) = next.strip_prefix(prefix) {
+                next = stripped.trim_start();
+            }
+        }
+        next = next
+            .trim_end_matches([
+                '.', '!', '?', '。', '！', '？', ':', '：', '；', ';', '，', ',',
+            ])
+            .trim();
+        if let Some(inner) = strip_enclosing_brackets(next) {
+            next = inner.trim();
+        }
+        if next == current {
+            break;
+        }
+        current = next;
+    }
+    let mut out = String::with_capacity(current.len());
     let mut prev_ws = false;
-    for ch in trimmed.chars() {
+    for ch in current.chars() {
         if ch.is_whitespace() {
             if !prev_ws {
                 out.push(' ');
@@ -818,12 +870,12 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
         }
         for seg in split_prose_sentences(line) {
             let orig = seg.trim();
-            let non_ws = orig.chars().filter(|c| !c.is_whitespace()).count();
-            if non_ws < 12 {
+            if orig.is_empty() {
                 continue;
             }
             let norm = normalize_clause_for_loop_check(orig);
-            if norm.chars().filter(|c| !c.is_whitespace()).count() >= 12 {
+            let norm_non_ws = norm.chars().filter(|c| !c.is_whitespace()).count();
+            if (contains_cjk(&norm) && norm_non_ws >= 2) || norm_non_ws >= 12 {
                 clauses.push((orig.to_string(), norm));
             }
         }
@@ -831,17 +883,13 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
     clauses
 }
 
-/// Detect degenerate prose outputs stuck repeating the same sentence/clause many
-/// times (observed on small edge models spilling repetitive monologues after
-/// thinking budget exhaustion or in-context imitation of prior loops).
-pub fn is_repetitive_output_loop(text: &str) -> bool {
-    let clauses = extract_normalized_prose_clauses(text);
-    if clauses.len() < 6 {
+fn window_has_short_loop(window: &[(String, String)]) -> bool {
+    if window.len() < 10 {
         return false;
     }
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut max_count = 0usize;
-    for (_, norm) in &clauses {
+    for (_, norm) in window {
         let c = counts.entry(norm.as_str()).or_insert(0);
         *c += 1;
         if *c > max_count {
@@ -849,7 +897,69 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
         }
     }
     let unique_count = counts.len();
-    max_count >= 3 || (unique_count as f64 / clauses.len() as f64) <= 0.45
+    max_count >= 5
+        || (window.len() >= 12
+            && max_count >= 3
+            && (unique_count as f64 / window.len() as f64) <= 0.40)
+}
+
+/// Detect degenerate prose outputs stuck repeating the same sentence/clause many
+/// times (observed on small edge models spilling repetitive monologues after
+/// thinking budget exhaustion or in-context imitation of prior loops).
+pub fn is_repetitive_output_loop(text: &str) -> bool {
+    let clauses = extract_normalized_prose_clauses(text);
+    // Pass 1: standard long clauses (norm_non_ws >= 12)
+    let long_clauses: Vec<&str> = clauses
+        .iter()
+        .map(|(_, norm)| norm.as_str())
+        .filter(|norm| norm.chars().filter(|c| !c.is_whitespace()).count() >= 12)
+        .collect();
+    if long_clauses.len() >= 6 {
+        let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut max_count = 0usize;
+        for norm in &long_clauses {
+            let c = counts.entry(*norm).or_insert(0);
+            *c += 1;
+            if *c > max_count {
+                max_count = *c;
+            }
+        }
+        let unique_count = counts.len();
+        if max_count >= 3 || (unique_count as f64 / long_clauses.len() as f64) <= 0.45 {
+            return true;
+        }
+    }
+    // Pass 2: all clauses including short CJK phrases, checked on full stream and trailing window
+    if clauses.len() < 10 {
+        return false;
+    }
+    if window_has_short_loop(&clauses) {
+        return true;
+    }
+    let tail = &clauses[clauses.len().saturating_sub(24)..];
+    window_has_short_loop(tail)
+}
+
+fn is_standalone_chinese_hesitation_loop_key(norm: &str) -> bool {
+    matches!(
+        norm,
+        "执行"
+            | "执行中"
+            | "开始执行"
+            | "现在执行"
+            | "好，执行"
+            | "好的，执行"
+            | "我直接执行"
+            | "调用"
+            | "开始调用"
+            | "现在调用"
+            | "我直接调用"
+            | "我将直接调用"
+            | "我现在直接调用"
+            | "尝试执行"
+            | "执行尝试"
+            | "开始"
+    )
 }
 
 /// True when a degenerate repetition loop is repeating unexecuted action /
@@ -858,6 +968,20 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
 pub fn is_repetitive_narration_loop(text: &str) -> bool {
     if !is_repetitive_output_loop(text) {
         return false;
+    }
+    let trimmed = text.trim();
+    let head: String = trimmed.chars().take(PROMISE_HEAD_CHARS).collect();
+    let head_lower = head.to_lowercase();
+    if ACTION_PROMISE_PATTERNS.iter().any(|p| {
+        if p.is_ascii() {
+            english_promise_pattern_hits(&head_lower, p)
+        } else {
+            chinese_promise_pattern_hits(&head, p)
+        }
+    }) || has_structural_english_action_promise(&head_lower)
+        || has_structural_chinese_action_promise(&head)
+    {
+        return true;
     }
     let clauses = extract_normalized_prose_clauses(text);
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
@@ -868,12 +992,23 @@ pub fn is_repetitive_narration_loop(text: &str) -> bool {
         if counts.get(norm.as_str()).copied().unwrap_or(0) < 2 {
             continue;
         }
+        let orig_lower = orig.to_lowercase();
         if has_structural_english_action_promise(norm)
             || has_structural_chinese_action_promise(orig)
+            || ACTION_PROMISE_PATTERNS.iter().any(|p| {
+                if p.is_ascii() {
+                    english_promise_pattern_hits(&orig_lower, p)
+                } else {
+                    chinese_promise_pattern_hits(orig, p)
+                }
+            })
             || norm.contains("call the shell tool")
             || norm.contains("call the tool")
             || norm.contains("invoke the tool")
             || orig.contains("调用工具")
+            || orig.contains("调用 shell")
+            || orig.contains("调用shell")
+            || is_standalone_chinese_hesitation_loop_key(norm)
         {
             return true;
         }
@@ -1324,5 +1459,80 @@ mod tests {
         let non_action_repeat = format!("分析结果：{}", "设备读数正常。".repeat(200));
         assert!(!is_repetitive_narration_loop(&non_action_repeat));
         assert!(!is_narration_without_action(&non_action_repeat));
+    }
+
+    #[test]
+    fn repetitive_narration_loop_catches_short_chinese_execution_loop() {
+        let zh_loop = [
+            "我将生成简报并尝试向IM发送。先尝试通过 shell 送达。",
+            "（执行）",
+            "现在调用。",
+            "（执行）",
+            "好，执行。",
+            "（执行）",
+            "开始执行。",
+            "（调用）",
+            "现在执行。",
+            "（调用）",
+            "我直接调用 shell。",
+            "（执行）",
+            "现在调用。",
+            "（执行）",
+            "好，执行。",
+            "（执行）",
+            "开始执行。",
+            "（调用）",
+            "我直接调用。",
+        ]
+        .join("\n\n");
+        assert!(is_repetitive_output_loop(&zh_loop));
+        assert!(is_repetitive_narration_loop(&zh_loop));
+        assert!(is_narration_without_action(&zh_loop));
+
+        let sanitized = sanitize_repetitive_loop_for_history(&zh_loop);
+        assert!(!sanitized.contains("[truncated"));
+        assert!(!is_repetitive_output_loop(&sanitized));
+        assert!(sanitized.chars().count() < 260);
+    }
+
+    #[test]
+    fn repetitive_output_loop_ignores_normal_chinese_lists_and_reports() {
+        let device_list = [
+            "当前共有 12 台在线设备，状态正常：",
+            "- xiamen-weather-01：在线（温度 24.5°C）",
+            "- xiamen-weather-02：在线（温度 25.1°C）",
+            "- warehouse-sensor-01：在线（湿度 58%）",
+            "- warehouse-sensor-02：在线（湿度 61%）",
+            "- lobby-cam-01：在线（电量 98%）",
+            "- gate-cam-02：在线（电量 94%）",
+            "- pump-controller-01：在线（流量 18.5 L/min）",
+            "- pump-controller-02：在线（流量 19.0 L/min）",
+            "- meeting-display-01：在线（电量 91%）",
+            "- meeting-display-02：在线（电量 89%）",
+            "- rooftop-gateway-01：在线（信号 -62 dBm）",
+            "- coldroom-probe-01：在线（温度 -18.2°C）",
+        ]
+        .join("\n");
+        assert!(!is_repetitive_output_loop(&device_list));
+
+        let analysis_report = [
+            "系统巡检分析报告如下。",
+            "机房入口传感器温度为 22.4°C，处于正常运行区间。",
+            "南侧仓储区域传感器温度为 23.8°C，无异常波动。",
+            "北侧冷库一号传感器温度为 -18.5°C，制冷压缩机工作平稳。",
+            "冷库二号传感器温度为 -17.9°C，保温门密封状态良好。",
+            "大厅环境传感器湿度保持在 54%，通风系统运转正常。",
+            "地下配电室传感器温度为 26.1°C，散热风扇运行正常。",
+            "三楼会议室传感器二氧化碳浓度为 460 ppm，空气质量良好。",
+            "研发区网关传感器上行延迟为 12 ms，数据包无丢包。",
+            "户外气象站传感器风速为 3.2 m/s，光照度正常。",
+            "屋顶水箱液位传感器读数为 82%，供水压力稳定。",
+            "东门门禁传感器电池电量剩余 94%，通信链路畅通。",
+            "西侧车间振动传感器RMS值为 0.4 mm/s，轴承磨损指标正常。",
+            "综合各区域传感器历史趋势，过去 24 小时均未触发越限告警。",
+            "建议保持当前巡检周期并每周检查一次电池电量即可。",
+        ]
+        .join("\n");
+        assert!(!is_repetitive_output_loop(&analysis_report));
     }
 }

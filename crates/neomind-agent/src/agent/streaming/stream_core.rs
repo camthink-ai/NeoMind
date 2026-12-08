@@ -636,6 +636,8 @@ pub(super) fn drive_react_stream(
         let mut stream = stream;
         let mut buffer = String::new();
         let mut yielded_up_to: usize = 0; // Track how much of buffer has been yielded to prevent duplication
+        let mut last_loop_check_bytes: usize = 0;
+        let mut stream_loop_aborted = false;
         let mut tool_calls_detected = false;
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut content_before_tools = String::new();
@@ -1355,6 +1357,8 @@ pub(super) fn drive_react_stream(
                 stream = Box::pin(round_stream);
                 buffer = String::new();
                 yielded_up_to = 0;
+                last_loop_check_bytes = 0;
+                stream_loop_aborted = false;
                 tool_calls.clear();
                 content_before_tools = String::new();
                 // Per-round stream state: the thinking-stall clock (and
@@ -1759,6 +1763,27 @@ pub(super) fn drive_react_stream(
                                     // Safe to yield — no JSON pattern detected
                                     yield AgentEvent::content(text.clone());
                                     yielded_up_to = buffer.len();
+
+                                    if !tool_calls_detected
+                                        && buffer.len() >= 256
+                                        && buffer.len().saturating_sub(last_loop_check_bytes) >= 96
+                                    {
+                                        last_loop_check_bytes = buffer.len();
+                                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&buffer) {
+                                            tracing::warn!(
+                                                round = tool_iteration_count + 1,
+                                                bytes = buffer.len(),
+                                                chars = buffer.chars().count(),
+                                                "Mid-stream repetitive prose loop detected — aborting stream early"
+                                            );
+                                            stream_loop_aborted = true;
+                                            // Drop the active HTTP response stream immediately so single-slot
+                                            // backends (RK1828 NPU / llama-server) cancel decoding before any
+                                            // follow-up foreshadow_continue or summary call opens a new request.
+                                            stream = Box::pin(futures::stream::empty());
+                                            break;
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -4269,6 +4294,21 @@ pub(super) fn drive_react_stream(
                             raw_response = fallback.clone();
                             yield AgentEvent::content(fallback);
                         }
+                    }
+                }
+
+                if (stream_loop_aborted
+                    || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response))
+                    && !recovered_foreshadow_via_summary
+                {
+                    let sanitized =
+                        neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
+                            &remove_tool_calls_from_response(&raw_response),
+                        );
+                    if !sanitized.is_empty() && sanitized != raw_response {
+                        yield AgentEvent::TransientIntermediateEnd;
+                        yield AgentEvent::content(sanitized.clone());
+                        raw_response = sanitized;
                     }
                 }
 

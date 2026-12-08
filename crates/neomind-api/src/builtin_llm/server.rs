@@ -816,7 +816,9 @@ mod tests {
         assert!(!joined.contains("--ckpt-interval"));
 
         cfg.repeat_penalty = Some(1.05);
-        assert!(build_rknn3_args(&cfg, &rk).join(" ").contains("--repeat-penalty 1.05"));
+        assert!(build_rknn3_args(&cfg, &rk)
+            .join(" ")
+            .contains("--repeat-penalty 1.05"));
     }
 
     #[test]

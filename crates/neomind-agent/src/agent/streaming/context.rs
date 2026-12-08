@@ -502,11 +502,10 @@ pub(crate) fn apply_turn_observation_masking_with_opts(
         if msg.role == "assistant"
             && neomind_llm_loop::narration_guard::is_repetitive_output_loop(&msg.content)
         {
-            msg.content =
-                neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
-                    &msg.content,
-                )
-                .into();
+            msg.content = neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
+                &msg.content,
+            )
+            .into();
         }
     }
     let summary_tokens = summary_budget_tokens(summary);
