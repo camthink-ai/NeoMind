@@ -28,7 +28,7 @@
     <img src="https://img.shields.io/github/stars/camthink-ai/NeoMind?style=social" alt="Stars">
   </a>
   <a href="https://discord.gg/gkM7cc8gKb">
-    <img src="https://img.shields.io/discord/0.svg?logo=discord&logoColor=ffffff&label=Discord&color=5865F2&link=https://discord.gg/gkM7cc8gKb" alt="Discord Community">
+    <img src="https://img.shields.io/badge/Discord-Join%20Community-5865F2?logo=discord&logoColor=white" alt="Discord Community">
   </a>
   <img src="https://img.shields.io/badge/Rust-1.92+-orange.svg" alt="Rust">
   <img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20ARM64%20%2F%20RKNN3-informational.svg" alt="Platform">
@@ -67,15 +67,15 @@
   <table>
     <tr>
       <td align="center">
-        <img src="docs/img/2026-10/chat.png" alt="AI Chat with Mentions and Skills" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/chat.png" alt="AI Chat with Mentions and Skills" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>AI Chat (`@` mentions &amp; `/` skills)</b></sub>
       </td>
       <td align="center">
-        <img src="docs/img/2026-10/devices.png" alt="Device Management & Evidence Ladder" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/devices.png" alt="Device Management & Evidence Ladder" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>Device Management &amp; Discovery</b></sub>
       </td>
       <td align="center">
-        <img src="docs/img/2026-10/mobile-web.png" alt="Mobile-Ready Web UI" width="180" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/mobile-web.png" alt="Mobile-Ready Web UI" width="180" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>Mobile Web (EN / 中文)</b></sub>
       </td>
     </tr>
@@ -123,7 +123,7 @@ neomind device write-metric weather-01 --data '{"temperature":30,"humidity":60}'
 
 | Domain | Highlights |
 |---|---|
-| **AI Agents &amp; Multimodal Chat** | Natural-language device control, image upload &amp; camera analysis, typed `@` entity mentions, `/` skill composer &amp; attachment cards, scheduled/event-driven autonomous agents with memory, local (`llama.cpp` / Ollama / RKNN3) or cloud (OpenAI, Anthropic, Qwen, DeepSeek, GLM, xAI…). |
+| **AI Agents &amp; Multimodal Chat** | Natural-language device control, image upload &amp; camera analysis, typed `@` entity mentions, `/` skill composer &amp; attachment cards, scheduled/event-driven autonomous agents with memory, local (`llama.cpp` / Ollama / RKNN3) or cloud (OpenAI, Anthropic, Google Gemini, Qwen, DeepSeek, GLM, MiniMax, xAI). |
 | **Device Onboarding &amp; Control** | Embedded MQTT broker (mTLS) + External MQTT connectors, HTTP/Webhook (tolerant JSON / multipart image ingest), CamThink CT-Prov/1 BLE provisioning, auto-discovery drafts, zero-code JSON device types, one-step `--sample` virtual devices &amp; `--data` batch ingestion. |
 | **Automation &amp; Data Pipelines** | Recursive JSON v2 rule engine with device `__online` / `__transport_connected`, extension `__online`, `system`, and `ai` virtual metrics; JS data transforms (`boa_engine`); decoupled EventBus; DataPush with connectivity events, retry &amp; dedup. |
 | **Dashboards &amp; Alerts** | Drag-and-drop builder (cards, time-series, gauges, 3D viewer, VLM vision panels), real-time WS/SSE updates, public share links &amp; headless e-ink snapshots, custom React widgets, and **7 notification channels** (Webhook, Email, Telegram, WeCom, DingTalk, Slack, Feishu). |
@@ -141,9 +141,9 @@ Download the installer from **[GitHub Releases](https://github.com/camthink-ai/N
 
 | Platform | Package | Notes |
 |---|---|---|
-| **macOS** (Apple Silicon &amp; Intel) | `.dmg` | Signed desktop app + auto-bootstrapped local LLM |
-| **Windows** | `.msi` / `.exe` | Native Tauri desktop installer |
-| **Linux** | `.AppImage` / `.deb` | Desktop app with local runtime management |
+| **macOS** (Apple Silicon) | `.dmg` | Signed desktop app + auto-bootstrapped local LLM |
+| **Windows** (`x86_64`) | `.msi` / `.exe` | Native Tauri desktop installer |
+| **Linux** (`x86_64` &amp; `ARM64`) | `.AppImage` / `.deb` | Desktop app with local runtime management |
 
 First launch opens a 4-step wizard (*Welcome → LLM Backend → Devices → Ready*) after creating your admin account.
 
@@ -208,7 +208,7 @@ Pick a model in **Settings → LLM Backends** (or during onboarding) — NeoMind
 <details>
 <summary><b>Multi-Model Edge Leaderboard &amp; Sampler Notes (138 Bilingual Cases)</b></summary>
 
-Scores below are from the **2026-10-29 official-params gate** (138 bilingual cases — 69 zh + 69 en — at 32K context using vendor-recommended samplers; pass requires both expected CLI mutations and final state assertions). Full methodology and breakdowns: [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md).
+Scores below are from the **2026-10-29 official-params baseline** (138 bilingual cases — 69 zh + 69 en — at 32K context using vendor-recommended samplers; pass requires both expected CLI mutations and final state assertions). In `v1.4.6`, static-prefix KV-cache reuse and agent harness improvements lifted **Spark-X2.6-1.7B** to **86.2%** on the same 138-case suite. Full methodology and baseline breakdowns: [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md).
 
 | Model | Size (Min RAM) | Thinking OFF | Thinking ON | Notes |
 |---|---|---|---|---|
@@ -234,9 +234,9 @@ NeoMind is organized into five clean, interoperable repositories:
 | Repository | Role | Highlights |
 |---|---|---|
 | **[NeoMind](https://github.com/camthink-ai/NeoMind)** *(this repo)* | Core platform | Rust workspace backend, React Web UI, Tauri 2 desktop app, in-process CLI |
-| **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | Extension marketplace | ~29 native Rust `.nep` extensions: Vision (YOLO / Face / OCR / VLM), Voice (SenseVoice ASR / CosyVoice / Edge TTS), Bridges (Home Assistant, Modbus, BACnet, ONVIF, OPC UA, LoRaWAN) &amp; Weather |
-| **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | Hardware schemas | 130+ JSON device definitions (metrics, commands, uplink samples) — add hardware with zero Rust code |
-| **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | Widget marketplace | Community React UMD dashboard widgets (charts, gauges, 3D viewer, camera &amp; weather panels) |
+| **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | Extension marketplace | 27 official native Rust `.nep` extensions: Vision (YOLO / Face / OCR / VLM), Voice (SenseVoice ASR / CosyVoice / Edge TTS), Bridges (Home Assistant, Modbus, BACnet, ONVIF, OPC UA, LoRaWAN) &amp; Weather |
+| **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | Hardware schemas | 130 JSON device definitions (metrics, commands, uplink samples) — add hardware with zero Rust code |
+| **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | Widget marketplace | 6 community React UMD dashboard widgets (charts, gauges, 3D viewer, camera &amp; weather panels) |
 | **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | Runtimes &amp; model catalog | Verified `llama.cpp` builds (`b12977`), clean-room Rockchip **RKNN3** runtime (`v0.5.2`), and model download manifest |
 
 ### Supported Hardware

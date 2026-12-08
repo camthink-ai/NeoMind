@@ -28,7 +28,7 @@
     <img src="https://img.shields.io/github/stars/camthink-ai/NeoMind?style=social" alt="Stars">
   </a>
   <a href="https://discord.gg/gkM7cc8gKb">
-    <img src="https://img.shields.io/discord/0.svg?logo=discord&logoColor=ffffff&label=Discord&color=5865F2&link=https://discord.gg/gkM7cc8gKb" alt="Discord 社区">
+    <img src="https://img.shields.io/badge/Discord-%E5%8A%A0%E5%85%A5%E7%A4%BE%E5%8C%BA-5865F2?logo=discord&logoColor=white" alt="Discord 社区">
   </a>
   <img src="https://img.shields.io/badge/Rust-1.92+-orange.svg" alt="Rust">
   <img src="https://img.shields.io/badge/%E5%B9%B3%E5%8F%B0-macOS%20%7C%20Windows%20%7C%20Linux%20%7C%20ARM64%20%2F%20RKNN3-informational.svg" alt="支持平台">
@@ -67,15 +67,15 @@
   <table>
     <tr>
       <td align="center">
-        <img src="docs/img/2026-10/chat.png" alt="AI 对话与实体引用" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/chat.png" alt="AI 对话与实体引用" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>AI 对话（支持 `@` 引用与 `/` 技能）</b></sub>
       </td>
       <td align="center">
-        <img src="docs/img/2026-10/devices.png" alt="设备管理与自动发现" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/devices.png" alt="设备管理与自动发现" width="400" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>设备管理与自动发现</b></sub>
       </td>
       <td align="center">
-        <img src="docs/img/2026-10/mobile-web.png" alt="移动端自适应 Web" width="180" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
+        <img src="docs/img/v1.4.6/mobile-web.png" alt="移动端自适应 Web" width="180" style="border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,0.12);" />
         <br/><sub><b>移动端 Web（中 / EN）</b></sub>
       </td>
     </tr>
@@ -123,7 +123,7 @@ neomind device write-metric weather-01 --data '{"temperature":30,"humidity":60}'
 
 | 模块 | 核心功能 |
 |---|---|
-| **AI 智能体与多模态对话** | 自然语言设备控制、图片上传与相机视觉理解、句内 `@` 实体引用、`/` 技能工作流与卡片挂载、定时/事件驱动自主智能体（含记忆与证据链路）、支持本地（`llama.cpp` / Ollama / RKNN3）及云端（OpenAI / Anthropic / Qwen / DeepSeek / GLM / xAI…）。 |
+| **AI 智能体与多模态对话** | 自然语言设备控制、图片上传与相机视觉理解、句内 `@` 实体引用、`/` 技能工作流与卡片挂载、定时/事件驱动自主智能体（含记忆与证据链路）、支持本地（`llama.cpp` / Ollama / RKNN3）及云端（OpenAI / Anthropic / Google Gemini / Qwen / DeepSeek / GLM / MiniMax / xAI）。 |
 | **设备接入与控制** | 内嵌 MQTT Broker（mTLS）+ 外部 MQTT 连接器、宽容型 HTTP Webhook（支持原始 JSON 与 multipart 图像）、CamThink CT-Prov/1 BLE 配网、自动发现草稿、零代码 JSON 设备模板、一步 `--sample` 虚拟设备与 `--data` 批量写入。 |
 | **自动化与数据管道** | 递归 JSON v2 规则引擎（原生支持设备 `__online` / `__transport_connected`、扩展 `__online`、`system` 与 `ai` 虚拟指标）、JS 数据变换（`boa_engine`）、事件总线（EventBus）、支持设备上下线连接事件的 DataPush（含重试与去重）。 |
 | **仪表板与告警通知** | 拖拽式看板搭建（指标卡、折线图、仪表、3D 模型、VLM 视觉面板）、WS/SSE 毫秒级刷新、公开分享链接与墨水屏无头快照、自定义 React 组件市场、**7 大通知渠道**（Webhook、邮件、Telegram、企业微信、钉钉、Slack、飞书）。 |
@@ -141,9 +141,9 @@ neomind device write-metric weather-01 --data '{"temperature":30,"humidity":60}'
 
 | 平台 | 安装包 | 说明 |
 |---|---|---|
-| **macOS**（Apple Silicon + Intel） | `.dmg` | 原生桌面端，内置模型开箱即用 |
-| **Windows** | `.msi` / `.exe` | 原生 Tauri 桌面安装包 |
-| **Linux** | `.AppImage` / `.deb` | 桌面端与本地运行时管理 |
+| **macOS**（Apple Silicon） | `.dmg` | 原生桌面端，内置模型开箱即用 |
+| **Windows**（`x86_64`） | `.msi` / `.exe` | 原生 Tauri 桌面安装包 |
+| **Linux**（`x86_64` / `ARM64`） | `.AppImage` / `.deb` | 桌面端与本地运行时管理 |
 
 首次启动创建管理员账户后，四步向导（*欢迎 → LLM 后端 → 设备接入 → 就绪*）即可完成初始化。
 
@@ -208,7 +208,7 @@ cd web && npm run tauri:build
 <details>
 <summary><b>多模型边缘横向评测榜单与采样参数说明（138 双语场景）</b></summary>
 
-以下数据来自 **2026-10-29 官方参数门禁**（138 个双语用例：69 中文 + 69 英文，32K 上下文，各模型使用厂商推荐采样参数；通过标准 = 既发出期望命令且终态断言成立）。完整报告见 [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md)。
+以下数据来自 **2026-10-29 官方参数基线**（138 个双语用例：69 中文 + 69 英文，32K 上下文，各模型使用厂商推荐采样参数；通过标准 = 既发出期望命令且终态断言成立）。在 `v1.4.6` 中，静态前缀 KV-Cache 复用与智能体框架升级已在同一 138 题双语套件上将 **Spark-X2.6-1.7B** 提升至 **86.2%**。完整方法论与基线明细见 [docs/model-leaderboard-20261029-official.md](docs/model-leaderboard-20261029-official.md)。
 
 | 模型 | 体积（最低内存） | 关思考 | 开思考 | 选型建议 |
 |---|---|---|---|---|
@@ -234,9 +234,9 @@ NeoMind 采用职责清晰的五仓协同架构：
 | 仓库 | 定位 | 内容说明 |
 |---|---|---|
 | **[NeoMind](https://github.com/camthink-ai/NeoMind)** *（本仓库）* | 核心平台 | Rust 工作区后端、React Web UI、Tauri 2 桌面端、进程内 CLI |
-| **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | 官方扩展市场 | 约 29 个原生 `.nep` 扩展：视觉（YOLO / 人脸 / OCR / VLM）、语音（SenseVoice ASR / CosyVoice / Edge TTS）、协议桥接（HA / Modbus / BACnet / ONVIF / OPC UA / LoRaWAN）及天气等 |
-| **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | 设备类型库 | 130+ 标准化 JSON 设备定义（指标、命令、上行样例）—— 新增硬件零代码 |
-| **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | 仪表板组件市场 | 社区共享的 React UMD 组件（图表、仪表、3D 视图、相机与天气面板） |
+| **[NeoMind-Extensions](https://github.com/camthink-ai/NeoMind-Extensions)** | 官方扩展市场 | 27 个官方原生 `.nep` 扩展：视觉（YOLO / 人脸 / OCR / VLM）、语音（SenseVoice ASR / CosyVoice / Edge TTS）、协议桥接（HA / Modbus / BACnet / ONVIF / OPC UA / LoRaWAN）及天气等 |
+| **[NeoMind-DeviceTypes](https://github.com/camthink-ai/NeoMind-DeviceTypes)** | 设备类型库 | 130 个标准化 JSON 设备定义（指标、命令、上行样例）—— 新增硬件零代码 |
+| **[NeoMind-Dashboard-Components](https://github.com/camthink-ai/NeoMind-Dashboard-Components)** | 仪表板组件市场 | 6 个社区共享的 React UMD 组件（图表、仪表、3D 视图、相机与天气面板） |
 | **[NeoMind-Runtimes](https://github.com/camthink-ai/NeoMind-Runtimes)** | 运行时与模型目录 | 全平台 `llama.cpp` 构建（`b12977`）、净室 Rockchip **RKNN3** 运行时（`v0.5.2`）及模型清单 |
 
 ### 支持硬件
