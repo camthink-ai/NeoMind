@@ -66,6 +66,8 @@ export interface InlineMentionEditorProps {
   openMentionRequest?: number
   /** TipTap composition lifecycle — host uses this for IME Enter/mention guards. */
   onCompositionChange?: (composing: boolean) => void
+  /** Force collapsed single-line ellipsis placeholder (e.g. mobile unexpanded bar). */
+  singleLinePlaceholder?: boolean
   /** Optional TipTap handle (tests / advanced hosts). */
   editorRef?: React.MutableRefObject<Editor | null>
 }
@@ -112,6 +114,7 @@ export function InlineMentionEditor({
   onBlur,
   openMentionRequest = 0,
   onCompositionChange,
+  singleLinePlaceholder = false,
   editorRef,
 }: InlineMentionEditorProps) {
   const suggestionKeyDownRef = useRef(onSuggestionKeyDown)
@@ -452,14 +455,30 @@ export function InlineMentionEditor({
       ref={hostDivRef}
       data-inline-mention-host
       className={cn(
-        "nm-inline-mention-host w-full overflow-y-auto px-4 pb-1 pt-3",
+        "nm-inline-mention-host w-full px-4 pb-1 pt-3",
+        singleLinePlaceholder ? "overflow-hidden" : "overflow-y-auto",
         "[&_.ProseMirror]:min-h-[inherit] [&_.ProseMirror]:outline-none",
         "[&_.ProseMirror_p]:m-0 [&_.ProseMirror_p]:leading-5",
-        "[&_.is-editor-empty:first-child::before]:pointer-events-none",
-        "[&_.is-editor-empty:first-child::before]:float-left",
-        "[&_.is-editor-empty:first-child::before]:h-0",
-        "[&_.is-editor-empty:first-child::before]:text-muted-foreground",
-        "[&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
+        singleLinePlaceholder
+          ? [
+              "[&_.is-editor-empty:first-child]:relative",
+              "[&_.is-editor-empty:first-child]:overflow-hidden",
+              "[&_.is-editor-empty:first-child::before]:pointer-events-none",
+              "[&_.is-editor-empty:first-child::before]:absolute",
+              "[&_.is-editor-empty:first-child::before]:inset-x-0",
+              "[&_.is-editor-empty:first-child::before]:top-0",
+              "[&_.is-editor-empty:first-child::before]:block",
+              "[&_.is-editor-empty:first-child::before]:truncate",
+              "[&_.is-editor-empty:first-child::before]:text-muted-foreground",
+              "[&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
+            ]
+          : [
+              "[&_.is-editor-empty:first-child::before]:pointer-events-none",
+              "[&_.is-editor-empty:first-child::before]:float-left",
+              "[&_.is-editor-empty:first-child::before]:h-0",
+              "[&_.is-editor-empty:first-child::before]:text-muted-foreground",
+              "[&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
+            ],
         mentionChipHostSelectors,
         disabled && "opacity-60",
         className,

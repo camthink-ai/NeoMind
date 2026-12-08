@@ -1578,6 +1578,7 @@ export function ChatComposer({
             contentNodes={contentNodes}
             placeholder={effectivePlaceholder}
             disabled={inputDisabled}
+            singleLinePlaceholder={isMobile && !mobileExpanded}
             minHeight={growMinHeight}
             maxHeight={growMaxHeight}
             listboxId="chat-mention-listbox"
@@ -1638,7 +1639,7 @@ export function ChatComposer({
             className={cn(
               "block w-full resize-none bg-transparent px-4 pb-1 pt-3 text-base leading-5 sm:text-sm",
               isMobile && mobileExpanded && "min-w-0 px-3 pb-1.5 pt-2.5",
-              isMobile && !mobileExpanded && "min-w-0 flex-1 px-2 py-3",
+              isMobile && !mobileExpanded && "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis px-2 py-3",
               "placeholder:text-muted-foreground",
               "cursor-text caret-foreground focus:outline-none",
               "scroll-mb-32",
@@ -1647,7 +1648,7 @@ export function ChatComposer({
             style={{
               minHeight: `${growMinHeight}px`,
               maxHeight: `${growMaxHeight}px`,
-              overflowY: "auto",
+              overflowY: isMobile && !mobileExpanded ? "hidden" : "auto",
             }}
             onInput={() => syncTextareaHeight()}
           />
