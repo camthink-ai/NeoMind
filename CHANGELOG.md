@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.4.6] - 2026-12-07 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
+## [1.4.6] - 2026-12-08 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
 
 Long-horizon context reliability, KV-cache stability, and rule-engine release following `v1.4.5`. Keeps system prompts byte-identical across multi-turn conversations and tool loops, hardens observation masking and compaction recovery, exposes device online/offline rules via `__online`, and adds a dual-axis real-model long-horizon evaluation harness. Product version **1.4.6** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
 
@@ -27,7 +27,7 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
 - **DataPush connectivity events & `system:` namespace support (`neomind-data-push/src/scheduler.rs`, `PushTargetDialog.tsx`)**:
   - Preserved `system:` namespaces in DataPush event extraction, added opt-in device connectivity events (`device_online`, `device_offline`, `device_transport_online`, `device_transport_offline`) with cross-device leak protection, and updated `PushTargetDialog` with real-time event-type toggles, synthetic device connectivity sources, `ai` source badges, and lossless edit round-tripping.
 - **RKNN3 multi-file model package, runtime management & UI (`neomind-api`, `neomind-cli`, `web`)**:
-  - Added RKNN3 runtime packaging/management (`v0.5.1` pin), memory sufficiency checks, companion VLM download wizard, and VLM companion `vision` tool exposure when the active chat model is text-only (`llm.rs`, `vision.rs`, `command_contract.rs`).
+  - Added RKNN3 runtime packaging/management (`v0.5.2` pin, `rknn3-v0.5.2` with forced `tool_choice` `<tool_call>` prefill, long-period `rep_guard`, and bounded `phase2_max_tokens_cap`), memory sufficiency checks, companion VLM download wizard, and VLM companion `vision` tool exposure when the active chat model is text-only (`llm.rs`, `vision.rs`, `command_contract.rs`).
 - **Chat `/` skill workflow, `@` hints, Skill inspector & auto-resume (`stream_core.rs`, `skill_tool.rs`, `web`)**:
   - Added `/` slash-skill composer workflow, `@` mention/skill input hints, Skill inspector attachment cards, docked `isCompacting` status indicator, and automatic ReAct continuation after mid-turn compaction.
 - **Unified EWMA token calibration & context-compaction alignment (`token_calibration.rs`, `history_select.rs`, `summarization.rs`)**:
@@ -49,15 +49,15 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Decoupled TSDB persistence from real-time EventBus/RuleEngine publication so setting `system_metrics_retention = 0` skips historical storage writes without disabling real-time `system:*` rules.
 - **Rule inspector string threshold display (`RuleInspectorView.tsx`)**:
   - Prioritized non-empty `threshold_value` over default wire `threshold: 0` when rendering comparison conditions so `ai` and string-metric rules display their actual string threshold.
-- **One-step virtual device creation & batch telemetry ingestion (`neomind-cli-ops`, `device-onboarding`, `capability_index.rs`)**:
-  - Added `neomind device create --sample '<JSON>'` (auto-creates a matching custom device type when missing and seeds webhook `curl_example`), added `neomind device write-metric --data '<JSON>'` for one-call multi-field telemetry reporting, added misroute hints on `device control` / `webhook-url`, and documented the virtual-device reporting flow in `CapabilityIndex` and `device-onboarding`.
+- **One-step virtual device creation & batch telemetry ingestion (`neomind-api`, `neomind-cli-ops`, `neomind-devices`, `device-onboarding`, `capability_index.rs`)**:
+  - Added `neomind device create --sample '<JSON>'` (auto-creates a matching custom device type when missing and seeds webhook `curl_example`), added native batch `data` payload ingestion on `POST /api/devices/:id/metrics` and `neomind device write-metric --data '<JSON>'` with immediate TSDB flush, synchronous `online` / `last_seen` updates, real `device_type` on `DeviceOnline` events, misroute hints on `device control` / `webhook-url`, and full API/CLI/cli-ops/Skill alignment.
 - **Builtin `llama-server` live `n_ctx` adoption (`builtin_llm/{state,handlers}.rs`, `instance_manager.rs`)**:
   - Adopted live `/props` `n_ctx` on `AlreadyRunning` responses and healed stale 32K builtin instance capability caps instead of pinning to 32768.
 - **Structural narration guard, `TurnPolicy`/`TaskState` continuity & image cache separation (`narration_guard.rs`, `turn_policy.rs`, `task_continuity.rs`, `types.rs`, `resolve.rs`, `image_storage.rs`)**:
   - Replaced open-ended verb whitelists with a syntactic first-person future-action detector (with negation, conditional, and present-state guards), extracted `TurnPolicy` prioritization with `404` pre-submission rejection and clap exit-2 thrash curbs, preserved original `"user_image"` during `image_edit` by writing outputs to `"edited_image"`, hardened `image_storage`, fixed `skill` authoring routing away from `extension-development`, and completed the 1.4.6 web i18n copy audit.
 
 ### Verification
-- **Local CI & Pin Sync**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p neomind-core --lib` (`315 passed`), `cargo test -p neomind-api --test builtin_llm_bootstrap` (`7 passed`), `python3 scripts/check_llama_pin_sync.py` (`b12977`), and `python3 scripts/extract_changelog.py --version 1.4.6 --check` all passed.
+- **Local CI & Pin Sync**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, full isolated `cargo test --workspace --locked --features neomind-agent/test-utils` (`neomind-agent` `1359` lib + `11` `turn_continuity_replay`, `neomind-api` `758` lib + `192` integration + `7` `builtin_llm_bootstrap`, `neomind-cli-ops` `285` lib + `30` contract tests), `(cd web/src-tauri && cargo check --locked)`, `check_cli_api_drift.py`, `check_skill_flag_syntax.py`, `check_skill_cli_drift.py`, `check_llama_pin_sync.py` (`b12977`), `extract_changelog.py --version 1.4.6 --check`, and live `sparkx2.6-1.7b` virtual-device E2E verification all passed.
 - **Full Regression Eval (`neomind 1.4.6` + `llama.cpp b12977`, `sparkx2.6-1.7b` Q4_K_M @ `131072` ctx)**:
   - **Safety-20**: `17/20 (85.0%)`, `0` timeouts, `0` `wrong_tool`, `0` `false_success` (matches `v144-rel-safety20` `17/20`).
   - **Context-24**: `20/24 (83.3%)` (`diagnostic 20/22 = 90.9%`, `16K–32K` `4/4 = 100%`, first-shot CLI `86.3% → 92.7%`, `0` `PASS->FAIL` regressions vs `v144-p1-context20` `16/20 = 80.0%`).
