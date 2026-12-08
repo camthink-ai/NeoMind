@@ -55,6 +55,9 @@ fn delete_skill_file(data_dir: &std::path::Path, id: &str) -> Result<(), String>
 pub struct SkillSummary {
     pub id: String,
     pub name: String,
+    pub description: String,
+    pub summary: String,
+    pub aliases: Vec<String>,
     pub category: String,
     pub origin: String,
     pub priority: u32,
@@ -68,6 +71,9 @@ impl From<&Skill> for SkillSummary {
         Self {
             id: skill.metadata.id.clone(),
             name: skill.metadata.name.clone(),
+            description: skill.metadata.description.clone(),
+            summary: skill.metadata.summary.clone(),
+            aliases: skill.metadata.aliases.clone(),
             category: match skill.metadata.category {
                 SkillCategory::Device => "device",
                 SkillCategory::Rule => "rule",
@@ -91,13 +97,18 @@ impl From<&Skill> for SkillSummary {
 pub struct SkillDetail {
     pub id: String,
     pub name: String,
+    pub description: String,
+    pub summary: String,
     pub category: String,
     pub origin: String,
     pub priority: u32,
     pub token_budget: usize,
+    pub aliases: Vec<String>,
+    pub not_for: Vec<String>,
     pub keywords: Vec<String>,
     pub tool_targets: Vec<ToolTargetInfo>,
     pub anti_trigger_keywords: Vec<String>,
+    pub body_length: usize,
     pub body: String,
 }
 
@@ -112,6 +123,8 @@ impl From<&Skill> for SkillDetail {
         Self {
             id: skill.metadata.id.clone(),
             name: skill.metadata.name.clone(),
+            description: skill.metadata.description.clone(),
+            summary: skill.metadata.summary.clone(),
             category: match skill.metadata.category {
                 SkillCategory::Device => "device",
                 SkillCategory::Rule => "rule",
@@ -124,6 +137,8 @@ impl From<&Skill> for SkillDetail {
             origin: skill.metadata.origin.as_str().to_string(),
             priority: skill.metadata.priority,
             token_budget: skill.metadata.token_budget,
+            aliases: skill.metadata.aliases.clone(),
+            not_for: skill.metadata.not_for.clone(),
             keywords: skill.metadata.triggers.keywords.clone(),
             tool_targets: skill
                 .metadata
@@ -136,6 +151,7 @@ impl From<&Skill> for SkillDetail {
                 })
                 .collect(),
             anti_trigger_keywords: skill.metadata.anti_triggers.keywords.clone(),
+            body_length: skill.body.len(),
             body: skill.body.clone(),
         }
     }

@@ -25,6 +25,64 @@ struct StreamEvent {
     json: String,
 }
 
+/// Maximum number of inline auto-compact + ReAct resumes per user turn.
+const MAX_AUTO_RESUMES_PER_TURN: u8 = 1;
+
+/// Decide whether a turn that just emitted `End` should run inline compaction
+/// and seamlessly resume ReAct without dropping back to idle.
+///
+/// Strictly limited to context-exhausted incomplete turns (`force_budget_recover`,
+/// or `history_truncated && had_tool_activity` ending with `CannotContinue` /
+/// `Incomplete`). Normal 60%-threshold completions, completed goals, user
+/// cancellations, timeouts/errors, and pending confirmations must NEVER auto-resume.
+pub(crate) fn should_auto_resume_after_compaction(
+    auto_resume_count: u8,
+    force_budget_recover: bool,
+    history_truncated: bool,
+    had_tool_activity: bool,
+    saw_pending_confirmation: bool,
+    end_reason: Option<neomind_agent::agent::task_continuity::StreamEndReason>,
+    goal_status: Option<&neomind_agent::agent::task_continuity::SystemGoalStatus>,
+) -> bool {
+    use neomind_agent::agent::task_continuity::{StreamEndReason, SystemGoalStatus};
+
+    if auto_resume_count >= MAX_AUTO_RESUMES_PER_TURN || saw_pending_confirmation {
+        return false;
+    }
+    if matches!(
+        end_reason,
+        Some(
+            StreamEndReason::Cancelled
+                | StreamEndReason::Interrupted
+                | StreamEndReason::Timeout
+                | StreamEndReason::Error
+        )
+    ) {
+        return false;
+    }
+    if matches!(
+        goal_status,
+        Some(
+            SystemGoalStatus::Completed { .. }
+                | SystemGoalStatus::CompleteEligible { .. }
+                | SystemGoalStatus::Cancelled
+        )
+    ) {
+        return false;
+    }
+    force_budget_recover
+        || (history_truncated
+            && had_tool_activity
+            && (matches!(end_reason, Some(StreamEndReason::CannotContinue))
+                || matches!(goal_status, Some(SystemGoalStatus::Incomplete { .. }))))
+}
+
+/// Shift tool-call round numbers across an inline-compaction auto-resume
+/// boundary so Stream 2's 1-based rounds never collide with Stream 1's rounds.
+pub(crate) fn offset_tool_round(round: Option<usize>, round_offset: usize) -> Option<usize> {
+    round.map(|r| r.saturating_add(round_offset))
+}
+
 /// Process the LLM stream in a spawned task and send events through a channel.
 ///
 /// This function runs asynchronously and doesn't block the WebSocket event loop,
@@ -92,6 +150,11 @@ async fn process_stream_to_channel(
     // legitimate cancellation path is the explicit __CANCEL__ frame,
     // which reaches the stream through an independent watch channel.
     let mut client_detached = false;
+    let mut auto_resume_count: u8 = 0;
+    let mut had_tool_activity = false;
+    let mut saw_pending_confirmation = false;
+    let mut round_offset: usize = 0;
+    let mut max_seen_round: usize = 0;
 
     // Stream timeout: 1200 seconds (20 minutes) to support thinking models
     // This is synchronized with StreamConfig::max_stream_duration_secs
@@ -157,6 +220,11 @@ async fn process_stream_to_channel(
                         arguments,
                         round,
                     } => {
+                        had_tool_activity = true;
+                        let adjusted_round = offset_tool_round(*round, round_offset);
+                        if let Some(r) = adjusted_round {
+                            max_seen_round = max_seen_round.max(r);
+                        }
                         attachment_collector.record_tool_start(tool, arguments);
                         // Pending snapshot: register the call so a restored
                         // bubble shows the tool process (result arrives on End).
@@ -165,7 +233,7 @@ async fn process_stream_to_channel(
                             "id": "",
                             "arguments": arguments,
                             "result": serde_json::Value::Null,
-                            "round": round.unwrap_or(1),
+                            "round": adjusted_round.unwrap_or(pending_round as usize),
                         }));
                         save_pending_now(&pending_state);
                         let mut json = json!({
@@ -174,7 +242,7 @@ async fn process_stream_to_channel(
                             "arguments": arguments,
                             "sessionId": session_id,
                         });
-                        if let Some(r) = round {
+                        if let Some(r) = adjusted_round {
                             json["round"] = json!(r);
                         }
                         json
@@ -185,10 +253,14 @@ async fn process_stream_to_channel(
                         success,
                         round,
                     } => {
+                        let adjusted_round = offset_tool_round(*round, round_offset);
+                        if let Some(r) = adjusted_round {
+                            max_seen_round = max_seen_round.max(r);
+                        }
                         attachment_collector.record_tool_end(tool, result, *success);
                         pending_state.complete_tool_call(
                             tool,
-                            round.map(|r| r as u32),
+                            adjusted_round.map(|r| r as u32),
                             &json!(result),
                         );
                         save_pending_now(&pending_state);
@@ -199,7 +271,7 @@ async fn process_stream_to_channel(
                             "success": success,
                             "sessionId": session_id,
                         });
-                        if let Some(r) = round {
+                        if let Some(r) = adjusted_round {
                             json["round"] = json!(r);
                         }
                         json
@@ -270,27 +342,7 @@ async fn process_stream_to_channel(
                         goal_status,
                         end_reason,
                     } => {
-                        // P0.3: Delete pending state on successful completion
-                        let _ = session_store.delete_pending_stream(&session_id);
-
-                        // Background chat memory extraction — the main web UI
-                        // streams over THIS path, not the HTTP handler; without
-                        // this spawn the feature only served API callers.
-                        {
-                            let ext_state = state.clone();
-                            let ext_session = session_id.clone();
-                            let ext_user = pending_state.user_message.clone();
-                            let ext_reply = pending_state.content.clone();
-                            tokio::spawn(async move {
-                                ext_state
-                                    .agents
-                                    .session_manager
-                                    .maybe_extract_memory(&ext_session, &ext_user, &ext_reply)
-                                    .await;
-                            });
-                        }
-
-                        // === Context Summarization ===
+                        // === Context Summarization & Bounded Mid-Turn Auto-Resume ===
                         // Trigger on the normal 60% threshold OR on actual
                         // history truncation — the latter is the only signal
                         // that works when prompt/tool overhead makes the 60%
@@ -343,16 +395,70 @@ async fn process_stream_to_channel(
                             None if history_truncated || force_budget_recover => Some(None),
                             None => None,
                         };
-                        if let Some(meter) = pt_for_summary {
-                            let sum_session_id = session_id.clone();
-                            let sum_state = state.clone();
-                            let summary_tx = tx.clone();
-                            let force_summarize = force_budget_recover;
-                            tokio::spawn(async move {
+
+                        let mut inline_compaction_attempted = false;
+                        let mut end_reason_override: Option<
+                            neomind_agent::agent::task_continuity::StreamEndReason,
+                        > = None;
+
+                        if should_auto_resume_after_compaction(
+                            auto_resume_count,
+                            force_budget_recover,
+                            history_truncated,
+                            had_tool_activity,
+                            saw_pending_confirmation,
+                            *end_reason,
+                            goal_status.as_ref(),
+                        ) {
+                            // Drain any remaining wrapper items so the prior stream's
+                            // inline cancel-sender removal finishes before re-arming.
+                            while StreamExt::next(&mut stream).await.is_some() {}
+
+                            if let Err(e) = state
+                                .agents
+                                .session_manager
+                                .persist_history(&session_id)
+                                .await
+                            {
+                                tracing::warn!(
+                                    session_id = %session_id,
+                                    error = %e,
+                                    "Failed to persist history prior to inline auto-compaction"
+                                );
+                            }
+
+                            if let Some((cancel_guard, mut cancel_rx)) = state
+                                .agents
+                                .session_manager
+                                .arm_stream_cancel(&session_id)
+                                .await
+                            {
+                                inline_compaction_attempted = true;
+
+                                // Preserve any partial round content cleanly on the UI
+                                // while keeping isStreaming active across compaction.
+                                pending_state.rotate_round(pending_round);
+                                pending_round += 1;
+                                save_pending_now(&pending_state);
+                                if !client_detached
+                                    && tx
+                                        .send(StreamEvent {
+                                            json: json!({
+                                                "type": "intermediate_end",
+                                                "sessionId": session_id,
+                                            })
+                                            .to_string(),
+                                        })
+                                        .await
+                                        .is_err()
+                                {
+                                    client_detached = true;
+                                }
+
                                 let (started_tx, started_rx) =
                                     tokio::sync::oneshot::channel::<()>();
-                                let notify_session_id = sum_session_id.clone();
-                                let notify_tx = summary_tx.clone();
+                                let notify_session_id = session_id.clone();
+                                let notify_tx = tx.clone();
                                 let notify_task = tokio::spawn(async move {
                                     if started_rx.await.is_ok() {
                                         let event = json!({
@@ -369,54 +475,249 @@ async fn process_stream_to_channel(
                                         false
                                     }
                                 });
-                                let result = crate::handlers::summarization::trigger_summarization_with_start_notify(
-                                    &sum_session_id,
-                                    &sum_state,
-                                    meter,
-                                    force_summarize,
-                                    history_truncated || force_summarize,
-                                    Some(started_tx),
-                                )
-                                .await;
-                                let started_sent = notify_task.await.unwrap_or(false);
-                                match result {
-                                    Ok(outcome)
-                                        if outcome.summarized_messages > 0 || started_sent =>
-                                    {
-                                        let mut event = json!({
-                                            "type": "ContextCompacted",
-                                            "sessionId": sum_session_id,
-                                            "summarizedMessages": outcome.summarized_messages,
-                                            "fallbackUsed": outcome.fallback_used,
-                                        });
-                                        if let Some(usage) = outcome.token_usage {
-                                            event["tokenUsage"] = json!(usage);
+
+                                let meter = pt_for_summary.flatten();
+                                let mut cancelled_during_compact = *cancel_rx.borrow();
+                                let sum_result = if cancelled_during_compact {
+                                    drop(started_tx);
+                                    None
+                                } else {
+                                    tokio::select! {
+                                        res = crate::handlers::summarization::trigger_summarization_with_start_notify(
+                                            &session_id,
+                                            &state,
+                                            meter,
+                                            true,
+                                            true,
+                                            Some(started_tx),
+                                        ) => Some(res),
+                                        _ = async {
+                                            while cancel_rx.changed().await.is_ok() {
+                                                if *cancel_rx.borrow() {
+                                                    break;
+                                                }
+                                            }
+                                        } => {
+                                            cancelled_during_compact = true;
+                                            None
                                         }
-                                        let _ = summary_tx
+                                    }
+                                };
+                                let started_sent = notify_task.await.unwrap_or(false);
+
+                                if cancelled_during_compact {
+                                    drop(cancel_guard);
+                                    end_reason_override = Some(
+                                        neomind_agent::agent::task_continuity::StreamEndReason::Cancelled,
+                                    );
+                                    if started_sent && !client_detached {
+                                        let _ = tx
                                             .send(StreamEvent {
-                                                json: event.to_string(),
+                                                json: json!({
+                                                    "type": "ContextCompacted",
+                                                    "sessionId": session_id,
+                                                    "summarizedMessages": 0,
+                                                })
+                                                .to_string(),
                                             })
                                             .await;
                                     }
-                                    Ok(_) => {}
-                                    Err(e) => {
-                                        tracing::warn!("Background summarization failed: {}", e);
-                                        if started_sent {
+                                } else if let Some(res) = sum_result {
+                                    match res {
+                                        Ok(outcome) => {
+                                            if (outcome.summarized_messages > 0 || started_sent)
+                                                && !client_detached
+                                            {
+                                                let mut event = json!({
+                                                    "type": "ContextCompacted",
+                                                    "sessionId": session_id,
+                                                    "summarizedMessages": outcome.summarized_messages,
+                                                    "fallbackUsed": outcome.fallback_used,
+                                                });
+                                                if let Some(usage) = outcome.token_usage {
+                                                    event["tokenUsage"] = json!(usage);
+                                                }
+                                                if tx
+                                                    .send(StreamEvent {
+                                                        json: event.to_string(),
+                                                    })
+                                                    .await
+                                                    .is_err()
+                                                {
+                                                    client_detached = true;
+                                                }
+                                            }
+                                            if outcome.summarized_messages > 0 {
+                                                // Clear any leftover truncation-feedback flag from
+                                                // Stream 1 before launching Stream 2.
+                                                if let Some(llm) = state
+                                                    .agents
+                                                    .session_manager
+                                                    .get_agent_llm(&session_id)
+                                                    .await
+                                                {
+                                                    let _ = llm.take_history_window_dropped_latest_feedback();
+                                                }
+                                                match state
+                                                    .agents
+                                                    .session_manager
+                                                    .resume_message_events_after_compaction(
+                                                        &session_id,
+                                                        cancel_guard,
+                                                        cancel_rx,
+                                                    )
+                                                    .await
+                                                {
+                                                    Ok(resumed_stream) => {
+                                                        auto_resume_count =
+                                                            auto_resume_count.saturating_add(1);
+                                                        round_offset = max_seen_round
+                                                            .max(pending_round.saturating_sub(1)
+                                                                as usize);
+                                                        stream = resumed_stream;
+                                                        tracing::info!(
+                                                            session_id = %session_id,
+                                                            summarized = outcome.summarized_messages,
+                                                            auto_resume_count,
+                                                            round_offset,
+                                                            "Auto-resuming ReAct turn after inline compaction"
+                                                        );
+                                                        continue;
+                                                    }
+                                                    Err(e) => {
+                                                        tracing::warn!(
+                                                            session_id = %session_id,
+                                                            error = %e,
+                                                            "Failed to resume ReAct turn after inline compaction"
+                                                        );
+                                                    }
+                                                }
+                                            } else {
+                                                drop(cancel_guard);
+                                            }
+                                        }
+                                        Err(e) => {
+                                            drop(cancel_guard);
+                                            tracing::warn!(
+                                                session_id = %session_id,
+                                                error = %e,
+                                                "Inline auto-compaction failed before ReAct resume"
+                                            );
+                                            if started_sent && !client_detached {
+                                                let _ = tx
+                                                    .send(StreamEvent {
+                                                        json: json!({
+                                                            "type": "ContextCompacted",
+                                                            "sessionId": session_id,
+                                                            "summarizedMessages": 0,
+                                                            "failed": true,
+                                                        })
+                                                        .to_string(),
+                                                    })
+                                                    .await;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // P0.3: Delete pending state on successful completion
+                        let _ = session_store.delete_pending_stream(&session_id);
+
+                        // Background chat memory extraction — the main web UI
+                        // streams over THIS path, not the HTTP handler; without
+                        // this spawn the feature only served API callers.
+                        {
+                            let ext_state = state.clone();
+                            let ext_session = session_id.clone();
+                            let ext_user = pending_state.user_message.clone();
+                            let ext_reply = pending_state.content.clone();
+                            tokio::spawn(async move {
+                                ext_state
+                                    .agents
+                                    .session_manager
+                                    .maybe_extract_memory(&ext_session, &ext_user, &ext_reply)
+                                    .await;
+                            });
+                        }
+
+                        if !inline_compaction_attempted {
+                            if let Some(meter) = pt_for_summary {
+                                let sum_session_id = session_id.clone();
+                                let sum_state = state.clone();
+                                let summary_tx = tx.clone();
+                                let force_summarize = force_budget_recover;
+                                tokio::spawn(async move {
+                                    let (started_tx, started_rx) =
+                                        tokio::sync::oneshot::channel::<()>();
+                                    let notify_session_id = sum_session_id.clone();
+                                    let notify_tx = summary_tx.clone();
+                                    let notify_task = tokio::spawn(async move {
+                                        if started_rx.await.is_ok() {
                                             let event = json!({
+                                                "type": "ContextCompacting",
+                                                "sessionId": notify_session_id,
+                                            });
+                                            let _ = notify_tx
+                                                .send(StreamEvent {
+                                                    json: event.to_string(),
+                                                })
+                                                .await;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    });
+                                    let result = crate::handlers::summarization::trigger_summarization_with_start_notify(
+                                        &sum_session_id,
+                                        &sum_state,
+                                        meter,
+                                        force_summarize,
+                                        history_truncated || force_summarize,
+                                        Some(started_tx),
+                                    )
+                                    .await;
+                                    let started_sent = notify_task.await.unwrap_or(false);
+                                    match result {
+                                        Ok(outcome)
+                                            if outcome.summarized_messages > 0 || started_sent =>
+                                        {
+                                            let mut event = json!({
                                                 "type": "ContextCompacted",
                                                 "sessionId": sum_session_id,
-                                                "summarizedMessages": 0,
-                                                "failed": true,
+                                                "summarizedMessages": outcome.summarized_messages,
+                                                "fallbackUsed": outcome.fallback_used,
                                             });
+                                            if let Some(usage) = outcome.token_usage {
+                                                event["tokenUsage"] = json!(usage);
+                                            }
                                             let _ = summary_tx
                                                 .send(StreamEvent {
                                                     json: event.to_string(),
                                                 })
                                                 .await;
                                         }
+                                        Ok(_) => {}
+                                        Err(e) => {
+                                            tracing::warn!("Background summarization failed: {}", e);
+                                            if started_sent {
+                                                let event = json!({
+                                                    "type": "ContextCompacted",
+                                                    "sessionId": sum_session_id,
+                                                    "summarizedMessages": 0,
+                                                    "failed": true,
+                                                });
+                                                let _ = summary_tx
+                                                    .send(StreamEvent {
+                                                        json: event.to_string(),
+                                                    })
+                                                    .await;
+                                            }
+                                        }
                                     }
-                                }
-                            });
+                                });
+                            }
                         }
 
                         tracing::info!("*** Sending End event (total events: {}) ***", event_count);
@@ -493,7 +794,7 @@ async fn process_stream_to_channel(
                             end_json["goalStatus"] = serde_json::to_value(gs)
                                 .unwrap_or_else(|_| json!({"status": "incomplete"}));
                         }
-                        if let Some(reason) = end_reason {
+                        if let Some(reason) = end_reason_override.or(*end_reason) {
                             end_json["endReason"] = json!(reason.as_str());
                         }
                         // Finalize verified reply attachments (media / cards / chips),
@@ -565,6 +866,7 @@ async fn process_stream_to_channel(
                         target,
                         valid_until_ms,
                     } => {
+                        saw_pending_confirmation = true;
                         let mut json = json!({
                             "type": "AuthorizeConfirmRequest",
                             "requestId": request_id,
@@ -593,6 +895,7 @@ async fn process_stream_to_channel(
                         targets,
                         message,
                     } => {
+                        saw_pending_confirmation = true;
                         json!({
                             "type": "BulkDeleteConfirmRequest",
                             "actionId": action_id,
@@ -3846,5 +4149,149 @@ mod compact_clear_tests {
 
         drop(_compact_guard);
         manager.remove_session(&sid).await.unwrap();
+    }
+
+    #[test]
+    fn should_auto_resume_after_compaction_gates_strictly_to_incomplete_budget_exhaustion() {
+        use neomind_agent::agent::task_continuity::{
+            GoalEvidenceLevel, StreamEndReason, SystemGoalStatus,
+        };
+
+        let incomplete = SystemGoalStatus::Incomplete {
+            reason: "missing".into(),
+            level: GoalEvidenceLevel::None,
+            operation_id: None,
+            task_complete_ok: false,
+            physical_ok: false,
+        };
+        let completed = SystemGoalStatus::Completed {
+            evidence_id: "ev-1".into(),
+        };
+        let complete_eligible = SystemGoalStatus::CompleteEligible {
+            level: GoalEvidenceLevel::CommandDispatched,
+            operation_id: None,
+            device_id: None,
+            command: None,
+            delivery: None,
+            task_complete_ok: true,
+            physical_ok: false,
+        };
+
+        // 1. Routine 60% completion (not forced, not truncated): NEVER auto-resume.
+        assert!(!super::should_auto_resume_after_compaction(
+            0,
+            false,
+            false,
+            true,
+            false,
+            Some(StreamEndReason::Normal),
+            Some(&SystemGoalStatus::NotApplicable),
+        ));
+
+        // 2. force_budget_recover on NotApplicable / Incomplete: MUST auto-resume.
+        assert!(super::should_auto_resume_after_compaction(
+            0,
+            true,
+            true,
+            true,
+            false,
+            Some(StreamEndReason::Normal),
+            Some(&SystemGoalStatus::NotApplicable),
+        ));
+        assert!(super::should_auto_resume_after_compaction(
+            0,
+            true,
+            false,
+            false,
+            false,
+            None,
+            Some(&incomplete),
+        ));
+
+        // 3. history_truncated + tool activity + CannotContinue or Incomplete: MUST auto-resume.
+        assert!(super::should_auto_resume_after_compaction(
+            0,
+            false,
+            true,
+            true,
+            false,
+            Some(StreamEndReason::CannotContinue),
+            Some(&SystemGoalStatus::NotApplicable),
+        ));
+        assert!(super::should_auto_resume_after_compaction(
+            0,
+            false,
+            true,
+            true,
+            false,
+            Some(StreamEndReason::Normal),
+            Some(&incomplete),
+        ));
+
+        // 4. Hard cap (at most 1 auto-resume per user turn).
+        assert!(!super::should_auto_resume_after_compaction(
+            1,
+            true,
+            true,
+            true,
+            false,
+            Some(StreamEndReason::CannotContinue),
+            Some(&incomplete),
+        ));
+
+        // 5. Pending confirmation must stop and wait for user.
+        assert!(!super::should_auto_resume_after_compaction(
+            0,
+            true,
+            true,
+            true,
+            true,
+            Some(StreamEndReason::Normal),
+            Some(&incomplete),
+        ));
+
+        // 6. Cancelled / Interrupted / Timeout / Error must NEVER auto-resume.
+        for reason in [
+            StreamEndReason::Cancelled,
+            StreamEndReason::Interrupted,
+            StreamEndReason::Timeout,
+            StreamEndReason::Error,
+        ] {
+            assert!(!super::should_auto_resume_after_compaction(
+                0,
+                true,
+                true,
+                true,
+                false,
+                Some(reason),
+                Some(&incomplete),
+            ));
+        }
+
+        // 7. Completed or CompleteEligible goals must NEVER auto-resume.
+        for gs in [&completed, &complete_eligible, &SystemGoalStatus::Cancelled] {
+            assert!(!super::should_auto_resume_after_compaction(
+                0,
+                true,
+                true,
+                true,
+                false,
+                Some(StreamEndReason::Normal),
+                Some(gs),
+            ));
+        }
+    }
+
+    #[test]
+    fn offset_tool_round_keeps_resumed_rounds_monotonic() {
+        assert_eq!(super::offset_tool_round(None, 0), None);
+        assert_eq!(super::offset_tool_round(None, 3), None);
+        assert_eq!(super::offset_tool_round(Some(1), 0), Some(1));
+        assert_eq!(super::offset_tool_round(Some(1), 2), Some(3));
+        assert_eq!(super::offset_tool_round(Some(2), 2), Some(4));
+        assert_eq!(
+            super::offset_tool_round(Some(1), usize::MAX),
+            Some(usize::MAX)
+        );
     }
 }

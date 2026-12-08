@@ -39,6 +39,7 @@ pub enum ChatAttachmentKind {
     Transform,
     Agent,
     Dashboard,
+    Skill,
 }
 
 impl ChatAttachmentKind {
@@ -50,6 +51,7 @@ impl ChatAttachmentKind {
             Self::Transform => "transform",
             Self::Agent => "agent",
             Self::Dashboard => "dashboard",
+            Self::Skill => "skill",
         }
     }
 }
@@ -680,6 +682,88 @@ async fn hydrate_entity(state: &ServerState, cand: EntityCandidate) -> Option<Ch
                 None => None,
             }
         }
+        ChatAttachmentKind::Skill => {
+            use neomind_agent::skills::types::{SkillCategory, SkillOrigin};
+            let registry = state.agents.session_manager.skill_registry();
+            let guard = registry.read().await;
+            let loaded = guard
+                .get(&cand.entity_id)
+                .or_else(|| guard.resolve_alias(&cand.entity_id));
+            match loaded {
+                Some(skill) => {
+                    // Builtin workflow guides are loaded internally on routine turns;
+                    // only surface queried chips for custom user skills, while
+                    // explicit create/update always render cards.
+                    if cand.action == ChatAttachmentAction::Queried
+                        && skill.metadata.origin == SkillOrigin::Builtin
+                    {
+                        return None;
+                    }
+                    let canonical_id = skill.metadata.id.clone();
+                    let title = if skill.metadata.name.trim().is_empty() {
+                        canonical_id.clone()
+                    } else {
+                        skill.metadata.name.clone()
+                    };
+                    let category = match skill.metadata.category {
+                        SkillCategory::Device => "device",
+                        SkillCategory::Rule => "rule",
+                        SkillCategory::Agent => "agent",
+                        SkillCategory::Message => "message",
+                        SkillCategory::Extension => "extension",
+                        SkillCategory::General => "general",
+                    };
+                    let desc_source = if !skill.metadata.summary.trim().is_empty() {
+                        skill.metadata.summary.trim()
+                    } else {
+                        skill.metadata.description.trim()
+                    };
+                    let subtitle = cand.extra_subtitle.or_else(|| {
+                        if !desc_source.is_empty() {
+                            Some(truncate_chars(desc_source, 72))
+                        } else {
+                            Some(category.to_string())
+                        }
+                    });
+                    let (label, tone) = match skill.metadata.origin {
+                        SkillOrigin::Builtin => ("builtin", "muted"),
+                        SkillOrigin::User => ("custom", "ok"),
+                    };
+                    Some(ChatAttachment {
+                        id: format!("skill:{}", canonical_id),
+                        version: ATTACHMENT_VERSION_V1,
+                        kind: ChatAttachmentKind::Skill,
+                        action: cand.action,
+                        display,
+                        entity_id: Some(canonical_id.clone()),
+                        title,
+                        subtitle,
+                        status: Some(ChatAttachmentStatus {
+                            label: label.into(),
+                            tone: tone.into(),
+                        }),
+                        image_url: None,
+                        deep_link: Some("/agents/skills".to_string()),
+                        snapshot: json!({
+                            "id": canonical_id,
+                            "name": skill.metadata.name,
+                            "category": category,
+                            "origin": skill.metadata.origin.as_str(),
+                            "priority": skill.metadata.priority,
+                            "tokenBudget": skill.metadata.token_budget,
+                            "keywords": skill.metadata.triggers.keywords,
+                            "bodyLength": skill.body.len(),
+                        }),
+                    })
+                }
+                None if cand.action == ChatAttachmentAction::Deleted => Some(deleted_attachment(
+                    id,
+                    cand,
+                    Some("/agents/skills".to_string()),
+                )),
+                None => None,
+            }
+        }
         ChatAttachmentKind::Image => None,
     }
 }
@@ -937,11 +1021,26 @@ fn extract_from_domain_tool(
         "rule" => ChatAttachmentKind::Rule,
         "transform" => ChatAttachmentKind::Transform,
         "agent" => ChatAttachmentKind::Agent,
+        "skill" => ChatAttachmentKind::Skill,
         _ => return None,
     };
     let verb = args.get("action").and_then(|v| v.as_str()).unwrap_or("");
+    let parsed = serde_json::from_str::<Value>(result).ok();
     let action = match verb {
-        "list" => return None,
+        "list" | "search" => return None,
+        "load" if kind == ChatAttachmentKind::Skill => {
+            if let Some(val) = parsed.as_ref() {
+                if val.get("loaded").and_then(Value::as_bool) == Some(false)
+                    || matches!(
+                        val.get("status").and_then(Value::as_str),
+                        Some("not_found" | "needs_selection")
+                    )
+                {
+                    return None;
+                }
+            }
+            ChatAttachmentAction::Queried
+        }
         "get" | "latest" | "history" | "status" => ChatAttachmentAction::Queried,
         "create" => ChatAttachmentAction::Created,
         "update" | "enable" | "disable" => ChatAttachmentAction::Updated,
@@ -951,13 +1050,13 @@ fn extract_from_domain_tool(
         "delete" => ChatAttachmentAction::Deleted,
         _ => return None,
     };
-    let parsed = serde_json::from_str::<Value>(result).ok();
     let id_from_args = args
         .get("id")
         .or_else(|| args.get("device_id"))
         .or_else(|| args.get("rule_id"))
         .or_else(|| args.get("transform_id"))
         .or_else(|| args.get("agent_id"))
+        .or_else(|| args.get("skill_id"))
         .and_then(|v| v.as_str())
         .map(str::to_string);
     let id_from_res = parsed
@@ -985,6 +1084,7 @@ fn extract_entity_id_from_json(kind: ChatAttachmentKind, val: &Value) -> Option<
         ChatAttachmentKind::Transform => &["transform_id", "transformId", "id"],
         ChatAttachmentKind::Agent => &["agent_id", "agentId", "id"],
         ChatAttachmentKind::Dashboard => &["dashboard_id", "dashboardId", "id"],
+        ChatAttachmentKind::Skill => &["skill_id", "skillId", "id"],
         ChatAttachmentKind::Image => return None,
     };
     for k in keys {
@@ -1045,6 +1145,7 @@ fn extract_entity_id_from_human(kind: ChatAttachmentKind, stdout: &str) -> Optio
         ChatAttachmentKind::Transform => &["transform_id:", "id:"],
         ChatAttachmentKind::Agent => &["agent_id:", "id:"],
         ChatAttachmentKind::Dashboard => &["dashboard_id:", "id:"],
+        ChatAttachmentKind::Skill => &["skill_id:", "id:"],
         ChatAttachmentKind::Image => return None,
     };
     for line in stdout.lines().take(24) {
@@ -1498,5 +1599,107 @@ mod tests {
             true,
         );
         assert!(lc.is_empty());
+    }
+
+    #[test]
+    fn skill_tool_extracts_cards_chips_and_filters_soft_failures() {
+        // create -> Card, then update on same skill merges & preserves Created priority
+        let mut c = TurnAttachmentCollector::new();
+        c.record_tool_start("skill", &json!({"action": "create", "content": "---\nid: my-guide\n---"}));
+        c.record_tool_end(
+            "skill",
+            &json!({"id": "my-guide", "name": "My Guide", "category": "general"}).to_string(),
+            true,
+        );
+        let entry = c.entities.get("skill:my-guide").expect("skill create");
+        assert_eq!(entry.action, ChatAttachmentAction::Created);
+        assert_eq!(
+            entry.action.default_display(entry.kind),
+            ChatAttachmentDisplay::Card
+        );
+        assert_eq!(entry.fallback_title.as_deref(), Some("My Guide"));
+
+        c.record_tool_start(
+            "skill",
+            &json!({"action": "update", "id": "my-guide", "content": "---\nid: my-guide\n---"}),
+        );
+        c.record_tool_end(
+            "skill",
+            &json!({"id": "my-guide", "name": "My Guide v2"}).to_string(),
+            true,
+        );
+        assert_eq!(c.entities.len(), 1);
+        assert_eq!(
+            c.entities.get("skill:my-guide").unwrap().action,
+            ChatAttachmentAction::Created
+        );
+
+        // update alone -> Card
+        let mut u = TurnAttachmentCollector::new();
+        u.record_tool_start("skill", &json!({"action": "update", "id": "edited-skill"}));
+        u.record_tool_end(
+            "skill",
+            &json!({"id": "edited-skill", "name": "Edited Skill"}).to_string(),
+            true,
+        );
+        let edited = u.entities.get("skill:edited-skill").expect("skill update");
+        assert_eq!(edited.action, ChatAttachmentAction::Updated);
+        assert_eq!(
+            edited.action.default_display(edited.kind),
+            ChatAttachmentDisplay::Card
+        );
+
+        // delete -> Chip (ID from args since delete JSON only returns message)
+        let mut d = TurnAttachmentCollector::new();
+        d.record_tool_start("skill", &json!({"action": "delete", "id": "old-skill"}));
+        d.record_tool_end(
+            "skill",
+            &json!({"message": "Skill 'old-skill' deleted successfully"}).to_string(),
+            true,
+        );
+        let deleted = d.entities.get("skill:old-skill").expect("skill delete");
+        assert_eq!(deleted.action, ChatAttachmentAction::Deleted);
+        assert_eq!(
+            deleted.action.default_display(deleted.kind),
+            ChatAttachmentDisplay::Chip
+        );
+
+        // load via alias resolves canonical ID from result JSON
+        let mut l = TurnAttachmentCollector::new();
+        l.record_tool_start("skill", &json!({"action": "load", "id": "guide-alias"}));
+        l.record_tool_end(
+            "skill",
+            &json!({"id": "canonical-guide", "name": "Canonical Guide", "guide": "# Guide"}).to_string(),
+            true,
+        );
+        assert!(l.entities.contains_key("skill:canonical-guide"));
+        assert_eq!(
+            l.entities.get("skill:canonical-guide").unwrap().action,
+            ChatAttachmentAction::Queried
+        );
+
+        // search, soft-failed load, and failed create are ignored
+        let mut ignored = TurnAttachmentCollector::new();
+        ignored.record_tool_start("skill", &json!({"action": "search", "query": "guide"}));
+        ignored.record_tool_end(
+            "skill",
+            &json!({"found": true, "matches": [{"id": "my-guide"}]}).to_string(),
+            true,
+        );
+        ignored.record_tool_start("skill", &json!({"action": "load", "id": "missing"}));
+        ignored.record_tool_end(
+            "skill",
+            &json!({"status": "not_found", "loaded": false, "requested_id": "missing"}).to_string(),
+            true,
+        );
+        ignored.record_tool_start("skill", &json!({"action": "load", "id": "ambig"}));
+        ignored.record_tool_end(
+            "skill",
+            &json!({"status": "needs_selection", "loaded": false, "requested_id": "ambig"}).to_string(),
+            true,
+        );
+        ignored.record_tool_start("skill", &json!({"action": "create", "content": "bad"}));
+        ignored.record_tool_end("skill", "Failed to create skill", false);
+        assert!(ignored.is_empty());
     }
 }

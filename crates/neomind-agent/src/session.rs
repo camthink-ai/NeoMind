@@ -399,7 +399,7 @@ static CANCEL_SENDER_TOKEN: std::sync::atomic::AtomicU64 = std::sync::atomic::At
 /// `Drop` cannot await on `tokio::sync::RwLock`, so cleanup is dispatched to
 /// a background task. This is cheap (cleanup runs once per session turn) and
 /// avoids holding the runtime's worker threads.
-struct CancelSenderGuard {
+pub struct CancelSenderGuard {
     senders: CancelSenderMap,
     session_id: String,
     /// Registration identity captured at sign-up; `Drop` removes only when
@@ -418,6 +418,10 @@ impl CancelSenderGuard {
             token,
             cleaned_up: false,
         }
+    }
+
+    pub(crate) fn token(&self) -> u64 {
+        self.token
     }
 
     /// Mark as cleaned up so `Drop` becomes a no-op. Callers that already
@@ -2612,6 +2616,63 @@ Assistant: {ar}\n"
             Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
                 .await;
             guard.mark_cleaned_up();
+        });
+
+        Ok(cleanup_stream)
+    }
+
+    /// Register a cancel watch channel and guard before an inline mid-turn
+    /// compaction + resume sequence so `__CANCEL__` remains active across
+    /// the compaction gap.
+    pub async fn arm_stream_cancel(
+        &self,
+        session_id: &str,
+    ) -> Option<(CancelSenderGuard, tokio::sync::watch::Receiver<bool>)> {
+        let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
+        let token = self.register_cancel_sender(session_id, cancel_tx).await?;
+        let guard = CancelSenderGuard::new(self.cancel_senders.clone(), session_id.to_string(), token);
+        Some((guard, cancel_rx))
+    }
+
+    /// Resume the active session turn after inline compaction using the
+    /// previously armed cancel guard/receiver and refreshed summary metadata.
+    pub async fn resume_message_events_after_compaction(
+        &self,
+        session_id: &str,
+        cancel_guard: CancelSenderGuard,
+        cancel_rx: tokio::sync::watch::Receiver<bool>,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.refuse_if_clearing(session_id).await?;
+        let agent = self.get_session(session_id).await?;
+
+        let (conversation_summary, summary_up_to_index) = self
+            .store
+            .get_session_metadata(session_id)
+            .map(|m| (m.conversation_summary, m.summary_up_to_index))
+            .unwrap_or((None, None));
+
+        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
+        let stream = agent
+            .resume_after_compaction_stream_events(
+                conversation_summary,
+                summary_up_to_index,
+                safeguards,
+            )
+            .await?;
+
+        let session_id_owned = session_id.to_string();
+        let cancel_senders = self.cancel_senders.clone();
+        let cancel_token = cancel_guard.token();
+
+        let cleanup_stream = Box::pin(async_stream::stream! {
+            let mut cancel_guard = cancel_guard;
+            let mut stream = stream;
+            while let Some(event) = stream.next().await {
+                yield event;
+            }
+            Self::remove_cancel_sender_if_token(&cancel_senders, &session_id_owned, cancel_token)
+                .await;
+            cancel_guard.mark_cleaned_up();
         });
 
         Ok(cleanup_stream)
@@ -5510,5 +5571,39 @@ mod on_demand_memory_tests {
         )
         .is_none());
         drop(compacting);
+    }
+
+    #[tokio::test]
+    async fn arm_stream_cancel_and_resume_after_compaction_keep_memory_clean() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+        let agent = manager.get_session(&session_id).await.unwrap();
+
+        let (guard, rx) = manager
+            .arm_stream_cancel(&session_id)
+            .await
+            .expect("must register cancel sender");
+        assert!(manager.is_streaming(&session_id).await);
+        assert!(!*rx.borrow());
+
+        // Attempting resume without a configured LLM fails cleanly, without
+        // inserting a synthetic "continue" user message into agent memory.
+        let mem_before = agent.history().await.len();
+        let res = manager
+            .resume_message_events_after_compaction(&session_id, guard, rx)
+            .await;
+        assert!(res.is_err());
+        assert_eq!(agent.history().await.len(), mem_before);
+
+        // Guard was moved into resume_message_events_after_compaction and dropped on Err;
+        // once spawned Drop cleanup runs, is_streaming clears.
+        tokio::task::yield_now().await;
+        for _ in 0..20 {
+            if !manager.is_streaming(&session_id).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!manager.is_streaming(&session_id).await);
     }
 }

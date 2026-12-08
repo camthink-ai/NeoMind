@@ -182,6 +182,15 @@ pub(super) struct PreparedTurn {
     pub first_call_without_feedback: bool,
 }
 
+#[inline]
+pub(super) fn continuation_source_turn_id(call_site_turn: u64, has_trailing_user: bool) -> u64 {
+    if has_trailing_user {
+        call_site_turn.saturating_sub(1)
+    } else {
+        call_site_turn
+    }
+}
+
 pub(super) async fn build_turn_context_and_sync_task_state(
     llm_interface: &Arc<LlmInterface>,
     internal_state: &Arc<tokio::sync::RwLock<AgentInternalState>>,
@@ -208,9 +217,10 @@ pub(super) async fn build_turn_context_and_sync_task_state(
         let mut section = state.task_state.to_prompt_section();
         let mut cont_note = None;
         if is_continuation {
+            let prior_turn = continuation_source_turn_id(call_site_turn, has_trailing_user);
             let fact = state
                 .task_state
-                .build_summary_goal_status_fact_block(call_site_turn.saturating_sub(1), false);
+                .build_summary_goal_status_fact_block(prior_turn, false);
             let working = match (fact, section.as_deref()) {
                 (Some(f), _) => f,
                 (None, Some(s)) => s.to_string(),
@@ -5081,5 +5091,18 @@ mod history_budget_tests {
         let (_, streak4) = failing_or_similar_shell_streak(&cmds, false).unwrap();
         assert_eq!(streak4, 4);
         assert!(shell_loop_hint(&key, streak4, false).is_some());
+    }
+
+    #[test]
+    fn continuation_source_turn_id_handles_user_message_and_inline_resume() {
+        // Normal user "continue" turn: the user message was appended and
+        // `call_site_turn` was incremented, so prior work lives on turn - 1.
+        assert_eq!(continuation_source_turn_id(5, true), 4);
+        assert_eq!(continuation_source_turn_id(0, true), 0);
+
+        // Same-turn auto-resume after inline compaction: no synthetic user
+        // message is appended and `turn_count` stays at `call_site_turn`.
+        assert_eq!(continuation_source_turn_id(5, false), 5);
+        assert_eq!(continuation_source_turn_id(1, false), 1);
     }
 }

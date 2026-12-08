@@ -636,4 +636,36 @@ impl Agent {
             }
         }
     }
+
+    /// Resume an unfinished ReAct turn immediately after mid-turn context
+    /// compaction without appending a synthetic user `"continue"` message to
+    /// `state.memory` or incrementing `task_state.turn`.
+    pub async fn resume_after_compaction_stream_events(
+        &self,
+        conversation_summary: Option<String>,
+        summary_up_to_index: Option<u64>,
+        safeguards: StreamSafeguards,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        let call_site_turn = self.internal_state.read().await.task_state.turn_count;
+
+        self.tools
+            .set_memory_session_id(self.session_id.clone())
+            .await;
+
+        if !self.llm_interface.is_ready().await {
+            return Err(NeoMindError::Llm("LLM backend not configured".to_string()));
+        }
+
+        process_stream_events_with_safeguards(
+            self.llm_interface.clone(),
+            self.internal_state.clone(),
+            self.tools.clone(),
+            "continue",
+            safeguards,
+            conversation_summary,
+            summary_up_to_index,
+            call_site_turn,
+        )
+        .await
+    }
 }
