@@ -12,7 +12,7 @@ export type ChatContentNode =
 
 export const CHAT_CONTENT_VERSION_V1 = 1 as const
 
-export type ChatAttachmentKind = 'image' | 'device' | 'rule' | 'transform' | 'agent' | 'dashboard'
+export type ChatAttachmentKind = 'image' | 'device' | 'rule' | 'transform' | 'agent' | 'dashboard' | 'skill'
 export type ChatAttachmentAction = 'queried' | 'created' | 'updated' | 'executed' | 'deleted'
 export type ChatAttachmentDisplay = 'media' | 'card' | 'chip'
 

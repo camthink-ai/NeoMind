@@ -21,6 +21,7 @@ import { EntityInspectorPane } from "@/components/chat/attachments"
 import { ChatComposer } from "@/components/chat/ChatComposer"
 import { ChatScrollPill } from "@/components/chat/ChatScrollPill"
 import { ConnectionStatus } from "@/components/chat/ConnectionStatus"
+import { ContextActionStatus, type ContextActionState } from "@/components/chat/ContextActionStatus"
 import { ws, type ConnectionState } from "@/lib/websocket"
 import { api } from "@/lib/api"
 import { mentionKey, resolveMentions } from "@/lib/api/mentions"
@@ -32,6 +33,8 @@ import type {
   ChatReference,
   Message,
 } from "@/types"
+import type { SkillSummary } from "@/types/skill"
+import { applySelectedSkillToSendPayload } from "@/lib/chat/slashSkill"
 import {
   clearSessionDraft,
   contentNodesToComposerFields,
@@ -157,10 +160,7 @@ export function ChatPage() {
   const [input, setInput] = useState("")
   const [lastTokenUsage, setLastTokenUsage] = useState<{ promptTokens: number; systemPromptTokens?: number; toolTokens?: number; maxContextTokens?: number } | null>(null)
   const [isCompacting, setIsCompacting] = useState(false)
-  const [contextAction, setContextAction] = useState<{
-    phase: "running" | "done" | "failed"
-    summarizedCount?: number
-  } | null>(null)
+  const [contextAction, setContextAction] = useState<ContextActionState | null>(null)
 
   // Auto-dismiss compact "done" chip so the thread stays quiet.
   useEffect(() => {
@@ -205,6 +205,7 @@ export function ChatPage() {
   // Structured @-references for the next message (ids authoritative).
   const [chatReferences, setChatReferences] = useState<ChatReference[]>([])
   const [chatContentNodes, setChatContentNodes] = useState<ChatContentNode[]>([])
+  const [selectedSkill, setSelectedSkill] = useState<SkillSummary | null>(null)
   const editorHostRef = useRef<HTMLElement | null>(null)
   /** Preflight failures: `type:id` → detail. Cleared on successful resolve / chip edit. */
   const [invalidRefs, setInvalidRefs] = useState<Record<string, string>>({})
@@ -216,6 +217,7 @@ export function ChatPage() {
   const [inspectedAttachment, setInspectedAttachment] = useState<ChatAttachment | null>(null)
   useEffect(() => {
     setInspectedAttachment(null)
+    setSelectedSkill(null)
   }, [urlSessionId, isDesktop])
 
   const handleInspectAttachment = useCallback((att: ChatAttachment) => {
@@ -996,12 +998,9 @@ export function ChatPage() {
     },
   ) => {
     const trimmedInput = (overrides?.message ?? input).trim()
-    if ((!trimmedInput && attachedImages.length === 0) || isStreaming || isLoadingSession || isCompacting) return
-
-    // Authorize-confirm sends (E16) ride ONLY the phrase text + the
-    // authorizeNewOperation payload: no staged images / references / inline
-    // nodes are attached, and the user's in-progress draft is never cleared.
     const isOverrideSend = overrides?.message !== undefined
+    const activeSkill = !isOverrideSend ? selectedSkill : null
+    if ((!trimmedInput && attachedImages.length === 0 && !activeSkill) || isStreaming || isLoadingSession || isCompacting) return
     // Draft key of THIS conversation (welcome mode has no session id yet) —
     // save / restore / clear all use the same derivation (E15).
     const draftSession = urlSessionId ?? "new"
@@ -1095,11 +1094,18 @@ export function ChatPage() {
     }
 
     // Prepare message content
-    const messageContent = trimmedInput || (attachedImages.length > 0 ? "[Image]" : "")
     const sentImages = !isOverrideSend && attachedImages.length > 0 ? [...attachedImages] : undefined
     const sentReferences = !isOverrideSend && chatReferences.length > 0 ? [...chatReferences] : undefined
     const hasInlineRefs = !isOverrideSend && chatContentNodes.some((n) => n.kind === "reference")
-    const sentContentNodes = hasInlineRefs ? [...chatContentNodes] : undefined
+    const skillPayload = applySelectedSkillToSendPayload({
+      skill: activeSkill,
+      trimmedInput,
+      contentNodes: hasInlineRefs ? [...chatContentNodes] : undefined,
+      isZh: Boolean(i18n.language?.toLowerCase().startsWith('zh')),
+    })
+    const outboundMessage = skillPayload.message
+    const messageContent = outboundMessage || (attachedImages.length > 0 ? "[Image]" : "")
+    const sentContentNodes = skillPayload.contentNodes
     const userMessage: Message = {
       id: generateId(),
       role: "user",
@@ -1125,6 +1131,7 @@ export function ChatPage() {
           references: chatReferences,
           contentNodes: chatContentNodes.length > 0 ? chatContentNodes : undefined,
           images: attachedImages,
+          skill: selectedSkill,
         }
       : null
 
@@ -1133,6 +1140,7 @@ export function ChatPage() {
       setAttachedImages([])
       setChatReferences([])
       setChatContentNodes([])
+      setSelectedSkill(null)
       setInvalidRefs({})
 
       // Reset textarea height when the legacy host is active.
@@ -1148,6 +1156,7 @@ export function ChatPage() {
         setAttachedImages(draftStash.images)
         setChatReferences(draftStash.references)
         setChatContentNodes(draftStash.contentNodes ?? [])
+        setSelectedSkill(draftStash.skill)
         markDraftForRetry(draftSession, {
           message: draftStash.message,
           references: draftStash.references,
@@ -1166,10 +1175,11 @@ export function ChatPage() {
       overrides?.authorizeNewOperation ??
       resolveAuthorizeNewOperationForSend(trimmedInput, pendingAuthorizeConfirms) ??
       undefined
+    const sentSkills = isOverrideSend ? undefined : (activeSkill ? [activeSkill.id] : [])
     const { wireOk, requestId } = ws.sendMessage(
-      trimmedInput,
+      outboundMessage,
       sentImages,
-      undefined,
+      sentSkills,
       undefined,
       sentReferences,
       sentContentNodes,
@@ -1195,6 +1205,7 @@ export function ChatPage() {
         setAttachedImages(draftStash.images)
         setChatReferences(draftStash.references)
         setChatContentNodes(draftStash.contentNodes ?? [])
+        setSelectedSkill(draftStash.skill)
       }
       toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
     } else {
@@ -1636,6 +1647,8 @@ export function ChatPage() {
       onCompact={sessionId ? handleCompact : undefined}
       onClearContext={sessionId ? handleClearContext : undefined}
       compacting={isCompacting}
+      selectedSkill={selectedSkill}
+      onSelectedSkillChange={setSelectedSkill}
       // Desktop ~8 lines (160); mobile ~6 lines at leading-5 (120) then
       // internal scroll. Same auto-grow path in ChatComposer / TipTap.
       maxHeight={isDesktop ? 160 : 120}
@@ -1909,7 +1922,6 @@ export function ChatPage() {
                 onAttachReference={handleAttachReference}
                 onInspectAttachment={isDesktop ? handleInspectAttachment : undefined}
                 activeAttachmentId={isDesktop ? (inspectedAttachment?.id ?? null) : null}
-                contextAction={contextAction}
               />
             </div>
             <ChatScrollPill
@@ -1983,6 +1995,8 @@ export function ChatPage() {
                 </span>
               </div>
             )}
+
+            <ContextActionStatus action={contextAction} />
 
             {!isStreaming && !isLoadingSession && (
               <BulkDeleteConfirmCard

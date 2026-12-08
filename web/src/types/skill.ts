@@ -1,6 +1,9 @@
 export interface SkillSummary {
   id: string
   name: string
+  description?: string
+  summary?: string
+  aliases?: string[]
   category: string
   origin: string
   priority: number
@@ -10,6 +13,7 @@ export interface SkillSummary {
 }
 
 export interface SkillDetail extends SkillSummary {
+  not_for?: string[]
   tool_targets: ToolTargetInfo[]
   anti_trigger_keywords: string[]
   body: string

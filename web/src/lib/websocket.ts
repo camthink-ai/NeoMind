@@ -399,7 +399,7 @@ export class ChatWebSocket {
       images: images,
       sessionId: this.sessionId || undefined,
       backendId: this.activeBackendId || undefined,
-      selectedSkills: selectedSkills && selectedSkills.length > 0 ? selectedSkills : undefined,
+      selectedSkills: selectedSkills !== undefined ? selectedSkills : undefined,
       pageContext: pageContext || undefined,
       references: references && references.length > 0 ? references : undefined,
       contentVersion:

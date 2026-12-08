@@ -162,6 +162,42 @@ describe("MessageAttachments", () => {
       label: "巡检代理",
     })
   })
+
+  it("renders skill cards without an @ mention button and opens inspector on click", () => {
+    const onAttach = vi.fn()
+    const onInspect = vi.fn()
+    const skillCard = makeAttachment({
+      id: "skill:daily-inspection",
+      kind: "skill",
+      action: "created",
+      display: "card",
+      entityId: "daily-inspection",
+      title: "每日巡检指南",
+      subtitle: "生成设备异常汇总与巡检报告",
+      status: { label: "custom", tone: "ok" },
+      deepLink: "/agents/skills",
+    })
+
+    render(
+      <MemoryRouter>
+        <MessageAttachments
+          attachments={[skillCard]}
+          onAttachReference={onAttach}
+          onInspectAttachment={onInspect}
+        />
+      </MemoryRouter>
+    )
+
+    const cardBtn = screen.getByTestId("attachment-card-skill")
+    expect(cardBtn).toBeTruthy()
+    expect(screen.getByText("每日巡检指南")).toBeTruthy()
+    expect(screen.getByText("已创建")).toBeTruthy()
+    expect(screen.getByText("自定义")).toBeTruthy()
+    expect(screen.queryByLabelText("引用 每日巡检指南")).toBeNull()
+
+    fireEvent.click(cardBtn)
+    expect(onInspect).toHaveBeenCalledWith(skillCard)
+  })
 })
 
 describe("mergeMessagesForDisplay attachments", () => {

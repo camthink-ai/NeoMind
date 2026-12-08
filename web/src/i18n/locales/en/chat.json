@@ -281,6 +281,23 @@
     "protoViewportDesktop": "Desktop popover",
     "protoViewportMobile": "Mobile sheet"
   },
+  "slashSkill": {
+    "title": "Skill Workflows",
+    "insert": "Run skill (/)",
+    "mySkills": "Skill Workflows",
+    "filterAll": "All",
+    "filterUser": "Custom",
+    "filterBuiltin": "System",
+    "originUser": "Custom",
+    "originBuiltin": "System",
+    "loading": "Loading skills…",
+    "loadFailed": "Failed to load skills",
+    "emptyUser": "No custom skills yet — create one below or switch to System",
+    "noResults": "No matching skills",
+    "createTitle": "Create new skill",
+    "createDesc": "Ask AI to author and save a custom Skill",
+    "remove": "Remove skill {{name}}"
+  },
   "authorizeConfirm": {
     "title": "Confirm re-run of blocked write",
     "pickOne": "Multiple blocked operations — pick which to re-run",

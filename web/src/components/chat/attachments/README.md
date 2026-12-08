@@ -1,6 +1,6 @@
 # Chat Reply Attachments & Inspector Standard
 
-Structured interactive attachments rendered beneath assistant messages in NeoMind Chat (`image`, `device`, `rule`, `transform`, `agent`, `dashboard`), together with their unified 3-host detail inspector.
+Structured interactive attachments rendered beneath assistant messages in NeoMind Chat (`image`, `device`, `rule`, `transform`, `agent`, `dashboard`, `skill`), together with their unified 3-host detail inspector.
 
 ---
 
@@ -43,6 +43,7 @@ Always use NeoMind semantic tokens — **never** raw Tailwind palettes (`bg-blue
 | `transform` | `Workflow` | `text-accent-purple` |
 | `agent` | `Sparkles` | `text-accent-emerald` |
 | `dashboard` | `LayoutGrid` | `text-accent-indigo` |
+| `skill` | `BookOpen` | — (inspector-only) |
 
 ---
 

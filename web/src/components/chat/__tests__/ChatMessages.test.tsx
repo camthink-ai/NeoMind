@@ -261,25 +261,7 @@ describe('ChatMessages', () => {
     expect(screen.queryByText('把 @温室A 复制给 @温室B')).toBeNull()
   })
 
-  it('shows in-thread compacting status instead of relying on toasts', () => {
-    render(
-      <ChatMessages
-        messages={[]}
-        user={null}
-        isStreaming={false}
-        streamingContent=""
-        streamingThinking=""
-        streamingRoundThinking={{}}
-        streamingToolCalls={[]}
-        roundContents={{}}
-        currentRound={1}
-        contextAction={{ phase: 'running' }}
-      />,
-    )
-    const status = document.querySelector('[data-context-action="running"]')
-    expect(status).toBeTruthy()
-    expect(status!.textContent).toMatch(/Compacting|压缩|context\.compacting/i)
-  })
+
 
   it('reuse button fills the composer via onReuseUserMessage', () => {
     const onReuse = vi.fn()

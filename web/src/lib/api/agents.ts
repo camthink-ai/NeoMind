@@ -308,12 +308,27 @@ export const agentsApi = {
   // Skills APIs
   // ==========================================================================
 
-  listSkills: (page = 1, pageSize = 10) =>
-    fetchAPI<{ skills: SkillSummary[]; total: number; page: number; page_size: number; total_pages: number }>(
-      `/skills?page=${page}&page_size=${pageSize}`
-    ),
-  getSkill: (id: string) =>
-    fetchAPI<SkillDetail>(`/skills/${id}`),
+  listSkills: (
+    page = 1,
+    pageSize = 10,
+    origin?: string,
+    options?: { skipErrorToast?: boolean },
+  ) => {
+    const params = new URLSearchParams({
+      page: String(page),
+      page_size: String(pageSize),
+    })
+    if (origin) params.set('origin', origin)
+    return fetchAPI<{
+      skills: SkillSummary[]
+      total: number
+      page: number
+      page_size: number
+      total_pages: number
+    }>(`/skills?${params.toString()}`, options)
+  },
+  getSkill: (id: string, options?: { skipErrorToast?: boolean }) =>
+    fetchAPI<SkillDetail>(`/skills/${encodeURIComponent(id)}`, options),
   createSkill: (content: string) =>
     fetchAPI<{ message: string }>('/skills', {
       method: 'POST',

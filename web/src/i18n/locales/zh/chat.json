@@ -276,6 +276,23 @@
     "protoViewportDesktop": "桌面浮层",
     "protoViewportMobile": "移动面板"
   },
+  "slashSkill": {
+    "title": "技能工作流",
+    "insert": "调用技能 (/)",
+    "mySkills": "技能工作流",
+    "filterAll": "全部",
+    "filterUser": "我的",
+    "filterBuiltin": "系统",
+    "originUser": "自定义",
+    "originBuiltin": "系统",
+    "loading": "正在加载技能…",
+    "loadFailed": "技能列表加载失败",
+    "emptyUser": "暂无自定义技能，可点击下方创建或切换至「系统」使用内置技能",
+    "noResults": "没有匹配的技能",
+    "createTitle": "创建新技能",
+    "createDesc": "让 AI 帮你编写并保存自定义 Skill",
+    "remove": "移除技能 {{name}}"
+  },
   "authorizeConfirm": {
     "title": "确认重跑被阻断的写入",
     "pickOne": "有多个被阻断的操作 — 请选择要重跑的那一个",

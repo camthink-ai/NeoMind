@@ -14,6 +14,7 @@ import {
   Archive,
   ArrowUp,
   AtSign,
+  BookOpen,
   Box,
   Check,
   Image as ImageIcon,
@@ -39,7 +40,19 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/comp
 import { useToast } from "@/hooks/use-toast"
 import { useIsMobile } from "@/hooks/useMobile"
 import type { ChatContentNode, ChatImage, ChatReference, LlmBackendInstance } from "@/types"
+import type { SkillSummary } from "@/types/skill"
+import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
+import {
+  buildCreateSkillStarterPrompt,
+  filterSlashSkills,
+  filterSlashSkillsByOrigin,
+  isBuiltinSkill,
+  matchesCreateSkillAction,
+  parseLeadingSlashQuery,
+  sortSlashSkills,
+  type SlashSkillOriginFilter,
+} from "@/lib/chat/slashSkill"
 import {
   MAX_REFERENCES,
   mentionKey,
@@ -193,6 +206,9 @@ interface ChatComposerProps {
   onCompact?: () => void
   onClearContext?: () => void
   compacting?: boolean
+  // Slash skill workflow — pass onSelectedSkillChange to enable `/` skill trigger.
+  selectedSkill?: SkillSummary | null
+  onSelectedSkillChange?: (skill: SkillSummary | null) => void
   /** Textarea max height in px (default 100, chat desktop uses 160). */
   maxHeight?: number
   /** Textarea resting height in px. Welcome hosts raise it so the input
@@ -229,10 +245,13 @@ export function ChatComposer({
   onCompact,
   onClearContext,
   compacting = false,
+  selectedSkill = null,
+  onSelectedSkillChange,
   maxHeight = 100,
   minHeight = 44,
 }: ChatComposerProps) {
-  const { t } = useTranslation(["chat", "common"])
+  const { i18n, t } = useTranslation(["chat", "common"])
+  const isZh = i18n.language?.toLowerCase().startsWith("zh")
   const { toast } = useToast()
   const { confirm } = useConfirm()
   const isMobile = useIsMobile()
@@ -275,8 +294,51 @@ export function ChatComposer({
     moved: boolean
   } | null>(null)
   const canMention = !!onReferencesChange
+  const canSlashSkill = !!onSelectedSkillChange
   const canAttach = !!onAttachmentsChange
   const inputDisabled = disabled || isStreaming || compacting
+
+  // ---- / slash skill workflow picker ----
+  const [slashForceOpen, setSlashForceOpen] = useState(false)
+  const [slashDismissedText, setSlashDismissedText] = useState<string | null>(null)
+  const [slashSkills, setSlashSkills] = useState<SkillSummary[]>([])
+  const [slashOriginFilter, setSlashOriginFilter] = useState<SlashSkillOriginFilter>("all")
+  const [slashLoading, setSlashLoading] = useState(false)
+  const [slashLoadFailed, setSlashLoadFailed] = useState(false)
+  const [slashActive, setSlashActive] = useState(0)
+  const slashOpenRef = useRef(false)
+
+  const leadingSlashQuery =
+    canSlashSkill && mentionQuery === null && !inputDisabled
+      ? parseLeadingSlashQuery(value, references.length > 0, Boolean(selectedSkill))
+      : null
+  const slashOpen =
+    canSlashSkill &&
+    mentionQuery === null &&
+    !selectedSkill &&
+    !inputDisabled &&
+    (slashForceOpen || (leadingSlashQuery !== null && slashDismissedText !== value))
+  const slashQuery = leadingSlashQuery ?? ""
+
+  const sortedSlashSkills = canSlashSkill ? sortSlashSkills(slashSkills) : []
+  const filteredSlashSkills = canSlashSkill
+    ? filterSlashSkills(
+        filterSlashSkillsByOrigin(sortedSlashSkills, slashOriginFilter),
+        slashQuery,
+      )
+    : []
+  const showCreateSkillOption =
+    canSlashSkill &&
+    slashOriginFilter !== "builtin" &&
+    matchesCreateSkillAction(slashQuery)
+  type SlashOption =
+    | { type: "skill"; skill: SkillSummary }
+    | { type: "create-skill" }
+  const slashOptions: SlashOption[] = [
+    ...filteredSlashSkills.map((skill) => ({ type: "skill" as const, skill })),
+    ...(showCreateSkillOption ? [{ type: "create-skill" as const }] : []),
+  ]
+  const safeSlashActive = Math.min(slashActive, Math.max(slashOptions.length - 1, 0))
   const effectivePlaceholder = compacting
     ? t('chat:context.compacting', 'Compacting…')
     : isStreaming && streamingPlaceholder
@@ -315,6 +377,47 @@ export function ChatComposer({
   useEffect(() => {
     mentionOpenRef.current = mentionQuery !== null
   }, [mentionQuery])
+
+  useEffect(() => {
+    slashOpenRef.current = slashOpen
+  }, [slashOpen])
+
+  useEffect(() => {
+    if (mentionQuery !== null || selectedSkill || inputDisabled) {
+      setSlashForceOpen(false)
+    }
+  }, [mentionQuery, selectedSkill, inputDisabled])
+
+  useEffect(() => {
+    setSlashActive(0)
+  }, [slashQuery, slashOpen, slashOriginFilter])
+
+  useEffect(() => {
+    if (!slashOpen) {
+      setSlashOriginFilter("all")
+      return
+    }
+    let cancelled = false
+    setSlashLoading(true)
+    setSlashLoadFailed(false)
+    api
+      .listSkills(1, 100, undefined, { skipErrorToast: true })
+      .then((res) => {
+        if (cancelled) return
+        setSlashSkills(res?.skills ?? [])
+      })
+      .catch(() => {
+        if (cancelled) return
+        setSlashSkills([])
+        setSlashLoadFailed(true)
+      })
+      .finally(() => {
+        if (!cancelled) setSlashLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [slashOpen])
 
   /** Latest mention search context (query + type filter). loadMoreMentions
    *  snapshots it at request time and discards its own response when the
@@ -584,6 +687,77 @@ export function ChatComposer({
     onReferencesChange?.(references.filter((_, i) => i !== index))
   }
 
+  const focusComposerInput = () => {
+    requestAnimationFrame(() => {
+      if (canMention) {
+        activeEditorHostRef.current
+          ?.querySelector<HTMLElement>(".ProseMirror")
+          ?.focus({ preventScroll: true })
+      } else {
+        activeTextareaRef.current?.focus({ preventScroll: true })
+      }
+    })
+  }
+
+  const closeSlashMenu = () => {
+    slashOpenRef.current = false
+    setSlashForceOpen(false)
+    if (leadingSlashQuery !== null) {
+      setSlashDismissedText(value)
+    }
+  }
+
+  const selectSlashOption = (opt: SlashOption) => {
+    setSlashForceOpen(false)
+    setSlashDismissedText(null)
+    slashOpenRef.current = false
+    if (opt.type === "skill") {
+      if (leadingSlashQuery !== null) {
+        onChange("")
+        if (contentNodes && contentNodes.length > 0) {
+          onContentNodesChange?.([])
+        }
+      }
+      onSelectedSkillChange?.(opt.skill)
+      focusComposerInput()
+      return
+    }
+    onSelectedSkillChange?.(null)
+    onChange(buildCreateSkillStarterPrompt(isZh))
+    if (contentNodes && contentNodes.length > 0) {
+      onContentNodesChange?.([])
+    }
+    focusComposerInput()
+  }
+
+  const handleSlashNavKeys = (e: {
+    key: string
+    preventDefault: () => void
+  }): boolean => {
+    if (!slashOpenRef.current) return false
+    if (e.key === "ArrowDown") {
+      e.preventDefault()
+      setSlashActive((i) => Math.min(i + 1, Math.max(slashOptions.length - 1, 0)))
+      return true
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault()
+      setSlashActive((i) => Math.max(i - 1, 0))
+      return true
+    }
+    if ((e.key === "Enter" || e.key === "Tab") && slashOptions[safeSlashActive]) {
+      e.preventDefault()
+      selectSlashOption(slashOptions[safeSlashActive])
+      return true
+    }
+    if (e.key === "Escape") {
+      e.preventDefault()
+      closeSlashMenu()
+      return true
+    }
+    return false
+  }
+
   const handleMentionNavKeys = (e: {
     key: string
     preventDefault: () => void
@@ -621,6 +795,7 @@ export function ChatComposer({
       return
     }
     if (handleMentionNavKeys(e)) return
+    if (handleSlashNavKeys(e)) return
     if (
       e.key === "Backspace" &&
       value === "" &&
@@ -629,6 +804,18 @@ export function ChatComposer({
     ) {
       e.preventDefault()
       removeReference(references.length - 1)
+      return
+    }
+    if (
+      e.key === "Backspace" &&
+      value === "" &&
+      references.length === 0 &&
+      !slashOpenRef.current &&
+      selectedSkill &&
+      canSlashSkill
+    ) {
+      e.preventDefault()
+      onSelectedSkillChange?.(null)
       return
     }
     onKeyDown?.(e)
@@ -640,10 +827,10 @@ export function ChatComposer({
       isComposing.current ||
       event.isComposing ||
       event.keyCode === 229
-    // While the picker is open, IME Enter must not select a mention or send.
+    // While the picker is open, IME Enter must not select a mention/skill or send.
     if (ime) {
       if (
-        mentionOpenRef.current &&
+        (mentionOpenRef.current || slashOpenRef.current) &&
         (event.key === "Enter" || event.key === "Tab")
       ) {
         event.preventDefault()
@@ -652,6 +839,20 @@ export function ChatComposer({
       return false
     }
     if (handleMentionNavKeys(event)) return true
+    if (handleSlashNavKeys(event)) return true
+    if (
+      event.key === "Backspace" &&
+      value === "" &&
+      references.length === 0 &&
+      !slashOpenRef.current &&
+      !mentionOpenRef.current &&
+      selectedSkill &&
+      canSlashSkill
+    ) {
+      event.preventDefault()
+      onSelectedSkillChange?.(null)
+      return true
+    }
     if (event.key === "Enter" && !event.shiftKey) {
       // Let the host send handler run via a synthetic React key path.
       const synthetic = {
@@ -735,7 +936,9 @@ export function ChatComposer({
   }
 
   const hasAttachments = attachments.length > 0
-  const canSend = (value.trim().length > 0 || hasAttachments) && !inputDisabled
+  const canSend =
+    (value.trim().length > 0 || hasAttachments || Boolean(selectedSkill)) &&
+    !inputDisabled
 
   const pickMentionOption = (opt: MentionOption) => {
     // Select while the stored TipTap command is still valid (may outlive blur
@@ -1064,6 +1267,232 @@ export function ChatComposer({
           {renderMentionPickerBody()}
         </div>
       )}
+      {/* / slash skill workflow picker */}
+      {slashOpen && (
+        <div
+          role="listbox"
+          id="chat-slash-listbox"
+          aria-label={t("chat:slashSkill.title", "技能工作流")}
+          aria-busy={slashLoading || undefined}
+          aria-activedescendant={
+            slashOptions[safeSlashActive]
+              ? `chat-slash-opt-${safeSlashActive}`
+              : undefined
+          }
+          data-slash-menu
+          onMouseDown={(e) => {
+            if (!isMobile) e.preventDefault()
+          }}
+          className={cn(
+            "absolute bottom-full left-0 z-[200] mb-2 flex flex-col overflow-hidden rounded-2xl border border-border bg-popover shadow-xl",
+            isMobile
+              ? "right-0 max-h-[min(36dvh,15rem)]"
+              : "w-full max-w-[380px] max-h-72",
+          )}
+        >
+          <div className="flex shrink-0 items-center justify-between border-b border-border bg-muted-20 px-3 py-2">
+            <span className="inline-flex items-center gap-1.5 text-xs font-medium text-foreground">
+              <BookOpen className="h-3.5 w-3.5 text-muted-foreground" aria-hidden="true" />
+              {t("chat:slashSkill.mySkills", "技能工作流")}
+            </span>
+            {slashQuery && (
+              <span className="truncate font-mono text-[11px] text-muted-foreground">
+                /{slashQuery}
+              </span>
+            )}
+          </div>
+          <div
+            className={cn(
+              "flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border bg-muted-20",
+              isMobile ? "px-2.5 py-2" : "px-2 py-1.5",
+            )}
+            role="tablist"
+            aria-label={t("chat:mention.filterTypes", "按类型筛选")}
+          >
+            {(["all", "user", "builtin"] as const).map((tab) => {
+              const selected = slashOriginFilter === tab
+              const label =
+                tab === "all"
+                  ? t("chat:slashSkill.filterAll", "全部")
+                  : tab === "user"
+                    ? t("chat:slashSkill.filterUser", "我的")
+                    : t("chat:slashSkill.filterBuiltin", "系统")
+              return (
+                <button
+                  key={tab}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  className={cn(
+                    "inline-flex h-6 shrink-0 items-center rounded-lg border px-2 text-xs transition-all",
+                    selected
+                      ? "border-border bg-card font-medium text-foreground shadow-xs"
+                      : "border-transparent text-muted-foreground hover:bg-muted-30 hover:text-foreground",
+                  )}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setSlashOriginFilter(tab)}
+                >
+                  {label}
+                </button>
+              )
+            })}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain p-1.5">
+            {slashLoading && slashSkills.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 px-3 py-5 text-xs text-muted-foreground" role="status">
+                <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                {t("chat:slashSkill.loading", "正在加载技能…")}
+              </div>
+            ) : slashLoadFailed ? (
+              <div className="px-3 py-4 text-center text-xs text-error" role="alert">
+                {t("chat:slashSkill.loadFailed", "技能列表加载失败")}
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {filteredSlashSkills.length === 0 && (
+                  <div className="px-3 py-3 text-center text-xs text-muted-foreground" role="status">
+                    {slashOriginFilter === "user" && !slashQuery
+                      ? t(
+                          "chat:slashSkill.emptyUser",
+                          "暂无自定义技能，可点击下方创建或切换至「系统」使用内置技能",
+                        )
+                      : t("chat:slashSkill.noResults", "没有匹配的技能")}
+                  </div>
+                )}
+                {filteredSlashSkills.map((sk, i) => {
+                  const active = i === safeSlashActive
+                  const builtin = isBuiltinSkill(sk)
+                  const originText = builtin
+                    ? t("chat:slashSkill.originBuiltin", "系统")
+                    : t("chat:slashSkill.originUser", "自定义")
+                  const subtitle = sk.summary?.trim() || sk.description?.trim() || sk.category
+                  return (
+                    <button
+                      key={sk.id}
+                      id={`chat-slash-opt-${i}`}
+                      type="button"
+                      role="option"
+                      aria-selected={active}
+                      onMouseEnter={() => {
+                        if (!isMobile) setSlashActive(i)
+                      }}
+                      onClick={() => selectSlashOption({ type: "skill", skill: sk })}
+                      className={cn(
+                        "flex w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors",
+                        isMobile ? "min-h-11 py-2" : "py-2",
+                        active ? "bg-muted" : "hover:bg-muted-30",
+                      )}
+                    >
+                      <span
+                        className={cn(
+                          "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                          active
+                            ? "border-border bg-card text-foreground shadow-xs"
+                            : "border-transparent bg-muted-30 text-muted-foreground",
+                        )}
+                        aria-hidden="true"
+                      >
+                        <BookOpen className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="min-w-0 flex-1">
+                        <span className="flex min-w-0 items-center gap-1.5">
+                          <span className="truncate text-[13px] font-medium leading-tight text-foreground">
+                            {sk.name}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-muted-20 px-1.5 py-0.5 text-[10px] leading-none text-muted-foreground">
+                            <span
+                              className={cn(
+                                "h-1.5 w-1.5 rounded-full",
+                                builtin ? "bg-muted-foreground" : "bg-success",
+                              )}
+                              aria-hidden="true"
+                            />
+                            {originText}
+                          </span>
+                        </span>
+                        <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-muted-foreground">
+                          <span className="shrink-0 font-mono opacity-80">/{sk.id}</span>
+                          {subtitle && (
+                            <span className="min-w-0 truncate">· {subtitle}</span>
+                          )}
+                        </span>
+                      </span>
+                      {!isMobile && active && (
+                        <span
+                          aria-hidden="true"
+                          className="shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground"
+                        >
+                          ↵
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+                {showCreateSkillOption && (() => {
+                  const createIndex = filteredSlashSkills.length
+                  const active = createIndex === safeSlashActive
+                  return (
+                    <div className={cn(filteredSlashSkills.length > 0 && "mt-1 border-t border-border pt-1")}>
+                      <button
+                        id={`chat-slash-opt-${createIndex}`}
+                        type="button"
+                        role="option"
+                        aria-selected={active}
+                        onMouseEnter={() => {
+                          if (!isMobile) setSlashActive(createIndex)
+                        }}
+                        onClick={() => selectSlashOption({ type: "create-skill" })}
+                        className={cn(
+                          "flex w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors",
+                          isMobile ? "min-h-11 py-2" : "py-2",
+                          active ? "bg-muted" : "hover:bg-muted-30",
+                        )}
+                      >
+                        <span
+                          className={cn(
+                            "flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border transition-colors",
+                            active
+                              ? "border-border bg-card text-foreground shadow-xs"
+                              : "border-transparent bg-muted-30 text-muted-foreground",
+                          )}
+                          aria-hidden="true"
+                        >
+                          <Plus className="h-3.5 w-3.5" />
+                        </span>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] font-medium leading-tight text-foreground">
+                            {t("chat:slashSkill.createTitle", "创建新技能")}
+                          </span>
+                          <span className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] leading-tight text-muted-foreground">
+                            <span className="shrink-0 font-mono opacity-80">/create-skill</span>
+                            <span className="min-w-0 truncate">
+                              · {t("chat:slashSkill.createDesc", "让 AI 帮你编写并保存自定义 Skill")}
+                            </span>
+                          </span>
+                        </span>
+                        {!isMobile && active && (
+                          <span
+                            aria-hidden="true"
+                            className="shrink-0 rounded border border-border bg-card px-1.5 py-0.5 font-mono text-[10px] leading-none text-muted-foreground"
+                          >
+                            ↵
+                          </span>
+                        )}
+                      </button>
+                    </div>
+                  )
+                })()}
+              </div>
+            )}
+          </div>
+          {!isMobile && slashOptions.length > 0 && (
+            <div className="flex shrink-0 items-center justify-between border-t border-border bg-muted-20 px-3 py-1.5 text-[11px] text-muted-foreground">
+              <span>↑↓ {t("chat:mention.navigateHint", "切换")}</span>
+              <span>↵ {t("chat:mention.selectHint", "选择")} · Esc</span>
+            </div>
+          )}
+        </div>
+      )}
       <div className={cn(
         "rounded-lg border border-input bg-card shadow-sm transition-colors",
         isMobile && "rounded-[1.4rem] border-glass-border bg-card p-1.5 shadow-[0_-1px_2px_oklch(0_0_0/4%),0_2px_8px_-2px_oklch(0_0_0/10%)]",
@@ -1084,9 +1513,9 @@ export function ChatComposer({
       }}
       onBlur={(event) => {
         if (!isMobile) return
-        // Keep expanded while the mention menu / model sheet is open —
+        // Keep expanded while the mention / slash menu / model sheet is open —
         // otherwise a tap collapses the composer mid-gesture and drops the click.
-        if (mentionOpenRef.current || modelSheetOpenRef.current) return
+        if (mentionOpenRef.current || slashOpenRef.current || modelSheetOpenRef.current) return
         const next = event.relatedTarget as Node | null
         if (next && event.currentTarget.contains(next)) return
         // Touch taps on the action row often blur with relatedTarget=null
@@ -1096,11 +1525,53 @@ export function ChatComposer({
         if (mobileCollapseTimerRef.current) clearTimeout(mobileCollapseTimerRef.current)
         mobileCollapseTimerRef.current = setTimeout(() => {
           mobileCollapseTimerRef.current = null
-          if (mentionOpenRef.current || modelSheetOpenRef.current) return
+          if (mentionOpenRef.current || slashOpenRef.current || modelSheetOpenRef.current) return
           if (surface.contains(document.activeElement)) return
           setMobileExpanded(false)
         }, 0)
       }}>
+        {/* Selected /slash skill pill */}
+        {selectedSkill && canSlashSkill && (
+          <div className={cn("flex items-center gap-1.5 px-3 pt-2.5", isMobile && !mobileExpanded && "hidden")}>
+            <span
+              data-testid="selected-skill-pill"
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted-30 px-2 py-1 text-xs font-medium text-foreground"
+            >
+              <BookOpen className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+              <span className="truncate">/{selectedSkill.name}</span>
+              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-card px-1 py-0.5 text-[10px] font-normal leading-none text-muted-foreground">
+                <span
+                  className={cn(
+                    "h-1.5 w-1.5 rounded-full",
+                    isBuiltinSkill(selectedSkill) ? "bg-muted-foreground" : "bg-success",
+                  )}
+                  aria-hidden="true"
+                />
+                {isBuiltinSkill(selectedSkill)
+                  ? t("chat:slashSkill.originBuiltin", "系统")
+                  : t("chat:slashSkill.originUser", "自定义")}
+              </span>
+              <span className="hidden font-mono text-[11px] font-normal text-muted-foreground sm:inline">
+                {selectedSkill.id}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  onSelectedSkillChange?.(null)
+                  focusComposerInput()
+                }}
+                disabled={inputDisabled}
+                aria-label={t("chat:slashSkill.remove", {
+                  defaultValue: "移除技能 {{name}}",
+                  name: selectedSkill.name,
+                })}
+                className="ml-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted-50 hover:text-foreground"
+              >
+                <X className="h-3 w-3" aria-hidden="true" />
+              </button>
+            </span>
+          </div>
+        )}
         {canMention ? (
           <InlineMentionEditor
             value={value}
@@ -1214,6 +1685,33 @@ export function ChatComposer({
               onClick={() => setOpenMentionRequest((n) => n + 1)}
             >
               <AtSign className="h-4 w-4" aria-hidden="true" />
+            </Button>
+          )}
+          {/* / slash skill workflow trigger */}
+          {canSlashSkill && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-sm"
+              disabled={inputDisabled || Boolean(selectedSkill)}
+              className={cn(
+                "rounded-lg flex-shrink-0 text-muted-foreground hover:text-foreground",
+                (slashOpen || selectedSkill) && "bg-muted-30 text-foreground",
+                isMobile && "h-10 w-10 rounded-full p-0",
+              )}
+              title={t("chat:slashSkill.insert", "调用技能 (/)")}
+              aria-label={t("chat:slashSkill.insert", "调用技能 (/)")}
+              aria-expanded={slashOpen}
+              onClick={() => {
+                if (slashOpen) {
+                  closeSlashMenu()
+                } else {
+                  setSlashDismissedText(null)
+                  setSlashForceOpen(true)
+                }
+              }}
+            >
+              <BookOpen className="h-4 w-4" aria-hidden="true" />
             </Button>
           )}
           {/* Image upload */}
@@ -1390,13 +1888,13 @@ export function ChatComposer({
                       className="shrink-0 h-8 flex items-center gap-1.5 text-muted-foreground hover:text-foreground transition-colors"
                       aria-label={`${t('chat:context.title', 'Context usage')}: ${pending ? t('chat:context.awaitingMeasurement', 'Waiting for request context measurement') : `${pct}%`}`}
                     >
-                      <svg width="20" height="20" viewBox="0 0 20 20" className={cn("-rotate-90", pending && "animate-pulse")}>
+                      <svg width="20" height="20" viewBox="0 0 20 20" className={cn("-rotate-90", compacting ? "motion-safe:animate-spin" : pending && "animate-pulse")}>
                         <circle cx="10" cy="10" r={R} fill="none" stroke="var(--border)" strokeWidth="2.5" />
                         <circle
                           cx="10" cy="10" r={R} fill="none"
                           stroke={color} strokeWidth="2.5" strokeLinecap="round"
-                          strokeDasharray={pending ? `${C * 0.2} ${C * 0.8}` : C}
-                          strokeDashoffset={pending ? C * 0.05 : C * (1 - ratio)}
+                          strokeDasharray={pending || compacting ? `${C * 0.25} ${C * 0.75}` : C}
+                          strokeDashoffset={pending || compacting ? C * 0.05 : C * (1 - ratio)}
                           className="transition-all duration-500"
                         />
                       </svg>

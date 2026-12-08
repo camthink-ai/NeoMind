@@ -17,6 +17,7 @@ import { useMemo, useState } from "react"
 import { useTranslation } from "react-i18next"
 import {
   AtSign,
+  BookOpen,
   Box,
   ChevronDown,
   Download,
@@ -88,6 +89,12 @@ const KIND_ACCENT: Record<ChatAttachmentKind, {
     dot: "bg-muted-foreground",
     Icon: LayoutGrid,
   },
+  skill: {
+    text: "text-foreground",
+    iconBg: "bg-muted-30 border border-border",
+    dot: "bg-muted-foreground",
+    Icon: BookOpen,
+  },
   image: {
     text: "text-muted-foreground",
     iconBg: "bg-muted-30 border border-border",
@@ -155,9 +162,18 @@ function statusDisplayLabel(label: string, isZh: boolean): string {
       return "已暂停"
     case "deleted":
       return "已删除"
+    case "custom":
+    case "user":
+      return "自定义"
+    case "builtin":
+      return "内置"
     default:
       return label
   }
+}
+
+function isMentionableKind(kind: ChatAttachmentKind): kind is ChatReference["type"] {
+  return kind !== "image" && kind !== "skill"
 }
 
 function meaningfulImageCaption(title?: string): string | null {
@@ -242,7 +258,7 @@ function MessageAttachmentsInner({
 
   const emitMention = (e: React.MouseEvent, item: ChatAttachment) => {
     e.stopPropagation()
-    if (!onAttachReference || !item.entityId || item.kind === "image") return
+    if (!onAttachReference || !item.entityId || !isMentionableKind(item.kind)) return
     onAttachReference({
       type: item.kind,
       id: item.entityId,
@@ -407,7 +423,7 @@ function MessageAttachmentsInner({
                       </div>
                     </div>
                   </button>
-                  {onAttachReference && card.entityId && (
+                  {onAttachReference && card.entityId && isMentionableKind(card.kind) && (
                     <button
                       type="button"
                       onClick={(e) => emitMention(e, card)}
@@ -444,7 +460,12 @@ function MessageAttachmentsInner({
           {visibleChips.map((chip) => {
             const style = KIND_ACCENT[chip.kind] ?? KIND_ACCENT.device
             const isInspected = activeAttachmentId === chip.id
-            const canMention = Boolean(onAttachReference && chip.entityId && chip.action !== "deleted")
+            const canMention = Boolean(
+              onAttachReference &&
+                chip.entityId &&
+                chip.action !== "deleted" &&
+                isMentionableKind(chip.kind)
+            )
             return (
               <div
                 key={chip.id}

@@ -13,6 +13,7 @@ import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import {
   AtSign,
+  BookOpen,
   Box,
   ExternalLink,
   LayoutGrid,
@@ -37,6 +38,7 @@ import type {
   RuleExecutionResult,
   RuleExplanation,
 } from "@/types"
+import type { SkillDetail } from "@/types/skill"
 import { api } from "@/lib/api"
 import type { ExplainLoadStatus } from "@/components/automation/RuleWhyNotTriggeredPanel"
 import { Button } from "@/components/ui/button"
@@ -73,6 +75,11 @@ const AgentInspectorView = lazy(() =>
 const DashboardInspectorView = lazy(() =>
   import("./inspector/DashboardInspectorView").then((m) => ({
     default: m.DashboardInspectorView,
+  }))
+)
+const SkillInspectorView = lazy(() =>
+  import("./inspector/SkillInspectorView").then((m) => ({
+    default: m.SkillInspectorView,
   }))
 )
 
@@ -117,6 +124,14 @@ export function getEntityKindMeta(kind: ChatAttachment["kind"]) {
         iconBg: "bg-muted-30 border border-border",
         labelZh: "仪表盘",
         labelEn: "Dashboard",
+      }
+    case "skill":
+      return {
+        Icon: BookOpen,
+        color: "text-foreground",
+        iconBg: "bg-muted-30 border border-border",
+        labelZh: "技能",
+        labelEn: "Skill",
       }
     default:
       return {
@@ -167,6 +182,7 @@ export function useEntityInspector({
   const [latestExec, setLatestExec] = useState<AgentExecutionDetail | null>(null)
   const [agentExecutions, setAgentExecutions] = useState<AgentExecution[]>([])
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
+  const [skill, setSkill] = useState<SkillDetail | null>(null)
 
   const [testDialogOpen, setTestDialogOpen] = useState(false)
   const [testDevices, setTestDevices] = useState<
@@ -203,6 +219,7 @@ export function useEntityInspector({
     setLatestExec(null)
     setAgentExecutions([])
     setDashboard(null)
+    setSkill(null)
 
     const load = async () => {
       try {
@@ -268,6 +285,10 @@ export function useEntityInspector({
           const dash = await api.getDashboard(entityId, { skipErrorToast: true })
           if (cancelled) return
           setDashboard(dash)
+        } else if (kind === "skill") {
+          const sk = await api.getSkill(entityId, { skipErrorToast: true })
+          if (cancelled) return
+          setSkill(sk)
         }
       } catch {
         if (!cancelled) setNotFound(true)
@@ -306,7 +327,15 @@ export function useEntityInspector({
   }
 
   const handleAttach = () => {
-    if (!onAttachReference || !entityId || !attachment || attachment.kind === "image") return
+    if (
+      !onAttachReference ||
+      !entityId ||
+      !attachment ||
+      attachment.kind === "image" ||
+      attachment.kind === "skill"
+    ) {
+      return
+    }
     onAttachReference({
       type: attachment.kind,
       id: entityId,
@@ -337,7 +366,13 @@ export function useEntityInspector({
     attachment.deepLink.startsWith("/") &&
     !attachment.deepLink.startsWith("//")
 
-  const canAttach = !!(onAttachReference && entityId && !notFound)
+  const canAttach = !!(
+    onAttachReference &&
+    entityId &&
+    !notFound &&
+    attachment?.kind !== "image" &&
+    attachment?.kind !== "skill"
+  )
 
   const footerButtons = (
     <>
@@ -444,6 +479,15 @@ export function useEntityInspector({
           entityId={entityId}
           isZh={isZh}
           onAttach={canAttach ? handleAttach : undefined}
+        />
+      )}
+
+      {kind === "skill" && skill && (
+        <SkillInspectorView
+          key={entityId}
+          skill={skill}
+          entityId={entityId}
+          isZh={isZh}
         />
       )}
     </Suspense>

@@ -31,10 +31,12 @@ import {
 } from "@/store/selectors"
 import { useToast } from "@/hooks/use-toast"
 import type { SkillSummary } from "@/types/skill"
+import { applySelectedSkillToSendPayload } from "@/lib/chat/slashSkill"
 import { pickPageAssistant, panelSessionKey, profileFingerprint, readStoredPanelSession, writeStoredPanelSession } from "./pageAssistant"
 import { useLocation } from "react-router-dom"
 import { ChatMessages } from "./ChatMessages"
 import { ChatComposer } from "./ChatComposer"
+import { ContextActionStatus, type ContextActionState } from "./ContextActionStatus"
 import {
   contentNodesToComposerFields,
   loadSessionDraft,
@@ -132,10 +134,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   const [isCompacting, setIsCompacting] = useState(false)
   const isCompactingRef = useRef(false)
   isCompactingRef.current = isCompacting
-  const [contextAction, setContextAction] = useState<{
-    phase: "running" | "done" | "failed"
-    summarizedCount?: number
-  } | null>(null)
+  const [contextAction, setContextAction] = useState<ContextActionState | null>(null)
 
   useEffect(() => {
     if (contextAction?.phase !== "done" && contextAction?.phase !== "failed") return
@@ -253,6 +252,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   const [input, setInput] = useState("")
   const [panelReferences, setPanelReferences] = useState<ChatReference[]>([])
   const [panelContentNodes, setPanelContentNodes] = useState<ChatContentNode[]>([])
+  const [selectedSkill, setSelectedSkill] = useState<SkillSummary | null>(null)
   /** Latest composer state — the page-change draft restore reads it without
    *  re-running on every keystroke (E15). */
   const panelComposerRef = useRef({
@@ -506,6 +506,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     setPanelMessages([])
     setIsCompacting(false)
     setContextAction(null)
+    setSelectedSkill(null)
     setIsHistoryLoading(true)
     setResumedPendingPanel(null)
     hardReset()
@@ -628,6 +629,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     setPanelMessages([])
     setIsCompacting(false)
     setContextAction(null)
+    setSelectedSkill(null)
     hardReset()
     await createPanelSession()
   }, [isStreaming, isCompacting, createPanelSession, hardReset])
@@ -774,12 +776,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     authorizeNewOperation?: AuthorizeNewOperationRequest
   }) => {
     const text = (overrides?.message ?? input).trim()
-    if ((!text && attachedImages.length === 0) || isStreaming || isCompacting || sendInProgressRef.current || isHistoryLoading) return
-
-    // Authorize-confirm sends (E16) ride ONLY the phrase text + the
-    // authorizeNewOperation payload: no staged images / references / inline
-    // nodes are attached, and the user's in-progress draft is never cleared.
     const isOverrideSend = overrides?.message !== undefined
+    const activeSkill = !isOverrideSend ? selectedSkill : null
+    if ((!text && attachedImages.length === 0 && !activeSkill) || isStreaming || isCompacting || sendInProgressRef.current || isHistoryLoading) return
 
     // Images need a vision-capable backend
     if (!isOverrideSend && attachedImages.length > 0 && !imagesAllowed) {
@@ -822,11 +821,18 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     setSendPhase("preparing")
     const sentReferences = !isOverrideSend && panelReferences.length > 0 ? [...panelReferences] : undefined
     const hasInlineRefs = !isOverrideSend && panelContentNodes.some((n) => n.kind === "reference")
-    const sentContentNodes = hasInlineRefs ? [...panelContentNodes] : undefined
+    const skillPayload = applySelectedSkillToSendPayload({
+      skill: activeSkill,
+      trimmedInput: text,
+      contentNodes: hasInlineRefs ? [...panelContentNodes] : undefined,
+      isZh: Boolean(i18n.language?.toLowerCase().startsWith("zh")),
+    })
+    const outboundText = skillPayload.message
+    const sentContentNodes = skillPayload.contentNodes
     addPanelMessage({
       id: pendingUserMessageId,
       role: "user",
-      content: text || "[Image]",
+      content: outboundText || "[Image]",
       timestamp: Math.floor(Date.now() / 1000),
       images: sentImages,
       contentNodes: sentContentNodes,
@@ -843,6 +849,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           references: panelReferences,
           contentNodes: panelContentNodes.length > 0 ? panelContentNodes : undefined,
           images: attachedImages,
+          skill: selectedSkill,
         }
       : null
     if (!isOverrideSend) {
@@ -850,6 +857,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       setInput("")
       setPanelReferences([])
       setPanelContentNodes([])
+      setSelectedSkill(null)
       if (inputRef.current) inputRef.current.style.height = "auto"
     }
 
@@ -868,6 +876,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         setAttachedImages(draftStash.images)
         setPanelReferences(draftStash.references)
         setPanelContentNodes(draftStash.contentNodes ?? [])
+        setSelectedSkill(draftStash.skill)
         if (draftSession) {
           markDraftForRetry(draftSession, {
             message: draftStash.message,
@@ -884,15 +893,22 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
     beginTurn(pendingAssistantMessageId)
     setSendPhase("waiting")
-    // Page-matched skills ride every send (backend pins them per message);
-    // the page's system focus already lives in the session's system prompt.
-    const skillIds = matchedSkillIdsRef.current.length > 0 ? [...matchedSkillIdsRef.current] : undefined
+    // Page-matched skills + slash-selected skill ride every send (backend pins
+    // them per message); passing [] clears any previous slash-only pin while
+    // keeping pageAssistant's own matched skills intact.
+    const mergedSkillIds = Array.from(
+      new Set([
+        ...matchedSkillIdsRef.current,
+        ...(activeSkill ? [activeSkill.id] : []),
+      ]),
+    )
+    const skillIds = isOverrideSend ? undefined : mergedSkillIds
     const authorizeNewOperation =
       overrides?.authorizeNewOperation ??
       resolveAuthorizeNewOperationForSend(text, pendingAuthorizeConfirms) ??
       undefined
     const { wireOk, requestId } = ws.sendMessage(
-      text,
+      outboundText,
       sentImages,
       skillIds,
       undefined,
@@ -916,6 +932,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         setAttachedImages(draftStash.images)
         setPanelReferences(draftStash.references)
         setPanelContentNodes(draftStash.contentNodes ?? [])
+        setSelectedSkill(draftStash.skill)
       }
       setSendPhase("idle")
       sendInProgressRef.current = false
@@ -953,6 +970,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
             setAttachedImages(restored.images ?? [])
             setPanelReferences(restored.references)
             setPanelContentNodes(restored.contentNodes ?? [])
+            if (draftStash?.skill) {
+              setSelectedSkill(draftStash.skill)
+            }
           }
         }
       } else {
@@ -973,7 +993,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       if (pm) pm.focus()
       else inputRef.current?.focus()
     })
-  }, [input, attachedImages, panelReferences, panelContentNodes, isStreaming, isCompacting, isHistoryLoading, addPanelMessage, createPanelSession, imagesAllowed, toast, t, beginTurn, hardReset, pendingAuthorizeConfirms])
+  }, [input, attachedImages, panelReferences, panelContentNodes, selectedSkill, isStreaming, isCompacting, isHistoryLoading, addPanelMessage, createPanelSession, imagesAllowed, toast, t, i18n.language, beginTurn, hardReset, pendingAuthorizeConfirms])
 
   const handleConfirmAuthorize = useCallback((confirm: AuthorizeNewOperationConfirm) => {
     const phrase = i18n.language?.startsWith('zh') ? '确认重跑' : 'confirm re-run'
@@ -1258,7 +1278,6 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
               streamingMessageId={pendingAssistantMessageIdRef.current || streamingMessageId}
               streamingPlaceholder={sendPhase === "preparing" ? t("panelStatus.preparing") : undefined}
               endRef={messagesEndRef}
-              contextAction={contextAction}
               onReuseUserMessage={(message) => {
                 const nodes =
                   normalizeContentNodes(message.contentNodes) ??
@@ -1339,6 +1358,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
 
       {/* Input area — the shared ChatComposer, same design as the chat page */}
       <div className="px-3 pt-3 pb-4 flex-shrink-0">
+        <ContextActionStatus action={contextAction} />
         <AuthorizeConfirmBar
           pending={pendingAuthorizeConfirms}
           disabled={isStreaming || isHistoryLoading || sendPhase !== "idle"}
@@ -1383,6 +1403,8 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           onCompact={handleCompact}
           onClearContext={handleClearContext}
           compacting={isCompacting}
+          selectedSkill={selectedSkill}
+          onSelectedSkillChange={setSelectedSkill}
           maxHeight={128}
         />
       </div>
