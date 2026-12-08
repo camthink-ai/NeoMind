@@ -397,13 +397,328 @@ fn tail_promises_next_tool_action(trimmed: &str) -> bool {
     if POLITE_OFFERS.iter().any(|p| tail_lower.contains(p)) {
         return false;
     }
-    TAIL_ACTION_PROMISE_PATTERNS.iter().any(|p| {
+    if TAIL_ACTION_PROMISE_PATTERNS.iter().any(|p| {
         if p.is_ascii() {
             english_promise_pattern_hits(&tail_lower, p)
         } else {
             tail_lower.contains(*p)
         }
-    })
+    }) {
+        return true;
+    }
+    has_structural_english_action_promise(&tail_lower)
+        || has_structural_chinese_action_promise(tail_trimmed)
+}
+
+/// Closed set of conversational, explanatory, stative, modal, or manner-adverb
+/// English words that commonly appear right after `I'll` / `Let me` in final
+/// answers rather than unexecuted tool-action promises. Any other open verb
+/// after an immediate first-person future modal counts as an unexecuted action
+/// promise so novel verbs (`re-apply`, `redraw`, `regenerate`, ...) never
+/// silently drop turns.
+const ENGLISH_NON_TOOL_VERBS: &[&str] = &[
+    "address",
+    "answer",
+    "apologize",
+    "appreciate",
+    "assume",
+    "be",
+    "believe",
+    "briefly",
+    "can",
+    "certainly",
+    "clarify",
+    "clearly",
+    "conclude",
+    "consider",
+    "continue",
+    "could",
+    "definitely",
+    "describe",
+    "discuss",
+    "do",
+    "easily",
+    "elaborate",
+    "ensure",
+    "expect",
+    "explain",
+    "focus",
+    "give",
+    "gladly",
+    "guess",
+    "happily",
+    "have",
+    "help",
+    "highlight",
+    "honestly",
+    "hope",
+    "imagine",
+    "inform",
+    "introduce",
+    "keep",
+    "know",
+    "leave",
+    "let",
+    "listen",
+    "make",
+    "may",
+    "mention",
+    "merely",
+    "might",
+    "must",
+    "need",
+    "note",
+    "offer",
+    "outline",
+    "pass",
+    "pause",
+    "point",
+    "present",
+    "provide",
+    "re-clarify",
+    "re-explain",
+    "re-state",
+    "re-summarise",
+    "re-summarize",
+    "readily",
+    "really",
+    "recap",
+    "recommend",
+    "refer",
+    "remember",
+    "reply",
+    "respond",
+    "say",
+    "see",
+    "shall",
+    "share",
+    "should",
+    "show",
+    "simply",
+    "skip",
+    "speak",
+    "start",
+    "state",
+    "stay",
+    "stop",
+    "suggest",
+    "summarise",
+    "summarize",
+    "support",
+    "take",
+    "talk",
+    "tell",
+    "thank",
+    "think",
+    "truly",
+    "understand",
+    "wait",
+    "walk",
+    "want",
+    "will",
+    "willingly",
+    "wish",
+    "work",
+    "would",
+    "wrap",
+];
+
+fn has_structural_english_action_promise(lower: &str) -> bool {
+    let trimmed = lower.trim_end();
+    if trimmed.ends_with('?') {
+        return false;
+    }
+    const CONDITIONAL_OR_POLITE: &[&str] = &[
+        "if you",
+        "whenever",
+        "feel free",
+        "let me know",
+        "should you",
+        "in case",
+        "happy to",
+        "glad to",
+        " if ",
+        " when ",
+        " once you",
+        " unless ",
+    ];
+    if CONDITIONAL_OR_POLITE.iter().any(|p| lower.contains(p)) {
+        return false;
+    }
+    const MODALS: &[&str] = &[
+        "i'll ",
+        "i will ",
+        "let me ",
+        "i'm going to ",
+        "i am going to ",
+    ];
+    const FILLERS: &[&str] = &[
+        "try to ",
+        "go ahead and ",
+        "proceed to ",
+        "now ",
+        "first ",
+        "just ",
+        "quickly ",
+        "immediately ",
+        "directly ",
+        "also ",
+        "then ",
+    ];
+    for modal in MODALS {
+        for (idx, _) in lower.match_indices(modal) {
+            if idx > 0 {
+                let prev = lower.as_bytes()[idx - 1];
+                if prev.is_ascii_alphanumeric() || prev == b'_' || prev == b'\'' {
+                    continue;
+                }
+            }
+            let mut rest = lower[idx + modal.len()..].trim_start();
+            for _ in 0..2 {
+                if let Some(filler) = FILLERS.iter().find(|f| rest.starts_with(**f)) {
+                    rest = rest[filler.len()..].trim_start();
+                } else {
+                    break;
+                }
+            }
+            let verb_raw: String = rest
+                .chars()
+                .take_while(|c| c.is_ascii_lowercase() || *c == '-')
+                .collect();
+            let verb = verb_raw.trim_end_matches('-');
+            if verb.len() < 2
+                || !verb.starts_with(|c: char| c.is_ascii_lowercase())
+                || ENGLISH_NON_TOOL_VERBS.contains(&verb)
+            {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
+}
+
+/// Closed set of non-tool conversational / explanatory Chinese verbs that appear
+/// after `我来` / `我将` / `让我` in normal prose answers.
+const CHINESE_NON_TOOL_VERBS: &[&str] = &[
+    "说明",
+    "解释",
+    "总结",
+    "回答",
+    "介绍",
+    "梳理",
+    "建议",
+    "回复",
+    "告诉",
+    "保持",
+    "等待",
+    "暂停",
+    "停止",
+    "结束",
+    "补充",
+    "简述",
+    "概括",
+    "回顾",
+    "明白",
+    "理解",
+    "知道",
+    "觉得",
+    "认为",
+    "希望",
+    "抱歉",
+    "感谢",
+    "注意",
+    "提醒",
+    "列举",
+    "举例",
+    "分析一下原因",
+    "已经",
+];
+
+fn has_structural_chinese_action_promise(text: &str) -> bool {
+    let trimmed = text.trim_end();
+    if trimmed.ends_with('？') || trimmed.ends_with('?') {
+        return false;
+    }
+    const POLITE_OR_DONE: &[&str] = &[
+        "随时",
+        "如果有",
+        "如果您",
+        "如果你",
+        "如需",
+        "需要的话",
+        "告诉我",
+        "是否",
+        "请确认",
+        "欢迎",
+        "已完成",
+        "已经完成",
+        "已为你",
+        "已为您",
+        "结果如下",
+        "详情如下",
+        "总结如下",
+    ];
+    if POLITE_OR_DONE.iter().any(|p| text.contains(p)) {
+        return false;
+    }
+    const MODALS: &[&str] = &[
+        "接下来我",
+        "下面我",
+        "我现在",
+        "我马上",
+        "我立即",
+        "我立刻",
+        "我来",
+        "我将",
+        "我会",
+        "让我",
+        "我先",
+    ];
+    const FILLERS: &[&str] = &[
+        "先",
+        "直接",
+        "重新",
+        "再次",
+        "马上",
+        "立刻",
+        "立即",
+        "继续",
+        "帮您",
+        "帮你",
+        "为您",
+        "为你",
+        "给你",
+        "给您",
+        "尝试",
+        "去",
+        "把",
+    ];
+    for modal in MODALS {
+        for (idx, _) in text.match_indices(modal) {
+            let mut rest = text[idx + modal.len()..].trim_start();
+            for _ in 0..3 {
+                if let Some(filler) = FILLERS.iter().find(|f| rest.starts_with(**f)) {
+                    rest = rest[filler.len()..].trim_start();
+                } else {
+                    break;
+                }
+            }
+            let non_punct = rest
+                .chars()
+                .take_while(|c| !matches!(*c, '\n' | '\r' | '。' | '！' | '!' | '？' | '?'))
+                .filter(|c| !c.is_whitespace() && !c.is_ascii_punctuation())
+                .count();
+            if non_punct < 2 {
+                continue;
+            }
+            if CHINESE_NON_TOOL_VERBS.iter().any(|v| rest.starts_with(v)) {
+                continue;
+            }
+            return true;
+        }
+    }
+    false
 }
 
 pub fn is_narration_without_action(text: &str) -> bool {
@@ -481,13 +796,16 @@ pub fn is_narration_without_action(text: &str) -> bool {
             return true;
         }
     }
-    ACTION_PROMISE_PATTERNS.iter().any(|p| {
+    if ACTION_PROMISE_PATTERNS.iter().any(|p| {
         if p.is_ascii() {
             english_promise_pattern_hits(&lower, p)
         } else {
             lower.contains(*p)
         }
-    })
+    }) {
+        return true;
+    }
+    has_structural_english_action_promise(&lower) || has_structural_chinese_action_promise(&head)
 }
 
 /// True when `text` contains Chinese text — the language selector for
@@ -686,5 +1004,37 @@ mod tests {
 
         let zh_text = narration_nudge_prompt_for_mode("我来查看一下。", false);
         assert!(zh_text.contains("[{\"name\""));
+    }
+
+    #[test]
+    fn structural_promise_detector_catches_open_verbs_without_keyword_whack_a_mole() {
+        // Verbatim final narration from 2026-12-08 Mac session that bypassed ACTION_PROMISE_PATTERNS.
+        assert!(is_narration_without_action(
+            "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
+        ));
+        assert!(is_narration_without_action(
+            "Let me redraw the overlay with a larger font."
+        ));
+        assert!(is_narration_without_action(
+            "I'm going to regenerate the chart."
+        ));
+        assert!(is_narration_without_action("我来重新打上品种名水印。"));
+        assert!(is_narration_without_action("接下来我会重新抓取完整页面。"));
+
+        // Conversational / explanatory / conditional closings must remain final answers.
+        assert!(!is_narration_without_action(
+            "I'll explain why that happened."
+        ));
+        assert!(!is_narration_without_action(
+            "I'll summarize the findings below."
+        ));
+        assert!(!is_narration_without_action(
+            "I'll notify you if the sensor goes offline."
+        ));
+        assert!(!is_narration_without_action("我来为您总结一下上述内容。"));
+        assert!(!is_narration_without_action("我来解释一下原因。"));
+        assert!(!is_narration_without_action(
+            "已完成查询，设备当前状态如下：\n- temp: 25\n全部正常。"
+        ));
     }
 }

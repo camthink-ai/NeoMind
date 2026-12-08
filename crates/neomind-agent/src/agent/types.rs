@@ -1298,7 +1298,10 @@ impl LargeDataCache {
     }
 
     fn is_pinned_image_key(key: &str) -> bool {
-        key == "user_image" || key.starts_with("user_image_") || key == "agent_image"
+        key == "user_image"
+            || key.starts_with("user_image_")
+            || key == "edited_image"
+            || key == "agent_image"
     }
 
     fn is_obs_key(key: &str) -> bool {
@@ -1499,6 +1502,59 @@ impl LargeDataCache {
         best.map(|(key, entry)| (Self::extract_image_data(&entry.data, data_dir), key.clone()))
     }
 
+    /// Tool-aware image auto-injection lookup:
+    /// - For `image_edit`, prefer the clean original `"user_image"` over
+    ///   `"edited_image"` so repeated watermark/annotation retries do not stack
+    ///   edits on top of previous outputs.
+    /// - For inspection tools (`"vision"`, etc.), prefer whichever of
+    ///   `"edited_image"` or `"user_image"` was produced more recently (by
+    ///   monotonic `seq`) so `vision` inspects the latest edit when present
+    ///   and the latest upload when a new image arrives.
+    pub fn get_latest_image_for_tool(&self, tool_name: &str) -> Option<(String, String)> {
+        let data_dir = Self::image_data_dir();
+        let data_dir = std::path::Path::new(&data_dir);
+        if tool_name == "image_edit" {
+            if let Some(user_img) = self.entries.get("user_image") {
+                return Some((
+                    Self::extract_image_data(&user_img.data, data_dir),
+                    "user_image".to_string(),
+                ));
+            }
+            if let Some(edited_img) = self.entries.get("edited_image") {
+                return Some((
+                    Self::extract_image_data(&edited_img.data, data_dir),
+                    "edited_image".to_string(),
+                ));
+            }
+            return self.get_latest_image();
+        }
+
+        match (self.entries.get("edited_image"), self.entries.get("user_image")) {
+            (Some(edited), Some(user)) => {
+                if edited.seq >= user.seq {
+                    Some((
+                        Self::extract_image_data(&edited.data, data_dir),
+                        "edited_image".to_string(),
+                    ))
+                } else {
+                    Some((
+                        Self::extract_image_data(&user.data, data_dir),
+                        "user_image".to_string(),
+                    ))
+                }
+            }
+            (Some(edited), None) => Some((
+                Self::extract_image_data(&edited.data, data_dir),
+                "edited_image".to_string(),
+            )),
+            (None, Some(user)) => Some((
+                Self::extract_image_data(&user.data, data_dir),
+                "user_image".to_string(),
+            )),
+            (None, None) => self.get_latest_image(),
+        }
+    }
+
     /// Seed the cache with the agent's bound device image so the existing
     /// `$cached:` reference resolution + auto-inject machinery
     /// (`resolve_cached_arguments`) can hand the FULL image to image-aware
@@ -1547,10 +1603,11 @@ impl LargeDataCache {
     /// image in the prompt, but every image tool call failed — mirroring the
     /// agent-path lesson already encoded in `seed_bound_image` ("must work
     /// even for a small bound image").
-    /// Drop chat-upload image keys (`user_image`, `user_image_N`). Used when
+    /// Drop chat-upload image keys (`user_image`, `user_image_N`, `edited_image`). Used when
     /// an accept is rolled back after turn-start save failure.
     pub fn clear_user_images(&mut self) {
-        self.entries.retain(|k, _| !k.starts_with("user_image"));
+        self.entries
+            .retain(|k, _| !k.starts_with("user_image") && k != "edited_image");
     }
 
     pub fn store_user_image(&mut self, key: &str, data_url: &str) {
@@ -1561,6 +1618,9 @@ impl LargeDataCache {
                 "store_user_image: ignoring non-image data URL"
             );
             return;
+        }
+        if key == "user_image" {
+            self.entries.remove("edited_image");
         }
         let cached = CachedLargeResult {
             content_type: Self::detect_content_type(data_url),
@@ -1573,9 +1633,11 @@ impl LargeDataCache {
         self.evict_if_needed();
     }
 
-    /// Update the canonical `user_image` slot with a durable internal `/api/images/...`
-    /// URL (e.g. right after `image_edit` succeeds) so follow-up calls using
-    /// `$cached:user_image` target the latest edited image instead of the original.
+    /// Record the latest `image_edit` output `/api/images/...` URL in the
+    /// dedicated `"edited_image"` slot while keeping `"user_image"` intact.
+    /// This lets `vision` (and explicit `$cached:edited_image` / URL calls)
+    /// inspect or chain from the newest edit, while `image_edit` retries with
+    /// omitted/placeholder `image` still start from the clean original photo.
     pub fn store_latest_image_ref(&mut self, url: &str) {
         let trimmed = url.trim();
         if !trimmed.starts_with("/api/images/") {
@@ -1588,7 +1650,7 @@ impl LargeDataCache {
             cached_at: chrono::Utc::now().timestamp(),
             seq: next_cache_seq(),
         };
-        self.entries.insert("user_image".to_string(), cached);
+        self.entries.insert("edited_image".to_string(), cached);
         self.evict_if_needed();
     }
 

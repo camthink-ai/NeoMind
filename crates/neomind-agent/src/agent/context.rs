@@ -1192,6 +1192,36 @@ mod narration_tests {
         assert!(!is_narration_without_action(confirmation_question));
     }
 
+    #[test]
+    fn detects_open_future_action_verbs_structurally() {
+        assert!(is_narration_without_action(
+            "I'll re-apply the watermark with the complete list of CFA recognized breeds to fix the text."
+        ));
+        assert!(is_narration_without_action(
+            "Let me redraw the overlay with a larger font."
+        ));
+        assert!(is_narration_without_action(
+            "I'm going to regenerate the chart."
+        ));
+        assert!(is_narration_without_action("我来重新打上品种名水印。"));
+        assert!(is_narration_without_action("接下来我会重新抓取完整页面。"));
+
+        assert!(!is_narration_without_action(
+            "I'll explain why that happened."
+        ));
+        assert!(!is_narration_without_action(
+            "I'll summarize the findings below."
+        ));
+        assert!(!is_narration_without_action(
+            "I'll notify you if the sensor goes offline."
+        ));
+        assert!(!is_narration_without_action("我来为您总结一下上述内容。"));
+        assert!(!is_narration_without_action("我来解释一下原因。"));
+        assert!(!is_narration_without_action(
+            "已完成查询，设备当前状态如下：\n- temp: 25\n全部正常。"
+        ));
+    }
+
     /// The nudge prompt must be ONE language, matching the narration being
     /// corrected. A bilingual instruction made small models drift into the
     /// language they read last (English replies to Chinese questions).

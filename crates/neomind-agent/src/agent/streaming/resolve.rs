@@ -64,7 +64,7 @@ pub(crate) fn resolve_cached_arguments(
                                     || original.starts_with("./")
                             });
                             if !explicit_reference {
-                                if let Some((image_data, source)) = cache.get_latest_image() {
+                                if let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name) {
                                     tracing::info!(
                                         arg_name = %k,
                                         original_preview = %s.chars().take(80).collect::<String>(),
@@ -95,7 +95,7 @@ pub(crate) fn resolve_cached_arguments(
                     .keys()
                     .any(|k| IMAGE_ARG_NAMES.contains(&k.as_str()))
             {
-                if let Some((image_data, source)) = cache.get_latest_image() {
+                if let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name) {
                     tracing::info!(
                         tool = %tool_name,
                         source = %source,
@@ -583,5 +583,59 @@ mod tests {
             .is_none(),
             "disabled file_read must fall through to registry gate"
         );
+    }
+
+    #[test]
+    fn image_edit_preserves_original_user_image_while_vision_prefers_latest_edit() {
+        let mut cache = LargeDataCache::new();
+        let orig_b64 = "ORIGINALPHOTOBASE64PAYLOAD";
+        let orig_url = format!("data:image/jpeg;base64,{orig_b64}");
+        cache.store_user_image("user_image", &orig_url);
+
+        cache.store_latest_image_ref("/api/images/edit1.jpg");
+
+        // Explicit references remain distinct.
+        assert_eq!(
+            resolve_cached_arguments(&serde_json::json!("$cached:user_image"), &cache, "image_edit"),
+            serde_json::json!(orig_url)
+        );
+        assert_eq!(
+            resolve_cached_arguments(&serde_json::json!("$cached:edited_image"), &cache, "image_edit"),
+            serde_json::json!("/api/images/edit1.jpg")
+        );
+
+        // Omitting `image` on `image_edit` injects the original `user_image` (no edit stacking).
+        let edit_omitted = resolve_cached_arguments(
+            &serde_json::json!({"ops": [{"op": "draw_text", "text": "Orange Tabby"}]}),
+            &cache,
+            "image_edit",
+        );
+        assert_eq!(edit_omitted["image"], serde_json::json!(orig_url));
+
+        // Explicit URL / `$cached:edited_image` still lets `image_edit` chain edits.
+        let edit_chained = resolve_cached_arguments(
+            &serde_json::json!({"image": "/api/images/edit1.jpg", "ops": []}),
+            &cache,
+            "image_edit",
+        );
+        assert_eq!(
+            edit_chained["image"],
+            serde_json::json!("/api/images/edit1.jpg")
+        );
+
+        // Omitting `image` on `vision` inspects the latest edit.
+        let vision_omitted = resolve_cached_arguments(&serde_json::json!({}), &cache, "vision");
+        assert_eq!(
+            vision_omitted["image"],
+            serde_json::json!("/api/images/edit1.jpg")
+        );
+
+        // A new upload to `user_image` supersedes the prior edit for `vision`.
+        let new_b64 = "SECONDPHOTOBASE64PAYLOAD";
+        let new_url = format!("data:image/jpeg;base64,{new_b64}");
+        cache.store_user_image("user_image", &new_url);
+        let vision_after_new_upload =
+            resolve_cached_arguments(&serde_json::json!({}), &cache, "vision");
+        assert_eq!(vision_after_new_upload["image"], serde_json::json!(new_url));
     }
 }
