@@ -18,7 +18,7 @@
     }
   },
   "input": {
-    "placeholder": "Enter message...",
+    "placeholder": "Enter message, @ to mention, / for skills...",
     "selectModel": "Select model",
     "selectLLMModel": "Select LLM Model",
     "attachment": "Attachment",

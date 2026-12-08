@@ -18,7 +18,7 @@
     }
   },
   "input": {
-    "placeholder": "输入消息...",
+    "placeholder": "输入消息，@ 引用资源，/ 调用技能...",
     "selectModel": "选择模型",
     "selectLLMModel": "选择 LLM 模型",
     "attachment": "附件",
