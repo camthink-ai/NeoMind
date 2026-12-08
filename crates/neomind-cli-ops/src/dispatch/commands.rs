@@ -953,7 +953,13 @@ pub enum DeviceCommand {
         #[arg(required_unless_present = "id_flag")]
         id: Option<String>,
         /// Device ID (flag form — backward compatible; accepts `--id` or `--device`).
-        #[arg(long = "id", alias = "device", value_name = "ID", hide = true, conflicts_with = "id")]
+        #[arg(
+            long = "id",
+            alias = "device",
+            value_name = "ID",
+            hide = true,
+            conflicts_with = "id"
+        )]
         id_flag: Option<String>,
         /// Metric name (template metric, or any free-named derived metric when `--source ai|virtual`).
         #[arg(long)]

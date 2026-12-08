@@ -1034,7 +1034,10 @@ async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args
         .filter(|(_, t)| !t)
         .map(|(s, _)| s.as_str())
         .collect();
-    assert!(!body1.contains("\"shell\""), "partial tool call leaked: {body1}");
+    assert!(
+        !body1.contains("\"shell\""),
+        "partial tool call leaked: {body1}"
+    );
     assert!(
         body1.contains("__NEOMIND_FINISH:length__"),
         "expected length marker in {body1}"
@@ -1064,7 +1067,10 @@ async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args
         .filter(|(_, t)| !t)
         .map(|(s, _)| s.as_str())
         .collect();
-    assert!(!body2.contains("call_bad"), "malformed tool call leaked: {body2}");
+    assert!(
+        !body2.contains("call_bad"),
+        "malformed tool call leaked: {body2}"
+    );
     assert!(body2.contains("__NEOMIND_FINISH:length__"));
 
     // 3) Mid-body disconnect after streaming starts MUST NOT trigger a second HTTP request.
@@ -1099,7 +1105,11 @@ async fn length_finish_never_executes_partial_tool_call_and_drops_malformed_args
         .unwrap()
         .collect()
         .await;
-    assert_eq!(hits.load(Ordering::SeqCst), 1, "mid-body disconnect must not retry");
+    assert_eq!(
+        hits.load(Ordering::SeqCst),
+        1,
+        "mid-body disconnect must not retry"
+    );
     let visible3: String = chunks3
         .iter()
         .filter_map(|r| r.as_ref().ok())
@@ -1169,7 +1179,10 @@ fn openai_and_anthropic_serialize_tool_choice_matrix_when_capable() {
             .with_tool_choice(ToolChoice::Required),
         false,
     );
-    assert_eq!(ant_req.tool_choice, Some(serde_json::json!({"type": "any"})));
+    assert_eq!(
+        ant_req.tool_choice,
+        Some(serde_json::json!({"type": "any"}))
+    );
 
     let (ant_named, _) = ant_rt.build_anthropic_request(
         &LlmInput::new("hi")
@@ -1227,7 +1240,17 @@ async fn openai_generate_stream_events_emits_structured_events_and_preserves_jso
         })
         .collect();
     assert!(text.contains("{\"a\":1}"), "JSON text dropped: {text}");
-    assert!(!events.iter().any(|e| matches!(e, Ok(StreamEvent::ToolCall { .. }))));
-    assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Usage { prompt_tokens: 19, .. }))));
-    assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::Stop)))));
+    assert!(!events
+        .iter()
+        .any(|e| matches!(e, Ok(StreamEvent::ToolCall { .. }))));
+    assert!(events.iter().any(|e| matches!(
+        e,
+        Ok(StreamEvent::Usage {
+            prompt_tokens: 19,
+            ..
+        })
+    )));
+    assert!(events
+        .iter()
+        .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::Stop)))));
 }

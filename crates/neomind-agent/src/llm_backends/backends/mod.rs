@@ -188,10 +188,7 @@ fn parse_retry_after_capped(headers: &reqwest::header::HeaderMap) -> Option<std:
     Some(std::time::Duration::from_secs(secs.min(10)))
 }
 
-async fn sleep_with_cancel(
-    delay: std::time::Duration,
-    is_cancelled: &impl Fn() -> bool,
-) -> bool {
+async fn sleep_with_cancel(delay: std::time::Duration, is_cancelled: &impl Fn() -> bool) -> bool {
     let deadline = tokio::time::Instant::now() + delay;
     loop {
         if is_cancelled() {
@@ -491,10 +488,8 @@ mod tests {
         assert_eq!(calls.len(), 1);
         assert_eq!(calls[0]["arguments"]["cmd"], "date");
 
-        let (trunc_calls, trunc_bad) = collect_valid_tool_calls(
-            [(Some("c1"), Some("shell"), "{\"cmd\":\"date\"}")],
-            true,
-        );
+        let (trunc_calls, trunc_bad) =
+            collect_valid_tool_calls([(Some("c1"), Some("shell"), "{\"cmd\":\"date\"}")], true);
         assert!(trunc_bad);
         assert!(trunc_calls.is_empty());
     }
@@ -510,7 +505,11 @@ mod tests {
 
         async fn spawn_sequence_server(
             responses: Vec<&'static str>,
-        ) -> (std::net::SocketAddr, Arc<AtomicUsize>, tokio::task::JoinHandle<()>) {
+        ) -> (
+            std::net::SocketAddr,
+            Arc<AtomicUsize>,
+            tokio::task::JoinHandle<()>,
+        ) {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let addr = listener.local_addr().unwrap();
             let hits = Arc::new(AtomicUsize::new(0));

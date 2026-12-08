@@ -16,8 +16,8 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Split session-invariant prompt assembly (`assemble_static_system_prompt`) from turn-volatile context (`## Skill Reference`, recent guide notes, `## Active Task State`, session image album, `## Current Task:` intent addon, and one-shot `exclude_skill` notices), emitting dynamic blocks in a non-persisted trailing `[Turn Context]` user message right before the verbatim user prompt across all four chat dispatch paths. Eliminates cross-turn KV-cache sawtooth collapses on `llama.cpp` (64K `lh4` aggregate KV hit rate improved from `56.9%` to `90.3%`, warm median `90.6%`) and preserves message-boundary KV caches on edge servers (RK1828).
   - Enforced `cache_prompt: Some(false)` on remaining auxiliary and non-chat requests (`instance_manager.rs`, `settings.rs`, `capability_providers.rs`, `inference.rs`, `toolkit/vision.rs`, `agent_ports.rs`, `path_extractor.rs`, `semantic_inference.rs`, `device_type_generator.rs`) so health probes and background jobs never evict foreground chat Slot-0 KV state.
   - Added `llama_cpp_kv_cache` hit-ratio telemetry and opt-in verbatim `reasoning_content` replay (`LlamaCppConfig::replay_reasoning_content` / `NEOMIND_LLAMACPP_REPLAY_REASONING`) for MiniCPM5/RK1828 `tail` continuation.
-- **65%-watermark reversible observation masking & `$cached` search (`streaming/context.rs`, `stream_core.rs`, `file_read.rs`, `shell.rs`)**:
-  - Deferred observation masking until context occupancy reaches the 65% watermark so prefixes within budget remain byte-identical across tool rounds, paired with reversible masked-observation tracking and `$cached:` search support.
+- **Window-scaled 85%/70% reversible observation masking & `$cached` search (`streaming/context.rs`, `stream_core.rs`, `file_read.rs`, `shell.rs`)**:
+  - Replaced static 65% / 14K small-model watermarks with dynamic 85% high / 70% low watermarks scaled to the opened context window, folding observations progressively oldest-first while protecting current and immediate prior-turn skill guides, and preserving `$cached:` search & roundtrip read-back.
 
 ### Added
 - **Device `__online` / `__transport_connected` & extension `__online` virtual metrics (`neomind-rules`, `neomind-devices`, `neomind-core`, `neomind-api`, `neomind-cli-ops`, `SimpleRuleBuilderSplit.tsx`)**:
@@ -26,6 +26,10 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Added `system` and `ai` data sources to the rule builder with edit-mode fallbacks before resources load, binary-status operator narrowing (`==`/`!=`), stale `threshold_value` clearing on numeric edits, and localized virtual-metric labels.
 - **DataPush connectivity events & `system:` namespace support (`neomind-data-push/src/scheduler.rs`, `PushTargetDialog.tsx`)**:
   - Preserved `system:` namespaces in DataPush event extraction, added opt-in device connectivity events (`device_online`, `device_offline`, `device_transport_online`, `device_transport_offline`) with cross-device leak protection, and updated `PushTargetDialog` with real-time event-type toggles, synthetic device connectivity sources, `ai` source badges, and lossless edit round-tripping.
+- **RKNN3 multi-file model package, runtime management & UI (`neomind-api`, `neomind-cli`, `web`)**:
+  - Added RKNN3 runtime packaging/management (`v0.5.1` pin), memory sufficiency checks, companion VLM download wizard, and VLM companion `vision` tool exposure when the active chat model is text-only (`llm.rs`, `vision.rs`, `command_contract.rs`).
+- **Chat `/` skill workflow, `@` hints, Skill inspector & auto-resume (`stream_core.rs`, `skill_tool.rs`, `web`)**:
+  - Added `/` slash-skill composer workflow, `@` mention/skill input hints, Skill inspector attachment cards, docked `isCompacting` status indicator, and automatic ReAct continuation after mid-turn compaction.
 - **Unified EWMA token calibration & context-compaction alignment (`token_calibration.rs`, `history_select.rs`, `summarization.rs`)**:
   - Unified prompt-token EWMA calibration, budget subtraction for `[Turn Context]`, and compaction threshold alignment across streaming and summarization handlers.
 - **Real-model long-horizon & compaction evaluation suite (`long_horizon_context_harness_eval.rs`, `real_context_compaction_eval.rs`, `scripts/eval-long-horizon-context.py`)**:
@@ -45,6 +49,10 @@ Long-horizon context reliability, KV-cache stability, and rule-engine release fo
   - Decoupled TSDB persistence from real-time EventBus/RuleEngine publication so setting `system_metrics_retention = 0` skips historical storage writes without disabling real-time `system:*` rules.
 - **Rule inspector string threshold display (`RuleInspectorView.tsx`)**:
   - Prioritized non-empty `threshold_value` over default wire `threshold: 0` when rendering comparison conditions so `ai` and string-metric rules display their actual string threshold.
+- **Builtin `llama-server` live `n_ctx` adoption (`builtin_llm/{state,handlers}.rs`, `instance_manager.rs`)**:
+  - Adopted live `/props` `n_ctx` on `AlreadyRunning` responses and healed stale 32K builtin instance capability caps instead of pinning to 32768.
+- **Structural narration guard, `TurnPolicy`/`TaskState` continuity & image cache separation (`narration_guard.rs`, `turn_policy.rs`, `task_continuity.rs`, `types.rs`, `resolve.rs`, `image_storage.rs`)**:
+  - Replaced open-ended verb whitelists with a syntactic first-person future-action detector (with negation, conditional, and present-state guards), extracted `TurnPolicy` prioritization with `404` pre-submission rejection and clap exit-2 thrash curbs, preserved original `"user_image"` during `image_edit` by writing outputs to `"edited_image"`, hardened `image_storage`, fixed `skill` authoring routing away from `extension-development`, and completed the 1.4.6 web i18n copy audit.
 
 ### Verification
 - **Local CI & Pin Sync**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test -p neomind-core --lib` (`315 passed`), `cargo test -p neomind-api --test builtin_llm_bootstrap` (`7 passed`), `python3 scripts/check_llama_pin_sync.py` (`b12977`), and `python3 scripts/extract_changelog.py --version 1.4.6 --check` all passed.

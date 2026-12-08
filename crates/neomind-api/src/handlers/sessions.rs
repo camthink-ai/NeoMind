@@ -700,7 +700,10 @@ async fn process_stream_to_channel(
                                         }
                                         Ok(_) => {}
                                         Err(e) => {
-                                            tracing::warn!("Background summarization failed: {}", e);
+                                            tracing::warn!(
+                                                "Background summarization failed: {}",
+                                                e
+                                            );
                                             if started_sent {
                                                 let event = json!({
                                                     "type": "ContextCompacted",

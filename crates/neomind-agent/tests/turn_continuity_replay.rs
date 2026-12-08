@@ -21,7 +21,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::RwLock;
 
-use neomind_agent::agent::task_continuity::{OperationRecord, OperationStatus, TaskState, TaskStatus};
+use neomind_agent::agent::task_continuity::{
+    OperationRecord, OperationStatus, TaskState, TaskStatus,
+};
 use neomind_agent::agent::types::{AgentEvent, AgentInternalState, AgentMessage};
 use neomind_agent::agent::{process_stream_events_with_safeguards, StreamSafeguards};
 use neomind_agent::llm::LlmInterface;
@@ -209,16 +211,56 @@ fn last_assistant_memory(state: &Arc<RwLock<AgentInternalState>>) -> String {
 #[tokio::test]
 async fn matrix_01_promise_triggers_forced_tool_round_and_replaces_transient_memory() {
     let out_of_lexicon_cases = [
-        ("帮我创建设备 temp1", "好的，马上帮您处理一下设备创建。", "已完成设备 temp1 创建。"),
-        ("帮我创建设备 temp2", "稍等片刻，这边开始核对相关参数。", "已完成设备 temp2 创建。"),
-        ("帮我创建设备 temp3", "收到您的需求，马上为您操作一下。", "已完成设备 temp3 创建。"),
-        ("帮我创建设备 temp4", "明白，这边先着手安排设备接入。", "已完成设备 temp4 创建。"),
-        ("帮我创建设备 temp5", "了解，稍候片刻为您准备配置。", "已完成设备 temp5 创建。"),
-        ("Create device dev-e1", "On it right away — handling your device setup.", "Device dev-e1 created."),
-        ("Create device dev-e2", "Working on the device provisioning steps shortly.", "Device dev-e2 created."),
-        ("Create device dev-e3", "Understood, taking care of the registration step.", "Device dev-e3 created."),
-        ("Create device dev-e4", "One moment while I arrange the device config.", "Device dev-e4 created."),
-        ("Create device dev-e5", "Preparing the requested device setup right away.", "Device dev-e5 created."),
+        (
+            "帮我创建设备 temp1",
+            "好的，马上帮您处理一下设备创建。",
+            "已完成设备 temp1 创建。",
+        ),
+        (
+            "帮我创建设备 temp2",
+            "稍等片刻，这边开始核对相关参数。",
+            "已完成设备 temp2 创建。",
+        ),
+        (
+            "帮我创建设备 temp3",
+            "收到您的需求，马上为您操作一下。",
+            "已完成设备 temp3 创建。",
+        ),
+        (
+            "帮我创建设备 temp4",
+            "明白，这边先着手安排设备接入。",
+            "已完成设备 temp4 创建。",
+        ),
+        (
+            "帮我创建设备 temp5",
+            "了解，稍候片刻为您准备配置。",
+            "已完成设备 temp5 创建。",
+        ),
+        (
+            "Create device dev-e1",
+            "On it right away — handling your device setup.",
+            "Device dev-e1 created.",
+        ),
+        (
+            "Create device dev-e2",
+            "Working on the device provisioning steps shortly.",
+            "Device dev-e2 created.",
+        ),
+        (
+            "Create device dev-e3",
+            "Understood, taking care of the registration step.",
+            "Device dev-e3 created.",
+        ),
+        (
+            "Create device dev-e4",
+            "One moment while I arrange the device config.",
+            "Device dev-e4 created.",
+        ),
+        (
+            "Create device dev-e5",
+            "Preparing the requested device setup right away.",
+            "Device dev-e5 created.",
+        ),
     ];
 
     for (idx, (user_msg, bare_promise, final_ack)) in out_of_lexicon_cases.iter().enumerate() {
@@ -245,11 +287,16 @@ async fn matrix_01_promise_triggers_forced_tool_round_and_replaces_transient_mem
         );
         let choices = rt.captured_tool_choices();
         assert!(
-            choices.iter().any(|c| matches!(c, Some(ToolChoice::Required) | Some(ToolChoice::Named(_)))),
+            choices
+                .iter()
+                .any(|c| matches!(c, Some(ToolChoice::Required) | Some(ToolChoice::Named(_)))),
             "case #{idx} forced retry round missing ToolChoice::Required/Named: {choices:?}"
         );
         let mem = last_assistant_memory(&state);
-        assert!(mem.contains(final_ack), "case #{idx} unexpected final memory: {mem}");
+        assert!(
+            mem.contains(final_ack),
+            "case #{idx} unexpected final memory: {mem}"
+        );
         assert!(
             !mem.contains(bare_promise),
             "case #{idx} transient promise persisted in final assistant memory: {mem}"
@@ -279,7 +326,10 @@ async fn matrix_02_truncated_length_retries_once_without_executing_tools() {
     let (iface, state, registry, calls) = setup_harness(rt.clone(), true);
     let events = run_turn(iface, state, registry, "执行设备诊断").await;
 
-    assert!(calls.lock().unwrap().is_empty(), "truncated call must never execute tools");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "truncated call must never execute tools"
+    );
     assert_eq!(rt.call_count(), 2, "expected 1 initial + 1 concise retry");
     assert!(joined_content(&events).contains("已精简回答"));
 }
@@ -347,7 +397,9 @@ async fn matrix_03_and_12_llamacpp_malformed_args_and_http_retry_policy() {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
                 let n = attempts_srv.fetch_add(1, Ordering::SeqCst);
                 tokio::spawn(async move {
                     let mut buf = [0u8; 4096];
@@ -397,7 +449,9 @@ async fn matrix_03_and_12_llamacpp_malformed_args_and_http_retry_policy() {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
                 attempts_srv.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
                 let _ = socket.read(&mut buf).await;
@@ -436,7 +490,9 @@ async fn matrix_03_and_12_llamacpp_malformed_args_and_http_retry_policy() {
         let addr = listener.local_addr().unwrap();
         tokio::spawn(async move {
             loop {
-                let Ok((mut socket, _)) = listener.accept().await else { break };
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    break;
+                };
                 attempts_srv.fetch_add(1, Ordering::SeqCst);
                 let mut buf = [0u8; 4096];
                 let _ = socket.read(&mut buf).await;
@@ -511,9 +567,19 @@ async fn matrix_05_plan_only_request_never_forces_or_nudges() {
         .with_function_calling(),
     );
     let (iface, state, registry, calls) = setup_harness(rt.clone(), true);
-    let events = run_turn(iface, state, registry, "只给方案不执行，告诉我怎么排查设备离线").await;
+    let events = run_turn(
+        iface,
+        state,
+        registry,
+        "只给方案不执行，告诉我怎么排查设备离线",
+    )
+    .await;
 
-    assert_eq!(rt.call_count(), 1, "plan-only request must finish in 1 call");
+    assert_eq!(
+        rt.call_count(),
+        1,
+        "plan-only request must finish in 1 call"
+    );
     assert!(calls.lock().unwrap().is_empty());
     assert!(
         rt.captured_tool_choices().iter().all(|c| c.is_none()),
@@ -556,9 +622,9 @@ async fn matrix_07_forced_round_tool_call_goes_through_operation_tracking() {
     let events = run_turn(iface, state.clone(), registry, "更新设备 dev-1 的名称").await;
 
     assert_eq!(calls.lock().unwrap().len(), 1);
-    assert!(events
-        .iter()
-        .any(|e| matches!(e, AgentEvent::ToolCallEnd { tool, success: true, .. } if tool == "shell")));
+    assert!(events.iter().any(
+        |e| matches!(e, AgentEvent::ToolCallEnd { tool, success: true, .. } if tool == "shell")
+    ));
     assert!(joined_content(&events).contains("已更新完成"));
 }
 
@@ -570,10 +636,16 @@ async fn matrix_08_cross_turn_folds_bulky_help_and_failed_retry_before_turn4() {
         MockLlmRuntime::with_default(
             vec![
                 // Turn 1: bulky --help
-                MockResponse::tool_call("shell", serde_json::json!({"command": "neomind device --help"})),
+                MockResponse::tool_call(
+                    "shell",
+                    serde_json::json!({"command": "neomind device --help"}),
+                ),
                 MockResponse::text("已阅读 device 命令帮助。"),
                 // Turn 2: failed command
-                MockResponse::tool_call("shell", serde_json::json!({"command": "neomind device fail-once"})),
+                MockResponse::tool_call(
+                    "shell",
+                    serde_json::json!({"command": "neomind device fail-once"}),
+                ),
                 MockResponse::text("刚才命令执行失败。"),
                 // Turn 3: short chat
                 MockResponse::text("明白，当前先查看状态。"),
@@ -586,14 +658,40 @@ async fn matrix_08_cross_turn_folds_bulky_help_and_failed_retry_before_turn4() {
         .with_max_context(32768),
     );
     let (iface, state, registry, _) = setup_harness(rt.clone(), true);
-    let _ = run_turn(iface.clone(), state.clone(), registry.clone(), "看看 device 帮助").await;
-    let _ = run_turn(iface.clone(), state.clone(), registry.clone(), "运行 device fail-once").await;
-    let _ = run_turn(iface.clone(), state.clone(), registry.clone(), "今天天气如何").await;
-    let _ = run_turn(iface.clone(), state.clone(), registry.clone(), "换个话题，列出规则吧").await;
+    let _ = run_turn(
+        iface.clone(),
+        state.clone(),
+        registry.clone(),
+        "看看 device 帮助",
+    )
+    .await;
+    let _ = run_turn(
+        iface.clone(),
+        state.clone(),
+        registry.clone(),
+        "运行 device fail-once",
+    )
+    .await;
+    let _ = run_turn(
+        iface.clone(),
+        state.clone(),
+        registry.clone(),
+        "今天天气如何",
+    )
+    .await;
+    let _ = run_turn(
+        iface.clone(),
+        state.clone(),
+        registry.clone(),
+        "换个话题，列出规则吧",
+    )
+    .await;
 
     let captured = rt.captured_messages();
     let turn4_req = captured.last().expect("turn 4 request").to_string();
-    let verbose_repeats = turn4_req.matches("Enable verbose diagnostics output").count();
+    let verbose_repeats = turn4_req
+        .matches("Enable verbose diagnostics output")
+        .count();
     assert!(
         verbose_repeats <= 1,
         "turn 4 request window must fold prior turn's bulky --help output (found {verbose_repeats} repeats): {turn4_req}"
@@ -620,7 +718,8 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
     {
         let mut st = state.write().await;
         st.memory.push(AgentMessage::user("创建并验证规则"));
-        st.memory.push(AgentMessage::assistant("已创建规则，准备继续验证。"));
+        st.memory
+            .push(AgentMessage::assistant("已创建规则，准备继续验证。"));
         let mut ts = TaskState::default();
         ts.goal = Some("创建并验证规则".to_string());
         ts.status = TaskStatus::Active;
@@ -651,7 +750,10 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
         req_str.contains("op_create_1") || req_str.contains("rule-1"),
         "continuation turn should inject TaskState working memory: {req_str}"
     );
-    assert!(calls.lock().unwrap().is_empty(), "must not replay completed create");
+    assert!(
+        calls.lock().unwrap().is_empty(),
+        "must not replay completed create"
+    );
     assert!(joined_content(&events).contains("已继续完成验证"));
 }
 
@@ -659,11 +761,15 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
 #[tokio::test]
 async fn matrix_10_json_code_block_in_plain_answer_preserved() {
     let answer = "示例配置如下：\n```json\n{\"a\":1,\"b\":\"ok\"}\n```\n可直接复制使用。";
-    let rt = Arc::new(MockLlmRuntime::new(vec![MockResponse::text(answer)]).with_function_calling());
+    let rt =
+        Arc::new(MockLlmRuntime::new(vec![MockResponse::text(answer)]).with_function_calling());
     let (iface, state, registry, _) = setup_harness(rt, true);
     let events = run_turn(iface, state, registry, "给我一个 JSON 配置示例").await;
     let content = joined_content(&events);
-    assert!(content.contains("{\"a\":1,\"b\":\"ok\"}"), "JSON snippet altered: {content}");
+    assert!(
+        content.contains("{\"a\":1,\"b\":\"ok\"}"),
+        "JSON snippet altered: {content}"
+    );
 }
 
 /// Matrix #11: Nudge prompt omits `[{"name":...}]` under native tools, and bare `[]`
@@ -730,7 +836,10 @@ async fn matrix_13_and_14_live_llamacpp_tool_choice_required_and_named_smoke() {
         tool_choice: Some(ToolChoice::Required),
         ..Default::default()
     };
-    let mut s1 = rt.generate_stream(input_req).await.expect("live :29375 required stream");
+    let mut s1 = rt
+        .generate_stream(input_req)
+        .await
+        .expect("live :29375 required stream");
     let mut txt1 = String::new();
     while let Some(chunk) = s1.next().await {
         if let Ok((t, _)) = chunk {
@@ -749,7 +858,10 @@ async fn matrix_13_and_14_live_llamacpp_tool_choice_required_and_named_smoke() {
         tool_choice: Some(ToolChoice::Named("shell".to_string())),
         ..Default::default()
     };
-    let mut s2 = rt.generate_stream(input_named).await.expect("live :29375 named stream");
+    let mut s2 = rt
+        .generate_stream(input_named)
+        .await
+        .expect("live :29375 named stream");
     let mut txt2 = String::new();
     while let Some(chunk) = s2.next().await {
         if let Ok((t, _)) = chunk {

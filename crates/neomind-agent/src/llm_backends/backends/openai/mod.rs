@@ -178,8 +178,10 @@ impl LlmRuntime for CloudRuntime {
     async fn generate_stream_events(
         &self,
         input: neomind_core::llm::backend::LlmInput,
-    ) -> Result<Pin<Box<dyn Stream<Item = neomind_core::llm::backend::EventStreamChunk> + Send>>, LlmError>
-    {
+    ) -> Result<
+        Pin<Box<dyn Stream<Item = neomind_core::llm::backend::EventStreamChunk> + Send>>,
+        LlmError,
+    > {
         // Anthropic-native streaming path
         if self.config.provider == CloudProvider::Anthropic {
             return self.generate_stream_anthropic_events(input);

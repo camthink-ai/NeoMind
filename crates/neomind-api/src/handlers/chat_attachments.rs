@@ -1605,7 +1605,10 @@ mod tests {
     fn skill_tool_extracts_cards_chips_and_filters_soft_failures() {
         // create -> Card, then update on same skill merges & preserves Created priority
         let mut c = TurnAttachmentCollector::new();
-        c.record_tool_start("skill", &json!({"action": "create", "content": "---\nid: my-guide\n---"}));
+        c.record_tool_start(
+            "skill",
+            &json!({"action": "create", "content": "---\nid: my-guide\n---"}),
+        );
         c.record_tool_end(
             "skill",
             &json!({"id": "my-guide", "name": "My Guide", "category": "general"}).to_string(),
@@ -1669,7 +1672,8 @@ mod tests {
         l.record_tool_start("skill", &json!({"action": "load", "id": "guide-alias"}));
         l.record_tool_end(
             "skill",
-            &json!({"id": "canonical-guide", "name": "Canonical Guide", "guide": "# Guide"}).to_string(),
+            &json!({"id": "canonical-guide", "name": "Canonical Guide", "guide": "# Guide"})
+                .to_string(),
             true,
         );
         assert!(l.entities.contains_key("skill:canonical-guide"));
@@ -1695,7 +1699,8 @@ mod tests {
         ignored.record_tool_start("skill", &json!({"action": "load", "id": "ambig"}));
         ignored.record_tool_end(
             "skill",
-            &json!({"status": "needs_selection", "loaded": false, "requested_id": "ambig"}).to_string(),
+            &json!({"status": "needs_selection", "loaded": false, "requested_id": "ambig"})
+                .to_string(),
             true,
         );
         ignored.record_tool_start("skill", &json!({"action": "create", "content": "bad"}));

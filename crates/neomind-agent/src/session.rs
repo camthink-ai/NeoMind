@@ -2630,7 +2630,8 @@ Assistant: {ar}\n"
     ) -> Option<(CancelSenderGuard, tokio::sync::watch::Receiver<bool>)> {
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         let token = self.register_cancel_sender(session_id, cancel_tx).await?;
-        let guard = CancelSenderGuard::new(self.cancel_senders.clone(), session_id.to_string(), token);
+        let guard =
+            CancelSenderGuard::new(self.cancel_senders.clone(), session_id.to_string(), token);
         Some((guard, cancel_rx))
     }
 

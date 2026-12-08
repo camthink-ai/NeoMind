@@ -1529,7 +1529,10 @@ impl LargeDataCache {
             return self.get_latest_image();
         }
 
-        match (self.entries.get("edited_image"), self.entries.get("user_image")) {
+        match (
+            self.entries.get("edited_image"),
+            self.entries.get("user_image"),
+        ) {
             (Some(edited), Some(user)) => {
                 if edited.seq >= user.seq {
                     Some((

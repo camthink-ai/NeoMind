@@ -371,15 +371,7 @@ const TAIL_ACTION_PROMISE_PATTERNS: &[&str] = &[
 ];
 
 fn chinese_prefix_negated(text: &str, idx: usize) -> bool {
-    const NEGATION_PREFIXES: &[&str] = &[
-        "不要",
-        "不能",
-        "无法",
-        "没法",
-        "不会",
-        "无需",
-        "不用",
-    ];
+    const NEGATION_PREFIXES: &[&str] = &["不要", "不能", "无法", "没法", "不会", "无需", "不用"];
     const NEGATION_CHARS: &[char] = &['不', '没', '别', '非', '勿', '未'];
     let prefix = text[..idx].trim_end();
     prefix
@@ -573,16 +565,12 @@ fn has_structural_english_action_promise(lower: &str) -> bool {
         " unless ",
     ];
     let lead_trimmed = lower.trim_start();
-    const LEADING_CONDITIONALS: &[&str] = &[
-        "if ",
-        "when ",
-        "once ",
-        "unless ",
-        "whenever ",
-        "should ",
-    ];
+    const LEADING_CONDITIONALS: &[&str] =
+        &["if ", "when ", "once ", "unless ", "whenever ", "should "];
     if CONDITIONAL_OR_POLITE.iter().any(|p| lower.contains(p))
-        || LEADING_CONDITIONALS.iter().any(|p| lead_trimmed.starts_with(p))
+        || LEADING_CONDITIONALS
+            .iter()
+            .any(|p| lead_trimmed.starts_with(p))
     {
         return false;
     }
@@ -728,23 +716,8 @@ fn has_structural_chinese_action_promise(text: &str) -> bool {
         "我先",
     ];
     const FILLERS: &[&str] = &[
-        "先",
-        "直接",
-        "重新",
-        "再次",
-        "马上",
-        "立刻",
-        "立即",
-        "继续",
-        "帮您",
-        "帮你",
-        "为您",
-        "为你",
-        "给你",
-        "给您",
-        "尝试",
-        "去",
-        "把",
+        "先", "直接", "重新", "再次", "马上", "立刻", "立即", "继续", "帮您", "帮你", "为您",
+        "为你", "给你", "给您", "尝试", "去", "把",
     ];
     for modal in MODALS {
         for (idx, _) in text.match_indices(modal) {

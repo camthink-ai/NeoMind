@@ -2486,7 +2486,8 @@ async fn foreshadow_continue_pops_transient_promise_from_memory() {
 #[tokio::test]
 async fn foreshadow_stall_after_successful_mutation_runs_tool_free_summary() {
     let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
-    let summary_text = "已完成模拟上报：设备 ne101-sensing-01 的 values.battery=85 已写入并标记在线。";
+    let summary_text =
+        "已完成模拟上报：设备 ne101-sensing-01 的 values.battery=85 已写入并标记在线。";
     let rt = MockLlmRuntime::new(vec![
         MockResponse::tool_call(
             "shell",
@@ -2519,7 +2520,11 @@ async fn foreshadow_stall_after_successful_mutation_runs_tool_free_summary() {
     let events = collect(stream).await;
 
     assert_eq!(commands.lock().unwrap().len(), 1);
-    assert_eq!(rt.call_count(), 4, "must invoke 1 tool-free summary call after stall");
+    assert_eq!(
+        rt.call_count(),
+        4,
+        "must invoke 1 tool-free summary call after stall"
+    );
     let guard = state.read().await;
     let last = guard.memory.last().expect("final assistant message");
     assert_eq!(last.content.as_ref(), summary_text);

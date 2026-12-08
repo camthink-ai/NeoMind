@@ -596,11 +596,19 @@ mod tests {
 
         // Explicit references remain distinct.
         assert_eq!(
-            resolve_cached_arguments(&serde_json::json!("$cached:user_image"), &cache, "image_edit"),
+            resolve_cached_arguments(
+                &serde_json::json!("$cached:user_image"),
+                &cache,
+                "image_edit"
+            ),
             serde_json::json!(orig_url)
         );
         assert_eq!(
-            resolve_cached_arguments(&serde_json::json!("$cached:edited_image"), &cache, "image_edit"),
+            resolve_cached_arguments(
+                &serde_json::json!("$cached:edited_image"),
+                &cache,
+                "image_edit"
+            ),
             serde_json::json!("/api/images/edit1.jpg")
         );
 

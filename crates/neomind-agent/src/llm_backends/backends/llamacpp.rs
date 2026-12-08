@@ -352,8 +352,7 @@ impl LlamaCppRuntime {
                     // enable_thinking=true + unbounded max_tokens can stall small
                     // thinking models in multi-minute reasoning loops; disable
                     // thinking and bound completion length on forced tool rounds.
-                    req_body["chat_template_kwargs"]["enable_thinking"] =
-                        serde_json::json!(false);
+                    req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
                     if req_body
                         .get("max_tokens")
                         .and_then(|v| v.as_u64())
@@ -365,9 +364,8 @@ impl LlamaCppRuntime {
             }
         }
 
-        let final_tools = filtered_tools.unwrap_or_else(|| {
-            tools.iter().cloned().map(OpenAiTool::from).collect()
-        });
+        let final_tools =
+            filtered_tools.unwrap_or_else(|| tools.iter().cloned().map(OpenAiTool::from).collect());
         req_body["tools"] = serde_json::json!(final_tools);
     }
 
@@ -1174,7 +1172,8 @@ impl LlmRuntime for LlamaCppRuntime {
                                         // Flush think-marker repair still held back
                                         let (repaired, visible) = content_filter.finish();
                                         if !repaired.is_empty() {
-                                            let _ = tx.send(Ok(StreamEvent::Thinking(repaired))).await;
+                                            let _ =
+                                                tx.send(Ok(StreamEvent::Thinking(repaired))).await;
                                         }
                                         if !visible.is_empty() {
                                             let _ = tx.send(Ok(StreamEvent::Text(visible))).await;
@@ -2756,7 +2755,10 @@ mod kv_cache_hit_telemetry_tests {
             .filter(|(_, t)| !t)
             .map(|(s, _)| s.as_str())
             .collect();
-        assert!(!body1.contains("\"shell\""), "partial tool call leaked: {body1}");
+        assert!(
+            !body1.contains("\"shell\""),
+            "partial tool call leaked: {body1}"
+        );
         assert!(body1.contains("__NEOMIND_FINISH:length__"));
 
         let sse_bad = concat!(
@@ -2782,7 +2784,10 @@ mod kv_cache_hit_telemetry_tests {
             .filter(|(_, t)| !t)
             .map(|(s, _)| s.as_str())
             .collect();
-        assert!(!body2.contains("call_bad"), "malformed tool call leaked: {body2}");
+        assert!(
+            !body2.contains("call_bad"),
+            "malformed tool call leaked: {body2}"
+        );
         assert!(body2.contains("__NEOMIND_FINISH:length__"));
     }
 
@@ -2819,7 +2824,11 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(body_none["tool_choice"], "none");
 
         let mut body_req = serde_json::json!({});
-        llama_rt.apply_tools_and_tool_choice(&mut body_req, Some(&tools), Some(&ToolChoice::Required));
+        llama_rt.apply_tools_and_tool_choice(
+            &mut body_req,
+            Some(&tools),
+            Some(&ToolChoice::Required),
+        );
         assert_eq!(body_req["tool_choice"], "required");
         assert_eq!(body_req["tools"].as_array().unwrap().len(), 2);
         assert_eq!(body_req["chat_template_kwargs"]["enable_thinking"], false);
@@ -2905,7 +2914,9 @@ mod kv_cache_hit_telemetry_tests {
             .collect()
             .await;
 
-        assert!(events.iter().any(|e| matches!(e, Ok(StreamEvent::Text(t)) if t.contains("{\"a\":1}"))));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::Text(t)) if t.contains("{\"a\":1}"))));
         assert!(events.iter().any(|e| matches!(
             e,
             Ok(StreamEvent::ToolCall { id, name, arguments })
@@ -2913,11 +2924,13 @@ mod kv_cache_hit_telemetry_tests {
         )));
         assert!(events.iter().any(|e| matches!(
             e,
-            Ok(StreamEvent::Usage { prompt_tokens: 42, .. })
+            Ok(StreamEvent::Usage {
+                prompt_tokens: 42,
+                ..
+            })
         )));
-        assert!(events.iter().any(|e| matches!(
-            e,
-            Ok(StreamEvent::Finish(FinishReason::ToolCalls))
-        )));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::ToolCalls)))));
     }
 }

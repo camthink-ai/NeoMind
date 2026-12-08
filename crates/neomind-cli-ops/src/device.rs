@@ -1410,9 +1410,15 @@ fn compact_device_types_payload(data: serde_json::Value) -> serde_json::Value {
                     obj.insert(key.to_string(), v.clone());
                 }
             }
-            obj.insert("metrics_count".to_string(), json!(metrics.map(|a| a.len()).unwrap_or(0)));
+            obj.insert(
+                "metrics_count".to_string(),
+                json!(metrics.map(|a| a.len()).unwrap_or(0)),
+            );
             obj.insert("metric_fields".to_string(), json!(metric_fields));
-            obj.insert("commands_count".to_string(), json!(commands.map(|a| a.len()).unwrap_or(0)));
+            obj.insert(
+                "commands_count".to_string(),
+                json!(commands.map(|a| a.len()).unwrap_or(0)),
+            );
             obj.insert("command_names".to_string(), json!(command_names));
             serde_json::Value::Object(obj)
         })

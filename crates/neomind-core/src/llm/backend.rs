@@ -463,7 +463,8 @@ pub fn adapt_event_stream_to_chunks(
                 Some(Ok(StreamEvent::Finish(FinishReason::Length))) => {
                     st.saw_length = true;
                     st.pending_calls.clear();
-                    st.queued.push_back(Ok((FINISH_LENGTH_MARKER.to_string(), false)));
+                    st.queued
+                        .push_back(Ok((FINISH_LENGTH_MARKER.to_string(), false)));
                 }
                 Some(Ok(StreamEvent::Finish(_))) => {
                     if !st.pending_calls.is_empty() {

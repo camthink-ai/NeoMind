@@ -77,15 +77,24 @@ impl TurnLoadedSkills {
     }
 
     /// Keys of full (unmasked) skill guide bodies present in `messages`.
-    pub fn visible_guide_keys(messages: &[crate::agent::types::AgentMessage]) -> HashSet<SkillLoadKey> {
+    pub fn visible_guide_keys(
+        messages: &[crate::agent::types::AgentMessage],
+    ) -> HashSet<SkillLoadKey> {
         messages
             .iter()
             .filter(|m| m.role == "tool" && m.tool_call_name.as_deref() == Some("skill"))
             .filter_map(|m| serde_json::from_str::<Value>(m.content.as_ref()).ok())
-            .filter(|v| v.get("guide").and_then(|g| g.as_str()).is_some_and(|g| !g.is_empty()))
+            .filter(|v| {
+                v.get("guide")
+                    .and_then(|g| g.as_str())
+                    .is_some_and(|g| !g.is_empty())
+            })
             .filter_map(|v| {
                 let id = v.get("id")?.as_str()?.to_string();
-                let section = v.get("section").and_then(|s| s.as_str()).map(str::to_string);
+                let section = v
+                    .get("section")
+                    .and_then(|s| s.as_str())
+                    .map(str::to_string);
                 Some((id, section))
             })
             .collect()
@@ -1803,7 +1812,8 @@ mod tests {
         assert!(tracker.contains("dashboard-management", None));
 
         // Guide replaced by a compact reference -> tracker forgets it.
-        let compact = serde_json::json!({"id": "dashboard-management", "already_loaded": true}).to_string();
+        let compact =
+            serde_json::json!({"id": "dashboard-management", "already_loaded": true}).to_string();
         let masked = vec![AgentMessage::tool_result("skill", &compact)];
         tracker.retain_visible(&TurnLoadedSkills::visible_guide_keys(&masked));
         assert!(!tracker.contains("dashboard-management", None));
@@ -1944,8 +1954,14 @@ mod tests {
             .await
             .unwrap();
         let hint = search_out.data["hint"].as_str().unwrap_or("");
-        assert!(hint.contains("action='create'"), "expected create redirect in hint: {hint}");
-        assert!(hint.contains("extension-development"), "expected extension-dev warning in hint: {hint}");
+        assert!(
+            hint.contains("action='create'"),
+            "expected create redirect in hint: {hint}"
+        );
+        assert!(
+            hint.contains("extension-development"),
+            "expected extension-dev warning in hint: {hint}"
+        );
 
         let created = tool
             .execute(serde_json::json!({
@@ -1954,7 +1970,10 @@ mod tests {
             }))
             .await
             .unwrap();
-        assert!(created.success, "expected user skill create to succeed: {created:?}");
+        assert!(
+            created.success,
+            "expected user skill create to succeed: {created:?}"
+        );
         assert_eq!(created.data["id"], "weather-query");
     }
 }

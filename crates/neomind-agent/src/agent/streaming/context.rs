@@ -175,7 +175,10 @@ fn looks_like_failed_tool_observation(body: &str) -> bool {
         return true;
     }
     if let Ok(v) = serde_json::from_str::<serde_json::Value>(body.trim()) {
-        if v.get("exit_code").and_then(|c| c.as_i64()).is_some_and(|c| c != 0) {
+        if v.get("exit_code")
+            .and_then(|c| c.as_i64())
+            .is_some_and(|c| c != 0)
+        {
             return true;
         }
         if v.get("success").and_then(|s| s.as_bool()) == Some(false) {
@@ -357,11 +360,16 @@ pub(crate) fn apply_reversible_observation_masking_with_opts(
     let skill_floor = protected_skill_floor(messages, clamped_start, messages.len(), 2);
     let mut total_masked = 0usize;
     if *mask_up_to > clamped_start {
-        for idx in clamped_start..*mask_up_to {
-            if is_protected_skill_observation(&messages[idx], idx, skill_floor) {
+        for (idx, msg) in messages
+            .iter_mut()
+            .enumerate()
+            .take(*mask_up_to)
+            .skip(clamped_start)
+        {
+            if is_protected_skill_observation(msg, idx, skill_floor) {
                 continue;
             }
-            if mask_single_tool_observation(&mut messages[idx], cache) {
+            if mask_single_tool_observation(msg, cache) {
                 total_masked += 1;
             }
         }
@@ -381,16 +389,21 @@ pub(crate) fn apply_reversible_observation_masking_with_opts(
         let mut tokens = tokens_after_existing;
         let mut newly_masked = 0usize;
         let mut last_masked: Option<usize> = None;
-        for idx in batch_start..protect_from {
+        for (idx, msg) in messages
+            .iter_mut()
+            .enumerate()
+            .take(protect_from)
+            .skip(batch_start)
+        {
             if tokens <= low_watermark {
                 break;
             }
-            if is_protected_skill_observation(&messages[idx], idx, skill_floor) {
+            if is_protected_skill_observation(msg, idx, skill_floor) {
                 continue;
             }
-            let before = estimate_message_tokens_for_replay(&messages[idx], replay_reasoning);
-            if mask_single_tool_observation(&mut messages[idx], cache) {
-                let after = estimate_message_tokens_for_replay(&messages[idx], replay_reasoning);
+            let before = estimate_message_tokens_for_replay(msg, replay_reasoning);
+            if mask_single_tool_observation(msg, cache) {
+                let after = estimate_message_tokens_for_replay(msg, replay_reasoning);
                 tokens = tokens.saturating_sub(before).saturating_add(after);
                 newly_masked += 1;
                 last_masked = Some(idx);
@@ -3405,8 +3418,18 @@ mod tests {
     #[test]
     fn obs_mask_abs_cap_defaults_to_window_and_respects_override() {
         // No fixed per-model cap: the watermark follows the opened window.
-        for model in ["sparkx2.6-1.7b", "qwen3.5:4b", "qwen2.5-14b-instruct", "qwen3-32b", "claude-sonnet-4-6"] {
-            assert_eq!(obs_mask_abs_cap_for_model_with_env(model, None), None, "{model}");
+        for model in [
+            "sparkx2.6-1.7b",
+            "qwen3.5:4b",
+            "qwen2.5-14b-instruct",
+            "qwen3-32b",
+            "claude-sonnet-4-6",
+        ] {
+            assert_eq!(
+                obs_mask_abs_cap_for_model_with_env(model, None),
+                None,
+                "{model}"
+            );
         }
         assert_eq!(
             obs_mask_abs_cap_for_model_with_env("sparkx2.6-1.7b", Some("6000")),
@@ -3434,25 +3457,48 @@ mod tests {
         let big = "METRIC_DUMP ".repeat(900); // ~2.7K tokens each
         let mut messages = vec![AgentMessage::user("u1")];
         for i in 0..8 {
-            messages.push(AgentMessage::assistant(&format!("a{i}")));
+            messages.push(AgentMessage::assistant(format!("a{i}")));
             messages.push(AgentMessage::tool_result("shell", &big));
         }
-        let total: usize = messages.iter().map(|m| estimate_message_tokens_for_replay(m, false)).sum();
+        let total: usize = messages
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, false))
+            .sum();
         // Budget so that the window is just over the high watermark.
         let budget = (total * 100) / 90;
         let (_, low) = masking_watermarks(budget, None);
         let mut up_to = 0;
         let masked = apply_reversible_observation_masking_with_opts(
-            &mut messages, 0, &mut up_to, budget, 2, &mut cache, false, None,
+            &mut messages,
+            0,
+            &mut up_to,
+            budget,
+            2,
+            &mut cache,
+            false,
+            None,
         );
         assert!(masked >= 1, "expected at least one fold");
-        let after: usize = messages.iter().map(|m| estimate_message_tokens_for_replay(m, false)).sum();
-        assert!(after <= low, "should fold down to low watermark: after={after} low={low}");
+        let after: usize = messages
+            .iter()
+            .map(|m| estimate_message_tokens_for_replay(m, false))
+            .sum();
+        assert!(
+            after <= low,
+            "should fold down to low watermark: after={after} low={low}"
+        );
         // Oldest folds first; the newest outputs stay verbatim (not an all-at-once batch).
         assert!(messages[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
         assert!(!messages[12].content.starts_with(MASKED_OBSERVATION_PREFIX));
         assert!(!messages[16].content.starts_with(MASKED_OBSERVATION_PREFIX));
-        assert_eq!(up_to, (0..messages.len()).rev().find(|&i| messages[i].content.starts_with(MASKED_OBSERVATION_PREFIX)).unwrap() + 1);
+        assert_eq!(
+            up_to,
+            (0..messages.len())
+                .rev()
+                .find(|&i| messages[i].content.starts_with(MASKED_OBSERVATION_PREFIX))
+                .unwrap()
+                + 1
+        );
     }
 
     #[test]
@@ -3471,15 +3517,26 @@ mod tests {
             AgentMessage::tool_result("skill", &guide),
         ];
         for i in 0..6 {
-            messages.push(AgentMessage::assistant(&format!("explore {i}")));
+            messages.push(AgentMessage::assistant(format!("explore {i}")));
             messages.push(AgentMessage::tool_result("shell", &big));
         }
         let mut up_to = 0;
         let masked = apply_reversible_observation_masking_with_opts(
-            &mut messages, 0, &mut up_to, 6_000, 2, &mut cache, false, None,
+            &mut messages,
+            0,
+            &mut up_to,
+            6_000,
+            2,
+            &mut cache,
+            false,
+            None,
         );
         assert!(masked >= 1);
-        assert_eq!(messages[2].content.as_ref(), guide, "current-turn skill guide must stay intact");
+        assert_eq!(
+            messages[2].content.as_ref(),
+            guide,
+            "current-turn skill guide must stay intact"
+        );
         assert!(messages[4].content.starts_with(MASKED_OBSERVATION_PREFIX));
     }
 
@@ -3528,7 +3585,10 @@ mod tests {
             false,
             Some(14_000),
         );
-        assert!(count_capped >= 2, "expected small-model abs cap to fold early, got {count_capped}");
+        assert!(
+            count_capped >= 2,
+            "expected small-model abs cap to fold early, got {count_capped}"
+        );
         assert!(messages[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
     }
 

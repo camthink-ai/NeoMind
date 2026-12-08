@@ -576,10 +576,7 @@ pub(crate) fn build_rknn3_args(cfg: &LlamaServerConfig, rk: &Rknn3LaunchFiles) -
     // librknn3_api_rkcp's SAVE_CHECKPOINT leaks host RAM per checkpoint, and
     // neomind-rkllm-server v0.5.1+ automatically disables checkpoints there
     // only when `--ckpt-interval` is omitted.
-    args.extend([
-        "--default-max-tokens".into(),
-        "4096".into(),
-    ]);
+    args.extend(["--default-max-tokens".into(), "4096".into()]);
     args
 }
 

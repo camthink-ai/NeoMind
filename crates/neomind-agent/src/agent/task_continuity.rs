@@ -2981,7 +2981,10 @@ pub fn is_authorize_new_operation_phrase(text: &str) -> bool {
 /// True when the user's message is a short continuation prompt (e.g. `"继续"`,
 /// `"continue"`, `"接着"`, `"resume"`).
 pub(crate) fn is_continuation_phrase(text: &str) -> bool {
-    matches!(parse_user_user_directive_continue(text), Some(TaskDirective::Continue))
+    matches!(
+        parse_user_user_directive_continue(text),
+        Some(TaskDirective::Continue)
+    )
 }
 
 fn parse_user_user_directive_continue(text: &str) -> Option<TaskDirective> {

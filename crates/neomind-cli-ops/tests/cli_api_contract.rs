@@ -1433,8 +1433,18 @@ async fn device_types_list_compact_and_full_contract() {
         .expect("list_device_types full");
     assert!(full.success);
     let full_data = data(&full);
-    assert_eq!(full_data["device_types"][0]["metrics"].as_array().map(|a| a.len()), Some(2));
-    assert_eq!(full_data["device_types"][0]["commands"].as_array().map(|a| a.len()), Some(1));
+    assert_eq!(
+        full_data["device_types"][0]["metrics"]
+            .as_array()
+            .map(|a| a.len()),
+        Some(2)
+    );
+    assert_eq!(
+        full_data["device_types"][0]["commands"]
+            .as_array()
+            .map(|a| a.len()),
+        Some(1)
+    );
 
     let reqs = finish(stop, thread);
     assert_eq!(reqs.len(), 2);

@@ -2221,7 +2221,8 @@ pub async fn models_handler(
     }
     let cfg = BuiltinConfig::from_env();
     let main_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.port) / (1024 * 1024);
-    let companion_rss_mb = super::server::live_llama_rss_bytes_on_port(cfg.vlm_port) / (1024 * 1024);
+    let companion_rss_mb =
+        super::server::live_llama_rss_bytes_on_port(cfg.vlm_port) / (1024 * 1024);
     let host_hw = detect_host_hardware();
     let active_rknn3 = super::runtime_manager::effective_variant() == RuntimeVariant::Rknn3;
     let active_format = if active_rknn3 {

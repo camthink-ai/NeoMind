@@ -903,23 +903,25 @@ impl CloudRuntime {
         // Fallback: recover tool calls that leaked into content as XML when the
         // upstream parser (e.g. llama.cpp fork) failed to populate `tool_calls`.
         // See `parse_xml_tool_calls` for the cause.
-        let native_tool_calls =
-            if !truncated_finish && native_tool_calls.is_none() && response_text.contains("<tool_call>") {
-                let parsed = Self::parse_xml_tool_calls(&response_text);
-                if !parsed.is_empty() {
-                    tracing::debug!(
-                        "OpenAI: recovered {} tool call(s) from content XML fallback",
-                        parsed.len()
-                    );
-                    let json_str = serde_json::to_string(&parsed).unwrap_or_default();
-                    response_text.push_str(&json_str);
-                    Some(parsed)
-                } else {
-                    None
-                }
+        let native_tool_calls = if !truncated_finish
+            && native_tool_calls.is_none()
+            && response_text.contains("<tool_call>")
+        {
+            let parsed = Self::parse_xml_tool_calls(&response_text);
+            if !parsed.is_empty() {
+                tracing::debug!(
+                    "OpenAI: recovered {} tool call(s) from content XML fallback",
+                    parsed.len()
+                );
+                let json_str = serde_json::to_string(&parsed).unwrap_or_default();
+                response_text.push_str(&json_str);
+                Some(parsed)
             } else {
-                native_tool_calls
-            };
+                None
+            }
+        } else {
+            native_tool_calls
+        };
 
         let mut thinking = choice.message.reasoning_content.unwrap_or_default();
         thinking.push_str(&repaired_thinking);
@@ -1198,7 +1200,11 @@ impl CloudRuntime {
                 Some(stream_header_timeout()),
                 crate::llm_backends::backends::DEFAULT_STREAM_RETRY_BACKOFFS,
                 || tx.is_closed(),
-                |_| futures::future::ready(crate::llm_backends::backends::Loading503Outcome::NotLoading),
+                |_| {
+                    futures::future::ready(
+                        crate::llm_backends::backends::Loading503Outcome::NotLoading,
+                    )
+                },
             )
             .await;
 
@@ -1530,7 +1536,11 @@ impl CloudRuntime {
                 Some(stream_header_timeout()),
                 crate::llm_backends::backends::DEFAULT_STREAM_RETRY_BACKOFFS,
                 || tx.is_closed(),
-                |_| futures::future::ready(crate::llm_backends::backends::Loading503Outcome::NotLoading),
+                |_| {
+                    futures::future::ready(
+                        crate::llm_backends::backends::Loading503Outcome::NotLoading,
+                    )
+                },
             )
             .await;
 
@@ -1638,9 +1648,11 @@ impl CloudRuntime {
                                                             {
                                                                 if !thinking.is_empty() {
                                                                     let _ = tx
-                                                                        .send(Ok(StreamEvent::Thinking(
-                                                                            thinking.clone(),
-                                                                        )))
+                                                                        .send(Ok(
+                                                                            StreamEvent::Thinking(
+                                                                                thinking.clone(),
+                                                                            ),
+                                                                        ))
                                                                         .await;
                                                                 }
                                                             }
