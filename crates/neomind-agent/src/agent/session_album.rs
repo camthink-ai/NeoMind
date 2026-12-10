@@ -105,7 +105,7 @@ fn scan_durable_urls_in_text(text: &str, out: &mut Vec<String>) {
     }
 }
 
-fn looks_like_failed_json_fragment(s: &str) -> bool {
+pub(crate) fn looks_like_failed_json_fragment(s: &str) -> bool {
     let mut search_from = 0usize;
     while let Some(rel) = s[search_from..].find("\"success\"") {
         let after_key = s[search_from + rel + "\"success\"".len()..].trim_start();

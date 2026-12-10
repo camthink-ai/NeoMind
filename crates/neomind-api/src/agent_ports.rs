@@ -609,7 +609,10 @@ impl HostLlmPort {
                     && !tool_defs.is_empty()
                     && (output.text.trim().is_empty()
                         || looks_like_leaked_tool_invocation(&output.text, &tool_name_map)
-                        || neomind_agent::narration_guard::is_repetitive_output_loop(&output.text))
+                        || (!looks_like_valid_json_document(&output.text)
+                            && neomind_agent::narration_guard::is_repetitive_output_loop(
+                                &output.text,
+                            )))
                 {
                     tracing::warn!(
                         round,
@@ -656,9 +659,10 @@ impl HostLlmPort {
                                     &out.text,
                                     &tool_name_map,
                                 )
-                                && !neomind_agent::narration_guard::is_repetitive_output_loop(
-                                    &out.text,
-                                ) =>
+                                && (looks_like_valid_json_document(&out.text)
+                                    || !neomind_agent::narration_guard::is_repetitive_output_loop(
+                                        &out.text,
+                                    )) =>
                         {
                             final_text = out.text;
                             break;
@@ -1002,12 +1006,45 @@ impl HostLlmPort {
             final_text = output.text;
         }
 
-        let clean_final = neomind_agent::narration_guard::trim_repetitive_loop_tail(&final_text);
+        let clean_final = sanitize_agent_final_text(&final_text);
         Ok(LlmResponse {
             text: clean_final.clone(),
             alert_criteria_met: alert_from_model_text(&clean_final),
             tool_calls: recorded_tool_calls,
         })
+    }
+}
+
+pub(crate) fn looks_like_valid_json_document(text: &str) -> bool {
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    if (trimmed.starts_with('{') || trimmed.starts_with('['))
+        && serde_json::from_str::<serde_json::Value>(trimmed).is_ok()
+    {
+        return true;
+    }
+    // Also handle single fenced ```json ... ``` blocks
+    if let Some(rest) = trimmed
+        .strip_prefix("```json")
+        .or_else(|| trimmed.strip_prefix("```JSON"))
+        .or_else(|| trimmed.strip_prefix("```"))
+    {
+        if let Some(inner) = rest.strip_suffix("```") {
+            let candidate = inner.trim();
+            return (candidate.starts_with('{') || candidate.starts_with('['))
+                && serde_json::from_str::<serde_json::Value>(candidate).is_ok();
+        }
+    }
+    false
+}
+
+pub(crate) fn sanitize_agent_final_text(text: &str) -> String {
+    if looks_like_valid_json_document(text) {
+        text.to_string()
+    } else {
+        neomind_agent::narration_guard::trim_repetitive_loop_tail(text)
     }
 }
 
@@ -2827,5 +2864,32 @@ mod tests {
             .expect_err("failing webhook must surface Delivery error");
         assert!(err.to_string().contains("delivery failed"), "err={err}");
         assert!(hits_bad.load(AtomicOrdering::SeqCst) >= 1);
+    }
+
+    #[test]
+    fn pretty_printed_multi_device_json_report_is_never_truncated_as_loop() {
+        let items: Vec<serde_json::Value> = (1..=6)
+            .map(|i| {
+                serde_json::json!({
+                    "id": format!("sensor-{i}"),
+                    "status": "online",
+                    "battery_ok": true,
+                    "temperature_status": "normal",
+                })
+            })
+            .collect();
+        let report = serde_json::to_string_pretty(&serde_json::json!({
+            "devices": items,
+            "summary": "All sensors nominal",
+            "alert": true,
+        }))
+        .unwrap();
+        assert!(looks_like_valid_json_document(&report));
+        let sanitized = sanitize_agent_final_text(&report);
+        assert_eq!(sanitized, report);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&sanitized).expect("pretty-printed JSON must stay parseable");
+        assert_eq!(parsed["devices"].as_array().map(Vec::len), Some(6));
+        assert_eq!(parsed["alert"], serde_json::json!(true));
     }
 }

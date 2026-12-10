@@ -438,6 +438,9 @@ route index (including not-yet-schematized endpoints): /api/docs/routes.json."
         crate::handlers::system::upgrade_status_handler,
         // ---- logs ----
         crate::handlers::logs::download_logs_handler,
+        // ---- chat files ----
+        crate::handlers::chat_files::preview_chat_file_handler,
+        crate::handlers::chat_files::download_chat_file_handler,
         // ---- onboarding ----
         crate::handlers::onboarding::get_onboarding_status_handler,
         crate::handlers::onboarding::dismiss_onboarding_handler,
@@ -500,6 +503,7 @@ crate::handlers::dashboards::AddComponentsRequest,
     crate::handlers::devices::ble_provision::BleProvisionRequest,
     crate::handlers::messages::BulkAcknowledgeRequest,
     crate::auth_users::ChangePasswordRequest,
+    crate::handlers::chat_files::ChatFilePreviewResponse,
     crate::handlers::devices::ble_provision::CustomMqttRequest,
     crate::models::AuthorizeNewOperationRequest,
     crate::models::ChatRequest,

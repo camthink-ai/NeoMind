@@ -1436,6 +1436,15 @@ impl CloudRuntime {
                                                         );
                                                         accumulated_tool_calls.clear();
                                                     }
+                                                    let (repaired, visible) =
+                                                        content_filter.finish();
+                                                    emit_filtered_pair(
+                                                        &tx,
+                                                        repaired,
+                                                        visible,
+                                                        Some(&mut accumulated_content),
+                                                    )
+                                                    .await;
                                                     let _ = tx
                                                         .send(Ok(StreamEvent::Finish(
                                                             FinishReason::Length,
@@ -1458,6 +1467,15 @@ impl CloudRuntime {
                                                             false,
                                                         );
                                                     accumulated_tool_calls.clear();
+                                                    let (repaired, visible) =
+                                                        content_filter.finish();
+                                                    emit_filtered_pair(
+                                                        &tx,
+                                                        repaired,
+                                                        visible,
+                                                        Some(&mut accumulated_content),
+                                                    )
+                                                    .await;
                                                     if !tool_calls_json.is_empty() {
                                                         crate::llm_backends::backends::emit_collected_tool_events(
                                                             &tx,
@@ -1477,6 +1495,15 @@ impl CloudRuntime {
                                                             .await;
                                                     }
                                                 } else if finish == Some("stop") {
+                                                    let (repaired, visible) =
+                                                        content_filter.finish();
+                                                    emit_filtered_pair(
+                                                        &tx,
+                                                        repaired,
+                                                        visible,
+                                                        Some(&mut accumulated_content),
+                                                    )
+                                                    .await;
                                                     let _ = tx
                                                         .send(Ok(StreamEvent::Finish(
                                                             FinishReason::Stop,

@@ -2617,3 +2617,76 @@ async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
         }
     }
 }
+
+#[tokio::test]
+async fn without_tools_preserves_tools_with_tool_choice_none_on_llamacpp_and_openai_and_drops_on_ollama(
+) {
+    struct WithoutToolsCaptureRuntime {
+        backend: &'static str,
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for WithoutToolsCaptureRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new(self.backend)
+        }
+        fn model_name(&self) -> &str {
+            if self.backend == "llamacpp" {
+                "sparkx2.6-1.7b"
+            } else {
+                "qwen3.5-plus"
+            }
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.thinking_display = true;
+            caps.function_calling = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "tools_count": input.tools.as_ref().map_or(0, Vec::len),
+                "tool_choice": input.tool_choice,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    for backend in ["llamacpp", "openai", "ollama"] {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+        iface
+            .set_llm(Arc::new(WithoutToolsCaptureRuntime {
+                backend,
+                inner: MockLlmRuntime::new(vec![MockResponse::text("text-only reply")]),
+                requests: requests.clone(),
+            }))
+            .await;
+        iface.set_tool_definitions(vec![tool("shell")]).await;
+
+        drain(iface.chat_stream_without_tools("你好", &[]).await.unwrap()).await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        if backend == "ollama" {
+            assert_eq!(captured[0]["tools_count"], 0, "ollama drops tools");
+            assert!(captured[0]["tool_choice"].is_null());
+        } else {
+            assert_eq!(captured[0]["tools_count"], 1, "{backend} keeps tools");
+            assert_eq!(captured[0]["tool_choice"], "None", "{backend}");
+        }
+    }
+}

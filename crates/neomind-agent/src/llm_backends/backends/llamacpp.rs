@@ -102,7 +102,9 @@ fn apply_thinking_override(
 /// unbuffered first-token streaming; balanced blocks and unclosed opens are
 /// repaired without any hold either way.
 fn think_grace_for_request(req_body: &serde_json::Value) -> usize {
-    if req_body["chat_template_kwargs"]["enable_thinking"] == serde_json::json!(false) {
+    if req_body["chat_template_kwargs"]["enable_thinking"] == serde_json::json!(false)
+        || req_body.get("reasoning_budget") == Some(&serde_json::json!(0))
+    {
         GRACE_CHARS
     } else {
         0
@@ -1375,6 +1377,26 @@ impl LlmRuntime for LlamaCppRuntime {
                                                         );
                                                     accumulated_tool_calls.clear();
                                                     if !tool_calls_json.is_empty() {
+                                                        if !abort_thinking_stall {
+                                                            let (repaired, visible) =
+                                                                content_filter.finish();
+                                                            if !repaired.is_empty() {
+                                                                let _ = tx
+                                                                    .send(Ok(
+                                                                        StreamEvent::Thinking(
+                                                                            repaired,
+                                                                        ),
+                                                                    ))
+                                                                    .await;
+                                                            }
+                                                            if !visible.is_empty() {
+                                                                let _ = tx
+                                                                    .send(Ok(StreamEvent::Text(
+                                                                        visible,
+                                                                    )))
+                                                                    .await;
+                                                            }
+                                                        }
                                                         crate::llm_backends::backends::emit_collected_tool_events(
                                                             &tx,
                                                             &tool_calls_json,
@@ -1386,6 +1408,26 @@ impl LlmRuntime for LlamaCppRuntime {
                                                             )))
                                                             .await;
                                                     } else if bad {
+                                                        if !abort_thinking_stall {
+                                                            let (repaired, visible) =
+                                                                content_filter.finish();
+                                                            if !repaired.is_empty() {
+                                                                let _ = tx
+                                                                    .send(Ok(
+                                                                        StreamEvent::Thinking(
+                                                                            repaired,
+                                                                        ),
+                                                                    ))
+                                                                    .await;
+                                                            }
+                                                            if !visible.is_empty() {
+                                                                let _ = tx
+                                                                    .send(Ok(StreamEvent::Text(
+                                                                        visible,
+                                                                    )))
+                                                                    .await;
+                                                            }
+                                                        }
                                                         let _ = tx
                                                             .send(Ok(StreamEvent::Finish(
                                                                 FinishReason::Length,
@@ -1393,6 +1435,24 @@ impl LlmRuntime for LlamaCppRuntime {
                                                             .await;
                                                     }
                                                 } else if finish == Some("stop") {
+                                                    if !abort_thinking_stall {
+                                                        let (repaired, visible) =
+                                                            content_filter.finish();
+                                                        if !repaired.is_empty() {
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Thinking(
+                                                                    repaired,
+                                                                )))
+                                                                .await;
+                                                        }
+                                                        if !visible.is_empty() {
+                                                            let _ = tx
+                                                                .send(Ok(StreamEvent::Text(
+                                                                    visible,
+                                                                )))
+                                                                .await;
+                                                        }
+                                                    }
                                                     let _ = tx
                                                         .send(Ok(StreamEvent::Finish(
                                                             FinishReason::Stop,

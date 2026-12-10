@@ -105,9 +105,11 @@ async fn process_stream_to_channel(
     const PENDING_SAVE_EVENT_INTERVAL: u32 = 20;
     const PENDING_SAVE_TIME_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
 
-    // P0.3: Create pending stream state for recovery
+    // P0.3: Create pending stream state for recovery with per-turn ownership nonce.
     let session_store = state.agents.session_manager.session_store();
+    let stream_turn_id = uuid::Uuid::new_v4().to_string();
     let mut pending_state = PendingStreamState::new(session_id.clone(), user_message);
+    pending_state.turn_id = Some(stream_turn_id.clone());
     if let Err(e) = session_store.save_pending_stream(&pending_state) {
         tracing::warn!(error = %e, "Failed to save initial pending stream state");
     }
@@ -623,7 +625,8 @@ async fn process_stream_to_channel(
                         }
 
                         // P0.3: Delete pending state on successful completion
-                        let _ = session_store.delete_pending_stream(&session_id);
+                        let _ = session_store
+                            .delete_pending_stream_if_turn(&session_id, &stream_turn_id);
 
                         // Background chat memory extraction — the main web UI
                         // streams over THIS path, not the HTTP handler; without
@@ -985,7 +988,7 @@ async fn process_stream_to_channel(
             Ok(None) => {
                 // Stream ended naturally
                 tracing::debug!("Stream ended naturally (total events: {})", event_count);
-                let _ = session_store.delete_pending_stream(&session_id);
+                let _ = session_store.delete_pending_stream_if_turn(&session_id, &stream_turn_id);
                 // Send End event if not already sent
                 if !end_event_sent {
                     let end_json = json!({
@@ -1006,7 +1009,7 @@ async fn process_stream_to_channel(
                     "Stream timeout after {:?} - cleaning up pending state",
                     stream_timeout
                 );
-                let _ = session_store.delete_pending_stream(&session_id);
+                let _ = session_store.delete_pending_stream_if_turn(&session_id, &stream_turn_id);
 
                 // Do NOT session-wide abandon here: that would clear sibling
                 // streams' Running leases. Owner-scoped StreamLeaseGuard fires

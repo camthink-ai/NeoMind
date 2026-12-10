@@ -1196,6 +1196,9 @@ pub struct LargeDataCache {
     /// Deterministic `obs_*` keys already archived in this session, so evicted
     /// older observations are not endlessly re-inserted on subsequent rounds.
     archived_obs_keys: std::collections::HashSet<String>,
+    /// History of `edited_image` outputs stored in this session (bounded) so
+    /// viewing/inspecting any earlier edit never overwrites `source_image`.
+    edited_image_refs: Vec<String>,
 }
 
 /// One character window of a cached blob, read back via
@@ -1650,10 +1653,11 @@ impl LargeDataCache {
         if !supported_ref {
             return;
         }
-        if self
-            .entries
-            .get("edited_image")
-            .is_some_and(|e| e.data == trimmed)
+        if self.edited_image_refs.iter().any(|r| r == trimmed)
+            || self
+                .entries
+                .get("edited_image")
+                .is_some_and(|e| e.data == trimmed)
         {
             return;
         }
@@ -1690,6 +1694,13 @@ impl LargeDataCache {
         let trimmed = url.trim();
         if !trimmed.starts_with("/api/images/") {
             return;
+        }
+        const MAX_EDITED_IMAGE_REFS: usize = 32;
+        if !self.edited_image_refs.iter().any(|r| r == trimmed) {
+            if self.edited_image_refs.len() >= MAX_EDITED_IMAGE_REFS {
+                self.edited_image_refs.remove(0);
+            }
+            self.edited_image_refs.push(trimmed.to_string());
         }
         let cached = CachedLargeResult {
             content_type: Self::detect_content_type(trimmed),

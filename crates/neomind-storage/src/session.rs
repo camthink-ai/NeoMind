@@ -372,6 +372,10 @@ pub struct PendingStreamState {
     /// prior completed rounds' thinking.
     #[serde(default, skip_serializing_if = "is_zero_usize")]
     pub thinking_committed_len: usize,
+    /// Per-turn correlation ID so a late cleanup task from an earlier stream
+    /// never deletes a newer turn's active pending state on the same session.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
 }
 
 fn is_zero_usize(v: &usize) -> bool {
@@ -443,6 +447,7 @@ impl PendingStreamState {
             round_contents: None,
             current_round: 1,
             thinking_committed_len: 0,
+            turn_id: None,
         }
     }
 
@@ -1486,6 +1491,39 @@ impl SessionStore {
                 }
             };
             table.remove(session_id)?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Delete the pending stream state only if its stored `turn_id` matches `turn_id`.
+    /// Prevents a slow cleanup from wiping a newer turn's active stream state.
+    pub fn delete_pending_stream_if_turn(
+        &self,
+        session_id: &str,
+        turn_id: &str,
+    ) -> Result<(), Error> {
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = match write_txn.open_table(PENDING_STREAM_TABLE) {
+                Ok(t) => t,
+                Err(e) => {
+                    let error_msg = e.to_string();
+                    if error_msg.contains("does not exist") || error_msg.contains("Table") {
+                        return Ok(());
+                    }
+                    return Err(Error::Storage(format!("Redb table error: {}", e)));
+                }
+            };
+            let matches = match table.get(session_id)? {
+                Some(guard) => serde_json::from_slice::<PendingStreamState>(&guard.value())
+                    .map(|s| s.turn_id.as_deref() == Some(turn_id))
+                    .unwrap_or(false),
+                None => false,
+            };
+            if matches {
+                table.remove(session_id)?;
+            }
         }
         write_txn.commit()?;
         Ok(())

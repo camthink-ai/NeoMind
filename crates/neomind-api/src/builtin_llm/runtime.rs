@@ -345,60 +345,57 @@ pub(crate) async fn install_runtime(
 
     RUNTIME_DL_ACTIVE.store(true, Ordering::SeqCst);
     // Fresh cache for the primary archive; a cudart bundle (if any) then
-    // extracts INTO it without wiping.
+    // extracts INTO it without wiping. For Jetson/Rknn3 (single tarball without
+    // cudart bundle), exec-check in staging BEFORE promoting `cache_dir` so a
+    // concurrent fast-path caller never observes an unverified binary.
     let bin_name = runtime_bin_name_for_variant(variant);
-    let result = download_runtime_for_bin(
-        &url,
-        &cache_dir,
-        llama_asset_is_zip(asset),
-        true,
-        expected_sha,
-        bin_name,
-        on_progress,
-    )
-    .await;
+    let needs_pre_promote_exec = matches!(variant, RuntimeVariant::Jetson | RuntimeVariant::Rknn3)
+        && llama_cudart_url_tagged(tag, asset).is_none();
+    let result = if needs_pre_promote_exec {
+        download_runtime_for_bin_staged_check(
+            &url,
+            &cache_dir,
+            llama_asset_is_zip(asset),
+            expected_sha,
+            bin_name,
+            on_progress,
+        )
+        .await
+    } else {
+        download_runtime_for_bin(
+            &url,
+            &cache_dir,
+            llama_asset_is_zip(asset),
+            true,
+            expected_sha,
+            bin_name,
+            on_progress,
+        )
+        .await
+    };
     let result = match result {
         Ok(bin) => match llama_cudart_url_tagged(tag, asset) {
             // CUDA builds dlopen cudart/cublas DLLs — the bundle puts them
             // next to llama-server.exe so a driver-only host just works.
             Some(cudart_url) => {
                 match download_runtime(&cudart_url, &cache_dir, true, false, None, None).await {
-                    Ok(_) => {
-                        // A CUDA build with no (or too old) NVIDIA driver
-                        // fails to load cudart/cublas DLLs — detect that HERE
-                        // with a fast `--version` exec so the caller can fall
-                        // back to CPU, instead of dying at first spawn.
-                        match exec_check(&bin).await {
-                            Ok(()) => {
-                                let _ =
-                                    std::fs::write(cache_dir.join(llama_cudart_marker()), b"ok");
-                                Ok(bin)
-                            }
-                            Err(e) => Err(format!("CUDA runtime exec check failed: {e}")),
+                    Ok(_) => match exec_check(&bin).await {
+                        Ok(()) => {
+                            let _ = std::fs::write(cache_dir.join(llama_cudart_marker()), b"ok");
+                            Ok(bin)
                         }
-                    }
+                        Err(e) => Err(format!("CUDA runtime exec check failed: {e}")),
+                    },
                     Err(e) => Err(e),
                 }
             }
             None => {
-                // Our Jetson and RKNN3 builds deserve the same exec sanity gate as
-                // CUDA — catch a broken download at install time, not spawn.
-                if matches!(variant, RuntimeVariant::Jetson | RuntimeVariant::Rknn3) {
-                    exec_check(&bin).await.map(|_| bin.clone()).map_err(|e| {
-                        format!(
-                            "{variant:?} runtime exec check failed (SHA matched but the binary \
-                                 does not run — build/runtime mismatch): {e}"
-                        )
-                    })
-                } else if variant == RuntimeVariant::Cuda {
+                if variant == RuntimeVariant::Cuda {
                     // Our linux-x64 CUDA tarball bundles the CUDA runtime
                     // libs, so there is no cudart bundle to download — but
                     // `cache_complete` requires the marker for the Cuda
                     // variant, so exec-check (broken download / immediate
-                    // loader failure) and stamp it. A driverless host can
-                    // still pass --version (CUDA inits lazily); that failure
-                    // surfaces at first spawn and degrades to CPU via the
-                    // caller's fallback.
+                    // loader failure) and stamp it.
                     exec_check(&bin)
                         .await
                         .map(|_| {
@@ -458,12 +455,18 @@ impl Drop for TempDirGuard {
 /// Extract an archive into a staging sibling directory and atomically rename into `cache_dir`.
 /// Any failure (archive traversal/symlink rejection, missing binary, chmod error) cleans up the
 /// staging directory automatically and never leaves a half-installed `cache_dir` on disk.
-pub(crate) fn extract_archive_atomically(
+struct StagedRuntimeExtract {
+    stage_dir: PathBuf,
+    staged_bin: PathBuf,
+    rel_bin: PathBuf,
+}
+
+fn extract_archive_staged(
     archive_path: &Path,
     cache_dir: &Path,
     is_zip: bool,
     bin_name: &str,
-) -> Result<PathBuf, String> {
+) -> Result<(StagedRuntimeExtract, TempDirGuard), String> {
     let stage_parent = cache_dir
         .parent()
         .filter(|p| !p.as_os_str().is_empty())
@@ -473,7 +476,7 @@ pub(crate) fn extract_archive_atomically(
         .map_err(|e| format!("create runtime staging parent: {e}"))?;
     let stage_dir = stage_parent.join(format!(".llama-stage-{}", uuid::Uuid::new_v4().simple()));
     std::fs::create_dir_all(&stage_dir).map_err(|e| format!("create runtime stage dir: {e}"))?;
-    let mut stage_guard = TempDirGuard(Some(stage_dir.clone()));
+    let stage_guard = TempDirGuard(Some(stage_dir.clone()));
 
     extract_archive_file(archive_path, &stage_dir, is_zip).map_err(|e| e.to_string())?;
     let staged_bin = find_runtime_binary_by_name(&stage_dir, bin_name)
@@ -489,14 +492,146 @@ pub(crate) fn extract_archive_atomically(
         .map_err(|e| format!("relativize runtime binary path: {e}"))?
         .to_path_buf();
 
+    Ok((
+        StagedRuntimeExtract {
+            stage_dir,
+            staged_bin,
+            rel_bin,
+        },
+        stage_guard,
+    ))
+}
+
+fn promote_staged_runtime(
+    staged: StagedRuntimeExtract,
+    mut stage_guard: TempDirGuard,
+    cache_dir: &Path,
+) -> Result<PathBuf, String> {
     if cache_dir.exists() {
         std::fs::remove_dir_all(cache_dir)
             .map_err(|e| format!("remove stale runtime cache dir: {e}"))?;
     }
-    std::fs::rename(&stage_dir, cache_dir)
+    std::fs::rename(&staged.stage_dir, cache_dir)
         .map_err(|e| format!("promote staged runtime cache: {e}"))?;
     stage_guard.disarm();
-    Ok(cache_dir.join(rel_bin))
+    Ok(cache_dir.join(staged.rel_bin))
+}
+
+pub(crate) fn extract_archive_atomically(
+    archive_path: &Path,
+    cache_dir: &Path,
+    is_zip: bool,
+    bin_name: &str,
+) -> Result<PathBuf, String> {
+    let (staged, stage_guard) = extract_archive_staged(archive_path, cache_dir, is_zip, bin_name)?;
+    promote_staged_runtime(staged, stage_guard, cache_dir)
+}
+
+async fn download_runtime_for_bin_staged_check(
+    url: &str,
+    cache_dir: &Path,
+    is_zip: bool,
+    expected_sha: Option<&str>,
+    bin_name: &str,
+    on_progress: Option<&mut (dyn FnMut(u64, Option<u64>) + Send)>,
+) -> Result<PathBuf, String> {
+    use futures::StreamExt;
+    use sha2::{Digest, Sha256};
+    use tokio::io::AsyncWriteExt;
+
+    let mut on_progress = on_progress;
+    let client = reqwest::Client::builder()
+        .connect_timeout(RUNTIME_CONNECT_TIMEOUT)
+        .build()
+        .map_err(|e| format!("build runtime download client: {e}"))?;
+    let resp = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| format!("download llama.cpp runtime: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!(
+            "download llama.cpp runtime: HTTP {}",
+            resp.status()
+        ));
+    }
+    if let Some(len) = resp.content_length() {
+        if len > MAX_RUNTIME_ARCHIVE_BYTES {
+            return Err(format!(
+                "download llama.cpp runtime: archive size {len} exceeds {} byte limit",
+                MAX_RUNTIME_ARCHIVE_BYTES
+            ));
+        }
+    }
+    let tmp_dir = cache_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or(cache_dir);
+    std::fs::create_dir_all(tmp_dir).map_err(|e| format!("create runtime temp dir: {e}"))?;
+    let tmp_path = tmp_dir.join(format!(
+        ".llama-runtime-{}.tmp",
+        uuid::Uuid::new_v4().simple()
+    ));
+    let _tmp_guard = TempFileGuard(tmp_path.clone());
+    let mut tmp_file = tokio::io::BufWriter::new(
+        tokio::fs::File::create(&tmp_path)
+            .await
+            .map_err(|e| format!("create runtime temp file: {e}"))?,
+    );
+    let mut stream = resp.bytes_stream();
+    let mut hasher = Sha256::new();
+    let mut downloaded: u64 = 0;
+    loop {
+        let next = tokio::time::timeout(RUNTIME_CHUNK_TIMEOUT, stream.next())
+            .await
+            .map_err(|_| "read llama.cpp runtime: timed out waiting for chunk (60s)".to_string())?;
+        let Some(chunk) = next else { break };
+        let chunk = chunk.map_err(|e| format!("read llama.cpp runtime: {e}"))?;
+        downloaded = downloaded.saturating_add(chunk.len() as u64);
+        if downloaded > MAX_RUNTIME_ARCHIVE_BYTES {
+            return Err(format!(
+                "download llama.cpp runtime: download exceeded {} byte limit",
+                MAX_RUNTIME_ARCHIVE_BYTES
+            ));
+        }
+        hasher.update(&chunk);
+        tmp_file
+            .write_all(&chunk)
+            .await
+            .map_err(|e| format!("write runtime temp file: {e}"))?;
+        if let Some(cb) = on_progress.as_mut() {
+            cb(downloaded, None);
+        }
+    }
+    tmp_file
+        .flush()
+        .await
+        .map_err(|e| format!("flush runtime temp file: {e}"))?;
+    drop(tmp_file);
+    if let Some(want) = expected_sha {
+        let got = hasher
+            .finalize()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        if !got.eq_ignore_ascii_case(want) {
+            return Err(format!(
+                "runtime SHA-256 mismatch: expected {want}, got {got} — refusing to install a tampered/truncated executable"
+            ));
+        }
+    }
+    let archive_path = tmp_path.clone();
+    let out_dir = cache_dir.to_path_buf();
+    let bin_owned = bin_name.to_string();
+    let (staged, stage_guard) = tokio::task::spawn_blocking(move || {
+        extract_archive_staged(&archive_path, &out_dir, is_zip, &bin_owned)
+    })
+    .await
+    .map_err(|e| format!("extract runtime task panicked: {e}"))??;
+    exec_check(&staged.staged_bin).await.map_err(|e| {
+        format!("runtime exec check failed in staging (SHA matched but binary does not run): {e}")
+    })?;
+    promote_staged_runtime(staged, stage_guard, cache_dir)
 }
 
 /// `wipe` clears the cache dir first — true for the primary archive, false
@@ -769,13 +904,16 @@ const MAX_SYMLINK_HOPS: usize = 40;
 /// later entry of the same archive (`.so.1 -> .so.1.2.0` ordered before the
 /// real file) is not mistaken for an unsafe chain, while a chain that escapes
 /// through not-yet-created links is still rejected.
+const MAX_SYMLINK_STEPS: usize = 256;
+
 fn validate_tar_link_target(
     canonical_out: &Path,
     dest_parent: &Path,
     target: &Path,
     links: &std::collections::HashMap<PathBuf, PathBuf>,
 ) -> anyhow::Result<()> {
-    resolve_tar_link_target(canonical_out, dest_parent, target, links, 0).map(|_| ())
+    let mut steps = 0usize;
+    resolve_tar_link_target(canonical_out, dest_parent, target, links, 0, &mut steps).map(|_| ())
 }
 
 /// Resolve `target` (relative to the real dir `dest_parent`) the way the
@@ -787,10 +925,18 @@ fn resolve_tar_link_target(
     target: &Path,
     links: &std::collections::HashMap<PathBuf, PathBuf>,
     hops: usize,
+    steps: &mut usize,
 ) -> anyhow::Result<PathBuf> {
     if target.is_absolute() {
         anyhow::bail!(
             "unsafe absolute link target in tar archive: {}",
+            target.display()
+        );
+    }
+    *steps += 1;
+    if *steps > MAX_SYMLINK_STEPS {
+        anyhow::bail!(
+            "symlink resolution step limit exceeded in tar archive: {}",
             target.display()
         );
     }
@@ -822,7 +968,8 @@ fn resolve_tar_link_target(
                         .parent()
                         .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?
                         .to_path_buf();
-                    resolved = resolve_tar_link_target(canonical_out, &dir, next, links, hops + 1)?;
+                    resolved =
+                        resolve_tar_link_target(canonical_out, &dir, next, links, hops + 1, steps)?;
                 } else if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
                     if meta.file_type().is_symlink() {
                         // Left by an earlier extraction into this dir (not from
@@ -876,53 +1023,51 @@ fn create_tar_symlinks(canonical_out: &Path, links: &[(PathBuf, PathBuf)]) -> an
     // `(link path, real parent dir)` of the links created below.
     #[cfg(unix)]
     let mut created: Vec<(PathBuf, PathBuf)> = Vec::new();
-    for (clean, target) in links {
-        let dest = canonical_out.join(clean);
-        let parent = dest
-            .parent()
-            .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?;
-        ensure_no_symlink_escape_ancestors(canonical_out, parent)?;
-        std::fs::create_dir_all(parent)?;
-        let canon_parent = parent.canonicalize()?;
-        if !canon_parent.starts_with(canonical_out) {
-            anyhow::bail!("tar symlink parent escapes output directory");
-        }
-        #[cfg(unix)]
-        if has_symlink_ancestor(canonical_out, parent) {
-            // The link table is keyed by archive path; a link planted under a
-            // symlinked directory would live at another real path, where the
-            // table cannot vouch for what it points at.
-            anyhow::bail!(
-                "symlink entry under a symlinked directory in tar archive: {}",
-                clean.display()
-            );
-        }
-        validate_tar_link_target(canonical_out, &canon_parent, target, &table)?;
-        #[cfg(unix)]
-        {
-            if std::fs::symlink_metadata(&dest).is_ok_and(|meta| meta.is_dir()) {
+    let res: anyhow::Result<()> = (|| {
+        for (clean, target) in links {
+            let dest = canonical_out.join(clean);
+            let parent = dest
+                .parent()
+                .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?;
+            ensure_no_symlink_escape_ancestors(canonical_out, parent)?;
+            std::fs::create_dir_all(parent)?;
+            let canon_parent = parent.canonicalize()?;
+            if !canon_parent.starts_with(canonical_out) {
+                anyhow::bail!("tar symlink parent escapes output directory");
+            }
+            #[cfg(unix)]
+            if has_symlink_ancestor(canonical_out, parent) {
                 anyhow::bail!(
-                    "tar symlink entry replaces a directory: {}",
+                    "symlink entry under a symlinked directory in tar archive: {}",
                     clean.display()
                 );
             }
-            let _ = std::fs::remove_file(&dest);
-            std::os::unix::fs::symlink(target, &dest)?;
-            created.push((dest, canon_parent));
+            validate_tar_link_target(canonical_out, &canon_parent, target, &table)?;
+            #[cfg(unix)]
+            {
+                if std::fs::symlink_metadata(&dest).is_ok_and(|meta| meta.is_dir()) {
+                    anyhow::bail!(
+                        "tar symlink entry replaces a directory: {}",
+                        clean.display()
+                    );
+                }
+                let _ = std::fs::remove_file(&dest);
+                std::os::unix::fs::symlink(target, &dest)?;
+                created.push((dest, canon_parent));
+            }
         }
-    }
-    // The table is keyed by archive path, which a case- or unicode-variant
-    // spelling of the same directory can sidestep on some filesystems: judge
-    // the finished layout from disk alone, and leave no link behind if that
-    // disagrees.
+        #[cfg(unix)]
+        verify_tar_links_on_disk(canonical_out, &created)?;
+        Ok(())
+    })();
     #[cfg(unix)]
-    if let Err(e) = verify_tar_links_on_disk(canonical_out, &created) {
+    if let Err(e) = res {
         for (dest, _) in &created {
             let _ = std::fs::remove_file(dest);
         }
         return Err(e);
     }
-    Ok(())
+    res
 }
 
 /// Whether any directory between `canonical_out` (exclusive) and `dest`

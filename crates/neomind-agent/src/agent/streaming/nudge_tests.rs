@@ -488,10 +488,14 @@ async fn text_path_opt_in_behavioral_guards_still_recover_tool_call() {
 /// nudge call, the reply itself persisted as the final message.
 #[tokio::test]
 async fn complete_reply_with_tail_politeness_closing_never_enters_round_two() {
-    let incident_reply = format!(
-        "你好！我是 NeoMind，一个驻扎在 IoT 边缘平台上的 AI 工程师助手。我可以帮你处理以下工作：{}如果你有具体需求，随时告诉我，我来帮你一步步实现！",
-        "平台操作、设备管理、数据处理、模型调用、系统设置。".repeat(6)
-    );
+    let incident_reply = "你好！我是 NeoMind，一个驻扎在 IoT 边缘平台上的 AI 工程师助手。\
+        我可以帮你处理以下工作：1）设备接入与管理，查看在线状态、实时指标、历史趋势和发送控制指令；\
+        2）规则引擎与数据转换，编写告警条件、联动动作和字段映射脚本；\
+        3）AI Agent 编排，配置定时巡检、事件触发任务和异常通知渠道；\
+        4）可视化仪表盘与扩展管理，安装推理组件、构建监控看板并分析图片数据；\
+        5）本地模型与系统设置，排查网络状态、查看诊断日志并沉淀可复用技能。\
+        如果你有具体需求，随时告诉我，我来帮你一步步实现！"
+        .to_string();
     assert!(incident_reply.chars().count() > 200);
     let rt = MockLlmRuntime::new(vec![MockResponse::text(incident_reply.clone())]);
     let (iface, state, registry) = harness(&rt);

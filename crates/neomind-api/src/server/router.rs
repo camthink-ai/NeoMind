@@ -428,15 +428,6 @@ pub fn create_router_with_state(state: ServerState) -> Router {
         .route("/api/skills", get(skills::list_skills_handler))
         .route("/api/skills/match", post(skills::match_skills_handler))
         .route("/api/skills/:id", get(skills::get_skill_handler))
-        // === Chat Workspace Files (read-only preview & download) ===
-        .route(
-            "/api/chat-files/preview",
-            get(chat_files::preview_chat_file_handler),
-        )
-        .route(
-            "/api/chat-files/download",
-            get(chat_files::download_chat_file_handler),
-        )
         // === Extension runtime read & invocation operations ===
         .route(
             "/api/extensions/:id/descriptor",
@@ -1085,6 +1076,15 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             Router::new()
                 // Diagnostic log archive download (admin-only)
                 .route("/api/logs/download", get(logs::download_logs_handler))
+                // Chat workspace files (admin-only: exposes host data_dir / allowed dirs)
+                .route(
+                    "/api/chat-files/preview",
+                    get(chat_files::preview_chat_file_handler),
+                )
+                .route(
+                    "/api/chat-files/download",
+                    get(chat_files::download_chat_file_handler),
+                )
                 // Auth API key management (admin-only)
                 .route("/api/auth/keys", get(auth_handlers::list_keys_handler))
                 .route("/api/auth/keys", post(auth_handlers::create_key_handler))
@@ -1816,7 +1816,7 @@ mod rbac_tests {
             StatusCode::OK
         );
 
-        // Chat workspace file endpoints require authentication and enforce internal denylist.
+        // Chat workspace file endpoints require Admin role and enforce internal denylist.
         assert_eq!(
             send_req(
                 &app,
@@ -1837,18 +1837,44 @@ mod rbac_tests {
             .await,
             StatusCode::UNAUTHORIZED
         );
+        for non_admin_tok in [&user_tok, &viewer_tok] {
+            for path in [
+                "/api/chat-files/preview?path=a.txt",
+                "/api/chat-files/download?path=a.txt",
+                "/api/chat-files/preview?path=logs/neomind.log",
+                "/api/chat-files/download?path=logs/neomind.log",
+            ] {
+                assert_eq!(
+                    send_req(&app, Method::GET, path, Some(non_admin_tok)).await,
+                    StatusCode::FORBIDDEN,
+                    "Non-admin token must be forbidden from {path}"
+                );
+            }
+        }
         for blocked in [
             "/api/chat-files/preview?path=encryption_key",
             "/api/chat-files/preview?path=.jwt_secret",
             "/api/chat-files/preview?path=users.redb",
+            "/api/chat-files/preview?path=logs/neomind.log",
+            "/api/chat-files/preview?path=./tls/missing.crt",
             "/api/chat-files/preview?path=../outside.txt",
         ] {
             assert_eq!(
-                send_req(&app, Method::GET, blocked, Some(&user_tok)).await,
+                send_req(&app, Method::GET, blocked, Some(&admin_tok)).await,
                 StatusCode::FORBIDDEN,
-                "Authenticated user must be forbidden from {blocked}"
+                "Admin must still be forbidden from internal/secret {blocked}"
             );
         }
+        assert_ne!(
+            send_req(
+                &app,
+                Method::GET,
+                "/api/chat-files/preview?path=a.txt",
+                Some(&admin_tok)
+            )
+            .await,
+            StatusCode::FORBIDDEN
+        );
 
         // 4. Admin JWT & wildcard API key pass admin middleware.
         // (`GET /api/im-bridges` returns 503 in test state because IM router isn't started,

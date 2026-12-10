@@ -717,6 +717,7 @@ pub(super) fn drive_react_stream(
         let mut yielded_up_to: usize = 0; // Track how much of buffer has been yielded to prevent duplication
         let mut last_loop_check_bytes: usize = 0;
         let mut stream_loop_aborted = false;
+        let mut stream_aborted_on_error = false;
         let mut tool_calls_detected = false;
         let mut tool_calls: Vec<ToolCall> = Vec::new();
         let mut content_before_tools = String::new();
@@ -786,6 +787,15 @@ pub(super) fn drive_react_stream(
         let (mut tool_graph_bb, tg_prior_tools) = {
             let st = internal_state.read().await;
             let mut bb = crate::tool_graph::EntityBlackboard::begin_turn_from(&st.tool_graph_blackboard);
+            let call_site_turn_u32 = u32::try_from(call_site_turn).unwrap_or(u32::MAX);
+            bb.current_turn = call_site_turn_u32;
+            bb.enforce_host_confirm_turn_scope = true;
+            if bb
+                .pending_host_mutation_turn
+                .is_some_and(|pending| call_site_turn_u32 > pending.saturating_add(1))
+            {
+                bb.pending_host_mutation_turn = None;
+            }
             let prior_tools = st.memory.iter().any(|m| m.role == "tool");
             let prior_assistant = st.memory.iter().any(|m| m.role == "assistant");
             bb.ambiguous_write_turn = crate::tool_graph::is_enabled()
@@ -1505,10 +1515,12 @@ pub(super) fn drive_react_stream(
                                 }
                                 Err(se) => {
                                     tracing::error!("Fallback summary also failed: {}", se);
+                                    stream_aborted_on_error = true;
                                     yield AgentEvent::error(format!("Processing failed: {}", e));
                                 }
                             }
                         } else {
+                            stream_aborted_on_error = true;
                             yield AgentEvent::error(format!("Processing failed: {}", e));
                         }
                         break 'multi_round_loop;
@@ -1951,7 +1963,16 @@ pub(super) fn drive_react_stream(
                     }
                     Err(e) => {
                         tracing::error!("Stream error: {}", e);
+                        stream_aborted_on_error = true;
                         yield AgentEvent::error(format!("Stream error: {}", e));
+                        // Drop any superseded transient bare-promise narration so a stream
+                        // failure never leaves discarded narration or duplicate assistant messages.
+                        {
+                            let mut state = internal_state.write().await;
+                            if let Some(prev) = transient_guard_assistant.take() {
+                                state.pop_trailing_transient_assistant(&prev);
+                            }
+                        }
                         // Save partial response on error to maintain conversation context
                         // This prevents the next message from having incomplete context
                         if !buffer.is_empty() || !content_before_tools.is_empty() || !thinking_content.is_empty() {
@@ -2336,21 +2357,32 @@ pub(super) fn drive_react_stream(
                         // Also recognize explicit Turn-2 confirmation ONLY from the
                         // immediately preceding user turn (never jumping across an
                         // intervening Cancel/unrelated turn).
-                        let explicit_turn2_confirm = recent_user_messages.len() >= 2
-                            && super::tool_exec::user_confirms_follow_up(latest_user)
-                            && super::tool_exec::user_requests_bulk_delete(
-                                &recent_user_messages[recent_user_messages.len() - 2],
-                            );
                         let (confirmed, pending_to_clear) =
                             if turn_confirmed_bulk_domains.contains(&domain) {
                                 (true, None)
                             } else {
                                 let mut st = internal_state.write().await;
+                                let prev_msg = recent_user_messages
+                                    .get(recent_user_messages.len().saturating_sub(2));
+                                let conflict_pending = st
+                                    .task_state
+                                    .pending_bulk_delete
+                                    .as_ref()
+                                    .is_some_and(|p| p.domain != domain);
+                                let turn2_same_domain = !conflict_pending
+                                    && recent_user_messages.len() >= 2
+                                    && super::tool_exec::user_confirms_follow_up(latest_user)
+                                    && prev_msg.is_some_and(|prev| {
+                                        super::tool_exec::user_requests_bulk_delete(prev)
+                                            && super::tool_exec::bulk_delete_message_matches_domain(
+                                                prev, &domain,
+                                            )
+                                    });
                                 if st.task_state.is_bulk_delete_confirmed(
                                     &domain,
                                     call_site_turn,
                                     latest_user,
-                                ) || explicit_turn2_confirm
+                                ) || turn2_same_domain
                                 {
                                     (true, st.task_state.clear_pending_bulk_delete())
                                 } else {
@@ -3095,6 +3127,12 @@ pub(super) fn drive_react_stream(
                     );
                     let is_new_call = seen_tool_sigs.insert(canonical_sig.clone());
                     if crate::tool_graph::is_enabled() && !pre_observed_indices.contains(&idx) {
+                        if let Err(crate::toolkit::error::ToolError::Execution(msg)) = &execution.result {
+                            if msg.contains("Catastrophic host reset/reboot") {
+                                tool_graph_bb.pending_host_mutation_turn =
+                                    Some(u32::try_from(call_site_turn).unwrap_or(u32::MAX));
+                            }
+                        }
                         let (tg_ok, tg_stdout) =
                             extract_tool_graph_observation(&real_name, &execution.result);
                         tool_graph_bb.observe_tool_result(&name, &exec_arguments, tg_ok, &tg_stdout);
@@ -4596,6 +4634,7 @@ pub(super) fn drive_react_stream(
                             yielded_up_to = buffer.len();
                             yield AgentEvent::content(cleaned);
                             recovered_foreshadow_via_summary = true;
+                            stream_loop_aborted = false;
                             incomplete_tool_json = false;
                         }
                     }
@@ -4801,11 +4840,17 @@ pub(super) fn drive_react_stream(
                                     raw_response = cleaned_summary;
                                     recovered_foreshadow_via_summary =
                                         !neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
+                                    if recovered_foreshadow_via_summary {
+                                        stream_loop_aborted = false;
+                                    }
                                 } else {
                                     yielded_up_to = buffer.len();
                                     raw_response = cleaned_summary;
                                     recovered_foreshadow_via_summary =
                                         !neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
+                                    if recovered_foreshadow_via_summary {
+                                        stream_loop_aborted = false;
+                                    }
                                 }
                             }
                         }
@@ -4813,6 +4858,31 @@ pub(super) fn drive_react_stream(
                             tracing::error!("Incomplete JSON summary call failed: {}", e);
                         }
                     }
+                }
+
+                if (stream_loop_aborted
+                    || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response))
+                    && !recovered_foreshadow_via_summary
+                {
+                    let cleaned_raw = remove_tool_calls_from_response(&raw_response);
+                    let sanitized = if stream_loop_aborted {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                            &cleaned_raw,
+                        )
+                    } else {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
+                    };
+                    if sanitized.trim().is_empty() && stream_loop_aborted {
+                        yield AgentEvent::TransientIntermediateEnd;
+                        yielded_up_to = buffer.len();
+                        raw_response.clear();
+                    } else if !sanitized.is_empty() && sanitized != raw_response {
+                        yield AgentEvent::TransientIntermediateEnd;
+                        yield AgentEvent::content(sanitized.clone());
+                        yielded_up_to = buffer.len();
+                        raw_response = sanitized;
+                    }
+                    stream_loop_aborted = false;
                 }
 
                 // === RECOVERY: Retry without thinking when content is empty ===
@@ -4879,6 +4949,8 @@ pub(super) fn drive_react_stream(
                                 raw_response = cleaned.clone();
                                 yielded_up_to = buffer.len();
                                 yield AgentEvent::content(cleaned);
+                                recovered_foreshadow_via_summary = true;
+                                stream_loop_aborted = false;
                                 tracing::info!(
                                     content_len = raw_response.len(),
                                     "Tool-free no-thinking recovery succeeded"
@@ -4896,6 +4968,8 @@ pub(super) fn drive_react_stream(
                                 raw_response = formatted.clone();
                                 yielded_up_to = buffer.len();
                                 yield AgentEvent::content(formatted);
+                                recovered_foreshadow_via_summary = true;
+                                stream_loop_aborted = false;
                             } else {
                                 if needs_transient_reset {
                                     yield AgentEvent::TransientIntermediateEnd;
@@ -4917,6 +4991,8 @@ pub(super) fn drive_react_stream(
                                 raw_response = fallback.clone();
                                 yielded_up_to = buffer.len();
                                 yield AgentEvent::content(fallback);
+                                recovered_foreshadow_via_summary = true;
+                                stream_loop_aborted = false;
                             }
                         }
                         Err(e) => {
@@ -4935,37 +5011,15 @@ pub(super) fn drive_react_stream(
                             raw_response = fallback.clone();
                             yielded_up_to = buffer.len();
                             yield AgentEvent::content(fallback);
+                            recovered_foreshadow_via_summary = true;
+                            stream_loop_aborted = false;
                         }
-                    }
-                }
-
-                if (stream_loop_aborted
-                    || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response))
-                    && !recovered_foreshadow_via_summary
-                {
-                    let cleaned_raw = remove_tool_calls_from_response(&raw_response);
-                    let sanitized = if stream_loop_aborted {
-                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
-                            &cleaned_raw,
-                        )
-                    } else {
-                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
-                    };
-                    if sanitized.is_empty() && stream_loop_aborted {
-                        yield AgentEvent::TransientIntermediateEnd;
-                        yielded_up_to = buffer.len();
-                        raw_response.clear();
-                    } else if !sanitized.is_empty() && sanitized != raw_response {
-                        yield AgentEvent::TransientIntermediateEnd;
-                        yield AgentEvent::content(sanitized.clone());
-                        yielded_up_to = buffer.len();
-                        raw_response = sanitized;
                     }
                 }
 
                 // Clean any embedded tool call JSON and truncate repetitive loop poison before saving
                 let cleaned_for_save = remove_tool_calls_from_response(&raw_response);
-                let response_to_save = if stream_loop_aborted {
+                let response_to_save = if stream_loop_aborted && !recovered_foreshadow_via_summary {
                     neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
                         &cleaned_for_save,
                     )
@@ -5029,17 +5083,23 @@ pub(super) fn drive_react_stream(
         // so history reload returns stored values as-is (no TaskState recompute).
         let end = {
             let mut state = internal_state.write().await;
-            let reason = match &state.task_state.status {
-                crate::agent::task_continuity::TaskStatus::Halted { .. } => {
-                    crate::agent::task_continuity::StreamEndReason::CannotContinue
+            let reason = if stream_aborted_on_error {
+                crate::agent::task_continuity::StreamEndReason::Error
+            } else {
+                match &state.task_state.status {
+                    crate::agent::task_continuity::TaskStatus::Halted { .. } => {
+                        crate::agent::task_continuity::StreamEndReason::CannotContinue
+                    }
+                    crate::agent::task_continuity::TaskStatus::Cancelled => {
+                        crate::agent::task_continuity::StreamEndReason::Cancelled
+                    }
+                    _ => crate::agent::task_continuity::StreamEndReason::Normal,
                 }
-                crate::agent::task_continuity::TaskStatus::Cancelled => {
-                    crate::agent::task_continuity::StreamEndReason::Cancelled
-                }
-                _ => crate::agent::task_continuity::StreamEndReason::Normal,
             };
             let goal = state.task_state.system_goal_status();
-            state.stamp_final_goal_on_last_assistant(goal, reason);
+            if !stream_aborted_on_error {
+                state.stamp_final_goal_on_last_assistant(goal, reason);
+            }
             AgentEvent::final_end(&state.task_state, reason, usage)
         };
         yield end;
@@ -5296,6 +5356,24 @@ fn collect_device_image_urls_from_json(v: &serde_json::Value, out: &mut Vec<Stri
                     if let Some(s) = val.as_str() {
                         if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
                             collect_device_image_urls_from_json(&inner, out);
+                            continue;
+                        }
+                        if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                            for seg in s
+                                .split("\n--- ; ---\n")
+                                .flat_map(|p| p.split("\n--- && ---\n"))
+                            {
+                                let seg_t = seg.trim();
+                                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t)
+                                {
+                                    collect_device_image_urls_from_json(&inner, out);
+                                } else if !super::super::session_album::looks_like_failed_json_fragment(seg_t) {
+                                    scan_device_image_urls_in_text(seg_t, out);
+                                }
+                            }
+                            continue;
+                        }
+                        if super::super::session_album::looks_like_failed_json_fragment(s) {
                             continue;
                         }
                     }

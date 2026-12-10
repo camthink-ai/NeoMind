@@ -85,7 +85,9 @@ pub async fn rate_limit_middleware(
         };
     }
 
-    if uri.contains("/chat") || uri.contains("/events/stream") {
+    let is_chat_stream =
+        uri == "/api/chat" || (uri.starts_with("/api/sessions/") && uri.ends_with("/chat"));
+    if is_chat_stream || uri.contains("/events/stream") {
         return next.run(request).await;
     }
 

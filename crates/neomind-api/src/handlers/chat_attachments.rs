@@ -209,6 +209,61 @@ impl TurnAttachmentCollector {
         // 1. Extract durable `/api/images/...` outputs from tool results,
         //    skipping bulk exploratory `list`/`types` CLI commands so finding an
         //    entity ID never dumps unrelated camera thumbnails under the reply.
+        fn normalize_image_lineage_key(raw: &str) -> String {
+            let trimmed = raw.trim();
+            if trimmed.starts_with("/api/images/") {
+                return trimmed.to_string();
+            }
+            let normalized = trimmed.replace('\\', "/");
+            if let Some(pos) = normalized.find("/images/") {
+                let rest = normalized[pos + "/images/".len()..].trim_start_matches('/');
+                if !rest.is_empty() && !rest.contains('/') && !rest.contains("..") {
+                    return format!("/api/images/{rest}");
+                }
+            }
+            if let Some(rest) = normalized
+                .strip_prefix("$NEOMIND_IMAGES_DIR/")
+                .or_else(|| normalized.strip_prefix("${NEOMIND_IMAGES_DIR}/"))
+            {
+                let clean = rest.trim_start_matches('/');
+                if !clean.is_empty() && !clean.contains('/') && !clean.contains("..") {
+                    return format!("/api/images/{clean}");
+                }
+            }
+            trimmed.to_string()
+        }
+
+        fn derive_image_edit_source_key(parsed: Option<&Value>, args: &Value) -> String {
+            use sha2::{Digest, Sha256};
+
+            if let Some(src) = parsed
+                .and_then(|v| {
+                    v.get("source_image")
+                        .or_else(|| v.get("data").and_then(|d| d.get("source_image")))
+                })
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.to_ascii_lowercase().starts_with("data:"))
+            {
+                return normalize_image_lineage_key(src);
+            }
+
+            if let Some(raw_arg) = args
+                .get("image")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if raw_arg.to_ascii_lowercase().starts_with("data:") || raw_arg.len() > 256 {
+                    let mut hasher = Sha256::new();
+                    hasher.update(raw_arg.as_bytes());
+                    return format!("data-sha256:{}", hex::encode(hasher.finalize()));
+                }
+                return normalize_image_lineage_key(raw_arg);
+            }
+
+            "__default_image_edit__".to_string()
+        }
         if tool == "image_edit" {
             let parsed = serde_json::from_str::<Value>(result).ok();
             let out_url = parsed
@@ -223,21 +278,24 @@ impl TurnAttachmentCollector {
                 .map(str::to_string)
                 .or_else(|| extract_image_urls(result).into_iter().next());
             if let Some(out_url) = out_url {
-                let src = parsed
+                let src_key = derive_image_edit_source_key(parsed.as_ref(), &args);
+                let root_key = self.edit_lineage.get(&src_key).cloned().unwrap_or(src_key);
+                self.edit_lineage.insert(out_url.clone(), root_key.clone());
+                if let Some(out_path) = parsed
                     .as_ref()
                     .and_then(|v| {
-                        v.get("source_image")
-                            .or_else(|| v.get("data").and_then(|d| d.get("source_image")))
+                        v.get("path")
+                            .or_else(|| v.get("data").and_then(|d| d.get("path")))
                     })
-                    .or_else(|| args.get("image"))
                     .and_then(Value::as_str)
                     .map(str::trim)
-                    .filter(|s| !s.is_empty() && !s.starts_with("data:"));
-                let root_key = src
-                    .and_then(|s| self.edit_lineage.get(s).cloned())
-                    .or_else(|| src.map(str::to_string))
-                    .unwrap_or_else(|| "__default_image_edit__".to_string());
-                self.edit_lineage.insert(out_url.clone(), root_key.clone());
+                    .filter(|p| !p.is_empty())
+                {
+                    let norm_path = normalize_image_lineage_key(out_path);
+                    self.edit_lineage
+                        .insert(out_path.to_string(), root_key.clone());
+                    self.edit_lineage.insert(norm_path, root_key.clone());
+                }
                 if let Some(prev_url) = self.edit_latest_by_root.insert(root_key, out_url.clone()) {
                     if prev_url != out_url {
                         self.images.remove(&prev_url);
@@ -2284,5 +2342,40 @@ mod tests {
             .filter_map(|a| a.image_url.as_deref())
             .collect();
         assert_eq!(urls, vec![edit_a2, edit_b1]);
+
+        // Two distinct data: URI uploads edited in one turn keep BOTH outputs,
+        // while a path-chained follow-up edit collapses onto its intermediate edit.
+        let mut c3 = TurnAttachmentCollector::new();
+        let data_u1 = "data:image/png;base64,AAAA1111";
+        let data_u2 = "data:image/png;base64,BBBB2222";
+        c3.record_tool_start("image_edit", &json!({"image": data_u1}));
+        c3.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a1, "path": "/tmp/data/images/edit-a1.jpg", "status": "success"})
+                .to_string(),
+            true,
+        );
+        c3.record_tool_start("image_edit", &json!({"image": data_u2}));
+        c3.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_b1, "path": "/tmp/data/images/edit-b1.jpg", "status": "success"})
+                .to_string(),
+            true,
+        );
+        c3.record_tool_start(
+            "image_edit",
+            &json!({"image": "/tmp/data/images/edit-a1.jpg"}),
+        );
+        c3.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a2, "status": "success"}).to_string(),
+            true,
+        );
+        let upload_res = finalize_turn_attachments(&state, c3, "Done").await;
+        let upload_urls: Vec<&str> = upload_res
+            .iter()
+            .filter_map(|a| a.image_url.as_deref())
+            .collect();
+        assert_eq!(upload_urls, vec![edit_b1, edit_a2]);
     }
 }

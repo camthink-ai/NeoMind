@@ -166,6 +166,24 @@ fn partial_marker_suffix_len(s: &str) -> usize {
     0
 }
 
+/// Trailing chars that could still grow into a line-start code fence opener/closer
+/// (e.g. chunk ends with "\n`" or "\n~~") or partial `<think>` / `</think>` marker.
+fn partial_marker_or_fence_suffix_len(s: &str, state: CodeState) -> usize {
+    let marker_hold = partial_marker_suffix_len(s);
+    if marker_hold > 0 {
+        return marker_hold;
+    }
+    let last_line_start = s.rfind('\n').map(|i| i + 1).unwrap_or(0);
+    let tail = &s[last_line_start..];
+    if (last_line_start > 0 || state.at_line_start)
+        && !tail.is_empty()
+        && tail.len() < 3
+        && (tail.chars().all(|c| c == '`') || tail.chars().all(|c| c == '~'))
+    {
+        return tail.chars().count();
+    }
+    0
+}
 /// Byte offset after the first `chars_to_emit` chars of `s`.
 fn byte_offset_after_chars(s: &str, chars_to_emit: usize) -> usize {
     s.char_indices()
@@ -268,7 +286,7 @@ impl ThinkContentFilter {
                                 let keep = if flush {
                                     0
                                 } else {
-                                    partial_marker_suffix_len(&self.pending)
+                                    partial_marker_or_fence_suffix_len(&self.pending, self.code)
                                 };
                                 let split = byte_offset_after_chars(
                                     &self.pending,
@@ -313,7 +331,7 @@ impl ThinkContentFilter {
                             let keep = if flush {
                                 0
                             } else {
-                                partial_marker_suffix_len(&self.pending)
+                                partial_marker_or_fence_suffix_len(&self.pending, self.code)
                             };
                             let split = byte_offset_after_chars(
                                 &self.pending,
@@ -349,7 +367,7 @@ impl ThinkContentFilter {
                             let keep = if flush {
                                 0
                             } else {
-                                partial_marker_suffix_len(&self.pending)
+                                partial_marker_or_fence_suffix_len(&self.pending, self.code)
                             };
                             let split = byte_offset_after_chars(
                                 &self.pending,
@@ -638,5 +656,22 @@ mod tests {
         assert_eq!(c_n, "done");
         assert_eq!(stats_n.markers_stripped, 3);
         assert!(stats_n.chars_reclassified >= "step 1 step 2</think>".chars().count());
+
+        // Split markdown code fences across SSE chunks preserve literal `<think>` blocks.
+        let mut f3 = ThinkContentFilter::with_grace(0);
+        let (t3, c3, _) = run_with(&mut f3, &["Example:\n~", "~~\n<think>x</think>\n~~~"]);
+        assert_eq!(t3, "");
+        assert!(
+            c3.contains("<think>x</think>"),
+            "split ~~~ fence lost literal think: {c3:?}"
+        );
+
+        let mut f4 = ThinkContentFilter::with_grace(0);
+        let (t4, c4, _) = run_with(&mut f4, &["Example:\n`", "``\na\n\n<think>x</think>\n```"]);
+        assert_eq!(t4, "");
+        assert!(
+            c4.contains("<think>x</think>"),
+            "split ``` fence lost literal think: {c4:?}"
+        );
     }
 }

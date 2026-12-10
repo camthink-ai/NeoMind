@@ -42,7 +42,16 @@ const FORBIDDEN_INTERNAL_NAMES: &[&str] = &[
     "master_key",
 ];
 
-const FORBIDDEN_INTERNAL_DIRS: &[&str] = &["tls", "certs", "memory"];
+const FORBIDDEN_INTERNAL_DIRS: &[&str] = &[
+    "tls",
+    "certs",
+    "memory",
+    "logs",
+    "backups",
+    "upgrade",
+    "llama-server",
+    "extensions",
+];
 
 #[derive(Debug, Clone)]
 pub(crate) struct ResolvedWorkspaceFile {
@@ -57,7 +66,7 @@ pub struct ChatFileQuery {
     pub path: String,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, utoipa::ToSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ChatFilePreviewResponse {
     pub path: String,
@@ -99,7 +108,9 @@ fn is_forbidden_internal_file(base_dir: &Path, candidate: &Path) -> bool {
     }
 
     if let Ok(rel) = candidate.strip_prefix(base_dir) {
-        if let Some(Component::Normal(first)) = rel.components().next() {
+        if let Some(Component::Normal(first)) =
+            rel.components().find(|c| !matches!(c, Component::CurDir))
+        {
             let dir_lower = first.to_string_lossy().to_ascii_lowercase();
             if FORBIDDEN_INTERNAL_DIRS.contains(&dir_lower.as_str()) {
                 return true;
@@ -117,8 +128,12 @@ pub(crate) fn resolve_safe_preview_path(
 ) -> Result<ResolvedWorkspaceFile, ErrorResponse> {
     let validator = PathValidator::new(data_dir.to_path_buf());
 
-    // 1. Strict write-sandbox allowlist (data_dir + NEOMIND_ALLOWED_WRITE_DIRS).
-    let resolved = validator.resolve_path(raw_path).map_err(map_tool_error)?;
+    // 1. Strict workspace allowlist (data_dir + NEOMIND_ALLOWED_WRITE_DIRS),
+    //    permitting existing workspace image files while still rejecting
+    //    traversal, symlink escapes, binary executables, and secret names.
+    let resolved = validator
+        .resolve_workspace_read_path(raw_path)
+        .map_err(map_tool_error)?;
 
     // 2. Read-side sensitive path/key/credential denylist (lexical + canonical).
     validator
@@ -315,19 +330,36 @@ fn build_content_disposition(file_name: &str) -> String {
 
 /// Read-only preview of a workspace file touched by `file_write` / `file_edit`.
 /// `GET /api/chat-files/preview?path=...`
+#[utoipa::path(
+    get,
+    path = "/api/chat-files/preview",
+    tag = "sessions",
+    params(
+        ("path" = String, Query, description = "Workspace file path relative to data_dir or inside NEOMIND_ALLOWED_WRITE_DIRS")
+    ),
+    responses(
+        (status = 200, description = "Workspace file metadata and text preview"),
+        (status = 403, description = "Admin role required or path is restricted"),
+        (status = 404, description = "File not found"),
+    )
+)]
 pub async fn preview_chat_file_handler(
     State(state): State<ServerState>,
     Query(query): Query<ChatFileQuery>,
 ) -> HandlerResult<ChatFilePreviewResponse> {
-    let resolved = resolve_safe_preview_path(&state.data_dir, &query.path)?;
-    let abs_path = resolved.absolute_path.clone();
+    let data_dir = state.data_dir.clone();
+    let raw_path = query.path;
 
-    let (size, mtime_ms, buf, truncated) = tokio::task::spawn_blocking(move || {
-        let file = std::fs::File::open(&abs_path)
+    let (resolved, size, mtime_ms, buf, truncated) = tokio::task::spawn_blocking(move || {
+        let resolved = resolve_safe_preview_path(&data_dir, &raw_path)?;
+        let file = std::fs::File::open(&resolved.absolute_path)
             .map_err(|e| ErrorResponse::bad_request(format!("Failed to open file: {}", e)))?;
         let meta = file
             .metadata()
             .map_err(|e| ErrorResponse::bad_request(format!("Failed to stat file: {}", e)))?;
+        if !meta.is_file() {
+            return Err(ErrorResponse::bad_request("Path is not a regular file"));
+        }
         let size = meta.len();
         let mtime_ms = metadata_mtime_ms(&meta);
 
@@ -340,7 +372,7 @@ pub async fn preview_chat_file_handler(
         if truncated {
             buf.truncate(MAX_PREVIEW_BYTES);
         }
-        Ok::<_, ErrorResponse>((size, mtime_ms, buf, truncated))
+        Ok::<_, ErrorResponse>((resolved, size, mtime_ms, buf, truncated))
     })
     .await
     .map_err(|e| ErrorResponse::internal(format!("File preview task failed: {}", e)))??;
@@ -374,23 +406,54 @@ pub async fn preview_chat_file_handler(
 
 /// Download a workspace file touched by `file_write` / `file_edit`.
 /// `GET /api/chat-files/download?path=...`
+#[utoipa::path(
+    get,
+    path = "/api/chat-files/download",
+    tag = "sessions",
+    params(
+        ("path" = String, Query, description = "Workspace file path relative to data_dir or inside NEOMIND_ALLOWED_WRITE_DIRS")
+    ),
+    responses(
+        (status = 200, description = "Workspace file binary stream"),
+        (status = 403, description = "Admin role required or path is restricted"),
+        (status = 404, description = "File not found"),
+    )
+)]
 pub async fn download_chat_file_handler(
     State(state): State<ServerState>,
     Query(query): Query<ChatFileQuery>,
 ) -> Result<Response, ErrorResponse> {
-    let resolved = resolve_safe_preview_path(&state.data_dir, &query.path)?;
-    let meta = tokio::fs::metadata(&resolved.absolute_path)
-        .await
-        .map_err(|e| ErrorResponse::bad_request(format!("Failed to stat file: {}", e)))?;
-    if meta.len() > MAX_DOWNLOAD_BYTES {
-        return Err(ErrorResponse::bad_request(
-            "File exceeds maximum download size (10 MB)",
-        ));
-    }
+    let data_dir = state.data_dir.clone();
+    let raw_path = query.path;
 
-    let bytes = tokio::fs::read(&resolved.absolute_path)
-        .await
-        .map_err(|e| ErrorResponse::bad_request(format!("Failed to read file: {}", e)))?;
+    let (file_name, bytes) = tokio::task::spawn_blocking(move || {
+        let resolved = resolve_safe_preview_path(&data_dir, &raw_path)?;
+        let file = std::fs::File::open(&resolved.absolute_path)
+            .map_err(|e| ErrorResponse::bad_request(format!("Failed to open file: {}", e)))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| ErrorResponse::bad_request(format!("Failed to stat file: {}", e)))?;
+        if !meta.is_file() {
+            return Err(ErrorResponse::bad_request("Path is not a regular file"));
+        }
+        if meta.len() > MAX_DOWNLOAD_BYTES {
+            return Err(ErrorResponse::bad_request(
+                "File exceeds maximum download size (10 MB)",
+            ));
+        }
+        let mut bytes = Vec::with_capacity(meta.len().min(MAX_DOWNLOAD_BYTES) as usize);
+        file.take(MAX_DOWNLOAD_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| ErrorResponse::bad_request(format!("Failed to read file: {}", e)))?;
+        if bytes.len() as u64 > MAX_DOWNLOAD_BYTES {
+            return Err(ErrorResponse::bad_request(
+                "File exceeds maximum download size (10 MB)",
+            ));
+        }
+        Ok::<_, ErrorResponse>((resolved.file_name, bytes))
+    })
+    .await
+    .map_err(|e| ErrorResponse::internal(format!("File download task failed: {}", e)))??;
 
     Ok((
         StatusCode::OK,
@@ -398,7 +461,7 @@ pub async fn download_chat_file_handler(
             (header::CONTENT_TYPE, "application/octet-stream".to_string()),
             (
                 header::CONTENT_DISPOSITION,
-                build_content_disposition(&resolved.file_name),
+                build_content_disposition(&file_name),
             ),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff".to_string()),
             (header::CACHE_CONTROL, "no-store".to_string()),
@@ -507,6 +570,8 @@ mod tests {
         let data_dir = tmp.path().to_path_buf();
         std::fs::create_dir_all(data_dir.join("memory")).unwrap();
         std::fs::create_dir_all(data_dir.join("tls")).unwrap();
+        std::fs::create_dir_all(data_dir.join("logs")).unwrap();
+        std::fs::write(data_dir.join("logs/neomind.log"), "secret log").unwrap();
         std::fs::write(data_dir.join("encryption_key"), "secret").unwrap();
         std::fs::write(data_dir.join(".jwt_secret"), "jwt").unwrap();
         std::fs::write(data_dir.join("users.redb"), "db").unwrap();
@@ -523,6 +588,8 @@ mod tests {
             ".env.local",
             "memory/USER.md",
             "tls/server.key",
+            "./tls/missing.crt",
+            "logs/neomind.log",
             "../outside.txt",
         ] {
             let err = resolve_safe_preview_path(&data_dir, blocked)

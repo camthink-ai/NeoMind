@@ -1002,9 +1002,8 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
     let mut non_bullet_counts: std::collections::HashMap<&str, usize> =
         std::collections::HashMap::new();
-    let mut max_count = 0usize;
     let mut non_bullet_max_count = 0usize;
-    let mut max_non_trivial_count = 0usize;
+    let mut non_bullet_non_trivial_max_count = 0usize;
     let mut max_consec = 0usize;
     let mut cur_consec = 0usize;
     let mut prev_norm: Option<&str> = None;
@@ -1013,9 +1012,6 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
     for (orig, norm) in window {
         let c = counts.entry(norm.as_str()).or_insert(0);
         *c += 1;
-        if *c > max_count {
-            max_count = *c;
-        }
         if is_hesitation_filler_clause(norm.as_str()) {
             window_hesitation += 1;
             if *c > window_hesitation_max {
@@ -1029,10 +1025,11 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
             if *nb > non_bullet_max_count {
                 non_bullet_max_count = *nb;
             }
-        }
-        if *c > max_non_trivial_count && norm.chars().filter(|ch| !ch.is_whitespace()).count() >= 4
-        {
-            max_non_trivial_count = *c;
+            if *nb > non_bullet_non_trivial_max_count
+                && norm.chars().filter(|ch| !ch.is_whitespace()).count() >= 4
+            {
+                non_bullet_non_trivial_max_count = *nb;
+            }
         }
         if prev_norm == Some(norm.as_str()) {
             cur_consec += 1;
@@ -1077,9 +1074,9 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
     max_consec >= 4
         || (tail.len() >= 8 && tail_max >= 4 && tail_unique_ratio <= 0.50)
         || (non_bullet_max_count >= 5 && unique_ratio <= 0.50)
-        || (max_count >= 5 && unique_ratio <= 0.40)
-        || (window.len() >= 12 && max_count >= 3 && unique_ratio <= 0.40)
-        || (window.len() >= 8 && max_non_trivial_count >= 4 && unique_ratio <= 0.50)
+        || (non_bullet_max_count >= 5 && unique_ratio <= 0.40)
+        || (window.len() >= 12 && non_bullet_max_count >= 3 && unique_ratio <= 0.40)
+        || (window.len() >= 8 && non_bullet_non_trivial_max_count >= 4 && unique_ratio <= 0.50)
         || (tail12.len() >= 10 && tail12_hesitation >= 6 && hesitation_max >= 2)
         || (window.len() >= 8
             && window_hesitation * 2 >= window.len()
@@ -1315,7 +1312,30 @@ pub fn trim_repetitive_loop_tail(text: &str) -> String {
 /// Force-trim a trailing repetition loop after a mid-stream abort, even if the
 /// aborted buffer landed near a clause-ratio threshold boundary.
 pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
-    trim_repetitive_loop_tail_impl(text)
+    let trimmed = trim_repetitive_loop_tail_impl(text);
+    if trimmed == text {
+        // Fallback for aborted single-line / near-threshold loops where whole-line
+        // sanitize_repetitive_loop_for_history skipped below `is_repetitive_output_loop`.
+        let mut kept_clauses = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut dropped = false;
+        for seg in split_prose_sentences(text) {
+            let orig = seg.trim();
+            if orig.is_empty() {
+                continue;
+            }
+            let norm = normalize_clause_for_loop_check(orig);
+            if norm.is_empty() || seen.insert(norm) {
+                kept_clauses.push(orig);
+            } else {
+                dropped = true;
+            }
+        }
+        if dropped && !kept_clauses.is_empty() {
+            return kept_clauses.join("\n");
+        }
+    }
+    trimmed
 }
 
 fn trim_repetitive_loop_tail_impl(text: &str) -> String {

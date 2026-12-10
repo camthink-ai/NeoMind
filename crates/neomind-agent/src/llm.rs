@@ -1413,7 +1413,7 @@ impl LlmInterface {
     }
 
     /// Estimate raw JSON schema tokens for the tool definitions exposed under
-    /// the active profile for `(max_ctx, has_user_images, exclude_skill)`.
+    /// the active profile for `(max_ctx, has_session_images, exclude_skill)`.
     ///
     /// Shared by `estimate_prompt_breakdown_for_turn` and
     /// `compute_history_budget_breakdown` so prompt overhead, ContextUsage,
@@ -1421,7 +1421,7 @@ impl LlmInterface {
     async fn estimate_exposed_tools_tokens(
         &self,
         max_ctx: usize,
-        has_user_images: bool,
+        has_session_images: bool,
         exclude_skill: bool,
     ) -> usize {
         // Resolve VLM availability before taking the tool-definitions lock so
@@ -1441,7 +1441,7 @@ impl LlmInterface {
                 crate::agent::tool_profile::tool_exposed_in_profile(
                     &t.name,
                     profile,
-                    has_user_images,
+                    has_session_images,
                     vlm_available,
                 )
             })
@@ -3336,21 +3336,29 @@ impl LlmInterface {
     }
 
     /// Stream an initial response with all tools withheld (used for `IntentTier::T0PureAdvisory`),
-    /// preserving the full session system prompt so KV prefix caching and style/language rules stay intact.
+    /// preserving the full session system prompt and (when supported) `tools` + `ToolChoice::None`
+    /// so KV prefix caching and style/language rules stay intact.
     pub async fn chat_stream_without_tools(
         &self,
         user_message: impl Into<String>,
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.pin_turn_timestamp().await;
+        let use_tool_choice_none = self.supports_kv_preserving_summary().await
+            || self.supports_cloud_tool_choice_none().await;
+        let (include_tools, tool_choice) = if use_tool_choice_none {
+            (true, Some(neomind_core::llm::backend::ToolChoice::None))
+        } else {
+            (false, None)
+        };
         self.chat_stream_internal_with_opts(
             user_message,
             Some(history),
-            false,
+            include_tools,
             None,
             None,
             false,
-            None,
+            tool_choice,
             true,
         )
         .await
@@ -3502,7 +3510,7 @@ impl LlmInterface {
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.pin_turn_timestamp().await;
-        self.chat_stream_internal_message(user_message, Some(history), true, false, false)
+        self.chat_stream_internal_message(user_message, Some(history), true, false, false, None)
             .await
     }
 
@@ -3514,8 +3522,22 @@ impl LlmInterface {
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.pin_turn_timestamp().await;
-        self.chat_stream_internal_message(user_message, Some(history), false, false, true)
-            .await
+        let use_tool_choice_none = self.supports_kv_preserving_summary().await
+            || self.supports_cloud_tool_choice_none().await;
+        let (include_tools, tool_choice) = if use_tool_choice_none {
+            (true, Some(neomind_core::llm::backend::ToolChoice::None))
+        } else {
+            (false, None)
+        };
+        self.chat_stream_internal_message(
+            user_message,
+            Some(history),
+            include_tools,
+            false,
+            true,
+            tool_choice,
+        )
+        .await
     }
 
     /// Internal streaming chat implementation that accepts a Message directly (for multimodal).
@@ -3526,6 +3548,7 @@ impl LlmInterface {
         include_tools: bool,
         _restore_thinking: bool,
         keep_full_prompt: bool,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         // Check early before user_message is moved into the messages vec.
         *self.last_finish_reason.lock().await = None;
@@ -3757,7 +3780,7 @@ impl LlmInterface {
             model: Some(model),
             stream: true,
             tools: tools_input,
-            tool_choice: None,
+            tool_choice,
         };
 
         // Get runtime using instance manager if enabled
