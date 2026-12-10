@@ -1,6 +1,6 @@
 [package]
 name = "neomind-tauri"
-version = "1.4.6"
+version = "1.4.7"
 description = "NeoMind Edge AI Platform"
 authors = ["NeoMind Team"]
 license = "MIT"

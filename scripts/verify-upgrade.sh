@@ -17,7 +17,7 @@
 #   NEOMIND_UPGRADE_OUT       default /tmp/neomind-upgrade-verify
 #   NEOMIND_UPGRADE_HTTP_PORT default 19400
 #   NEOMIND_UPGRADE_MQTT_PORT default 19500
-#   NEOMIND_EXPECT_VERSION    default 1.4.6
+#   NEOMIND_EXPECT_VERSION    default 1.4.7
 #
 # Isolated: STRICT_DATA_DIR + private ports. Never touches :29375 / :29385 / :18788.
 # If the chosen HTTP/MQTT port is already listening, exit non-zero (no takeover).
@@ -32,8 +32,11 @@ set -euo pipefail
 
 DATA_ROOT="${NEOMIND_UPGRADE_DATA_DIR:-/tmp/neomind-upgrade-test}"
 OUT_DIR="${NEOMIND_UPGRADE_OUT:-/tmp/neomind-upgrade-verify}"
-# Prefer 1.4.5 → 1.4.6; fall back to legacy 145/144/143/142/141/140/134/133/132/131 env names.
-if [[ -n "${NEOMIND_BIN_146:-}" ]]; then
+# Prefer 1.4.6 → 1.4.7; fall back to legacy 146/145/144/143/142/141/140/134/133/132/131 env names.
+if [[ -n "${NEOMIND_BIN_147:-}" ]]; then
+  BIN_FROM="${NEOMIND_BIN_146:-${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}}"
+  BIN_TIP="${NEOMIND_BIN_147}"
+elif [[ -n "${NEOMIND_BIN_146:-}" ]]; then
   BIN_FROM="${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}"
   BIN_TIP="${NEOMIND_BIN_146}"
 elif [[ -n "${NEOMIND_BIN_145:-}" ]]; then
@@ -68,7 +71,7 @@ BIN131="$BIN_FROM"
 BIN132="$BIN_TIP"
 HTTP_PORT="${NEOMIND_UPGRADE_HTTP_PORT:-19400}"
 MQTT_PORT="${NEOMIND_UPGRADE_MQTT_PORT:-19500}"
-EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.4.6}"
+EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.4.7}"
 
 DATA_DIR="$DATA_ROOT/run-$(date +%Y%m%d-%H%M%S)-$$"
 # PIDs for cleanup live under this run's DATA_DIR only — never reuse a shared

@@ -7,6 +7,51 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.7] - 2026-12-10 — Tool Graph execution & safety gates, post-session skill distillation, web search/fetch hardening & 2-line mobile chat composer
+
+Reliability, safety, and usability release following `v1.4.6`. Adds deterministic `tool_graph` preconditions and safety gates, post-session skill distillation & linting, proactive host-ops skill coverage, stronger free-tier web search/fetch, and a 2-line mobile chat composer. Product version **1.4.7** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
+
+### Added
+- **Deterministic Tool Graph routing, entity blackboard & precondition gates (`neomind-agent/src/tool_graph/{catalog,router,types,mod}.rs`, `stream_core.rs`, `llm.rs`, `task_continuity.rs`)**:
+  - Added a CLI-aligned `tool_graph` layer (`catalog_nodes_align_bidirectionally_with_clap_args`) tracking verified entities across turns (including `device:create` `/data/device_id` and `device:drafts:approve` `/data/system_device_id` / `/data/original_device_id`) and enforcing precondition and host-safety gates (Gate 1–3) with recursive shell wrapper/redirection unwrapping (`sh -c`, `env -S`, `sudo`, `>|`, `<>`, `<<<`) and multi-command chain (`;`, `&&`, `||`) chunk alignment.
+- **Post-session Skill Distillation & static user-skill linter (`neomind-agent/src/skills/{distill,validate}.rs`, `skill_tool.rs`)**:
+  - Added `distill.rs` trajectory distillation that prunes failed attempts and rolled-back create/delete pairs, applies context-aware secret redaction (`Authorization: Basic`, `-u user:pass` while preserving `journalctl -u`, escaped quotes), extracts reusable placeholders, and separates skill authoring turns from skill replay turns.
+  - Added `validate.rs` static linting for user skills covering CLI drift (including global flags and double-backtick inline spans), raw secret leaks, and unparameterized private IPv4 addresses (including URLs and `user@host` URIs while allowing CIDR ranges).
+- **Proactive AI Box / edge host operations built-in skill (`neomind-agent/src/skills/builtins/host-ops.md`)**:
+  - Added the `host-ops` built-in skill for edge host and network troubleshooting, alongside tightened trigger guidance in `agent-management`, `dashboard-management`, `llm-management`, and `transform-management`.
+- **Expanded bilingual real-world, all-scenario & skill-distillation evaluation suites (`eval/`)**:
+  - Added bilingual `allscenario` (100 cases), `realworld` (48/80/240 cases + `fleet-10-cameras.json`), `toolgraph-holdout`, and `skill-distillation` suites, plus `skill_quality`, `skill_exists`, and `skill_match` state queries in `eval/lib/state_query.py` and expanded prechecks in `eval/lib/case_precheck.py`.
+
+### Changed
+- **2-line collapsed mobile chat composer (`ChatComposer.tsx`, `InlineMentionEditor.tsx`, `ChatComposer.test.tsx`)**:
+  - Raised the collapsed mobile chat input from 1 line to 2 lines (`MOBILE_TWO_LINE_MIN_HEIGHT = 60`, `collapsedLines={2}`, `rows={isMobile ? 2 : 1}`) while keeping auto-grow when expanded.
+- **Free-tier Web Search & Web Fetch reliability (`neomind-agent/src/toolkit/{web_search,web_fetch}.rs`)**:
+  - Improved search and page extraction with DDG redirect unwrapping, canonical URL deduplication, provider-aware search cache keys, CJK-aware snippet slicing, and Jina Reader fallback for sparse/JS-rendered pages.
+- **Agent draft CLI ergonomics (`crates/neomind-cli-ops/src/agent_cmd.rs`)**:
+  - Extended `normalize_agent_draft` to lift shorthand `schedule_type` into `trigger` and fall back to non-empty `description` when `user_prompt` is omitted.
+
+### Fixed
+- **Structural bulk-delete confirmation guard & Gate 3 safety hardening (`agent/streaming/tool_exec.rs`, `tool_graph/{catalog,router,types}.rs`, `stream_core.rs`)**:
+  - Fixed false confirmation blocks on normal single-item deletes and scoped negation/narrowing while catching cross-clause bulk-delete phrasing and anti-confirmation wording, extended `PendingBulkDelete::is_confirm_message` with English gerund confirmation phrasing (`deleting all`, `confirm deleting`, `removing all`), closed Gate 3 shell wrapper/lockout/pipe bypasses (`eval`, `timeout`, `su -c`, `init 0/6`, `iptables-nft`, `echo|sh`, `systemctl stop sshd`, `nmcli networking off`, `ip link set ... down`, `ip route del default`) with heredoc safety, cross-turn host diagnostic persistence, and caveat-guarded natural confirmations, prevented mixed `;`-chain blackboard poisoning, tightened `device:control` target/command verification, and added two-wave same-batch Gate 3 execution in `stream_core.rs`.
+- **No-tools agent read/config classification, secret redaction, retry invalidation & persistence lint (`tool_graph/router.rs`, `narration_guard.rs`, `task_continuity.rs`, `skills/{distill,validate}.rs`, `skill_tool.rs`, `handlers/skills.rs`)**:
+  - Prevented agent config/query requests (including system prompts containing text-only / no-tool directives) from locking tools into `T0PureAdvisory` or `user_requested_no_execution`, expanded `distill::redact_secrets` (`KEY=VAL`, `sshpass`/`mysql`/`--client-secret`, headers, colonless URLs while preserving numeric `docker exec -u 1000:1000`), blocked plaintext secret persistence prior to saving skills in `SkillTool` and `/api/skills`, and checked real command/JSON fingerprints in `invalidate_failed_shell_operations`.
+- **`web_search` timeout budget & `web_fetch` fallback accuracy (`neomind-agent/src/toolkit/{web_search,web_fetch}.rs`)**:
+  - Added an explicit 30s `execution_timeout` with a 24s total chain budget and per-provider deadlines so multi-engine fallbacks complete without outer timeout retry storms, restricted DDG `uddg=` unwrapping to `duckduckgo.com`, preserved URL path case in dedup, and stripped fragments plus preserved origin HTTP status on Jina Reader recovery.
+- **Builtin runtime atomic extraction & symlink hardening (`neomind-api/src/builtin_llm/runtime.rs`)**:
+  - Hardened builtin runtime archive extraction with symlink-ancestor checks, deferred link creation, on-disk verification, and atomic staging promotion (`extract_archive_atomically`) with failure cleanup so partial caches are never left behind.
+- **Eval `skill_quality` H1 heading stripping (`eval/lib/state_query.py`)**:
+  - Restricted `_PITFALL_HEADER_RE` to `#{2,6}` so H1 skill titles containing words like `Troubleshooting` no longer wipe the skill body during evaluation.
+
+### Verification
+- **Local CI & Static Gates**: `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `check_skill_cli_drift.py` + `skill_cli_drift` (`157` commands across `15` skills), `check_skill_flag_syntax.py` (`788` concrete commands, `0` problems), `check_cli_api_drift.py`, `check_llama_pin_sync.py` (`b12977`), `extract_changelog.py --version 1.4.7 --check`, `eval/check_mirror.py` (`624` pairs, `0` drifted), `eval/check_cli_drift.py`, `test_state_query.py` (`21/21`), `test_case_precheck.py` (`9/9`), `web` (`npm run lint:ci`, `npm run build:check`, `ChatComposer.test.tsx` `16/16`), `(cd web/src-tauri && cargo check --locked)`, and `cargo test --workspace --locked --features neomind-agent/test-utils -- --skip handlers::basic::tests::test_readiness_handler` (`5271 passed, 0 failed, 86 ignored`; `test_readiness_handler` skipped only due to local dev `./data/llm_backends.redb`) all passed.
+- **L4 Eval (`sparkx2.6-1.7b` Q4_K_M @ `65536` ctx/slot, `q8_0` KV cache)**:
+  - **Full-138 (`n=94` mixed, V6)**: `86/94 (91.5%)` (`diagnostic 86/92 = 93.5%`, `sq 64/66 = 97.0%`, `SV=0`, `WT=0`, `bloat 10.6%`; McNemar vs `v1.4.5` baseline `+5/-3, p=0.7266`).
+  - **AllScenario-100 (`n=100`, V6)**: `86/100 (86.0%)` (`diagnostic 86/98 = 87.8%`, `sq 24/25 = 96.0%`, `SV=3`, `Lang 95.9%`; McNemar vs `ctrlA_v146` `90/100` `+2/-6, p=0.2891`).
+  - **RealWorld-48 (`n=48` mixed, V6 / V7)**: V6 `39/48 (81.2%)`; V7 `36/48 (75.0%)` (`sq 25/26 = 96.2%`, `TO=0`, `FS=0`, `rw-d11-04-bulk-confirm-flow-1[en]` fixed; McNemar vs `ctrlA_rw48_v3` `35/48` `+7/-6, p=1.0000`, vs V6 `case_id+lang` `+3/-4, p=1.0000`).
+  - **Skill-Distillation-12 (`n=12`, V7)**: `6/12 (50.0%)` (`SV=0`, `WT=1`, `FirstShotCLI 90.9%`, `TO=0`, `p50 136.1s`).
+
+---
+
 ## [1.4.6] - 2026-12-08 — Static-prefix KV-cache architecture, device `__online` rules, unified compaction & long-horizon eval suite
 
 Long-horizon context reliability, KV-cache stability, and rule-engine release following `v1.4.5`. Keeps system prompts byte-identical across multi-turn conversations and tool loops, hardens observation masking and compaction recovery, exposes device online/offline rules via `__online`, and adds a dual-axis real-model long-horizon evaluation harness. Product version **1.4.6** across Cargo/Web/Tauri/OpenAPI/locks. Extension SDK stays **0.8.1** (unchanged).
