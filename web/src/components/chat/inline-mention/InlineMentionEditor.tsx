@@ -467,6 +467,7 @@ export function InlineMentionEditor({
               "[&_.is-editor-empty:first-child::before]:absolute",
               "[&_.is-editor-empty:first-child::before]:inset-x-0",
               "[&_.is-editor-empty:first-child::before]:top-0",
+              collapsedLines === 2 && "[&_.is-editor-empty:first-child]:min-h-10",
               collapsedLines === 1
                 ? "[&_.is-editor-empty:first-child::before]:block [&_.is-editor-empty:first-child::before]:truncate"
                 : "[&_.is-editor-empty:first-child::before]:line-clamp-2",

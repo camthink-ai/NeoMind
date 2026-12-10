@@ -276,4 +276,63 @@ describe('ChatComposer slash skill workflow', () => {
       Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
     }
   })
+
+  it('orders selected skill pill before + image button when mobile composer is collapsed', () => {
+    const previousWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    try {
+      render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          selectedSkill={mockSkills[1]}
+          onSelectedSkillChange={vi.fn()}
+          attachments={[]}
+          onAttachmentsChange={vi.fn()}
+          supportsMultimodal={true}
+        />,
+      )
+      const pill = screen.getByTestId('selected-skill-pill')
+      expect(pill.parentElement?.className).toContain('order-[-2]')
+      expect(pill.parentElement?.className).toContain('basis-full')
+      const addImageBtn = screen.getByTitle('chat:model.addImage')
+      expect(addImageBtn.className).toContain('order-[-1]')
+      expect(addImageBtn.className).not.toContain('order-first')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
+    }
+  })
+
+  it('clears orphaned @references when choosing create-skill from the / toolbar menu', async () => {
+    const onReferencesChange = vi.fn()
+    const onContentNodesChange = vi.fn()
+    const onChange = vi.fn()
+    render(
+      <ChatComposer
+        value="看看 @温室"
+        onChange={onChange}
+        onSend={vi.fn()}
+        selectedSkill={null}
+        onSelectedSkillChange={vi.fn()}
+        references={[{ type: 'device', id: 'dev-1', label: '温室' }]}
+        onReferencesChange={onReferencesChange}
+        contentNodes={[
+          { kind: 'text', text: '看看 ' },
+          { kind: 'reference', type: 'device', id: 'dev-1', labelSnapshot: '温室' },
+        ]}
+        onContentNodesChange={onContentNodesChange}
+      />,
+    )
+
+    fireEvent.click(screen.getByLabelText('调用技能 (/)'))
+    await waitFor(() => {
+      expect(screen.getByText('创建新技能')).toBeTruthy()
+    })
+    fireEvent.click(screen.getByText('创建新技能'))
+
+    expect(onChange).toHaveBeenCalled()
+    expect(onContentNodesChange).toHaveBeenCalledWith([])
+    expect(onReferencesChange).toHaveBeenCalledWith([])
+  })
 })

@@ -246,6 +246,10 @@ export function useEntityInspector({
     setSkill(null)
     setFilePreview(null)
     setCopiedFile(false)
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = null
+    }
     setDownloadingFile(false)
 
     const load = async () => {
@@ -336,6 +340,16 @@ export function useEntityInspector({
 
   const activeEntityIdRef = useRef<string | undefined>(entityId)
   activeEntityIdRef.current = active ? entityId : undefined
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const handleOpenTransformTest = async () => {
     const expectedEntityId = entityId
@@ -407,26 +421,40 @@ export function useEntityInspector({
     attachment?.kind !== "file"
   )
 
-  const handleCopyFile = () => {
+  const handleCopyFile = async () => {
     if (!filePreview || filePreview.isBinary || filePreview.content == null) return
-    void copyToClipboard(filePreview.content).catch(() => {})
-    setCopiedFile(true)
-    window.setTimeout(() => setCopiedFile(false), 1400)
+    const expectedEntityId = entityId
+    try {
+      await copyToClipboard(filePreview.content)
+      if (activeEntityIdRef.current !== expectedEntityId) return
+      setCopiedFile(true)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        setCopiedFile(false)
+      }, 1400)
+    } catch {
+      // Clipboard permissions denied or unavailable; do not show Copied state.
+    }
   }
 
   const handleDownloadFile = async () => {
     if (!entityId || !filePreview || downloadingFile) return
+    const expectedEntityId = entityId
     setDownloadingFile(true)
     try {
-      await api.downloadChatFile(entityId, filePreview.fileName)
+      await api.downloadChatFile(expectedEntityId, filePreview.fileName)
     } catch (err) {
+      if (activeEntityIdRef.current !== expectedEntityId) return
       toast({
         variant: "destructive",
         title: isZh ? "下载失败" : "Download failed",
         description: err instanceof Error ? err.message : undefined,
       })
     } finally {
-      setDownloadingFile(false)
+      if (activeEntityIdRef.current === expectedEntityId) {
+        setDownloadingFile(false)
+      }
     }
   }
 
@@ -445,7 +473,7 @@ export function useEntityInspector({
               type="button"
               variant="outline"
               size="sm"
-              onClick={handleCopyFile}
+              onClick={() => void handleCopyFile()}
               className="gap-1.5"
             >
               {copiedFile ? (
@@ -453,7 +481,17 @@ export function useEntityInspector({
               ) : (
                 <Copy className="h-3.5 w-3.5" />
               )}
-              {copiedFile ? (isZh ? "已复制" : "Copied") : isZh ? "复制全文" : "Copy"}
+              {copiedFile
+                ? isZh
+                  ? "已复制"
+                  : "Copied"
+                : filePreview.truncated
+                  ? isZh
+                    ? "复制预览"
+                    : "Copy preview"
+                  : isZh
+                    ? "复制全文"
+                    : "Copy"}
             </Button>
           )}
           <Button

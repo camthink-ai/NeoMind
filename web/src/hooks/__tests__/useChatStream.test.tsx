@@ -742,4 +742,59 @@ describe('useChatStream', () => {
     })
     expect(latest.streamingContent).toBe('shorter + live delta tail')
   })
+
+  it('restoreIfBehind ignores lagged earlier-round snapshots after a live IntermediateEnd', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+
+    await act(async () => {
+      emit({ type: 'Content', content: 'round1 prose', sessionId: 's1' })
+      emit({ type: 'IntermediateEnd', sessionId: 's1' })
+      await nextFrame()
+    })
+    expect(latest.currentRound).toBe(2)
+    expect(latest.roundContents).toEqual({ 1: 'round1 prose' })
+    expect(latest.streamingContent).toBe('')
+
+    // Lagged server snapshot still on round 1 must not rewind round 2 or wipe roundContents.
+    act(() => {
+      latest.restoreIfBehind('round1 prose', 't1', {
+        currentRound: 1,
+        roundContents: {},
+      })
+    })
+    expect(latest.currentRound).toBe(2)
+    expect(latest.roundContents).toEqual({ 1: 'round1 prose' })
+    expect(latest.streamingContent).toBe('')
+  })
+
+  it('restore clears roundThinking so subsequent IntermediateEnd does not duplicate completed rounds', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+
+    await act(async () => {
+      emit({ type: 'Thinking', content: 'T1', sessionId: 's1' })
+      emit({ type: 'Content', content: 'R1', sessionId: 's1' })
+      emit({ type: 'IntermediateEnd', sessionId: 's1' })
+      await nextFrame()
+    })
+    expect(latest.streamingRoundThinking).toEqual({ 1: 'T1' })
+
+    // Re-attach on round 2 with cumulative server snapshot thinking.
+    act(() => {
+      latest.restore('R2', 'T1', {
+        currentRound: 2,
+        roundContents: { 1: 'R1' },
+      })
+    })
+    expect(latest.streamingRoundThinking).toEqual({})
+    expect(latest.streamingThinking).toBe('T1')
+
+    await act(async () => {
+      emit({ type: 'Thinking', content: '+T2', sessionId: 's1' })
+      emit({ type: 'IntermediateEnd', sessionId: 's1' })
+      await nextFrame()
+    })
+    expect(latest.streamingRoundThinking[1]).toBeUndefined()
+    expect(latest.streamingRoundThinking[2]).toBe('T1+T2')
+    expect(Object.values(latest.streamingRoundThinking).join('')).toBe('T1+T2')
+  })
 })

@@ -359,6 +359,8 @@ export function useChatStream(options: UseChatStreamOptions) {
     // re-adding a full copy per round (the compounding-doubling bug).
     thinkingAccRef.current = ""
     accRef.current.thinking = thinking
+    roundThinkingAccRef.current = {}
+    setStreamingRoundThinking({})
     restoredThinkingFloorRef.current = thinking.length
     hadLiveDeltaSinceRestoreRef.current = false
     if (extras?.toolCalls) {
@@ -410,6 +412,12 @@ export function useChatStream(options: UseChatStreamOptions) {
     const snapRound = extras?.currentRound ?? 1
     const snapRoundCount = Object.keys(extras?.roundContents ?? {}).length
     const localRoundCount = Object.keys(roundContentsAccRef.current).length
+    // Never rewind across a round boundary: a ≤2s-lagged pending-stream poll
+    // returning an earlier round snapshot must not reset currentRoundRef back
+    // to 1 or wipe completed roundContents after a live IntermediateEnd.
+    if (snapRound < currentRoundRef.current || snapRoundCount < localRoundCount) {
+      return
+    }
     // Thinking must compare against the ACCUMULATED total (completed rounds
     // + current round): the server snapshot carries the whole turn's
     // thinking, and after a round boundary the current-round slot alone is
@@ -568,6 +576,7 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "IntermediateEnd":
       case "intermediate_end": {
+        hadLiveDeltaSinceRestoreRef.current = true
         if (data.transient) {
           // Transient forced-retry boundary: discard buffered bare-promise prose
           // so it does not appear in roundContents or the restored assistant bubble.

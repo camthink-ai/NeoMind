@@ -34,6 +34,7 @@ import type { SkillSummary } from "@/types/skill"
 import {
   applySelectedSkillToSendPayload,
   extractLeadingSkillFromContentNodes,
+  parseLeadingSlashSkillPrefix,
 } from "@/lib/chat/slashSkill"
 import {
   getCachedSlashSkillsById,
@@ -146,6 +147,14 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   isCompactingRef.current = isCompacting
   const [contextAction, setContextAction] = useState<ContextActionState | null>(null)
 
+  const panelMountedRef = useRef(true)
+  const panelReuseSeqRef = useRef(0)
+  useEffect(() => {
+    panelMountedRef.current = true
+    return () => {
+      panelMountedRef.current = false
+    }
+  }, [])
   useEffect(() => {
     if (contextAction?.phase !== "done" && contextAction?.phase !== "failed") return
     const timer = window.setTimeout(() => setContextAction(null), 3200)
@@ -540,8 +549,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       images: [],
       selectedSkill: null,
     }
-        setContextTokens(null)
+    setContextTokens(null)
     sendEpochRef.current += 1
+    panelReuseSeqRef.current += 1
     sendInProgressRef.current = false
     setSendPhase("idle")
     isPinnedRef.current = true
@@ -906,11 +916,20 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       return
     }
 
-    // Client mirror of the server's content-node caps (E14): an over-cap
-    // draft must fail HERE with the composer intact, not as a 400 after the
-    // composer was already cleared.
-    if (!isOverrideSend && panelContentNodes.some((n) => n.kind === "reference")) {
-      const capCode = validateSendContent(panelContentNodes)
+    const hasInlineRefs = !isOverrideSend && panelContentNodes.some((n) => n.kind === "reference")
+    const skillPayload = applySelectedSkillToSendPayload({
+      skill: activeSkill,
+      trimmedInput: text,
+      contentNodes: hasInlineRefs ? [...panelContentNodes] : undefined,
+      isZh: Boolean(i18n.language?.toLowerCase().startsWith("zh")),
+    })
+    const nodesToValidate = skillPayload.contentNodes ?? panelContentNodes
+
+    // Client mirror of the server's content-node caps (E14): validate AFTER
+    // prepending `/skill-id ` so boundary drafts cannot pass client checks,
+    // clear the composer, and then 400 on the server.
+    if (!isOverrideSend && nodesToValidate.some((n) => n.kind === "reference")) {
+      const capCode = validateSendContent(nodesToValidate)
       if (capCode) {
         // Keep editable draft for fix-and-resend — only under a real panel
         // session (the session-less "new" bucket belongs to the chat page).
@@ -934,6 +953,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     const pendingUserMessageId = generateId()
     const pendingAssistantMessageId = generateId()
     pendingAssistantMessageIdRef.current = pendingAssistantMessageId
+    panelReuseSeqRef.current += 1
     const sendEpoch = sendEpochRef.current
     const sentImages = !isOverrideSend && attachedImages.length > 0 ? [...attachedImages] : undefined
     sendInProgressRef.current = true
@@ -941,13 +961,6 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     setSendElapsedSeconds(0)
     setSendPhase("preparing")
     const sentReferences = !isOverrideSend && panelReferences.length > 0 ? [...panelReferences] : undefined
-    const hasInlineRefs = !isOverrideSend && panelContentNodes.some((n) => n.kind === "reference")
-    const skillPayload = applySelectedSkillToSendPayload({
-      skill: activeSkill,
-      trimmedInput: text,
-      contentNodes: hasInlineRefs ? [...panelContentNodes] : undefined,
-      isZh: Boolean(i18n.language?.toLowerCase().startsWith("zh")),
-    })
     const outboundText = skillPayload.message
     const sentContentNodes = skillPayload.contentNodes
     addPanelMessage({
@@ -1438,9 +1451,22 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
                   })
                 }
 
+                const seq = ++panelReuseSeqRef.current
+                const requestSession = panelSessionIdRef.current
                 const cached = getCachedSlashSkillsById()
-                if (cached.size === 0 && nodes[0]?.kind === "text" && nodes[0].text.trimStart().startsWith("/")) {
-                  void loadSlashSkillsCatalog().then(() => applyFields(getCachedSlashSkillsById()))
+                const parsedPrefix =
+                  nodes[0]?.kind === "text" ? parseLeadingSlashSkillPrefix(nodes[0].text) : null
+                if (parsedPrefix && !cached.has(parsedPrefix.skillId)) {
+                  void loadSlashSkillsCatalog(true).then(() => {
+                    if (
+                      !panelMountedRef.current ||
+                      panelReuseSeqRef.current !== seq ||
+                      panelSessionIdRef.current !== requestSession
+                    ) {
+                      return
+                    }
+                    applyFields(getCachedSlashSkillsById())
+                  })
                   return
                 }
                 applyFields(cached)

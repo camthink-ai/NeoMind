@@ -1,6 +1,6 @@
 /** sessions api — split from api.ts 2026-09. */
 import type { ChatFilePreview, ChatSession, SessionHistoryResponse, ToolCall } from '@/types'
-import { fetchAPI, getApiBase, getApiKey, tokenManager, type FetchOptions } from "./client"
+import { fetchAPI, getApiBase, getApiKey, tokenManager, triggerUnauthorizedCallbacks, type FetchOptions } from "./client"
 
 export const sessionsApi = {
   /** Sessions with an in-flight generation (for the list's live spinner).
@@ -92,15 +92,25 @@ export const sessionsApi = {
       { headers }
     )
     if (!response.ok) {
-      try {
-        const body = await response.json()
-        const message =
-          body?.error?.message || body?.message || `Failed to download file (${response.status})`
-        throw new Error(message)
-      } catch (e) {
-        if (e instanceof Error) throw e
-        throw new Error(`Failed to download file (${response.status})`)
+      if (response.status === 401) {
+        triggerUnauthorizedCallbacks()
       }
+      const fallback = `Failed to download file (${response.status})`
+      let message = fallback
+      try {
+        const text = await response.text()
+        if (text) {
+          try {
+            const body = JSON.parse(text)
+            message = body?.error?.message || body?.message || fallback
+          } catch {
+            // Non-JSON proxy/gateway response (e.g. nginx HTML error page).
+          }
+        }
+      } catch {
+        // Ignore body read error and fall back to status message.
+      }
+      throw new Error(message)
     }
 
     const cd = response.headers.get('content-disposition') || ''

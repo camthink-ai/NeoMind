@@ -334,6 +334,7 @@ describe('ChatComposer context actions', () => {
       const host = container.querySelector('[data-inline-mention-host]') as HTMLElement
       expect(host).toBeTruthy()
       expect(host.className).toContain('overflow-hidden')
+      expect(host.className).toContain('[&_.is-editor-empty:first-child]:min-h-10')
       expect(host.className).toContain('[&_.is-editor-empty:first-child::before]:line-clamp-2')
       expect(host.className).not.toContain('overflow-y-auto')
       expect(host.style.minHeight).toBe('60px')
@@ -389,6 +390,7 @@ describe('ChatComposer context actions', () => {
       const host = container.querySelector('[data-inline-mention-host]') as HTMLElement
       expect(host).toBeTruthy()
       expect(host.className).not.toContain('line-clamp-2')
+      expect(host.className).not.toContain('[&_.is-editor-empty:first-child]:min-h-10')
       expect(host.style.minHeight).toBe('44px')
       expect(host.style.maxHeight).toBe('100px')
       unmountMention()

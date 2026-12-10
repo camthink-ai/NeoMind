@@ -117,7 +117,7 @@ export function onUnauthorized(callback: UnauthorizedCallback) {
 }
 
 // Trigger all registered callbacks when 401 is encountered
-function triggerUnauthorizedCallbacks() {
+export function triggerUnauthorizedCallbacks() {
   unauthorizedCallbacks.forEach(cb => {
     try {
       cb()

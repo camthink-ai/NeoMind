@@ -37,6 +37,7 @@ import type { SkillSummary } from "@/types/skill"
 import {
   applySelectedSkillToSendPayload,
   extractLeadingSkillFromContentNodes,
+  parseLeadingSlashSkillPrefix,
 } from "@/lib/chat/slashSkill"
 import {
   getCachedSlashSkillsById,
@@ -547,6 +548,14 @@ export function ChatPage() {
   }
   const prevDraftSessionRef = useRef<string | null>(null)
   const suppressDraftSyncRef = useRef(false)
+  const isMountedRef = useRef(true)
+  const reuseSeqRef = useRef(0)
+  useEffect(() => {
+    isMountedRef.current = true
+    return () => {
+      isMountedRef.current = false
+    }
+  }, [])
   useEffect(() => {
     // One-time growth bound: nothing deletes drafts of removed sessions.
     pruneSessionDrafts()
@@ -556,6 +565,7 @@ export function ChatPage() {
     const prev = prevDraftSessionRef.current
     prevDraftSessionRef.current = target
     if (prev === target) return
+    reuseSeqRef.current += 1
     if (prev !== null) {
       // Switching conversations: park the old draft, never inherit it.
       // Ignore a bare "@" left over from peeking at the mention menu.
@@ -1069,13 +1079,20 @@ export function ChatPage() {
       return
     }
 
-    // Client mirror of the server's content-node caps (E14): an over-cap
-    // draft (e.g. 21 total inline mentions of one entity — in-sentence
-    // duplicates are legal, so the unique-count insertion guard does not
-    // catch them) must fail HERE with the composer intact, not as a 400
-    // after the composer was already cleared.
-    if (!isOverrideSend && chatContentNodes.some((n) => n.kind === "reference")) {
-      const capCode = validateSendContent(chatContentNodes)
+    const hasInlineRefs = !isOverrideSend && chatContentNodes.some((n) => n.kind === "reference")
+    const skillPayload = applySelectedSkillToSendPayload({
+      skill: activeSkill,
+      trimmedInput,
+      contentNodes: hasInlineRefs ? [...chatContentNodes] : undefined,
+      isZh: Boolean(i18n.language?.toLowerCase().startsWith('zh')),
+    })
+    const nodesToValidate = skillPayload.contentNodes ?? chatContentNodes
+
+    // Client mirror of the server's content-node caps (E14): validate AFTER
+    // prepending `/skill-id ` so boundary drafts cannot pass client checks,
+    // clear the composer, and then 400 on the server.
+    if (!isOverrideSend && nodesToValidate.some((n) => n.kind === "reference")) {
+      const capCode = validateSendContent(nodesToValidate)
       if (capCode) {
         // Keep editable draft (nodes + chips) for fix-and-resend.
         saveSessionDraft({
@@ -1157,16 +1174,12 @@ export function ChatPage() {
       navigate(`/chat/${newSessionId}`)
     }
 
+    // Cancel any in-flight handleReuseUserMessage catalog refresh before clearing composer.
+    reuseSeqRef.current += 1
+
     // Prepare message content
     const sentImages = !isOverrideSend && attachedImages.length > 0 ? [...attachedImages] : undefined
     const sentReferences = !isOverrideSend && chatReferences.length > 0 ? [...chatReferences] : undefined
-    const hasInlineRefs = !isOverrideSend && chatContentNodes.some((n) => n.kind === "reference")
-    const skillPayload = applySelectedSkillToSendPayload({
-      skill: activeSkill,
-      trimmedInput,
-      contentNodes: hasInlineRefs ? [...chatContentNodes] : undefined,
-      isZh: Boolean(i18n.language?.toLowerCase().startsWith('zh')),
-    })
     const outboundMessage = skillPayload.message
     const messageContent = outboundMessage || (attachedImages.length > 0 ? "[Image]" : "")
     const sentContentNodes = skillPayload.contentNodes
@@ -1633,9 +1646,22 @@ export function ChatPage() {
       })
     }
 
+    const seq = ++reuseSeqRef.current
+    const requestUrlSession = urlSessionIdRef.current ?? "new"
     const cached = getCachedSlashSkillsById()
-    if (cached.size === 0 && nodes[0]?.kind === "text" && nodes[0].text.trimStart().startsWith("/")) {
-      void loadSlashSkillsCatalog().then(() => applyFields(getCachedSlashSkillsById()))
+    const parsedPrefix =
+      nodes[0]?.kind === "text" ? parseLeadingSlashSkillPrefix(nodes[0].text) : null
+    if (parsedPrefix && !cached.has(parsedPrefix.skillId)) {
+      void loadSlashSkillsCatalog(true).then(() => {
+        if (
+          !isMountedRef.current ||
+          reuseSeqRef.current !== seq ||
+          !sessionUnchangedAfterAwait(requestUrlSession, urlSessionIdRef.current)
+        ) {
+          return
+        }
+        applyFields(getCachedSlashSkillsById())
+      })
       return
     }
     applyFields(cached)

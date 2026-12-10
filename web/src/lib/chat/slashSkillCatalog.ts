@@ -31,8 +31,8 @@ export function getCachedSlashSkillsById(): ReadonlyMap<string, SkillSummary> {
   return cachedById
 }
 
-export function loadSlashSkillsCatalog(): Promise<SkillSummary[]> {
-  if (cachedAt > 0 && Date.now() - cachedAt < CACHE_TTL_MS) {
+export function loadSlashSkillsCatalog(force = false): Promise<SkillSummary[]> {
+  if (!force && cachedAt > 0 && Date.now() - cachedAt < CACHE_TTL_MS) {
     return Promise.resolve(cachedSkills)
   }
   if (inFlight) {

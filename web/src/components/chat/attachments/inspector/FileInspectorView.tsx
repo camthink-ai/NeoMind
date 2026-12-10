@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import rehypeHighlight from "rehype-highlight"
 import { Check, Copy, FileCode2, FileText, WrapText } from "lucide-react"
@@ -117,6 +117,19 @@ export function FileInspectorView({
   const [tab, setTab] = useState<FileTab>(defaultTab)
   const [wrapped, setWrapped] = useState(true)
   const [copiedInline, setCopiedInline] = useState(false)
+  const mountedRef = useRef(true)
+  const copyTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    mountedRef.current = true
+    return () => {
+      mountedRef.current = false
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+    }
+  }, [])
 
   const activeTab: FileTab = useMemo(() => {
     if (tabItems.length === 0) return "source"
@@ -165,11 +178,20 @@ export function FileInspectorView({
     [wrapped]
   )
 
-  const handleCopyInline = () => {
+  const handleCopyInline = async () => {
     if (file.isBinary || file.content == null) return
-    void copyToClipboard(file.content).catch(() => {})
-    setCopiedInline(true)
-    window.setTimeout(() => setCopiedInline(false), 1400)
+    try {
+      await copyToClipboard(file.content)
+      if (!mountedRef.current) return
+      setCopiedInline(true)
+      if (copyTimerRef.current !== null) window.clearTimeout(copyTimerRef.current)
+      copyTimerRef.current = window.setTimeout(() => {
+        copyTimerRef.current = null
+        if (mountedRef.current) setCopiedInline(false)
+      }, 1400)
+    } catch {
+      // Clipboard write unavailable or blocked.
+    }
   }
 
   return (
@@ -295,7 +317,7 @@ export function FileInspectorView({
             {content.length > 0 && (
               <button
                 type="button"
-                onClick={handleCopyInline}
+                onClick={() => void handleCopyInline()}
                 className="inline-flex h-6 min-h-0 min-w-0 items-center gap-1 rounded-md border border-border bg-muted-20 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted-30 hover:text-foreground"
               >
                 {copiedInline ? (
@@ -353,7 +375,7 @@ export function FileInspectorView({
               {content.length > 0 && (
                 <button
                   type="button"
-                  onClick={handleCopyInline}
+                  onClick={() => void handleCopyInline()}
                   className="inline-flex h-6 min-h-0 min-w-0 items-center gap-1 rounded-md border border-border bg-muted-20 px-2 text-xs text-muted-foreground transition-colors hover:bg-muted-30 hover:text-foreground"
                 >
                   {copiedInline ? (

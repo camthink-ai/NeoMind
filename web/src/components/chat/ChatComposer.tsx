@@ -730,6 +730,9 @@ export function ChatComposer({
     if (contentNodes && contentNodes.length > 0) {
       onContentNodesChange?.([])
     }
+    if (references.length > 0) {
+      onReferencesChange?.([])
+    }
     focusComposerInput()
   }
 
@@ -1535,7 +1538,7 @@ export function ChatComposer({
       }}>
         {/* Selected /slash skill pill */}
         {selectedSkill && canSlashSkill && (
-          <div className={cn("flex items-center gap-1.5", isMobile && !mobileExpanded ? "w-full basis-full px-2.5 pt-1.5 pb-0.5" : "px-3 pt-2.5")}>
+          <div className={cn("flex items-center gap-1.5", isMobile && !mobileExpanded ? "order-[-2] w-full basis-full px-2.5 pt-1.5 pb-0.5" : "px-3 pt-2.5")}>
             <span
               data-testid="selected-skill-pill"
               className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted-30 px-2 py-1 text-xs font-medium text-foreground"
@@ -1737,7 +1740,7 @@ export function ChatComposer({
                 disabled={inputDisabled || !supportsMultimodal}
                 className={cn(
                   "rounded-lg flex-shrink-0 text-muted-foreground hover:text-foreground",
-                  isMobile && "order-first h-10 w-10 rounded-full p-0",
+                  isMobile && "order-[-1] h-10 w-10 rounded-full p-0",
                   !supportsMultimodal && "opacity-50"
                 )}
                 title={supportsMultimodal ? (visionDelegate ? t("chat:model.visionViaCompanion") : t("chat:model.addImage")) : t("chat:model.notSupportImage", "sm:h-10 sm:w-10")}
