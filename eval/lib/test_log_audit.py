@@ -1,0 +1,91 @@
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).parent))
+
+import log_audit  # noqa: E402
+import report  # noqa: E402
+
+
+class LogAuditTests(unittest.TestCase):
+    def test_detects_all_log_red_flags(self):
+        lines = [
+            '2026-12-10T06:54:55Z WARN neomind_agent::llm_backends::backends::think_filter: think_filter_strip: repaired think markers misrouted into the content channel markers_stripped=3 chars_reclassified=0',
+            '2026-12-10T06:54:55Z INFO neomind_agent::agent::streaming::stream_core: Same-op resume: preferring known Operation result tool=shell operation_id=op-123 fingerprint=shell|bash /tmp/x.sh',
+            '2026-12-10T06:55:27Z INFO neomind_agent::agent::streaming::stream_core: Same-op resume: preferring known Operation result tool=shell operation_id=op-123 fingerprint=shell|bash /tmp/x.sh',
+            '2026-12-10T06:55:27Z INFO neomind_agent::agent::streaming::stream_core: [streaming] loop-steering hint injected (streak 2 of \'bash x\', errors=true)',
+            '2026-12-10T06:55:27Z WARN neomind_agent::agent::streaming::stream_core: Mid-stream repetitive prose loop detected — aborting stream early round=12 bytes=4165 chars=2179',
+            '2026-12-10T06:55:27Z INFO neomind_agent::agent::streaming::guard: turn guard decision guard="foreshadow_continue" outcome="skipped" round=12 reason="repeated_tool_failures"',
+            '2026-12-10T06:55:28Z INFO neomind_agent::toolkit::shell: Shell command completed command=bash /Users/u/Library/Application Support/com.neomind.neomind/data/a.sh exit_code=Some(127) timed_out=false',
+            '2026-12-10T06:55:29Z INFO neomind_agent::agent::streaming::context: hard_budget_share category="context" assistant_tokens=200',
+            '2026-12-10T06:55:30Z INFO neomind_agent::agent::streaming::context: hard_budget_share category="context" assistant_tokens=2200',
+            '2026-12-10T06:55:31Z INFO neomind_agent::llm_backends::backends::llamacpp: kv_cache_hit category="kv_cache" cached_tokens=0 prompt_tokens=15000 hit_ratio="0.000"',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        counts = res["counts"]
+        self.assertEqual(counts["think_filter_leak"], 1)
+        self.assertEqual(counts["prefer_known_streak"], 1)
+        self.assertEqual(counts["loop_steering_triggered"], 1)
+        self.assertEqual(counts["mid_stream_loop_abort"], 1)
+        self.assertEqual(counts["guard_repeated_failure_skip"], 1)
+        self.assertEqual(counts["space_path_split_error"], 1)
+        self.assertEqual(counts["assistant_token_spike"], 1)
+        self.assertEqual(counts["kv_cache_thrash"], 1)
+        self.assertEqual(res["error_count"], 3)
+        self.assertEqual(res["warn_count"], 4)
+        self.assertEqual(res["info_count"], 1)
+
+    def test_file_write_spike_exclusion_and_quoted_path_exclusion(self):
+        lines = [
+            '2026-12-10T06:55:00Z INFO neomind_agent::toolkit::shell: Shell command completed command=ls -la "/Users/u/Library/Application Support/com.neomind.neomind/data/" exit_code=Some(0) timed_out=false',
+            '2026-12-10T06:55:01Z INFO neomind_agent::toolkit::shell: Shell command completed command=bash "/Users/u/Library/Application Support/com.neomind.neomind/data/missing.sh" exit_code=Some(1) timed_out=false',
+            '2026-12-10T06:58:00Z INFO neomind_agent::agent::streaming::context: hard_budget_share category="context" assistant_tokens=8730',
+            '2026-12-10T06:58:33Z INFO neomind_agent::toolkit::file_write: File written path=/Users/u/Library/Application Support/com.neomind.neomind/data/collect_system_resources.py bytes=6829',
+            '2026-12-10T06:58:33Z INFO neomind_agent::agent::streaming::context: hard_budget_share category="context" assistant_tokens=12251',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        self.assertEqual(res["error_count"], 0)
+        self.assertEqual(res["warn_count"], 0)
+        self.assertEqual(res["counts"], {})
+
+    def test_audit_reply_text_and_turn_records(self):
+        clean_turns = [{"assistant_message": "系统巡检完成，一切正常。"}]
+        self.assertEqual(log_audit.audit_turn_records(clean_turns), [])
+
+        dirty = (
+            "结论如下。\n"
+            "<think>oops</think>\n"
+            "[Turn Context] internal\n"
+            + "\n---\n\n**（最终答复结束）**\n" * 6
+        )
+        leaks = log_audit.audit_turn_records([{"response": dirty}])
+        kinds = {f["kind"] for f in leaks}
+        self.assertIn("reply_think_tag_leak", kinds)
+        self.assertIn("reply_internal_prompt_leak", kinds)
+        self.assertIn("reply_closing_loop", kinds)
+
+    def test_report_aggregation_renders_hygiene_section(self):
+        line1 = {
+            "category": "device",
+            "lang": "zh",
+            "hard": {"passed": True},
+            "log_audit": {"counts": {"mid_stream_loop_abort": 1}, "error_count": 1, "warn_count": 0},
+            "reply_hygiene_leaks": [{"kind": "reply_closing_loop", "severity": "error", "turn_index": 0}],
+        }
+        import json
+        agg = report.aggregate(json.dumps(line1) + "\n")
+        self.assertEqual(agg["hygiene_errors"], 2)
+        self.assertEqual(agg["hygiene_cases_with_errors"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "grade-card.md"
+            report.write_grade_card(agg, out)
+            md = out.read_text()
+            self.assertIn("## Runtime Hygiene Audit", md)
+            self.assertIn("mid_stream_loop_abort", md)
+            self.assertIn("reply_closing_loop", md)
+
+
+if __name__ == "__main__":
+    unittest.main()

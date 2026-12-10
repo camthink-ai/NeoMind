@@ -46,6 +46,7 @@ sys.path.insert(0, str(Path(__file__).parent / "lib"))
 import fallback  # noqa: E402
 import hard_signal  # noqa: E402
 import judge  # noqa: E402
+import log_audit  # noqa: E402
 import model_identity  # noqa: E402
 import preflight  # noqa: E402
 import prewarm  # noqa: E402
@@ -342,10 +343,13 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                 # Return a timeout record WITH the bounded server-history
                 # salvage (2026-08-17: plain re-raise lost all trace data) so
                 # the case-level bookkeeping sees status == "timeout".
+                logs = srv.log_lines()
                 return _timeout_record(
                     case, turn_records, turn["user"],
                     salvaged=_salvage_server_history(srv, sid),
-                    guards=_parse_guard_metrics(srv.log_lines()))
+                    guards=_parse_guard_metrics(logs),
+                    log_audit=log_audit.audit_log_lines(logs),
+                    reply_hygiene_leaks=log_audit.audit_turn_records(turn_records))
             except Exception as e:
                 # Record the turn we have so far, then bail with timeout-style
                 # status so the judge can mark it as agent error.
@@ -370,7 +374,10 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                 # A wedged turn is exactly where the guard ledger matters
                 # (coercion fired → loop, nudge fired → still no action).
                 # Capture it before srv.shutdown() discards the logs.
-                rec["guards"] = _parse_guard_metrics(srv.log_lines())
+                logs = srv.log_lines()
+                rec["guards"] = _parse_guard_metrics(logs)
+                rec["log_audit"] = log_audit.audit_log_lines(logs)
+                rec["reply_hygiene_leaks"] = log_audit.audit_turn_records(turn_records)
                 return rec
             elapsed_ms = int((time.monotonic() - t0) * 1000)
             # Use server-reported processing_time_ms when present; fall back to
@@ -492,13 +499,16 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
             (case.get("expectations") or {}).get("per_turn", []),
         )
 
+        logs = srv.log_lines()
         return {
             "case_id": case["id"],
             "lang": case["lang"],
             "turn_records": turn_records,
             "state_queries": state_results,
             "suspected_fallback": suspected,
-            "guards": _parse_guard_metrics(srv.log_lines()),
+            "guards": _parse_guard_metrics(logs),
+            "log_audit": log_audit.audit_log_lines(logs),
+            "reply_hygiene_leaks": log_audit.audit_turn_records(turn_records),
             "status": None,
             "error_type": None,
             "message": None,
@@ -906,6 +916,8 @@ def cmd_run(args):
                     "failure_mode": hard_signal.classify_failure(case, rec, hard),
                     "suspected_fallback": bool(rec.get("suspected_fallback")),
                     "guards": rec.get("guards") or {},
+                    "log_audit": rec.get("log_audit") or {},
+                    "reply_hygiene_leaks": rec.get("reply_hygiene_leaks") or [],
                     "status": rec.get("status"),
                     "message": rec.get("message", ""),
                 }
@@ -1038,7 +1050,8 @@ def _salvage_server_history(srv, sid: str, limit: int = 80,
 
 
 def _timeout_record(case: dict, turn_records: list, turn_user: str,
-                    salvaged=None, guards=None) -> dict:
+                    salvaged=None, guards=None, log_audit_res=None,
+                    reply_hygiene_leaks=None, **extra) -> dict:
     """Pure builder for the case-cap timeout record (unit-tested).
 
     Contract (2026-11-09 review): the record PRESERVES the turn records
@@ -1054,6 +1067,10 @@ def _timeout_record(case: dict, turn_records: list, turn_user: str,
         rec["server_history"] = salvaged
     if guards:
         rec["guards"] = guards
+    if log_audit_res or extra.get("log_audit"):
+        rec["log_audit"] = log_audit_res or extra.get("log_audit")
+    if reply_hygiene_leaks:
+        rec["reply_hygiene_leaks"] = reply_hygiene_leaks
     return rec
 
 
@@ -1458,6 +1475,8 @@ def cmd_regression(args):
                                      "hard": hard,
                                      "failure_mode": fmode,
                                      "guards": rec.get("guards") or {},
+                                     "log_audit": rec.get("log_audit") or {},
+                                     "reply_hygiene_leaks": rec.get("reply_hygiene_leaks") or [],
                                      "latency_ms": latency_ms,
                                      "elapsed_ms": elapsed_ms,
                                      "peak_prompt_tokens": eff.get("peak_prompt_tokens"),

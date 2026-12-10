@@ -14,6 +14,7 @@ is soft and reads high. Old runs without a `hard` key degrade gracefully
 from __future__ import annotations
 
 import json
+import sys
 from collections import defaultdict
 from pathlib import Path
 
@@ -73,6 +74,11 @@ def aggregate(scores_jsonl: str) -> dict:
         "guard_suppressed": defaultdict(int),
         "nudge_rounds_observed": 0,
         "nudge_recovered": 0,
+        # runtime hygiene audit (from log_audit + reply_hygiene_leaks)
+        "hygiene_counts": defaultdict(int),
+        "hygiene_errors": 0,
+        "hygiene_warns": 0,
+        "hygiene_cases_with_errors": 0,
     }
 
     for line in (scores_jsonl or "").splitlines():
@@ -124,6 +130,32 @@ def aggregate(scores_jsonl: str) -> dict:
                     agg["guard_suppressed"][kind] += n
             agg["nudge_rounds_observed"] += int(guards.get("nudge_rounds_observed") or 0)
             agg["nudge_recovered"] += int(guards.get("nudge_recovered") or 0)
+
+        # --- runtime hygiene audit ---
+        la = s.get("log_audit") or {}
+        rleaks = s.get("reply_hygiene_leaks") or []
+        case_hygiene_err = 0
+        if isinstance(la, dict):
+            for kind, n in (la.get("counts") or {}).items():
+                if isinstance(n, int):
+                    agg["hygiene_counts"][kind] += n
+            err_n = int(la.get("error_count") or 0)
+            agg["hygiene_errors"] += err_n
+            case_hygiene_err += err_n
+            agg["hygiene_warns"] += int(la.get("warn_count") or 0)
+        if isinstance(rleaks, list):
+            for f in rleaks:
+                if not isinstance(f, dict):
+                    continue
+                kind = f.get("kind") or "reply_hygiene"
+                agg["hygiene_counts"][kind] += 1
+                if f.get("severity") == "error":
+                    agg["hygiene_errors"] += 1
+                    case_hygiene_err += 1
+                elif f.get("severity") == "warn":
+                    agg["hygiene_warns"] += 1
+        if case_hygiene_err > 0:
+            agg["hygiene_cases_with_errors"] += 1
 
         # --- soft judge (secondary) ---
         scores = s.get("scores") or {}
@@ -291,6 +323,28 @@ def write_grade_card(agg: dict, out_path: Path):
             )
     else:
         md.append("_No turn-guard decisions recorded (no guard fired or was suppressed)._")
+    md.append("")
+
+    md.append("## Runtime Hygiene Audit")
+    md.append("")
+    if agg["hygiene_counts"]:
+        md.append(
+            f"_errors={agg['hygiene_errors']} · warnings={agg['hygiene_warns']} "
+            f"· cases_with_errors={agg['hygiene_cases_with_errors']}_"
+        )
+        md.append("")
+        md.append("| Kind | Count |")
+        md.append("|---|---|")
+        for kind in sorted(agg["hygiene_counts"]):
+            md.append(f"| {kind} | {agg['hygiene_counts'][kind]} |")
+        if agg["hygiene_errors"] > 0:
+            print(
+                f"WARNING: Runtime Hygiene Audit detected {agg['hygiene_errors']} error(s) "
+                f"across {agg['hygiene_cases_with_errors']} case(s).",
+                file=sys.stderr,
+            )
+    else:
+        md.append("_No runtime log or reply hygiene issues detected (all zero)._")
     md.append("")
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
