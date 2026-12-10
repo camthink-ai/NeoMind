@@ -735,6 +735,7 @@ async fn matrix_09_continuation_advances_pending_goal_without_replaying_complete
             result: None,
             evidence: vec!["created rule-1".to_string()],
             write_fingerprint: Some("rule:create:rule-1".to_string()),
+            replay_invalidated: false,
             capability: None,
             owner_id: None,
             created_at_ms: 1,

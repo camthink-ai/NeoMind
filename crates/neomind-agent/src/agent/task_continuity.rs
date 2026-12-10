@@ -281,6 +281,9 @@ pub struct OperationRecord {
     /// Mutating write fingerprint when applicable (ties to [`WriteFact`]).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub write_fingerprint: Option<String>,
+    /// True when a failed workspace shell command was invalidated by a subsequent file edit.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replay_invalidated: bool,
     /// Round 3 capability snapshot at begin time.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capability: Option<ToolCapability>,
@@ -1127,8 +1130,13 @@ impl PendingBulkDelete {
         const EN_DELETE_PHRASES: &[&str] = &[
             "delete them",
             "delete all",
+            "deleting them",
+            "deleting all",
             "confirm delete",
+            "confirm deleting",
             "confirm deletion",
+            "remove all",
+            "removing all",
             "proceed with delet",
         ];
 
@@ -1419,6 +1427,7 @@ impl TaskState {
             result: None,
             evidence: Vec::new(),
             write_fingerprint,
+            replay_invalidated: false,
             capability,
             owner_id: owner.map(|o| o.to_string()),
             created_at_ms: now,
@@ -2019,10 +2028,66 @@ impl TaskState {
     /// for this fingerprint already terminated (incl. Unknown).
     pub fn prefer_known_result(&self, write_fingerprint: &str) -> Option<&StructuredResult> {
         let op = self.latest_op_for_fingerprint(write_fingerprint)?;
+        if op.replay_invalidated {
+            return None;
+        }
         if op.status.blocks_auto_replay() {
             op.result.as_ref()
         } else {
             None
+        }
+    }
+
+    /// True when a shell `OperationRecord` targets a `neomind` platform CLI command,
+    /// checking both the stored command arguments and structured JSON fingerprint formats.
+    fn is_neomind_shell_operation(op: &OperationRecord) -> bool {
+        if let Ok(args_v) = serde_json::from_str::<serde_json::Value>(&op.arguments) {
+            if let Some(cmd) = args_v.get("command").and_then(|v| v.as_str()) {
+                let trimmed = cmd.trim();
+                if trimmed == "neomind"
+                    || trimmed.starts_with("neomind ")
+                    || !crate::tool_graph::catalog::parse_all_neomind_actions(trimmed).is_empty()
+                {
+                    return true;
+                }
+            }
+        }
+        if let Some(body) = op
+            .write_fingerprint
+            .as_deref()
+            .and_then(|fp| fp.strip_prefix("shell|"))
+        {
+            let trimmed = body.trim();
+            if trimmed == "neomind" || trimmed.starts_with("neomind ") {
+                return true;
+            }
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
+                let first_argv = v
+                    .pointer("/argv/0")
+                    .or_else(|| v.get(0))
+                    .and_then(|x| x.as_str());
+                if first_argv
+                    .is_some_and(|head| head.rsplit('/').next().unwrap_or(head) == "neomind")
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Mark failed workspace `shell` runs as replay-invalidated after a file edit/write so
+    /// re-running scripts (e.g. `python3 test_*.py`) reflects the modified files
+    /// rather than replaying a stale `PreferKnown` failure. Keeps `operations` append-only,
+    /// succeeded operations intact, and `neomind` platform writes protected.
+    pub fn invalidate_failed_shell_operations(&mut self) {
+        for op in &mut self.operations {
+            if op.status == OperationStatus::Failed
+                && op.tool_name == "shell"
+                && !Self::is_neomind_shell_operation(op)
+            {
+                op.replay_invalidated = true;
+            }
         }
     }
 
@@ -2080,7 +2145,11 @@ impl TaskState {
                     }
                 }
                 OperationStatus::Failed => {
-                    if let Some(result) = op.result.clone() {
+                    if op.replay_invalidated {
+                        WriteDispatch::Execute {
+                            operation_id: String::new(),
+                        }
+                    } else if let Some(result) = op.result.clone() {
                         WriteDispatch::PreferKnown {
                             operation_id: op.operation_id.clone(),
                             result,
@@ -8301,6 +8370,7 @@ mod tests {
             result: None,
             evidence: vec![],
             write_fingerprint: Some(old_fp.into()),
+            replay_invalidated: false,
             capability: None,
             owner_id: None,
             created_at_ms: 0,
@@ -11779,5 +11849,112 @@ mod tests {
             dup_args.get(HOST_ATTACH_ERROR_ARG).is_none(),
             "identical params + --params must not emit attach error: {dup_args}"
         );
+    }
+
+    #[test]
+    fn invalidate_failed_shell_operations_clears_workspace_failures_only() {
+        let mut ts = TaskState::default();
+        let ws_fp = "shell|python3 test_window.py";
+        let nm_fp = "shell|neomind device create";
+        let nm_json_cmd =
+            r#"neomind dashboard add-components d1 --components '[{"type":"gauge"}]'"#;
+        let nm_json_fp = crate::agent::streaming::intent::mutating_write_fingerprint(
+            "shell",
+            &serde_json::json!({ "command": nm_json_cmd }),
+        )
+        .expect("mutating fingerprint");
+        assert!(
+            !nm_json_fp.starts_with("shell|neomind "),
+            "JSON-fingerprinted neomind write should exercise non-prefix path: {nm_json_fp}"
+        );
+        let ok_fp = "shell|python3 generate_report.py";
+
+        for (fp, cmd, status, ok_flag) in [
+            (
+                ws_fp,
+                "python3 test_window.py",
+                OperationStatus::Failed,
+                false,
+            ),
+            (
+                nm_fp,
+                "neomind device create --name x",
+                OperationStatus::Failed,
+                false,
+            ),
+            (
+                nm_json_fp.as_str(),
+                nm_json_cmd,
+                OperationStatus::Failed,
+                false,
+            ),
+            (
+                ok_fp,
+                "python3 generate_report.py",
+                OperationStatus::Succeeded,
+                true,
+            ),
+        ] {
+            let op_id = ts.begin_new_operation(
+                "shell",
+                None,
+                serde_json::json!({ "command": cmd }).to_string(),
+                Some(fp.to_string()),
+            );
+            if let Some(op) = ts.operation_mut(&op_id) {
+                op.status = status;
+                op.result = Some(StructuredResult {
+                    success: ok_flag,
+                    summary: "recorded".into(),
+                    body: format!("{{\"exit_code\": {}}}", if ok_flag { 0 } else { 1 }),
+                    details_ref: None,
+                });
+            }
+        }
+
+        let initial_len = ts.operations.len();
+        assert!(matches!(
+            ts.dispatch_mutating_write(ws_fp),
+            WriteDispatch::PreferKnown { .. }
+        ));
+        ts.invalidate_failed_shell_operations();
+        assert_eq!(
+            ts.operations.len(),
+            initial_len,
+            "operations history must stay append-only"
+        );
+        assert!(matches!(
+            ts.dispatch_mutating_write(ws_fp),
+            WriteDispatch::Execute { .. }
+        ));
+        assert!(ts.prefer_known_result(ws_fp).is_none());
+        assert!(matches!(
+            ts.dispatch_mutating_write(nm_fp),
+            WriteDispatch::PreferKnown { .. }
+        ));
+        assert!(matches!(
+            ts.dispatch_mutating_write(&nm_json_fp),
+            WriteDispatch::PreferKnown { .. }
+        ));
+        assert!(matches!(
+            ts.dispatch_mutating_write(ok_fp),
+            WriteDispatch::PreferKnown { .. }
+        ));
+    }
+
+    #[test]
+    fn bulk_delete_confirm_handles_english_gerunds_and_keeps_caveat_guard() {
+        assert!(PendingBulkDelete::is_confirm_message(
+            "Yes, confirm deleting all of them."
+        ));
+        assert!(PendingBulkDelete::is_confirm_message(
+            "Please go ahead and delete all of them"
+        ));
+        assert!(PendingBulkDelete::is_confirm_message(
+            "Confirm removing all devices"
+        ));
+        assert!(!PendingBulkDelete::is_confirm_message(
+            "Yes, confirm deleting all of them, except pump-1"
+        ));
     }
 }

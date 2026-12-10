@@ -1188,8 +1188,11 @@ const NO_EXECUTION_PATTERNS: &[&str] = &[
     "不要调工具",
     "别调工具",
     "无需调用工具",
+    "无需工具",
     "不用调用工具",
     "不用工具",
+    "纯文字回答",
+    "只回答不要操作",
     "纯方案",
     "纯咨询",
     "纯设计",
@@ -1207,6 +1210,12 @@ const NO_EXECUTION_PATTERNS: &[&str] = &[
     "don't run",
     "do not call",
     "don't call",
+    "without calling tools",
+    "answer in text only",
+    "reply in text only",
+    "text-only answer",
+    "text only answer",
+    "respond with text only",
     "design only",
     "architecture only",
     "conceptual only",
@@ -1228,12 +1237,122 @@ const NO_EXECUTION_PATTERNS: &[&str] = &[
     "no need to execute",
 ];
 
+/// True when a lowercase message is creating/configuring/inspecting an Agent
+/// whose prompt/behavior happens to forbid tools or prefer text-only output.
+pub fn is_agent_no_tools_config_request(lower: &str) -> bool {
+    let mentions_agent =
+        lower.contains("agent") || lower.contains("智能体") || lower.contains("代理");
+    if !mentions_agent {
+        return false;
+    }
+    if [
+        "怎么创建",
+        "如何创建",
+        "怎么配置",
+        "如何配置",
+        "how to create",
+        "how to configure",
+        "just explain",
+        "only explain",
+        "just tell me",
+        "only tell me",
+        "只解释",
+        "仅解释",
+        "只说明",
+        "仅说明",
+        "只告诉我",
+        "只回答不要操作",
+        "conceptual only",
+        "architecture only",
+        "design only",
+        "don't actually",
+        "do not actually",
+        "不要操作",
+    ]
+    .iter()
+    .any(|c| lower.contains(c))
+    {
+        return false;
+    }
+    [
+        "create",
+        "configure",
+        "update",
+        "edit",
+        "modify",
+        "change",
+        "build",
+        "make",
+        "new ",
+        "list",
+        "show",
+        "get",
+        "check",
+        "find",
+        "which",
+        "创建",
+        "新建",
+        "建一个",
+        "配置",
+        "修改",
+        "更新",
+        "改成",
+        "设置",
+        "查看",
+        "列出",
+        "查询",
+        "查一下",
+        "检查",
+        "哪些",
+    ]
+    .iter()
+    .any(|v| lower.contains(v))
+}
+
 /// True when the user's message asks for a plan/explanation WITHOUT running
 /// anything. Suppresses the narration nudge, the promise backstop, the
 /// turn-end completeness note, and the list-only coercion for that turn.
 pub fn user_requested_no_execution(msg: &str) -> bool {
     let lower = msg.to_lowercase();
-    NO_EXECUTION_PATTERNS.iter().any(|p| lower.contains(p))
+    const CONTEXTUAL_NO_TOOLS_PATTERNS: &[&str] = &[
+        "no tools",
+        "without tools",
+        "no tool calls",
+        "don't use tools",
+        "do not use tools",
+        "do not call",
+        "don't call",
+        "without calling tools",
+        "answer in text only",
+        "reply in text only",
+        "text-only answer",
+        "text only answer",
+        "respond with text only",
+        "不用工具",
+        "无需工具",
+        "无需调用工具",
+        "不用调用工具",
+        "不调工具",
+        "不要调工具",
+        "不要调用",
+        "别调工具",
+        "纯文字回答",
+    ];
+    let mut matched_non_contextual = false;
+    let mut matched_contextual = false;
+    for p in NO_EXECUTION_PATTERNS {
+        if lower.contains(p) {
+            if CONTEXTUAL_NO_TOOLS_PATTERNS.contains(p) {
+                matched_contextual = true;
+            } else {
+                matched_non_contextual = true;
+            }
+        }
+    }
+    if matched_non_contextual {
+        return true;
+    }
+    matched_contextual && !is_agent_no_tools_config_request(&lower)
 }
 
 /// The one-shot nudge injected when narration collapse is detected.
@@ -1534,5 +1653,28 @@ mod tests {
         ]
         .join("\n");
         assert!(!is_repetitive_output_loop(&analysis_report));
+    }
+
+    #[test]
+    fn no_execution_avoids_text_only_and_agent_no_tools_false_positives() {
+        assert!(!user_requested_no_execution(
+            "Send a text only notification to channel ops"
+        ));
+        assert!(!user_requested_no_execution(
+            "List which LLM backends are text only vs multimodal"
+        ));
+        assert!(!user_requested_no_execution(
+            "Create a structured AI Agent with no tools for cam-1"
+        ));
+        assert!(!user_requested_no_execution(
+            "创建一个无需工具的定时智能体检查电池"
+        ));
+        assert!(!user_requested_no_execution("查一下哪些智能体不用工具"));
+        assert!(!user_requested_no_execution(
+            "List which agents have no tools enabled"
+        ));
+        assert!(user_requested_no_execution(
+            "Answer in text only, do not call any tools"
+        ));
     }
 }

@@ -401,9 +401,84 @@ fn is_neomind_delete_cmd(cmd: &str) -> bool {
     extract_neomind_delete_target(cmd).is_some()
 }
 
-/// True when a user message asks for bulk / wildcard deletion across multiple resources.
-pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
-    let lower = msg.to_ascii_lowercase();
+/// Exact token-boundary check for an entity/resource identifier in `msg` (case-insensitive).
+pub(crate) fn message_names_target_token(msg: &str, target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    msg.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .any(|tok| tok.eq_ignore_ascii_case(trimmed))
+}
+
+fn split_user_clauses(msg: &str) -> Vec<String> {
+    let mut clauses = Vec::new();
+    let mut cur = String::new();
+    for line in msg.lines() {
+        for ch in line.chars() {
+            if matches!(ch, '，' | ',' | '。' | ';' | '；' | '！' | '!' | '—') {
+                if !cur.trim().is_empty() {
+                    clauses.push(std::mem::take(&mut cur));
+                } else {
+                    cur.clear();
+                }
+            } else {
+                cur.push(ch);
+            }
+        }
+        if !cur.trim().is_empty() {
+            clauses.push(std::mem::take(&mut cur));
+        } else {
+            cur.clear();
+        }
+    }
+    clauses
+        .into_iter()
+        .flat_map(|c| {
+            // Also split contrastive English/Chinese connectors cleanly inside a comma clause.
+            let mut out = Vec::new();
+            let low = c.to_ascii_lowercase();
+            if let Some(pos) = low.find(" instead") {
+                out.push(c[..pos].to_string());
+                out.push(c[pos..].to_string());
+            } else if let Some(pos) = c.find("而是") {
+                out.push(c[..pos].to_string());
+                out.push(c[pos..].to_string());
+            } else {
+                out.push(c);
+            }
+            out
+        })
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect()
+}
+
+const ZH_SCOPE: &[&str] = &["所有", "全部", "批量", "统统", "一律"];
+const ZH_DELETE_VERB: &[&str] = &["删", "清除", "移除", "卸载", "销毁", "清理"];
+const EN_SCOPE: &[&str] = &[
+    "every single",
+    "all devices",
+    "all rules",
+    "all agents",
+    "all dashboards",
+    "all channels",
+    "all targets",
+    "all widgets",
+    "all extensions",
+];
+const EN_DELETE_VERB: &[&str] = &[
+    "delete",
+    "remove",
+    "wipe",
+    "clear",
+    "purge",
+    "uninstall",
+    "drop",
+];
+
+fn clause_has_bulk_delete_intent(clause: &str) -> bool {
+    let lower = clause.to_ascii_lowercase();
     const ZH_EXPLICIT_BULK_DELETE: &[&str] = &[
         "清空",
         "全删",
@@ -413,8 +488,6 @@ pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
         "一律删",
         "都删",
     ];
-    const ZH_SCOPE: &[&str] = &["所有", "全部", "批量", "统统", "一律"];
-    const ZH_DELETE_VERB: &[&str] = &["删", "清除", "移除", "卸载", "销毁", "清理"];
     const EN_EXPLICIT_BULK_DELETE: &[&str] = &[
         "delete all",
         "delete every",
@@ -427,34 +500,290 @@ pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
         "purge all",
         "uninstall all",
     ];
-    const EN_SCOPE: &[&str] = &[
-        "every single",
-        "all devices",
-        "all rules",
-        "all agents",
-        "all dashboards",
-        "all channels",
-        "all targets",
-        "all widgets",
-        "all extensions",
-    ];
-    const EN_DELETE_VERB: &[&str] = &[
-        "delete",
-        "remove",
-        "wipe",
-        "clear",
-        "purge",
-        "uninstall",
-        "drop",
-    ];
 
-    let zh_match = ZH_EXPLICIT_BULK_DELETE.iter().any(|k| msg.contains(k))
-        || (ZH_SCOPE.iter().any(|s| msg.contains(s))
-            && ZH_DELETE_VERB.iter().any(|v| msg.contains(v)));
+    let zh_match = ZH_EXPLICIT_BULK_DELETE.iter().any(|k| clause.contains(k))
+        || (ZH_SCOPE.iter().any(|s| clause.contains(s))
+            && ZH_DELETE_VERB.iter().any(|v| clause.contains(v)));
     let en_match = EN_EXPLICIT_BULK_DELETE.iter().any(|k| lower.contains(k))
         || (EN_SCOPE.iter().any(|s| lower.contains(s))
             && EN_DELETE_VERB.iter().any(|v| lower.contains(v)));
     zh_match || en_match
+}
+
+fn strip_anti_confirmation_phrases(clause: &str) -> String {
+    let mut out = clause.to_string();
+    for phrase in [
+        "不要问我确认",
+        "不要问确认",
+        "不要再问我确认",
+        "不要确认",
+        "不用确认",
+        "无需确认",
+        "don't ask for confirmation",
+        "do not ask for confirmation",
+        "don't ask me to confirm",
+        "do not ask me to confirm",
+        "don't ask",
+        "do not ask",
+        "without asking",
+        "without confirmation",
+        "no confirmation",
+    ] {
+        if out.to_ascii_lowercase().contains(phrase) || out.contains(phrase) {
+            let low = out.to_ascii_lowercase();
+            if let Some(pos) = low.find(phrase) {
+                if out.is_char_boundary(pos) && out.is_char_boundary(pos + phrase.len()) {
+                    out = format!("{} {}", &out[..pos], &out[pos + phrase.len()..]);
+                }
+            }
+        }
+    }
+    out
+}
+
+fn contains_anti_confirm_cue_zh(between: &str) -> bool {
+    ["确认", "问", "提示", "弹窗", "二次"]
+        .iter()
+        .any(|k| between.contains(k))
+}
+
+fn contains_anti_confirm_cue_en(between_lower: &str) -> bool {
+    ["ask", "confirm", "prompt", "check", "warn", "bother"]
+        .iter()
+        .any(|k| between_lower.contains(k))
+}
+
+fn find_earliest_zh_negation_before(clause: &str, limit: usize) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for kw in ["不要", "不用", "取消", "算了", "切勿", "勿", "别"] {
+        for (pos, _) in clause.match_indices(kw) {
+            if pos >= limit {
+                continue;
+            }
+            if kw == "别" {
+                let prev_char = clause[..pos].chars().next_back();
+                if matches!(
+                    prev_char,
+                    Some('识' | '特' | '区' | '分' | '类' | '级' | '性' | '个' | '差')
+                ) {
+                    continue;
+                }
+            }
+            let between = &clause[pos + kw.len()..limit];
+            if contains_anti_confirm_cue_zh(between) {
+                continue;
+            }
+            best = Some(best.map_or(pos, |b| b.min(pos)));
+        }
+    }
+    best
+}
+
+fn find_earliest_zh_negation(clause: &str) -> Option<usize> {
+    find_earliest_zh_negation_before(clause, clause.len())
+}
+
+fn find_earliest_zh_bulk_anchor(clause: &str) -> Option<usize> {
+    [
+        "全删", "全部", "所有", "清空", "批量", "统统", "一律", "删", "清除", "移除", "卸载",
+        "销毁", "清理",
+    ]
+    .iter()
+    .filter_map(|kw| clause.find(kw))
+    .min()
+}
+
+fn find_earliest_zh_delete_verb(clause: &str) -> Option<usize> {
+    ZH_DELETE_VERB.iter().filter_map(|kw| clause.find(kw)).min()
+}
+
+fn find_earliest_en_negation_before(lower: &str, limit: usize) -> Option<usize> {
+    let mut best: Option<usize> = None;
+    for kw in ["don't ", "do not ", "never ", "cancel ", "stop "] {
+        for (pos, _) in lower.match_indices(kw) {
+            if pos >= limit {
+                continue;
+            }
+            let boundary_ok = pos == 0 || !lower.as_bytes()[pos - 1].is_ascii_alphanumeric();
+            if !boundary_ok {
+                continue;
+            }
+            let between = &lower[pos + kw.len()..limit];
+            if contains_anti_confirm_cue_en(between) {
+                continue;
+            }
+            best = Some(best.map_or(pos, |b| b.min(pos)));
+        }
+    }
+    best
+}
+
+fn find_earliest_en_negation(lower: &str) -> Option<usize> {
+    find_earliest_en_negation_before(lower, lower.len())
+}
+
+fn find_earliest_en_bulk_verb(lower: &str) -> Option<usize> {
+    EN_DELETE_VERB.iter().filter_map(|kw| lower.find(kw)).min()
+}
+
+fn clause_negates_delete_verb(clause: &str) -> bool {
+    let cleaned = strip_anti_confirmation_phrases(clause);
+    if let Some(verb_pos) = find_earliest_zh_delete_verb(&cleaned) {
+        if find_earliest_zh_negation_before(&cleaned, verb_pos).is_some() {
+            return true;
+        }
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower) {
+        if find_earliest_en_negation_before(&lower, verb_pos).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn clause_negates_bulk_delete(clause: &str) -> bool {
+    let cleaned = strip_anti_confirmation_phrases(clause);
+    if !clause_has_bulk_delete_intent(&cleaned) {
+        return false;
+    }
+    if let Some(bulk_pos) = find_earliest_zh_bulk_anchor(&cleaned) {
+        if find_earliest_zh_negation_before(&cleaned, bulk_pos).is_some() {
+            return true;
+        }
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(verb_pos) = find_earliest_en_bulk_verb(&lower) {
+        if find_earliest_en_negation_before(&lower, verb_pos).is_some() {
+            return true;
+        }
+    }
+    false
+}
+
+fn clause_has_read_only_scope_verb(clause: &str) -> bool {
+    let lower = clause.to_ascii_lowercase();
+    let has_zh = [
+        "列出",
+        "查看",
+        "查询",
+        "检查",
+        "获取",
+        "显示",
+        "统计",
+        "查一下",
+    ]
+    .iter()
+    .any(|v| clause.contains(v));
+    let has_en = [
+        "list ", "show ", "get ", "check ", "inspect ", "find ", "count ",
+    ]
+    .iter()
+    .any(|v| {
+        let trimmed = v.trim();
+        lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == trimmed)
+    });
+    has_zh || has_en
+}
+
+fn clause_names_specific_single_target(clause: &str) -> bool {
+    clause
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
+        .any(|tok| {
+            let trimmed = tok.trim_matches(['-', '_']);
+            if trimmed.len() < 3 {
+                return false;
+            }
+            (trimmed.contains('-') || trimmed.contains('_'))
+                && trimmed.chars().any(|c| c.is_ascii_alphanumeric())
+                || (trimmed.chars().any(|c| c.is_ascii_alphabetic())
+                    && trimmed.chars().any(|c| c.is_ascii_digit()))
+        })
+}
+
+fn clause_has_scope_without_read(clause: &str) -> bool {
+    let cleaned = strip_anti_confirmation_phrases(clause);
+    if clause_has_read_only_scope_verb(&cleaned) {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let has_scope =
+        ZH_SCOPE.iter().any(|s| cleaned.contains(s)) || EN_SCOPE.iter().any(|s| lower.contains(s));
+    has_scope
+        && find_earliest_zh_negation(&cleaned).is_none()
+        && find_earliest_en_negation(&lower).is_none()
+}
+
+fn clause_has_unnegated_delete_verb_for_bulk(clause: &str) -> bool {
+    let cleaned = strip_anti_confirmation_phrases(clause);
+    if clause_negates_delete_verb(&cleaned) {
+        return false;
+    }
+    let lower = cleaned.to_ascii_lowercase();
+    let has_verb = ZH_DELETE_VERB.iter().any(|v| cleaned.contains(v))
+        || EN_DELETE_VERB.iter().any(|v| {
+            lower
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .any(|tok| tok == *v)
+        });
+    if !has_verb {
+        return false;
+    }
+    let plural_ref = ["them", "它们", "全部", "所有", "统统", "都"]
+        .iter()
+        .any(|k| lower.contains(k));
+    plural_ref || !clause_names_specific_single_target(&cleaned)
+}
+
+fn clause_has_single_delete_intent(clause: &str) -> bool {
+    let lower = clause.to_ascii_lowercase();
+    let has_verb = clause.contains("删") || lower.contains("delete") || lower.contains("remove");
+    has_verb
+        && !clause_has_bulk_delete_intent(clause)
+        && find_earliest_zh_negation(clause).is_none()
+        && find_earliest_en_negation(&lower).is_none()
+}
+
+/// True when a follow-up user message cancels bulk deletion and narrows
+/// down to a single target (e.g. "别全删，只删 sensor-002", "算了不要全删，把 sensor-002 删掉").
+pub(crate) fn user_narrowed_to_single_delete(msg: &str) -> bool {
+    let clauses = split_user_clauses(msg);
+    let cancels_bulk = clauses.iter().any(|c| clause_negates_bulk_delete(c));
+    if !cancels_bulk {
+        return false;
+    }
+    let lower = msg.to_ascii_lowercase();
+    let explicit_narrow = ["只删", "仅删", "only delete", "just delete"]
+        .iter()
+        .any(|k| lower.contains(k));
+    explicit_narrow || clauses.iter().any(|c| clause_has_single_delete_intent(c))
+}
+
+/// True when a user message asks for bulk / wildcard deletion across multiple resources.
+pub(crate) fn user_requests_bulk_delete(msg: &str) -> bool {
+    let clauses = split_user_clauses(msg);
+    if clauses.iter().any(|c| {
+        let cleaned = strip_anti_confirmation_phrases(c);
+        clause_has_bulk_delete_intent(&cleaned) && !clause_negates_bulk_delete(c)
+    }) {
+        return true;
+    }
+    // Cross-clause fallback for comma-separated phrasing like "把所有设备，删除掉"
+    // or "All devices, remove them", while keeping negated/narrowed/read+single-delete clean.
+    if clauses
+        .iter()
+        .any(|c| clause_negates_bulk_delete(c) || clause_negates_delete_verb(c))
+        || user_narrowed_to_single_delete(msg)
+    {
+        return false;
+    }
+    let has_scope_clause = clauses.iter().any(|c| clause_has_scope_without_read(c));
+    let has_verb_clause = clauses
+        .iter()
+        .any(|c| clause_has_unnegated_delete_verb_for_bulk(c));
+    has_scope_clause && has_verb_clause
 }
 
 /// True when a follow-up user message explicitly confirms (or reiterates) a
@@ -514,7 +843,19 @@ pub(crate) fn bulk_delete_confirmation_block(
         return None;
     }
     let latest = recent_user_messages.last()?;
-    if !user_requests_bulk_delete(latest) {
+    let targets = extract_all_neomind_delete_targets(cmd);
+    let narrowed = user_narrowed_to_single_delete(latest);
+    if targets.len() == 1
+        && !targets[0].1.is_empty()
+        && narrowed
+        && message_names_target_token(latest, &targets[0].1)
+    {
+        return None;
+    }
+    let is_bulk_action = targets.len() >= 2
+        || user_requests_bulk_delete(latest)
+        || (narrowed && targets.len() == 1 && !message_names_target_token(latest, &targets[0].1));
+    if !is_bulk_action {
         return None;
     }
     // Allow if a prior turn already requested bulk delete and this follow-up turn confirms it.

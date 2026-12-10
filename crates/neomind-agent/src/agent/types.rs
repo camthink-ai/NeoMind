@@ -3354,6 +3354,8 @@ pub struct AgentInternalState {
     /// Optional durable sink. Production SessionManager always wires one;
     /// unit tests may leave `None` (no crash-window coverage required).
     pub op_ledger_commit: Option<std::sync::Arc<dyn super::task_continuity::OpLedgerCommit>>,
+    /// Cross-turn Semantic Action Tool Graph entity blackboard (`known` + `verified_device_ids`).
+    pub tool_graph_blackboard: crate::tool_graph::EntityBlackboard,
     /// Pre-accept snapshot for the latest [`Self::accept_user_message`].
     /// Cleared when turn-start history save succeeds; applied on save failure
     /// so client `rejected` ≡ server state (no duplicate user msg / auth consume).
@@ -3375,6 +3377,10 @@ impl std::fmt::Debug for AgentInternalState {
             .field("op_ledger_untrusted", &self.op_ledger_untrusted)
             .field("op_ledger_version", &self.op_ledger_version)
             .field("history_generation", &self.history_generation)
+            .field(
+                "tool_graph_known_kinds",
+                &self.tool_graph_blackboard.known.len(),
+            )
             .field(
                 "op_ledger_commit",
                 &self.op_ledger_commit.as_ref().map(|_| "Some"),
@@ -3438,6 +3444,7 @@ impl AgentInternalState {
             op_ledger_version: 0,
             history_generation: 0,
             op_ledger_commit: None,
+            tool_graph_blackboard: crate::tool_graph::EntityBlackboard::default(),
             pending_accept_rollback: None,
         }
     }
@@ -3894,6 +3901,7 @@ impl AgentInternalState {
         self.op_ledger_untrusted = false;
         self.op_ledger_version = 0;
         self.large_data_cache = LargeDataCache::new();
+        self.tool_graph_blackboard = crate::tool_graph::EntityBlackboard::default();
     }
 }
 
