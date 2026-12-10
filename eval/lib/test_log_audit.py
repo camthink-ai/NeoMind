@@ -86,6 +86,85 @@ class LogAuditTests(unittest.TestCase):
             self.assertIn("mid_stream_loop_abort", md)
             self.assertIn("reply_closing_loop", md)
 
+    def test_ansi_codes_and_distinct_op_ids(self):
+        lines = [
+            '\x1b[2m2026-12-10T06:54:55Z\x1b[0m \x1b[33mWARN\x1b[0m think_filter_strip: \x1b[3mmarkers_stripped\x1b[0m\x1b[2m=\x1b[0m2 \x1b[3mchars_reclassified\x1b[0m\x1b[2m=\x1b[0m14',
+            '\x1b[2m2026-12-10T06:54:56Z\x1b[0m INFO Same-op resume: preferring known Operation result \x1b[3moperation_id\x1b[0m\x1b[2m=\x1b[0mop-a \x1b[3mfingerprint\x1b[0m\x1b[2m=\x1b[0mshell|echo a',
+            '\x1b[2m2026-12-10T06:54:57Z\x1b[0m INFO Same-op resume: preferring known Operation result \x1b[3moperation_id\x1b[0m\x1b[2m=\x1b[0mop-b \x1b[3mfingerprint\x1b[0m\x1b[2m=\x1b[0mshell|echo b',
+            '\x1b[2m2026-12-10T06:54:58Z\x1b[0m INFO turn guard decision \x1b[3moutcome\x1b[0m\x1b[2m=\x1b[0m"skipped" \x1b[3mreason\x1b[0m\x1b[2m=\x1b[0m"repeated_tool_failures"',
+            '\x1b[2m2026-12-10T06:54:59Z\x1b[0m INFO kv_cache_hit \x1b[3mcached_tokens\x1b[0m\x1b[2m=\x1b[0m0 \x1b[3mprompt_tokens\x1b[0m\x1b[2m=\x1b[0m4500',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        self.assertEqual(res["counts"].get("think_filter_leak"), 1)
+        self.assertNotIn("prefer_known_streak", res["counts"])
+        self.assertEqual(res["counts"].get("guard_repeated_failure_skip"), 1)
+        self.assertEqual(res["counts"].get("kv_cache_thrash"), 1)
+
+    def test_generic_space_path_and_two_path_exclusion(self):
+        lines = [
+            '2026-12-10T06:55:00Z INFO Shell command completed command=bash /Users/u/CamThink Project/NeoMind/a.sh exit_code=Some(127) timed_out=false',
+            '2026-12-10T06:55:01Z INFO Shell command completed command=bash "/Users/u/CamThink Project/NeoMind/a.sh" exit_code=Some(1) timed_out=false',
+            '2026-12-10T06:55:02Z INFO Shell command completed command=cp /tmp/src sub/dst exit_code=Some(1) timed_out=false',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        self.assertEqual(res["counts"].get("space_path_split_error"), 1)
+        self.assertEqual(res["findings"][0]["line"], 1)
+
+    def test_token_spike_session_scoping_user_turn_reset_and_file_edited(self):
+        lines = [
+            '2026-12-10T06:55:00Z INFO hard_budget_share category="context" session_id="s1" user_tokens=100 assistant_tokens=200',
+            '2026-12-10T06:55:01Z INFO hard_budget_share category="context" session_id="s2" user_tokens=500 assistant_tokens=2800',
+            '2026-12-10T06:55:02Z INFO hard_budget_share category="context" user_tokens=100 assistant_tokens=200',
+            '2026-12-10T06:55:03Z INFO hard_budget_share category="context" user_tokens=300 assistant_tokens=2500',
+            '2026-12-10T06:55:04Z INFO File edited path=/tmp/a.rs replacements=1 ops=1',
+        ] + ['2026-12-10T06:55:05Z INFO unrelated noise line'] * 40 + [
+            '2026-12-10T06:55:46Z INFO hard_budget_share category="context" session_id="s1" user_tokens=100 assistant_tokens=2400',
+        ]
+        res = log_audit.audit_log_lines(lines)
+        self.assertEqual(res["counts"], {})
+
+    def test_reply_audit_ignores_tables_lists_and_fenced_code_blocks(self):
+        legit = "\n".join([
+            "设备汇总：",
+            "| ID | 状态 |",
+            "| --- | --- |",
+            "- Status: Online",
+            "- Status: Online",
+            "- Status: Online",
+            "- Status: Online",
+            "- Status: Online",
+            "```json",
+            '"enabled": true',
+            '"enabled": true',
+            '"enabled": true',
+            '"enabled": true',
+            '"enabled": true',
+            "```",
+        ])
+        self.assertEqual(log_audit.audit_reply_text(legit), [])
+
+        looped = "\n".join(["请稍后再试，正在确认。"] * 5)
+        leaks = log_audit.audit_reply_text(looped)
+        self.assertEqual([f["kind"] for f in leaks], ["reply_closing_loop"])
+
+    def test_report_renders_hygiene_info_only(self):
+        import json
+        line1 = {
+            "category": "device",
+            "lang": "zh",
+            "hard": {"passed": True},
+            "log_audit": {"counts": {"kv_cache_thrash": 1}, "error_count": 0, "warn_count": 0, "info_count": 1},
+            "reply_hygiene_leaks": [],
+        }
+        agg = report.aggregate(json.dumps(line1) + "\n")
+        self.assertEqual(agg["hygiene_info"], 1)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "grade-card.md"
+            report.write_grade_card(agg, out)
+            md = out.read_text()
+            self.assertIn("info=1", md)
+            self.assertIn("kv_cache_thrash", md)
+
 
 if __name__ == "__main__":
     unittest.main()

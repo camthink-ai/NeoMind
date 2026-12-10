@@ -1,16 +1,14 @@
 #!/usr/bin/env bash
-# T3.2 / Gate G6 — in-place upgrade acceptance: v1.3.3 binary → tip (1.4.0 RC).
+# T3.2 / Gate G6 — in-place upgrade acceptance: v1.4.6 binary → tip (1.4.7).
 #
 # Lives under scripts/ (tracked) rather than gitignored work/ so Gate G6 cannot
 # silently drift. Pass binaries via env — no hard-coded stage artifact paths.
 #
 # Required:
-#   NEOMIND_BIN_133  path to a 1.3.3 neomind binary
-#   NEOMIND_BIN_140  path to the 1.4.0 RC neomind binary under test
+#   NEOMIND_BIN_146  path to the previous release neomind binary (e.g. 1.4.6)
+#   NEOMIND_BIN_147  path to the 1.4.7 neomind binary under test
 # Compatibility aliases (still accepted):
-#   NEOMIND_BIN_134 → when NEOMIND_BIN_140 is unset, treated as tip; else seed fallback
-#   NEOMIND_BIN_132 → treated as seed/from binary fallback (prefer NEOMIND_BIN_133)
-#   NEOMIND_BIN_131 → older seed alias still accepted
+#   NEOMIND_BIN_140..145 / NEOMIND_BIN_131..134 → fallback seed/tip env names
 #
 # Optional:
 #   NEOMIND_UPGRADE_DATA_DIR  parent for this run's data dir, default /tmp/neomind-upgrade-test
@@ -88,13 +86,13 @@ echo "BIN131=$BIN131"
 echo "BIN132=$BIN132"
 
 if [[ -z "$BIN131" || ! -x "$BIN131" ]]; then
-  echo "missing executable seed binary (NEOMIND_BIN_133 / NEOMIND_BIN_134 / NEOMIND_BIN_132 / NEOMIND_BIN_131)"; exit 2
+  echo "missing executable seed binary (set NEOMIND_BIN_146, or legacy NEOMIND_BIN_131..145)"; exit 2
 fi
 if [[ -z "$BIN132" || ! -x "$BIN132" ]]; then
-  echo "missing executable tip binary (NEOMIND_BIN_140 / NEOMIND_BIN_134 / NEOMIND_BIN_133 / NEOMIND_BIN_132)"; exit 2
+  echo "missing executable tip binary (set NEOMIND_BIN_147, or legacy NEOMIND_BIN_132..146)"; exit 2
 fi
 if [[ "$BIN131" == "$BIN132" ]]; then
-  echo "seed and tip binaries resolve to the same path — set NEOMIND_BIN_133 + NEOMIND_BIN_140"; exit 2
+  echo "seed and tip binaries resolve to the same path — set NEOMIND_BIN_146 + NEOMIND_BIN_147"; exit 2
 fi
 
 port_listening() {
@@ -270,7 +268,7 @@ post_retry() {
 }
 
 seed_v131() {
-  echo "=== seed on from-binary (expect 1.3.2 baseline) ==="
+  echo "=== seed on from-binary (pre-upgrade baseline) ==="
   sleep 2
 
   post_retry /devices '{

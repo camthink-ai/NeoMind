@@ -16,10 +16,13 @@ prompt leaks (`[Turn Context]`, `PreferKnown:`), and repetitive closing loops.
 """
 from __future__ import annotations
 
+import posixpath
 import re
 import shlex
 from collections import Counter, defaultdict, deque
 from typing import Iterable
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 _MID_LOOP_RE = re.compile(
     r"Mid-stream repetitive(?:\s+prose)?\s+loop detected[^\n]*",
@@ -60,12 +63,25 @@ _SHELL_CMD_EXTRACT_RE = re.compile(
 )
 
 _FILE_WRITTEN_RE = re.compile(r"\bFile written\b[^\n]*\bbytes=(\d+)")
+_FILE_EDITED_RE = re.compile(r"\bFile edited\b")
 _ASSISTANT_TOKS_RE = re.compile(r"\bhard_budget_share\b[^\n]*\bassistant_tokens=(\d+)")
+_USER_TOKS_RE = re.compile(r"\buser_tokens=(\d+)")
+_SESSION_ID_RE = re.compile(r'\bsession_id="?([^\s"]+)"?')
 _KV_THRASH_RE = re.compile(
     r"\bkv_cache_hit\b[^\n]*\bcached_tokens=0\b[^\n]*\bprompt_tokens=(\d+)",
 )
 
 _CLOSING_SEP_RE = re.compile(r"(?:^|\n)\s*---\s*(?:\n|$)")
+_LIST_ITEM_RE = re.compile(r"^(?:[-*+]\s+|\d+\.\s+)")
+_HEADING_RE = re.compile(r"^#+\s+")
+_JSON_KV_RE = re.compile(r"""^["'][^"']+["']\s*:""")
+
+_SINGLE_PATH_CMDS = {
+    "cd", "bash", "sh", "zsh", "python", "python3", "node",
+    "cat", "head", "tail", "ls", "stat", "rm", "chmod", "source", ".",
+}
+_TWO_PATH_CMDS = {"cp", "mv", "ln", "diff", "rsync", "scp"}
+_CHAIN_SEPS = {";", "&&", "||", "|"}
 
 
 def _excerpt(line: str, limit: int = 200) -> str:
@@ -76,9 +92,7 @@ def _excerpt(line: str, limit: int = 200) -> str:
 
 
 def _has_unquoted_space_segment(cmd: str) -> bool:
-    """True when `cmd` contains unquoted `Application Support` (split by shell)."""
-    if "Application Support" not in cmd:
-        return False
+    """True when `cmd` appears to pass an unquoted space-containing path."""
     # Inspect raw tokens outside single/double quotes and backslash escapes.
     in_single = False
     in_double = False
@@ -106,12 +120,41 @@ def _has_unquoted_space_segment(cmd: str) -> bool:
         return True
     try:
         tokens = shlex.split(cmd)
-        # If shlex splits into something ending in `/Application` and another starting with `Support/`
-        for i in range(len(tokens) - 1):
-            if tokens[i].endswith("/Application") and tokens[i + 1].startswith("Support"):
-                return True
     except ValueError:
-        pass
+        return False
+
+    # Legacy exact Application/Support check across adjacent tokens.
+    for i in range(len(tokens) - 1):
+        if tokens[i].endswith("/Application") and tokens[i + 1].startswith("Support"):
+            return True
+
+    # Generalize to single-path-oriented shell commands across chained segments.
+    segment: list[str] = []
+    segments: list[list[str]] = []
+    for tok in tokens:
+        if tok in _CHAIN_SEPS:
+            if segment:
+                segments.append(segment)
+                segment = []
+        else:
+            segment.append(tok)
+    if segment:
+        segments.append(segment)
+
+    for seg in segments:
+        if not seg:
+            continue
+        head = posixpath.basename(seg[0]).lower()
+        if head in _TWO_PATH_CMDS or head not in _SINGLE_PATH_CMDS:
+            continue
+        for t1, t2 in zip(seg[1:], seg[2:]):
+            if not t1.startswith(("/", "./", "../", "~/")):
+                continue
+            base1 = posixpath.basename(t1.rstrip("/"))
+            if not base1 or posixpath.splitext(base1)[1]:
+                continue
+            if "/" in t2 and not t2.startswith(("-", "/", "./", "../", "~/", "$", "http://", "https://")):
+                return True
     return False
 
 
@@ -123,7 +166,8 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
     prefer_known_window: dict[str, deque[int]] = defaultdict(deque)
     prefer_known_reported: dict[str, int] = {}
     recent_file_writes: deque[tuple[int, int]] = deque()
-    prev_assistant_tokens: int | None = None
+    recent_file_edits: deque[int] = deque()
+    prev_assistant_tokens_by_session: dict[str, tuple[int, int | None]] = {}
 
     def add(kind: str, severity: str, line_no: int, detail: str, raw_line: str) -> None:
         counts[kind] += 1
@@ -138,16 +182,20 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
         )
 
     for idx, raw_line in enumerate(lines, start=1):
-        line = raw_line.rstrip("\r\n")
+        line = _ANSI_RE.sub("", raw_line.rstrip("\r\n"))
         if not line:
             continue
 
-        # Track recent legitimate file_write payloads for spike disambiguation.
+        # Track recent legitimate file_write / file_edit payloads for spike disambiguation.
         if m_fw := _FILE_WRITTEN_RE.search(line):
             b = int(m_fw.group(1))
             recent_file_writes.append((idx, b))
-        while recent_file_writes and idx - recent_file_writes[0][0] > 15:
+        if _FILE_EDITED_RE.search(line):
+            recent_file_edits.append(idx)
+        while recent_file_writes and idx - recent_file_writes[0][0] > 80:
             recent_file_writes.popleft()
+        while recent_file_edits and idx - recent_file_edits[0] > 80:
+            recent_file_edits.popleft()
 
         # 1. mid_stream_loop_abort
         if _MID_LOOP_RE.search(line):
@@ -241,32 +289,42 @@ def audit_log_lines(lines: Iterable[str]) -> dict:
                         "space_path_split_error",
                         "error",
                         idx,
-                        f"failed shell command (exit {sm.group('code')}) with unquoted Application Support path",
+                        f"failed shell command (exit {sm.group('code')}) with unquoted space-containing path",
                         line,
                     )
 
         # 7. assistant_token_spike
         if am := _ASSISTANT_TOKS_RE.search(line):
             curr = int(am.group(1))
-            if prev_assistant_tokens is not None:
-                if curr < prev_assistant_tokens:
-                    # New turn or session reset
-                    prev_assistant_tokens = curr
+            sid_m = _SESSION_ID_RE.search(line)
+            bucket = sid_m.group(1) if sid_m else "_default"
+            um = _USER_TOKS_RE.search(line)
+            curr_user = int(um.group(1)) if um else None
+            prev = prev_assistant_tokens_by_session.get(bucket)
+            if prev is not None:
+                prev_asst, prev_user = prev
+                if curr < prev_asst or (
+                    curr_user is not None and prev_user is not None and curr_user != prev_user
+                ):
+                    # New turn, session reset, or interleaved un-tagged session
+                    prev_assistant_tokens_by_session[bucket] = (curr, curr_user)
                 else:
-                    delta = curr - prev_assistant_tokens
+                    delta = curr - prev_asst
                     if delta >= 1200:
-                        legit_fw = any(b >= 1500 for _, b in recent_file_writes)
+                        legit_fw = any(b >= 1500 for _, b in recent_file_writes) or bool(
+                            recent_file_edits
+                        )
                         if not legit_fw:
                             add(
                                 "assistant_token_spike",
                                 "warn",
                                 idx,
-                                f"assistant_tokens +{delta} ({prev_assistant_tokens}->{curr}) without recent large file_write",
+                                f"assistant_tokens +{delta} ({prev_asst}->{curr}) without recent large file write/edit",
                                 line,
                             )
-                    prev_assistant_tokens = curr
+                    prev_assistant_tokens_by_session[bucket] = (curr, curr_user)
             else:
-                prev_assistant_tokens = curr
+                prev_assistant_tokens_by_session[bucket] = (curr, curr_user)
 
         # 8. kv_cache_thrash (informational)
         if km := _KV_THRASH_RE.search(line):
@@ -344,13 +402,26 @@ def audit_reply_text(text: str) -> list[dict]:
             }
         )
     else:
-        # Also catch 5+ near-identical short non-empty lines/clauses.
-        lines = [
-            _normalize_clause(ln)
-            for ln in text.splitlines()
-            if ln.strip() and 4 <= len(ln.strip()) <= 80
-        ]
-        lines = [ln for ln in lines if len(ln) >= 4]
+        # Also catch 5+ near-identical short non-empty prose lines outside fences/tables/lists/JSON.
+        lines: list[str] = []
+        in_fence = False
+        for ln in text.splitlines():
+            stripped = ln.strip()
+            if stripped.startswith("```") or stripped.startswith("~~~"):
+                in_fence = not in_fence
+                continue
+            if in_fence or not stripped or not (4 <= len(stripped) <= 80):
+                continue
+            if (
+                stripped.startswith("|")
+                or _LIST_ITEM_RE.match(stripped)
+                or _HEADING_RE.match(stripped)
+                or _JSON_KV_RE.match(stripped)
+            ):
+                continue
+            norm = _normalize_clause(stripped)
+            if len(norm) >= 4:
+                lines.append(norm)
         line_counts = Counter(lines)
         if any(c >= 5 for c in line_counts.values()):
             top_line, top_n = line_counts.most_common(1)[0]

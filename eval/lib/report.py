@@ -78,6 +78,7 @@ def aggregate(scores_jsonl: str) -> dict:
         "hygiene_counts": defaultdict(int),
         "hygiene_errors": 0,
         "hygiene_warns": 0,
+        "hygiene_info": 0,
         "hygiene_cases_with_errors": 0,
     }
 
@@ -143,6 +144,7 @@ def aggregate(scores_jsonl: str) -> dict:
             agg["hygiene_errors"] += err_n
             case_hygiene_err += err_n
             agg["hygiene_warns"] += int(la.get("warn_count") or 0)
+            agg["hygiene_info"] += int(la.get("info_count") or 0)
         if isinstance(rleaks, list):
             for f in rleaks:
                 if not isinstance(f, dict):
@@ -154,6 +156,8 @@ def aggregate(scores_jsonl: str) -> dict:
                     case_hygiene_err += 1
                 elif f.get("severity") == "warn":
                     agg["hygiene_warns"] += 1
+                elif f.get("severity") == "info":
+                    agg["hygiene_info"] += 1
         if case_hygiene_err > 0:
             agg["hygiene_cases_with_errors"] += 1
 
@@ -330,7 +334,7 @@ def write_grade_card(agg: dict, out_path: Path):
     if agg["hygiene_counts"]:
         md.append(
             f"_errors={agg['hygiene_errors']} · warnings={agg['hygiene_warns']} "
-            f"· cases_with_errors={agg['hygiene_cases_with_errors']}_"
+            f"· info={agg['hygiene_info']} · cases_with_errors={agg['hygiene_cases_with_errors']}_"
         )
         md.append("")
         md.append("| Kind | Count |")

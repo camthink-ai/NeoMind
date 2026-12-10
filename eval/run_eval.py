@@ -699,6 +699,11 @@ SUITE_FILES: dict[str, str] = {
     "core40": "regression_set_core40.txt",
     "vision": "regression_set_vision.txt",
     "skill_distillation": "regression_set_skill_distillation.txt",
+    "allscenario_100": "regression_set_allscenario_100.txt",
+    "realworld_48": "regression_set_realworld_48.txt",
+    "realworld_240": "regression_set_realworld_240.txt",
+    "rw_focus80": "regression_set_rw_focus80.txt",
+    "tg_holdout": "regression_set_tg_holdout.txt",
 }
 
 
