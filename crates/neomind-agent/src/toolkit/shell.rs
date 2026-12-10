@@ -231,11 +231,14 @@ impl ShellTool {
         // which strips most useful information from the output.
         cmd.env("NEOMIND_JSON", "1");
 
-        // Expose the served `/api/images/` backing directory so shell scripts
-        // (Python PIL / matplotlib / ffmpeg) can read session or device images
-        // directly and write new outputs that render in chat automatically.
+        // Expose the served `/api/images/` backing directory and the platform
+        // data directory (via space-free symlinks on macOS/Unix when the
+        // backing path contains whitespace) so shell scripts never choke on
+        // unquoted `Application Support` segments.
         let images_dir = Self::resolve_images_dir();
         cmd.env("NEOMIND_IMAGES_DIR", &images_dir);
+        let data_dir = Self::resolve_shell_data_dir();
+        cmd.env("NEOMIND_DATA_DIR", &data_dir);
 
         if let Some(dir) = dir_to_prepend {
             match std::env::var_os("PATH") {
@@ -302,39 +305,108 @@ impl ShellTool {
     /// so small models that forget shell quotes (`cd $NEOMIND_IMAGES_DIR`)
     /// never get trapped in repeated `no such file or directory: Support/...`
     /// loops.
+    fn resolve_abs_data_dir() -> std::path::PathBuf {
+        let dir = neomind_core::paths::data_dir();
+        if dir.is_absolute() {
+            dir
+        } else {
+            std::env::current_dir()
+                .map(|cwd| cwd.join(&dir))
+                .unwrap_or(dir)
+        }
+    }
+
     fn resolve_images_dir() -> std::path::PathBuf {
-        let dir = neomind_core::paths::data_dir().join("images");
+        let dir = Self::resolve_abs_data_dir().join("images");
         let _ = std::fs::create_dir_all(&dir);
-        Self::space_free_images_dir(&dir)
+        Self::space_free_dir_symlink(&dir, "neomind-images")
+    }
+
+    /// Resolve the platform data directory for shell scripts, mapping
+    /// whitespace-containing paths (e.g. macOS `Application Support`) to a
+    /// stable space-free `/tmp/neomind-data-<hash>` symlink on Unix.
+    fn resolve_shell_data_dir() -> std::path::PathBuf {
+        let dir = Self::resolve_abs_data_dir();
+        Self::space_free_dir_symlink(&dir, "neomind-data")
+    }
+
+    fn expand_working_dir(raw: &str) -> std::path::PathBuf {
+        let trimmed = raw.trim();
+        fn strip_sep(rest: &str) -> &str {
+            rest.trim_start_matches(['/', '\\'])
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_DATA_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_DATA_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let base = Self::resolve_abs_data_dir();
+                let sub = strip_sep(rest);
+                return if sub.is_empty() { base } else { base.join(sub) };
+            }
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_IMAGES_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let base = Self::resolve_abs_data_dir().join("images");
+                let sub = strip_sep(rest);
+                return if sub.is_empty() { base } else { base.join(sub) };
+            }
+        }
+        if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+            if let Some(home) = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(std::path::PathBuf::from)
+            {
+                return if trimmed == "~" {
+                    home
+                } else {
+                    home.join(&trimmed[2..])
+                };
+            }
+        }
+        std::path::PathBuf::from(trimmed)
     }
 
     #[cfg(unix)]
-    fn space_free_images_dir(real_dir: &std::path::Path) -> std::path::PathBuf {
+    fn space_free_dir_symlink(real_dir: &std::path::Path, prefix: &str) -> std::path::PathBuf {
         let s = real_dir.to_string_lossy();
         if !s.contains(' ') {
             return real_dir.to_path_buf();
         }
         use std::hash::{Hash, Hasher};
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         s.hash(&mut hasher);
         let hash = hasher.finish();
-        let link = std::path::PathBuf::from(format!("/tmp/neomind-images-{:08x}", hash as u32));
+        let link = std::path::PathBuf::from(format!("/tmp/{prefix}-{:08x}", hash as u32));
         let already_ok = std::fs::read_link(&link)
             .map(|target| target == real_dir)
             .unwrap_or(false);
         if already_ok {
             return link;
         }
-        let _ = std::fs::remove_file(&link);
-        if std::os::unix::fs::symlink(real_dir, &link).is_ok() {
-            link
-        } else {
-            real_dir.to_path_buf()
+        let seq = SYMLINK_SEQ.fetch_add(1, Ordering::Relaxed);
+        let tmp_link = std::path::PathBuf::from(format!(
+            "/tmp/.{prefix}-{:08x}-{}-{seq}.tmp",
+            hash as u32,
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&tmp_link);
+        if std::os::unix::fs::symlink(real_dir, &tmp_link).is_ok() {
+            if std::fs::rename(&tmp_link, &link).is_ok() {
+                return link;
+            }
+            let _ = std::fs::remove_file(&tmp_link);
         }
+        real_dir.to_path_buf()
     }
 
     #[cfg(not(unix))]
-    fn space_free_images_dir(real_dir: &std::path::Path) -> std::path::PathBuf {
+    fn space_free_dir_symlink(real_dir: &std::path::Path, _prefix: &str) -> std::path::PathBuf {
         real_dir.to_path_buf()
     }
 
@@ -588,11 +660,19 @@ impl ShellTool {
     /// falling back to the raw shell string would re-expand quoted `$()` /
     /// backticks that tokenize intentionally kept literal — including after a
     /// ProvenReadOnly classify (e.g. `list-models`).
-    async fn spawn_neomind_argv(&self, argv: &[String], timeout: Duration) -> CommandOutput {
+    async fn spawn_neomind_argv(
+        &self,
+        argv: &[String],
+        working_dir: Option<&std::path::Path>,
+        timeout: Duration,
+    ) -> CommandOutput {
         let exe = Self::resolve_neomind_executable();
         let mut cmd = std::process::Command::new(&exe);
         if argv.len() > 1 {
             cmd.args(&argv[1..]);
+        }
+        if let Some(dir) = working_dir {
+            cmd.current_dir(dir);
         }
         cmd.stdout(Stdio::piped()).stderr(Stdio::piped());
         set_process_group(&mut cmd);
@@ -601,6 +681,7 @@ impl ShellTool {
         }
         cmd.env("NEOMIND_JSON", "1");
         cmd.env("NEOMIND_IMAGES_DIR", Self::resolve_images_dir());
+        cmd.env("NEOMIND_DATA_DIR", Self::resolve_shell_data_dir());
 
         tracing::debug!(
             target: "neomind::agent::shell",
@@ -681,7 +762,8 @@ impl ShellTool {
         }
     }
 
-    /// Attempt in-process dispatch for `neomind` data commands.
+    /// Attempt in-process dispatch for `neomind` data commands with an optional
+    /// working directory.
     ///
     /// Returns `Some(output)` if the command was handled in-process (success,
     /// parse/API error) **or** via argv subprocess after
@@ -691,9 +773,10 @@ impl ShellTool {
     ///
     /// Non-`neomind` commands and malformed input (unbalanced quotes) also
     /// yield `None` so they hit the subprocess path unchanged.
-    async fn try_in_process_dispatch(
+    async fn try_in_process_dispatch_with_cwd(
         &self,
         command: &str,
+        working_dir: Option<&std::path::Path>,
         timeout: Duration,
     ) -> Option<CommandOutput> {
         // Truncation pipelines (`neomind device list 2>&1 | head -100`) are
@@ -702,12 +785,19 @@ impl ShellTool {
         // through the HTTP API — an auth dependency pure data queries don't
         // need. Unsupported stages (grep/sort/…) return None → subprocess.
         let (base, merge_stderr, truncation) = split_truncation_pipeline(command.trim())?;
-        let output = self.dispatch_in_process(&base, timeout).await?;
+        let output = self
+            .dispatch_in_process(&base, working_dir, timeout)
+            .await?;
         Some(apply_truncation_pipeline(output, merge_stderr, &truncation))
     }
 
     /// In-process dispatch of a single (pipe-free) neomind command line.
-    async fn dispatch_in_process(&self, command: &str, timeout: Duration) -> Option<CommandOutput> {
+    async fn dispatch_in_process(
+        &self,
+        command: &str,
+        working_dir: Option<&std::path::Path>,
+        timeout: Duration,
+    ) -> Option<CommandOutput> {
         let trimmed = command.trim();
 
         // Shell sequencing: `&&` (stop on failure) or `;` (always continue).
@@ -729,7 +819,13 @@ impl ShellTool {
                 for part in parts {
                     // Boxed: the recursive async call needs indirection (the
                     // chain length is runtime-variable → unbounded future).
-                    match Box::pin(self.try_in_process_dispatch(part, timeout)).await {
+                    match Box::pin(self.try_in_process_dispatch_with_cwd(
+                        part,
+                        working_dir,
+                        timeout,
+                    ))
+                    .await
+                    {
                         Some(out) => {
                             let code = out.exit_code.unwrap_or(1);
                             last_exit_code = code;
@@ -891,7 +987,7 @@ impl ShellTool {
                     not_in_process_uses_parsed_argv(),
                     "NotInProcess must spawn parsed argv, not raw shell"
                 );
-                Some(self.spawn_neomind_argv(&argv, timeout).await)
+                Some(self.spawn_neomind_argv(&argv, working_dir, timeout).await)
             }
             Ok(Err(neomind_cli_ops::dispatch::DispatchError::Parse(msg))) => {
                 let mut stderr = parse_error_stderr(&msg);
@@ -1018,13 +1114,35 @@ impl ShellTool {
             ));
         }
 
+        let resolved_working_dir = if let Some(raw_dir) = working_dir {
+            let expanded = Self::expand_working_dir(raw_dir);
+            if !expanded.exists() {
+                return Err(ToolError::Execution(format!(
+                    "Working directory does not exist: {}",
+                    raw_dir
+                )));
+            }
+            if !expanded.is_dir() {
+                return Err(ToolError::Execution(format!(
+                    "Path is not a directory: {}",
+                    raw_dir
+                )));
+            }
+            Some(expanded)
+        } else {
+            None
+        };
+
         // Fast path: route `neomind` data commands through the in-process
         // dispatcher so the agent gets structured `CliResponse` directly,
         // without depending on whatever `neomind` binary happens to be in
         // PATH (eliminates version drift between the running server and the
         // CLI binary). `NotInProcess` (list-models/logs/…) spawns the already
         // parsed argv — never re-shells the raw string (quoted `$()`).
-        if let Some(output) = self.try_in_process_dispatch(command, timeout).await {
+        if let Some(output) = self
+            .try_in_process_dispatch_with_cwd(command, resolved_working_dir.as_deref(), timeout)
+            .await
+        {
             return Ok(output);
         }
 
@@ -1052,20 +1170,7 @@ impl ShellTool {
 
         let mut cmd = Self::build_command(command);
 
-        if let Some(dir) = working_dir {
-            let path = std::path::Path::new(dir);
-            if !path.exists() {
-                return Err(ToolError::Execution(format!(
-                    "Working directory does not exist: {}",
-                    dir
-                )));
-            }
-            if !path.is_dir() {
-                return Err(ToolError::Execution(format!(
-                    "Path is not a directory: {}",
-                    dir
-                )));
-            }
+        if let Some(ref dir) = resolved_working_dir {
             cmd.current_dir(dir);
         }
 
@@ -1138,8 +1243,13 @@ impl ShellTool {
                 // large payloads are images/base64 the slim layer caches as
                 // `$cached` refs, and the old 10k-char cap destroyed those
                 // bytes before slim could cache them.
-                let (stdout, stderr) =
+                let (stdout, mut stderr) =
                     truncate_output(&raw_stdout, &raw_stderr, self.config.max_output_chars);
+                if status.code().is_some_and(|c| c != 0) {
+                    if let Some(hint) = subprocess_split_path_hint(command, &stderr) {
+                        stderr.push_str(hint);
+                    }
+                }
                 // Append the wrapped-neomind hint (if any) so the agent sees
                 // it in the tool result and adjusts its next call.
                 let stdout = if let Some(hint) = &wrapped_neomind_hint {
@@ -1714,6 +1824,407 @@ fn classify_shell_capability_with_args_inner(
         Ok(CliSideEffect::Mutating) => ToolCapability::mutating_write(),
         Err(_) => ToolCapability::mutating_unknown_sensitive(),
     }
+}
+
+/// Split a single shell pipeline (no `;`, `&&`, `||`, `\n`, unescaped command/process
+/// substitutions, or file-writing redirections) into tokenized words per `|` segment.
+/// Allows only `2>/dev/null` and `2>&1` as stderr redirections.
+fn split_readonly_pipeline_segments(cmd: &str) -> Option<Vec<Vec<String>>> {
+    let mut segments: Vec<Vec<String>> = Vec::new();
+    let mut words: Vec<String> = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let bytes = cmd.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let ch = cmd[i..].chars().next()?;
+        let ch_len = ch.len_utf8();
+
+        if !in_single {
+            if ch == '`' {
+                return None;
+            }
+            if ch == '$' && matches!(bytes.get(i + 1), Some(&b'(') | Some(&b'\'')) {
+                return None;
+            }
+        }
+
+        if ch == '\\' && !in_single {
+            i += 1;
+            let next = cmd.get(i..)?.chars().next()?;
+            current.push(next);
+            i += next.len_utf8();
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+            i += 1;
+            continue;
+        }
+        if ch == '"' && !in_single {
+            in_double = !in_double;
+            i += 1;
+            continue;
+        }
+
+        if !in_single && !in_double {
+            if current.is_empty() {
+                let tail = &cmd[i..];
+                if let Some(after) = tail.strip_prefix("2>/dev/null") {
+                    if after.is_empty()
+                        || after.starts_with(char::is_whitespace)
+                        || after.starts_with('|')
+                    {
+                        i += "2>/dev/null".len();
+                        continue;
+                    }
+                }
+                if let Some(after) = tail.strip_prefix("2>&1") {
+                    if after.is_empty()
+                        || after.starts_with(char::is_whitespace)
+                        || after.starts_with('|')
+                    {
+                        i += "2>&1".len();
+                        continue;
+                    }
+                }
+            }
+            if ch == '|' {
+                if bytes.get(i + 1) == Some(&b'|') {
+                    return None;
+                }
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                if words.is_empty() {
+                    return None;
+                }
+                segments.push(std::mem::take(&mut words));
+                i += 1;
+                continue;
+            }
+            if matches!(
+                ch,
+                ';' | '&' | '<' | '>' | '(' | ')' | '{' | '}' | '\n' | '\r'
+            ) {
+                return None;
+            }
+            if ch.is_whitespace() {
+                if !current.is_empty() {
+                    words.push(std::mem::take(&mut current));
+                }
+                i += ch_len;
+                continue;
+            }
+        }
+
+        current.push(ch);
+        i += ch_len;
+    }
+
+    if in_single || in_double {
+        return None;
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    if words.is_empty() {
+        return None;
+    }
+    segments.push(words);
+    Some(segments)
+}
+
+/// Split `;` / `&&` only outside single/double quotes and backslash escapes.
+fn split_readonly_shell_sequence(cmd: &str) -> Vec<&str> {
+    let mut parts = Vec::new();
+    let bytes = cmd.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < bytes.len() {
+        let ch = cmd[i..].chars().next().unwrap();
+        let ch_len = ch.len_utf8();
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            i += ch_len;
+            continue;
+        }
+        if ch == '\\' {
+            i += 1;
+            if let Some(next) = cmd.get(i..).and_then(|s| s.chars().next()) {
+                i += next.len_utf8();
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            }
+            i += ch_len;
+            continue;
+        }
+        if ch == '$' && bytes.get(i + 1) == Some(&b'\'') {
+            return Vec::new();
+        }
+        if ch == '\'' {
+            in_single = true;
+            i += 1;
+            continue;
+        }
+        if ch == '"' {
+            in_double = true;
+            i += 1;
+            continue;
+        }
+        if ch == ';' {
+            let seg = cmd[start..i].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            i += 1;
+            start = i;
+            continue;
+        }
+        if ch == '&' && bytes.get(i + 1) == Some(&b'&') {
+            let seg = cmd[start..i].trim();
+            if !seg.is_empty() {
+                parts.push(seg);
+            }
+            i += 2;
+            start = i;
+            continue;
+        }
+        i += ch_len;
+    }
+    let tail = cmd[start..].trim();
+    if !tail.is_empty() {
+        parts.push(tail);
+    }
+    parts
+}
+
+fn is_allowed_readonly_exec_path(first: &str) -> bool {
+    if !first.contains('/') {
+        return true;
+    }
+    if first.split('/').any(|seg| seg == "..") {
+        return false;
+    }
+    for prefix in [
+        "/bin/",
+        "/usr/bin/",
+        "/usr/local/bin/",
+        "/opt/homebrew/bin/",
+    ] {
+        if let Some(rest) = first.strip_prefix(prefix) {
+            return !rest.is_empty() && !rest.contains('/');
+        }
+    }
+    false
+}
+
+fn is_readonly_sort_args(args: &[String]) -> bool {
+    !args.iter().any(|w| {
+        if w == "-o" || w.starts_with("--o") || w.starts_with("--co") {
+            return true;
+        }
+        if w.starts_with('-') && !w.starts_with("--") {
+            return w[1..].contains('o');
+        }
+        false
+    })
+}
+
+fn is_readonly_uniq_args(args: &[String]) -> bool {
+    let mut positional = 0usize;
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    for w in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if positional == 0 && !after_double_dash && w == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if positional == 0 && !after_double_dash && w.starts_with('-') && w != "-" {
+            if matches!(w.as_str(), "-f" | "-s" | "-w") {
+                skip_next = true;
+            }
+            continue;
+        }
+        positional += 1;
+        if positional > 1 {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_readonly_date_args(args: &[String]) -> bool {
+    let mut saw_j = false;
+    let mut saw_f = false;
+    let mut skip_next = false;
+    let mut after_double_dash = false;
+    for w in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if !after_double_dash && w == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        if !after_double_dash && w.starts_with('-') {
+            if w.starts_with("--s") || w.starts_with("--file") {
+                return false;
+            }
+            if w.starts_with("--") {
+                if matches!(w.as_str(), "--date" | "--reference") {
+                    skip_next = true;
+                }
+                continue;
+            }
+            let flags = &w[1..];
+            if flags.contains('s') {
+                return false;
+            }
+            if flags.contains('j') {
+                saw_j = true;
+            }
+            if flags.contains('f') {
+                saw_f = true;
+            }
+            if matches!(w.as_str(), "-d" | "-f" | "-r")
+                || flags.ends_with('d')
+                || flags.ends_with('f')
+                || flags.ends_with('r')
+            {
+                skip_next = true;
+            }
+            continue;
+        }
+        if !w.starts_with('+') {
+            return false;
+        }
+    }
+    !(saw_f && !saw_j)
+}
+
+fn is_readonly_unzip_args(args: &[String]) -> bool {
+    let mut has_list = false;
+    let mut saw_mode_cutoff = false;
+    let mut skip_next = false;
+    for w in args {
+        if skip_next {
+            skip_next = false;
+            continue;
+        }
+        if w == "-o" || w == "-d" || w.starts_with("-d") || w == "-P" || w.starts_with("-P") {
+            return false;
+        }
+        if !saw_mode_cutoff && matches!(w.as_str(), "-I" | "-O") {
+            skip_next = true;
+            continue;
+        }
+        if w == "-x" {
+            saw_mode_cutoff = true;
+            continue;
+        }
+        if !saw_mode_cutoff && !w.starts_with('-') {
+            saw_mode_cutoff = true;
+            continue;
+        }
+        if !saw_mode_cutoff && matches!(w.as_str(), "-l" | "-Z") {
+            has_list = true;
+        }
+    }
+    has_list
+}
+
+/// Conservative allowlist identifying strictly read-only host shell commands
+/// and pipelines so a slow read-only inspection (e.g. `find ... | wc -l`)
+/// never escalates to `OperationStatus::Unknown` / `InquireUnknown` on timeout.
+pub(crate) fn is_proven_readonly_host_shell(cmd: &str) -> bool {
+    let trimmed = cmd.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let parts = split_readonly_shell_sequence(trimmed);
+    if parts.len() > 1 {
+        return parts.iter().all(|p| is_proven_readonly_host_shell(p));
+    }
+    let Some(segments) = split_readonly_pipeline_segments(trimmed) else {
+        return false;
+    };
+    segments.iter().all(|words| {
+        let Some(first) = words.first() else {
+            return false;
+        };
+        if !is_allowed_readonly_exec_path(first) {
+            return false;
+        }
+        let bin = first.rsplit('/').next().unwrap_or(first.as_str());
+        let args = &words[1..];
+        match bin {
+            "ls" | "pwd" | "whoami" | "id" | "uname" | "uptime" | "df" | "du" | "free" | "stat"
+            | "file" | "wc" | "cat" | "head" | "tail" | "grep" | "egrep" | "fgrep" | "cut"
+            | "tr" | "basename" | "dirname" | "realpath" | "readlink" | "which" | "ps"
+            | "printenv" => true,
+            "rg" => !args.iter().any(|w| {
+                w == "--pre"
+                    || w.starts_with("--pre=")
+                    || w == "--pre-glob"
+                    || w.starts_with("--pre-glob=")
+            }),
+            "uniq" => is_readonly_uniq_args(args),
+            "date" => is_readonly_date_args(args),
+            "sort" => is_readonly_sort_args(args),
+            "find" => !args.iter().any(|w| {
+                matches!(
+                    w.as_str(),
+                    "-delete"
+                        | "-exec"
+                        | "-execdir"
+                        | "-ok"
+                        | "-okdir"
+                        | "-fls"
+                        | "-fprint"
+                        | "-fprint0"
+                        | "-fprintf"
+                )
+            }),
+            "unzip" => is_readonly_unzip_args(args),
+            "neomind" => {
+                let argv =
+                    normalize_leaked_shell_params_flags(strip_host_meta_from_argv(words.clone()));
+                matches!(
+                    neomind_cli_ops::dispatch::classify_argv(&argv),
+                    Ok(neomind_cli_ops::dispatch::CliSideEffect::ProvenReadOnly)
+                )
+            }
+            _ => false,
+        }
+    })
+}
+
+pub(crate) fn is_proven_readonly_host_shell_args(args: &Value) -> bool {
+    if args
+        .get("params")
+        .is_some_and(|v| v.is_object() || v.is_array())
+    {
+        return false;
+    }
+    args.get("command")
+        .and_then(|v| v.as_str())
+        .is_some_and(is_proven_readonly_host_shell)
 }
 
 /// Split `&&` / `;` sequences (first separator wins), ignoring empties.
@@ -2875,6 +3386,171 @@ fn should_hint_split_path(parse_error: &str, argv: &[String]) -> bool {
     })
 }
 
+/// Detect when a subprocess shell command failed because an unquoted filesystem
+/// path containing spaces (e.g. `/Users/.../Application Support/.../script.sh`)
+/// got word-split into adjacent tokens.
+fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<&'static str> {
+    let lower_err = stderr.to_lowercase();
+    let has_path_error = [
+        "no such file or directory",
+        "is a directory",
+        "cannot open",
+        "can't open",
+        "not found",
+        "cannot access",
+        "string not in pwd",
+        "too many arguments",
+    ]
+    .iter()
+    .any(|needle| lower_err.contains(needle));
+    if !has_path_error {
+        return None;
+    }
+
+    #[derive(Clone, Debug)]
+    struct ShellTok {
+        text: String,
+        unquoted: bool,
+        is_op: bool,
+    }
+
+    let mut tokens: Vec<ShellTok> = Vec::new();
+    let mut cur = String::new();
+    let mut cur_quoted = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    let flush_tok = |tokens: &mut Vec<ShellTok>, cur: &mut String, cur_quoted: &mut bool| {
+        if !cur.is_empty() {
+            tokens.push(ShellTok {
+                text: std::mem::take(cur),
+                unquoted: !*cur_quoted,
+                is_op: false,
+            });
+            *cur_quoted = false;
+        }
+    };
+
+    let mut chars = command.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if escaped {
+            cur.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            } else if ch == '\\' {
+                escaped = true;
+                cur_quoted = true;
+            } else {
+                cur.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\\' => {
+                escaped = true;
+                cur_quoted = true;
+            }
+            '\'' => {
+                in_single = true;
+                cur_quoted = true;
+            }
+            '"' => {
+                in_double = true;
+                cur_quoted = true;
+            }
+            c if c == '\n' || c.is_whitespace() => {
+                flush_tok(&mut tokens, &mut cur, &mut cur_quoted);
+                if c == '\n' {
+                    tokens.push(ShellTok {
+                        text: "\n".to_string(),
+                        unquoted: true,
+                        is_op: true,
+                    });
+                }
+            }
+            ';' | '|' | '&' | '>' | '<' => {
+                flush_tok(&mut tokens, &mut cur, &mut cur_quoted);
+                if matches!(ch, '|' | '&' | '>') && chars.peek() == Some(&ch) {
+                    let _ = chars.next();
+                }
+                tokens.push(ShellTok {
+                    text: ch.to_string(),
+                    unquoted: true,
+                    is_op: true,
+                });
+            }
+            _ => cur.push(ch),
+        }
+    }
+    flush_tok(&mut tokens, &mut cur, &mut cur_quoted);
+
+    let rooted = |s: &str| {
+        (s.starts_with('/') && !s.starts_with("//"))
+            || s.starts_with("~/")
+            || s.starts_with("./")
+            || s.starts_with("../")
+            || s.starts_with("$HOME/")
+            || s.starts_with("${HOME}/")
+            || s.starts_with("$NEOMIND_DATA_DIR/")
+            || s.starts_with("${NEOMIND_DATA_DIR}/")
+            || s.starts_with("$NEOMIND_IMAGES_DIR/")
+            || s.starts_with("${NEOMIND_IMAGES_DIR}/")
+    };
+
+    const PATH_COMMANDS: &[&str] = &[
+        "cd", "ls", "cat", "bash", "sh", "zsh", "python", "python3", "node", "head", "tail",
+        "chmod", "stat", "file",
+    ];
+
+    for (idx, pair) in tokens.windows(2).enumerate() {
+        let (prev, next) = (&pair[0], &pair[1]);
+        if prev.is_op || next.is_op || !prev.unquoted || !next.unquoted {
+            continue;
+        }
+        if !rooted(&prev.text) {
+            continue;
+        }
+        if next.text.starts_with('-') || rooted(&next.text) {
+            continue;
+        }
+        let preceded_by_path_cmd = idx > 0
+            && !tokens[idx - 1].is_op
+            && PATH_COMMANDS.contains(&tokens[idx - 1].text.as_str());
+        if !next.text.contains('/') && !preceded_by_path_cmd {
+            continue;
+        }
+        let prev_last = prev.text.rsplit('/').next().unwrap_or("");
+        let next_first = next.text.split('/').next().unwrap_or("");
+        let prev_evidence =
+            stderr.contains(&prev.text) || (!prev_last.is_empty() && stderr.contains(prev_last));
+        let next_evidence = stderr.contains(&next.text)
+            || (!next_first.is_empty() && stderr.contains(&format!("{next_first}/")));
+        let cd_too_many_args = idx > 0
+            && !tokens[idx - 1].is_op
+            && tokens[idx - 1].text == "cd"
+            && lower_err.contains("too many arguments");
+        if prev_evidence || next_evidence || cd_too_many_args {
+            return Some(
+                "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
+            );
+        }
+    }
+    None
+}
+
 /// Truncate stdout + stderr to fit within max_total bytes, preserving head + tail
 /// when budget allows so trailing anomalies/exit diagnostics are not lost.
 fn truncate_output(stdout: &str, stderr: &str, max_total: usize) -> (String, String) {
@@ -3497,7 +4173,7 @@ Quick reference (`neomind <domain> --help` or `skill` for full syntax):
 - Extensions: `extension list` (overview), `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>` (schema).
 - NEVER guess IDs, metrics, or subcommands — read before write when facts are missing or stale.
 - COMPLETE THE FULL FLOW and verify results (e.g. `connector create`, `connector enable`, then `connector test`). On error check `suggestion`.
-- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; local: `$NEOMIND_IMAGES_DIR/<f>`)."#;
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; local: `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
         SLIM
     }
 
@@ -4684,6 +5360,46 @@ mod dispatch_edge_tests {
         // argument content, which clap receives intact.
         let toks = tokenize_neomind_command(r"message send 'a | b > c $d'").unwrap();
         assert_eq!(toks, ["message", "send", "a | b > c $d"]);
+    }
+
+    #[test]
+    fn subprocess_split_path_hint_catches_unquoted_application_support_paths() {
+        assert!(subprocess_split_path_hint(
+            "cd /Users/me/Library/Application Support/com.neomind.neomind/data && bash collect.sh",
+            "zsh:cd:2: no such file or directory: Support/com.neomind.neomind/data",
+        )
+        .is_some());
+        assert!(subprocess_split_path_hint(
+            "bash /Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh",
+            "/Users/me/Library/Application: /Users/me/Library/Application: is a directory",
+        )
+        .is_some());
+        // Real macOS /bin/zsh cd errors + final-segment space splits.
+        assert!(subprocess_split_path_hint(
+            "cd /Users/me/Library/Application Support/com.neomind.neomind/data",
+            "zsh:cd:1: too many arguments",
+        )
+        .is_some());
+        assert!(subprocess_split_path_hint(
+            "cd /Users/me/Library/Application Support",
+            "zsh:cd:1: string not in pwd: /Users/me/Library/Application",
+        )
+        .is_some());
+        assert!(subprocess_split_path_hint(
+            "python3 /Users/me/Desktop/my script.py",
+            "python3: can't open file '/Users/me/Desktop/my': [Errno 2] No such file or directory",
+        )
+        .is_some());
+        assert!(subprocess_split_path_hint(
+            "bash \"/Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh\"",
+            "bash: /Users/me/Library/Application Support/com.neomind.neomind/data/collect.sh: No such file or directory",
+        )
+        .is_none());
+        assert!(subprocess_split_path_hint(
+            "cp /tmp/source.txt /tmp/dest.txt",
+            "cp: /tmp/source.txt: No such file or directory",
+        )
+        .is_none());
     }
 
     #[test]
@@ -6867,5 +7583,110 @@ mod p0_2_envelope_help_session_tests {
             String::from_utf8_lossy(&output.stdout).trim(),
             "probe-ok:hello"
         );
+    }
+
+    #[test]
+    fn classify_shell_recognizes_proven_readonly_host_pipelines_and_rejects_writes() {
+        assert!(is_proven_readonly_host_shell(
+            "find /tmp/foo -type f -name '*.jpg' 2>/dev/null | wc -l"
+        ));
+        assert!(is_proven_readonly_host_shell("ls -la /tmp && df -h"));
+        assert!(is_proven_readonly_host_shell(
+            "neomind device history 9999 2>/dev/null | grep image"
+        ));
+        assert!(is_proven_readonly_host_shell(
+            "unzip -l /tmp/archive.zip | head -20"
+        ));
+
+        assert!(!is_proven_readonly_host_shell(
+            "find /tmp/foo -type f -delete"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "find /tmp/foo -exec rm {} +"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "unzip -o /tmp/archive.zip -d /tmp/out"
+        ));
+        assert!(!is_proven_readonly_host_shell("cat /tmp/a > /tmp/b"));
+        assert!(!is_proven_readonly_host_shell("echo \"$(rm -rf /tmp/x)\""));
+        assert!(!is_proven_readonly_host_shell("sort -o /tmp/out /tmp/in"));
+        assert!(!is_proven_readonly_host_shell("sort -uo /tmp/out /tmp/in"));
+        assert!(!is_proven_readonly_host_shell(
+            "sort --compress-program=/tmp/evil.sh /tmp/in"
+        ));
+        assert!(!is_proven_readonly_host_shell("uniq /tmp/in /tmp/out"));
+        assert!(is_proven_readonly_host_shell("uniq -c /tmp/in"));
+        assert!(!is_proven_readonly_host_shell(
+            "unzip /tmp/archive.zip -x -l"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "rg --pre /tmp/mutate.sh pat /tmp/file"
+        ));
+        assert!(!is_proven_readonly_host_shell("date -s 12:00:00"));
+        assert!(!is_proven_readonly_host_shell("date -us2026-01-01"));
+        assert!(!is_proven_readonly_host_shell("date --se=2026-01-01"));
+        assert!(!is_proven_readonly_host_shell("date -f \"+%Y\" \"+2026\""));
+        assert!(is_proven_readonly_host_shell("date +%Y-%m-%d"));
+        assert!(!is_proven_readonly_host_shell("./ls /tmp"));
+        assert!(!is_proven_readonly_host_shell("/bin/../../tmp/ls /tmp"));
+        assert!(!is_proven_readonly_host_shell(
+            "ls $'\\''; rm -rf /tmp/x #'"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "sort --out=/tmp/pwn /tmp/in"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "sort --compress=/tmp/evil /tmp/in"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "sort --co=/tmp/evil /tmp/in"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "unzip -P -l /tmp/archive.zip"
+        ));
+        assert!(!is_proven_readonly_host_shell(
+            "unzip -I -l /tmp/archive.zip"
+        ));
+        assert!(!is_proven_readonly_host_shell("date --s=2026-01-01"));
+        assert!(!is_proven_readonly_host_shell("date -f \"-j\" \"+2026\""));
+        assert!(!is_proven_readonly_host_shell("uniq /tmp/in -out"));
+        assert!(!is_proven_readonly_host_shell("find /tmp -{delete,print}"));
+        assert!(!is_proven_readonly_host_shell("uniq /tmp/{in,out}"));
+        assert!(is_proven_readonly_host_shell("grep \"a;b\" /tmp/f"));
+        assert!(ShellTool::resolve_shell_data_dir().is_absolute());
+
+        assert!(!is_proven_readonly_host_shell_args(&serde_json::json!({
+            "command": "neomind device list",
+            "params": { "k": "v" }
+        })));
+        assert!(is_proven_readonly_host_shell_args(&serde_json::json!({
+            "command": "find /tmp/foo -type f | wc -l"
+        })));
+
+        // Write-gate invariant: non-CLI host shell commands stay non-read_only at classify time.
+        assert!(!classify_shell_capability("echo hello-world").read_only);
+        assert!(!classify_shell_capability("find /tmp/foo -type f | wc -l").read_only);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn space_free_dir_symlink_rewrites_whitespace_paths_only() {
+        let plain = std::path::Path::new("/tmp/neomind_plain_dir");
+        assert_eq!(
+            ShellTool::space_free_dir_symlink(plain, "neomind-data"),
+            plain
+        );
+
+        let tmp = tempfile::tempdir().unwrap();
+        let spaced = tmp.path().join("Application Support").join("NeoMind Data");
+        std::fs::create_dir_all(&spaced).unwrap();
+        let linked = ShellTool::space_free_dir_symlink(&spaced, "neomind-data");
+        assert!(
+            !linked.to_string_lossy().contains(' '),
+            "symlink path must not contain whitespace: {}",
+            linked.display()
+        );
+        assert_eq!(std::fs::read_link(&linked).unwrap(), spaced);
+        let _ = std::fs::remove_file(&linked);
     }
 }

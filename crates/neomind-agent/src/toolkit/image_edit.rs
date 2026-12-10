@@ -24,16 +24,34 @@ use std::sync::{Arc, OnceLock};
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Color(#[serde(deserialize_with = "deserialize_color")] pub image::Rgba<u8>);
 
-/// Parse a color: `#RRGGBB` / `#RRGGBBAA` hex (prefix `#` optional) or CSS
-/// `rgb(r,g,b)` / `rgba(r,g,b,a)` (alpha 0-1 or 0-255; components 0-255).
-///
-/// Small models routinely send the CSS form (observed: `rgba(0,0,0,0.7)`
-/// for a text background); rejecting it with serde's raw
-/// "invalid digit found in string" left the model nothing to act on and it
-/// flailed through four more calls. Returns `None` for anything else so the
-/// pre-parse validator can name the offending value and the accepted forms.
+/// Parse a color: `#RRGGBB` / `#RRGGBBAA` hex (prefix `#` optional), CSS
+/// `rgb(r,g,b)` / `rgba(r,g,b,a)` (alpha 0-1 or 0-255; components 0-255), or a
+/// case-insensitive CSS named color (`red`, `yellow`, `blue`, ...).
 fn parse_color(s: &str) -> Option<image::Rgba<u8>> {
     let s = s.trim();
+    if let Some(named) = match s.to_ascii_lowercase().as_str() {
+        "red" => Some([255, 0, 0, 255]),
+        "green" => Some([0, 128, 0, 255]),
+        "lime" => Some([0, 255, 0, 255]),
+        "blue" => Some([0, 0, 255, 255]),
+        "yellow" => Some([255, 255, 0, 255]),
+        "orange" => Some([255, 165, 0, 255]),
+        "purple" => Some([128, 0, 128, 255]),
+        "pink" => Some([255, 192, 203, 255]),
+        "cyan" | "aqua" => Some([0, 255, 255, 255]),
+        "magenta" | "fuchsia" => Some([255, 0, 255, 255]),
+        "white" => Some([255, 255, 255, 255]),
+        "black" => Some([0, 0, 0, 255]),
+        "gray" | "grey" => Some([128, 128, 128, 255]),
+        "brown" => Some([165, 42, 42, 255]),
+        "gold" => Some([255, 215, 0, 255]),
+        "navy" => Some([0, 0, 128, 255]),
+        "teal" => Some([0, 128, 128, 255]),
+        "transparent" => Some([0, 0, 0, 0]),
+        _ => None,
+    } {
+        return Some(image::Rgba(named));
+    }
     let as_hex = |hex: &str| -> Option<image::Rgba<u8>> {
         if hex.len() != 6 && hex.len() != 8 {
             return None;
@@ -98,7 +116,7 @@ where
     let s = String::deserialize(deserializer)?;
     parse_color(&s).ok_or_else(|| {
         D::Error::custom(format!(
-            "invalid color '{s}': use #RRGGBB, #RRGGBBAA, rgb(r,g,b) or rgba(r,g,b,a)"
+            "invalid color '{s}': use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...)"
         ))
     })
 }
@@ -446,7 +464,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ordered ops. Source: $cached:user_image[_N], URL, path, or /api/images/…. crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction(horizontal|vertical); resize: width/height,fit(contain|cover|stretch); adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. #RRGGBB[AA]."
+        "Edit image via ops. Source: $cached:user_image[_N], URL, path, /api/images/…. crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction(horizontal|vertical); resize: width/height,fit(contain|cover|stretch); adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex, rgba, or name."
     }
 
     fn parameters(&self) -> Value {
@@ -613,6 +631,10 @@ impl Tool for ImageEditTool {
             "operations_detail": Value::Array(operations_detail),
             "status": "success",
         });
+        let source_trimmed = params.image.trim();
+        if !source_trimmed.starts_with("data:") && source_trimmed.len() <= 256 {
+            resp["source_image"] = serde_json::Value::String(source_trimmed.to_string());
+        }
         if !warnings.is_empty() {
             resp["warnings"] = Value::Array(warnings.into_iter().map(Value::String).collect());
         }
@@ -827,7 +849,7 @@ fn validate_operations(args: &Value) -> Result<()> {
             if let Some(Value::String(raw)) = obj.get(field) {
                 if parse_color(raw).is_none() {
                     return Err(ToolError::InvalidArguments(format!(
-                        "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b) or rgba(r,g,b,a).",
+                        "operations[{}] (type \"{}\") field \"{}\": invalid color '{}'. Use #RRGGBB, #RRGGBBAA, rgb(r,g,b), rgba(r,g,b,a), or a named color (red, green, blue, yellow, white, black, ...).",
                         i, op_type, field, raw
                     )));
                 }
@@ -3192,7 +3214,10 @@ mod color_tests {
             parse_color("rgba(1, 2, 3, 128)"),
             Some(image::Rgba([1, 2, 3, 128]))
         );
-        assert!(parse_color("red").is_none());
+        assert_eq!(parse_color("red"), Some(image::Rgba([255, 0, 0, 255])));
+        assert_eq!(parse_color("Yellow"), Some(image::Rgba([255, 255, 0, 255])));
+        assert_eq!(parse_color("transparent"), Some(image::Rgba([0, 0, 0, 0])));
+        assert!(parse_color("notacolor").is_none());
         assert!(parse_color("rgba(300, 0, 0, 1)").is_none());
         assert!(parse_color("#GGGGGG").is_none());
         assert!(parse_color("").is_none());
@@ -3242,6 +3267,37 @@ mod color_tests {
                 .unwrap_or(0)
                 > 0,
             "text+background must change pixels"
+        );
+        let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[tokio::test]
+    async fn named_color_and_source_image_echo_work_end_to_end() {
+        let test_root = scratch_dir("test-tmp-image-edit-named-color");
+        let src_path = test_root.join("source.png");
+        let img = image::RgbaImage::from_pixel(40, 40, image::Rgba([240, 240, 240, 255]));
+        img.save(&src_path).unwrap();
+
+        let tool = ImageEditTool::new(&test_root);
+        let out = tool
+            .execute(serde_json::json!({
+                "image": src_path.to_string_lossy(),
+                "operations": [
+                    { "type": "draw_rect", "x": 4, "y": 4, "width": 20, "height": 20, "color": "red" }
+                ]
+            }))
+            .await
+            .expect("named color red must succeed");
+        assert_eq!(out.data["status"].as_str(), Some("success"));
+        assert_eq!(
+            out.data["source_image"].as_str(),
+            Some(src_path.to_string_lossy().as_ref())
+        );
+        assert!(
+            out.data["operations_detail"][0]["pixels_changed"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0
         );
         let _ = std::fs::remove_dir_all(&test_root);
     }

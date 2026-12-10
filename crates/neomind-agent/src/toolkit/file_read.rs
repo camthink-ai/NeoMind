@@ -20,6 +20,29 @@ use super::error::{Result, ToolError};
 use super::path_validator::{PathValidator, MAX_FILE_SIZE};
 use super::tool::{object_schema, Tool, ToolOutput};
 
+enum BoundedRead {
+    Text(String),
+    TooLarge,
+    Binary,
+}
+
+fn read_bounded_text(path: &std::path::Path, max_bytes: usize) -> std::io::Result<BoundedRead> {
+    use std::io::Read as _;
+    let file = std::fs::File::open(path)?;
+    let mut buf = Vec::new();
+    file.take((max_bytes + 1) as u64).read_to_end(&mut buf)?;
+    if buf.len() > max_bytes {
+        return Ok(BoundedRead::TooLarge);
+    }
+    if buf.contains(&0) {
+        return Ok(BoundedRead::Binary);
+    }
+    match String::from_utf8(buf) {
+        Ok(s) => Ok(BoundedRead::Text(s)),
+        Err(_) => Ok(BoundedRead::Binary),
+    }
+}
+
 /// Default window: enough for precise edits on any human-written file,
 /// small enough that a stray whole-file read can't blow the prompt.
 const DEFAULT_LIMIT: usize = 400;
@@ -120,7 +143,7 @@ impl Tool for FileReadTool {
     }
 
     fn description(&self) -> &str {
-        "Read file (line-numbered, state:{mtime_ms,size}) or $cached:… ref."
+        "Read file/dir (line-numbered, state:{mtime_ms,size}) or $cached:… ref."
     }
 
     fn parameters(&self) -> Value {
@@ -160,9 +183,25 @@ impl Tool for FileReadTool {
     }
 
     async fn execute(&self, args: Value) -> Result<ToolOutput> {
+        let validator = self.validator.clone();
+        tokio::task::spawn_blocking(move || Self::execute_sync(&validator, args))
+            .await
+            .map_err(|e| ToolError::Execution(format!("file_read task failed: {e}")))?
+    }
+}
+
+impl FileReadTool {
+    fn execute_sync(validator: &PathValidator, args: Value) -> Result<ToolOutput> {
         let path_str = args["path"]
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("path is required".into()))?;
+        let trimmed_path = path_str.trim();
+        if trimmed_path.starts_with("$cached:") || trimmed_path.starts_with("/cached:") {
+            return Err(ToolError::InvalidArguments(
+                "Cached reference not found or expired. Use `$cached:<key>` (not `/cached:...`) returned by a tool in the current session, or pass a normal file path."
+                    .into(),
+            ));
+        }
         let offset = args["offset"].as_u64().unwrap_or(1).max(1) as usize; // 1-based
         let limit = args["limit"]
             .as_u64()
@@ -175,7 +214,7 @@ impl Tool for FileReadTool {
             .map(str::trim)
             .filter(|q| !q.is_empty());
 
-        let resolved = self.validator.resolve_path(path_str)?;
+        let resolved = validator.resolve_read_path(path_str)?;
 
         if !resolved.exists() {
             return Ok(ToolOutput::error(format!(
@@ -186,6 +225,14 @@ impl Tool for FileReadTool {
         let md = std::fs::metadata(&resolved).map_err(|e| {
             ToolError::Execution(format!("Failed to stat '{}': {}", resolved.display(), e))
         })?;
+        if md.is_dir() {
+            return Self::execute_directory(validator, &resolved, query, &args);
+        }
+        if !md.is_file() {
+            return Ok(ToolOutput::error(
+                "Not a regular file (device node, FIFO, or socket) — file_read only reads regular text files and directories.",
+            ));
+        }
         if md.len() as usize > MAX_FILE_SIZE {
             return Err(ToolError::InvalidArguments(format!(
                 "File too large: {} bytes (max {} MB). Use shell tools.",
@@ -193,15 +240,27 @@ impl Tool for FileReadTool {
                 MAX_FILE_SIZE / 1024 / 1024
             )));
         }
-        let content = std::fs::read_to_string(&resolved).map_err(|e| {
-            ToolError::Execution(format!("Failed to read '{}': {}", resolved.display(), e))
-        })?;
-
-        if content.contains('\0') {
-            return Ok(ToolOutput::error(
-                "Binary file — file_read is for text. Use vision (for images) or shell tooling.",
-            ));
-        }
+        let content = match read_bounded_text(&resolved, MAX_FILE_SIZE) {
+            Ok(BoundedRead::Text(s)) => s,
+            Ok(BoundedRead::TooLarge) => {
+                return Err(ToolError::InvalidArguments(format!(
+                    "File too large (exceeds max {} MB). Use shell tools.",
+                    MAX_FILE_SIZE / 1024 / 1024
+                )));
+            }
+            Ok(BoundedRead::Binary) => {
+                return Ok(ToolOutput::error(
+                    "Binary or non-UTF-8 file — file_read is for text. Use vision (for images) or shell tooling.",
+                ));
+            }
+            Err(e) => {
+                return Err(ToolError::Execution(format!(
+                    "Failed to read '{}': {}",
+                    resolved.display(),
+                    e
+                )));
+            }
+        };
 
         if let Some(q) = query {
             let terms: Vec<String> = if q.contains('|') {
@@ -235,7 +294,7 @@ impl Tool for FileReadTool {
             }
             let state = FileState::of(&resolved).ok();
             let truncated = returned_matches < match_count;
-            return Ok(ToolOutput::success(serde_json::json!({
+            let mut payload = serde_json::json!({
                 "path": resolved.display().to_string(),
                 "query": q,
                 "match_count": match_count,
@@ -246,19 +305,31 @@ impl Tool for FileReadTool {
                 "message": format!(
                     "Matched {match_count} line(s) for `{q}` (returned {returned_matches})."
                 ),
-            })));
+            });
+            if let Some((shell_path, _)) =
+                super::file_write::build_shell_path_hint(validator.data_dir(), &resolved)
+            {
+                payload["shell_path"] = serde_json::Value::String(shell_path);
+            }
+            return Ok(ToolOutput::success(payload));
         }
 
         let total_lines = content.lines().count();
         if total_lines == 0 {
             let state = FileState::of(&resolved).ok();
-            return Ok(ToolOutput::success(serde_json::json!({
+            let mut payload = serde_json::json!({
                 "path": resolved.display().to_string(),
                 "total_lines": 0,
                 "content": "",
                 "message": "File is empty.",
                 "state": state.map(|s| s.to_json()),
-            })));
+            });
+            if let Some((shell_path, _)) =
+                super::file_write::build_shell_path_hint(validator.data_dir(), &resolved)
+            {
+                payload["shell_path"] = serde_json::Value::String(shell_path);
+            }
+            return Ok(ToolOutput::success(payload));
         }
 
         let start = offset.min(total_lines); // 1-based inclusive
@@ -281,7 +352,7 @@ impl Tool for FileReadTool {
 
         let state = FileState::of(&resolved).ok();
         let more_after = end < total_lines;
-        Ok(ToolOutput::success(serde_json::json!({
+        let mut payload = serde_json::json!({
             "path": resolved.display().to_string(),
             "total_lines": total_lines,
             "returned": format!("{start}-{end}"),
@@ -294,6 +365,220 @@ impl Tool for FileReadTool {
             } else {
                 format!("Lines {start}-{end} of {total_lines} (complete). Pass `state` as `expected` to file_edit/file_write to guard against stale edits.")
             },
+        });
+        if let Some((shell_path, _)) =
+            super::file_write::build_shell_path_hint(validator.data_dir(), &resolved)
+        {
+            payload["shell_path"] = serde_json::Value::String(shell_path);
+        }
+        Ok(ToolOutput::success(payload))
+    }
+}
+
+impl FileReadTool {
+    fn execute_directory(
+        validator: &PathValidator,
+        resolved: &std::path::Path,
+        query: Option<&str>,
+        args: &Value,
+    ) -> Result<ToolOutput> {
+        if let Some(q) = query {
+            return Self::search_directory(validator, resolved, q, args);
+        }
+
+        let entry_cap = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| (v as usize).clamp(1, 200))
+            .unwrap_or(100);
+
+        let read_dir = std::fs::read_dir(resolved).map_err(|e| {
+            ToolError::Execution(format!(
+                "Failed to read directory '{}': {}",
+                resolved.display(),
+                e
+            ))
+        })?;
+
+        let mut entries: Vec<(bool, String, u64)> = Vec::new();
+        for item in read_dir.flatten() {
+            let p = item.path();
+            let name = item.file_name().to_string_lossy().into_owned();
+            if name == ".env" || name.starts_with(".env.") {
+                continue;
+            }
+            if validator.validate_resolved_read_path(&p).is_err() {
+                continue;
+            }
+            let Ok(meta) = std::fs::metadata(&p) else {
+                continue;
+            };
+            entries.push((meta.is_dir(), name, meta.len()));
+        }
+
+        entries.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        let total_entries = entries.len();
+        let truncated = total_entries > entry_cap;
+
+        let mut text = String::new();
+        let mut json_entries = Vec::with_capacity(total_entries.min(entry_cap));
+        for (is_dir, name, size) in entries.into_iter().take(entry_cap) {
+            let line = if is_dir {
+                json_entries.push(serde_json::json!({
+                    "name": format!("{name}/"),
+                    "kind": "dir",
+                }));
+                format!("{name}/  (dir)\n")
+            } else {
+                json_entries.push(serde_json::json!({
+                    "name": name,
+                    "kind": "file",
+                    "size": size,
+                }));
+                format!("{name}  ({size} bytes)\n")
+            };
+            if text.chars().count() + line.chars().count() <= MAX_OUTPUT_CHARS {
+                text.push_str(&line);
+            }
+        }
+
+        Ok(ToolOutput::success(serde_json::json!({
+            "path": resolved.display().to_string(),
+            "is_directory": true,
+            "total_entries": total_entries,
+            "returned_entries": json_entries.len(),
+            "truncated": truncated,
+            "entries": json_entries,
+            "content": text,
+            "message": format!(
+                "Listed {} of {} entries in directory '{}'. Pass a file path to read contents or `query` to search text files inside this directory.",
+                json_entries.len(),
+                total_entries,
+                resolved.display()
+            ),
+        })))
+    }
+
+    fn search_directory(
+        validator: &PathValidator,
+        resolved: &std::path::Path,
+        q: &str,
+        args: &Value,
+    ) -> Result<ToolOutput> {
+        const MAX_DIR_SEARCH_DEPTH: usize = 4;
+        const MAX_DIR_SCAN_FILES: usize = 200;
+        const MAX_DIR_VISITED: usize = 2000;
+        const MAX_SCAN_FILE_BYTES: u64 = 1024 * 1024;
+
+        let terms: Vec<String> = if q.contains('|') {
+            q.split('|')
+                .map(|t| t.trim().to_lowercase())
+                .filter(|t| !t.is_empty())
+                .collect()
+        } else {
+            vec![q.to_lowercase()]
+        };
+        let match_cap = args
+            .get("limit")
+            .and_then(|v| v.as_u64())
+            .map(|v| (v as usize).clamp(1, 200))
+            .unwrap_or(50);
+
+        let mut visited_dirs = std::collections::HashSet::from([resolved
+            .canonicalize()
+            .unwrap_or_else(|_| resolved.to_path_buf())]);
+        let mut dirs_visited = 1usize;
+        let mut queue = std::collections::VecDeque::from([(resolved.to_path_buf(), 0usize)]);
+        let mut files_scanned = 0usize;
+        let mut scan_capped = false;
+        let mut match_count = 0usize;
+        let mut returned_matches = 0usize;
+        let mut text = String::new();
+
+        while let Some((dir, depth)) = queue.pop_front() {
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut children: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
+            children.sort();
+            for child in children {
+                let Some(name) = child.file_name().and_then(|n| n.to_str()) else {
+                    continue;
+                };
+                if name == ".env" || name.starts_with(".env.") {
+                    continue;
+                }
+                if validator.validate_resolved_read_path(&child).is_err() {
+                    continue;
+                }
+                let Ok(meta) = std::fs::metadata(&child) else {
+                    continue;
+                };
+                if meta.is_dir() {
+                    if depth < MAX_DIR_SEARCH_DEPTH {
+                        let canon_dir = child.canonicalize().unwrap_or_else(|_| child.clone());
+                        if !visited_dirs.contains(&canon_dir) {
+                            if dirs_visited >= MAX_DIR_VISITED {
+                                scan_capped = true;
+                            } else {
+                                visited_dirs.insert(canon_dir);
+                                dirs_visited += 1;
+                                queue.push_back((child, depth + 1));
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if !meta.is_file() || meta.len() > MAX_SCAN_FILE_BYTES {
+                    continue;
+                }
+                if files_scanned >= MAX_DIR_SCAN_FILES {
+                    scan_capped = true;
+                    break;
+                }
+                files_scanned += 1;
+                let Ok(BoundedRead::Text(body)) =
+                    read_bounded_text(&child, MAX_SCAN_FILE_BYTES as usize)
+                else {
+                    continue;
+                };
+                let rel = child
+                    .strip_prefix(resolved)
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| name.to_string());
+                for (idx, line) in body.lines().enumerate() {
+                    let lower = line.to_lowercase();
+                    if terms.iter().any(|t| lower.contains(t)) {
+                        match_count += 1;
+                        if returned_matches < match_cap {
+                            let entry = format!("{rel}:{}: {line}\n", idx + 1);
+                            if text.chars().count() + entry.chars().count() <= MAX_OUTPUT_CHARS {
+                                text.push_str(&entry);
+                                returned_matches += 1;
+                            }
+                        }
+                    }
+                }
+            }
+            if scan_capped {
+                break;
+            }
+        }
+
+        let truncated = returned_matches < match_count || scan_capped;
+        Ok(ToolOutput::success(serde_json::json!({
+            "path": resolved.display().to_string(),
+            "is_directory": true,
+            "query": q,
+            "files_scanned": files_scanned,
+            "match_count": match_count,
+            "returned_matches": returned_matches,
+            "truncated": truncated,
+            "content": text,
+            "message": format!(
+                "Searched {files_scanned} file(s) in '{}' for `{q}`: matched {match_count} line(s) (returned {returned_matches}).",
+                resolved.display()
+            ),
         })))
     }
 }
@@ -436,5 +721,218 @@ mod tests {
         assert!(content.contains("2: warn latency 200ms"));
         assert!(content.contains("3: error timeout on valve-17"));
         assert!(!content.contains("info ok"));
+    }
+
+    #[tokio::test]
+    async fn directory_listing_and_query_search_work_and_open_read_respects_denylist() {
+        let t = tool();
+        let data_dir = t.validator.data_dir().to_path_buf();
+        seed(&t, "sub/alpha.log", "ok start\nerror valve-9 offline\n").await;
+        seed(&t, "sub/beta.txt", "normal text\nwarn battery low\n").await;
+        std::fs::write(
+            data_dir.join("sub").join(".env"),
+            "SECRET=123\nerror hidden\n",
+        )
+        .unwrap();
+        std::fs::write(
+            data_dir.join("sub").join("server.key"),
+            "PRIVATE KEY\nerror key\n",
+        )
+        .unwrap();
+        std::fs::write(data_dir.join("sub").join("bin.dat"), b"error\0binary").unwrap();
+        let mem_dir = data_dir.join("memory");
+        std::fs::create_dir_all(&mem_dir).unwrap();
+        std::fs::write(mem_dir.join("USER.md"), "error private memory").unwrap();
+
+        let listed = t
+            .execute(serde_json::json!({"path": "."}))
+            .await
+            .expect("directory list must succeed");
+        assert!(listed.success);
+        assert_eq!(listed.data["is_directory"], serde_json::json!(true));
+        let listed_content = listed.data["content"].as_str().unwrap();
+        assert!(listed_content.contains("sub/"));
+        assert!(!listed_content.contains("memory/"));
+
+        let searched = t
+            .execute(serde_json::json!({"path": "sub", "query": "error|warn"}))
+            .await
+            .expect("directory search must succeed");
+        assert!(searched.success);
+        assert_eq!(searched.data["is_directory"], serde_json::json!(true));
+        assert_eq!(searched.data["match_count"], serde_json::json!(2));
+        let search_content = searched.data["content"].as_str().unwrap();
+        assert!(search_content.contains("alpha.log:2: error valve-9 offline"));
+        assert!(search_content.contains("beta.txt:2: warn battery low"));
+        assert!(!search_content.contains("SECRET=123"));
+        assert!(!search_content.contains("PRIVATE KEY"));
+        assert!(!search_content.contains("binary"));
+
+        // Memory store remains blocked even for file_read.
+        let mem_err = t
+            .execute(serde_json::json!({"path": "memory/USER.md"}))
+            .await
+            .expect_err("memory store must remain blocked");
+        assert!(mem_err.to_string().contains("memory"));
+
+        // Open host read outside data_dir succeeds for normal files & directories,
+        // while keeping sensitive files (.env / *.key / .ssh/id_*) blocked.
+        let host_dir = tempfile::tempdir().expect("host tempdir");
+        let host_log = host_dir.path().join("host-service.log");
+        std::fs::write(&host_log, "boot ok\nlisten 1883\n").unwrap();
+        std::fs::write(host_dir.path().join(".env"), "DB_PASS=secret\n").unwrap();
+        std::fs::write(host_dir.path().join("tls.key"), "SECRET_KEY\n").unwrap();
+        std::fs::create_dir_all(host_dir.path().join(".ssh")).unwrap();
+        std::fs::write(host_dir.path().join(".ssh/id_ed25519"), "SSH_KEY\n").unwrap();
+
+        #[cfg(unix)]
+        {
+            let _ = std::os::unix::fs::symlink(host_dir.path(), host_dir.path().join("loop"));
+            let env_link = host_dir.path().join("alias.txt");
+            std::os::unix::fs::symlink(host_dir.path().join(".env"), &env_link).unwrap();
+            assert!(
+                t.execute(serde_json::json!({"path": env_link.to_str().unwrap()}))
+                    .await
+                    .is_err(),
+                "symlink pointing to .env must be denied"
+            );
+
+            // Reading character device like /dev/zero must fail fast without hanging.
+            let dev_res = t
+                .execute(serde_json::json!({"path": "/dev/zero"}))
+                .await
+                .expect("device node should return structured ToolOutput::error");
+            assert!(!dev_res.success);
+        }
+
+        let host_read = t
+            .execute(serde_json::json!({"path": host_log.to_str().unwrap()}))
+            .await
+            .expect("host file outside data_dir must be readable");
+        assert!(host_read.success);
+        assert!(host_read.data["content"]
+            .as_str()
+            .unwrap()
+            .contains("2: listen 1883"));
+
+        let host_dir_search = t
+            .execute(serde_json::json!({
+                "path": host_dir.path().to_str().unwrap(),
+                "query": "1883|DB_PASS|SECRET_KEY|SSH_KEY"
+            }))
+            .await
+            .expect("host directory search outside data_dir must succeed without symlink hang");
+        assert!(host_dir_search.success);
+        assert_eq!(host_dir_search.data["match_count"], serde_json::json!(1));
+        assert!(host_dir_search.data["content"]
+            .as_str()
+            .unwrap()
+            .contains("host-service.log:2: listen 1883"));
+
+        for blocked in [
+            host_dir.path().join(".env"),
+            host_dir.path().join("tls.key"),
+            host_dir.path().join(".ssh/id_ed25519"),
+        ] {
+            assert!(
+                t.execute(serde_json::json!({"path": blocked.to_str().unwrap()}))
+                    .await
+                    .is_err(),
+                "sensitive host file must stay denied: {}",
+                blocked.display()
+            );
+        }
+
+        // Internal secrets (.jwt_secret / encryption_key) must never leak via direct read, list, or search.
+        std::fs::write(data_dir.join(".jwt_secret"), "jwt-secret-value\n").unwrap();
+        std::fs::write(data_dir.join("encryption_key"), "enc-key-value\n").unwrap();
+        for internal in [".jwt_secret", "encryption_key"] {
+            assert!(
+                t.execute(serde_json::json!({"path": internal}))
+                    .await
+                    .is_err(),
+                "direct read of {internal} must be denied"
+            );
+        }
+        let root_list = t.execute(serde_json::json!({"path": "."})).await.unwrap();
+        let root_list_content = root_list.data["content"].as_str().unwrap();
+        assert!(!root_list_content.contains(".jwt_secret"));
+        assert!(!root_list_content.contains("encryption_key"));
+        let root_search = t
+            .execute(serde_json::json!({"path": ".", "query": "jwt-secret|enc-key|private memory"}))
+            .await
+            .unwrap();
+        assert_eq!(root_search.data["match_count"], serde_json::json!(0));
+
+        // Trailing-space symlink name must still be blocked by directory list & search.
+        #[cfg(unix)]
+        {
+            let spaced_link = host_dir.path().join("note ");
+            std::os::unix::fs::symlink(host_dir.path().join(".env"), &spaced_link).unwrap();
+            let spaced_list = t
+                .execute(serde_json::json!({"path": host_dir.path().to_str().unwrap()}))
+                .await
+                .unwrap();
+            assert!(!spaced_list.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("note "));
+            let spaced_search = t
+                .execute(serde_json::json!({
+                    "path": host_dir.path().to_str().unwrap(),
+                    "query": "DB_PASS"
+                }))
+                .await
+                .unwrap();
+            assert_eq!(spaced_search.data["match_count"], serde_json::json!(0));
+        }
+
+        // Relative data_dir (default ServerState "data" deployment) must NOT double-join and bypass memory/ or symlink checks.
+        {
+            struct RelDirGuard(PathBuf);
+            impl Drop for RelDirGuard {
+                fn drop(&mut self) {
+                    let _ = std::fs::remove_dir_all(&self.0);
+                }
+            }
+            let unique_rel = PathBuf::from(format!(
+                "target/tmp_rel_file_read_{}_{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_nanos()
+            ));
+            let _cleanup = RelDirGuard(unique_rel.clone());
+            std::fs::create_dir_all(unique_rel.join("memory")).unwrap();
+            std::fs::write(unique_rel.join("memory/USER.md"), "SECRET_REL_MEM\n").unwrap();
+            std::fs::write(unique_rel.join("ok.txt"), "PUBLIC_REL_OK\n").unwrap();
+            #[cfg(unix)]
+            std::os::unix::fs::symlink(
+                host_dir.path().join(".env"),
+                unique_rel.join("env_alias.txt"),
+            )
+            .unwrap();
+
+            let rel_tool = FileReadTool::new(unique_rel);
+            let rel_list = rel_tool
+                .execute(serde_json::json!({"path": "."}))
+                .await
+                .unwrap();
+            let rel_list_text = rel_list.data["content"].as_str().unwrap();
+            assert!(rel_list_text.contains("ok.txt"));
+            assert!(!rel_list_text.contains("memory/"));
+            assert!(!rel_list_text.contains("env_alias.txt"));
+
+            let rel_search = rel_tool
+                .execute(serde_json::json!({"path": ".", "query": "PUBLIC_REL_OK|SECRET_REL_MEM|DB_PASS"}))
+                .await
+                .unwrap();
+            assert_eq!(rel_search.data["match_count"], serde_json::json!(1));
+            assert!(rel_search.data["content"]
+                .as_str()
+                .unwrap()
+                .contains("PUBLIC_REL_OK"));
+        }
     }
 }

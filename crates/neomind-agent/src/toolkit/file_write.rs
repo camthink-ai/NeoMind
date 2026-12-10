@@ -106,6 +106,8 @@ impl Tool for FileWriteTool {
             return Ok(*stale);
         }
 
+        let existed_before = resolved.exists();
+
         // Idempotency short-circuit: a rewrite with IDENTICAL content is a
         // no-op. Small models in long tool loops re-emit the same file
         // verbatim without remembering they wrote it (observed live: the
@@ -114,12 +116,22 @@ impl Tool for FileWriteTool {
         if let Ok(existing) = std::fs::read_to_string(&resolved) {
             if existing == content {
                 tracing::info!(path = %resolved.display(), bytes = content.len(), "File write skipped — identical content already on disk");
-                return Ok(ToolOutput::success(serde_json::json!({
+                let mut payload = serde_json::json!({
                     "path": resolved.display().to_string(),
                     "bytes_written": 0,
+                    "created": false,
                     "identical": true,
                     "message": "Identical content already on disk — no write needed. You already wrote this exact file in a previous step; move on to the NEXT step. / 该文件内容已完全相同，无需重写，请继续下一步。"
-                })));
+                });
+                if let Some((shell_path, suffix)) =
+                    build_shell_path_hint(self.validator.data_dir(), &resolved)
+                {
+                    payload["shell_path"] = serde_json::Value::String(shell_path);
+                    if let Some(msg) = payload["message"].as_str() {
+                        payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
+                    }
+                }
+                return Ok(ToolOutput::success(payload));
             }
         }
 
@@ -151,13 +163,72 @@ impl Tool for FileWriteTool {
             "File written"
         );
 
-        Ok(ToolOutput::success(serde_json::json!({
+        let mut payload = serde_json::json!({
             "state": super::file_read::FileState::of(&resolved).ok().map(|st| st.to_json()),
             "path": resolved.display().to_string(),
             "bytes_written": bytes,
+            "created": !existed_before,
             "message": format!("Successfully wrote {} bytes to {}", bytes, resolved.display()),
-        })))
+        });
+        if let Some((shell_path, suffix)) =
+            build_shell_path_hint(self.validator.data_dir(), &resolved)
+        {
+            payload["shell_path"] = serde_json::Value::String(shell_path);
+            if let Some(msg) = payload["message"].as_str() {
+                payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
+            }
+        }
+        Ok(ToolOutput::success(payload))
     }
+}
+
+/// Provide a shell-safe path hint when the resolved file path contains whitespace
+/// (e.g. macOS `/Users/.../Application Support/.../script.sh`), preventing unquoted
+/// shell word-splitting on subsequent `shell` calls.
+pub(super) fn build_shell_path_hint(
+    data_dir: &std::path::Path,
+    resolved: &std::path::Path,
+) -> Option<(String, String)> {
+    let resolved_str = resolved.display().to_string();
+    if !resolved_str.chars().any(char::is_whitespace) {
+        return None;
+    }
+
+    let rel_buf: Option<PathBuf> = resolved
+        .strip_prefix(data_dir)
+        .ok()
+        .map(|p| p.to_path_buf())
+        .or_else(|| {
+            let canon_data = std::fs::canonicalize(data_dir).ok()?;
+            let canon_resolved = std::fs::canonicalize(resolved).ok()?;
+            canon_resolved
+                .strip_prefix(canon_data)
+                .ok()
+                .map(|p| p.to_path_buf())
+        });
+
+    if let Some(rel) = rel_buf {
+        let rel_posix: Vec<String> = rel
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(s) => Some(s.to_string_lossy().into_owned()),
+                _ => None,
+            })
+            .collect();
+        if !rel_posix.is_empty() {
+            let rel_joined = rel_posix.join("/");
+            let shell_path = format!("\"$NEOMIND_DATA_DIR/{rel_joined}\"");
+            let suffix = format!(
+                " (path contains spaces — wrap in double quotes in shell commands, e.g. {shell_path} or \"{resolved_str}\")"
+            );
+            return Some((shell_path, suffix));
+        }
+    }
+
+    let shell_path = format!("\"{resolved_str}\"");
+    let suffix =
+        format!(" (path contains spaces — wrap in double quotes in shell commands: {shell_path})");
+    Some((shell_path, suffix))
 }
 
 #[cfg(test)]
@@ -204,15 +275,17 @@ mod tests {
             "path": "idem-test.txt",
             "content": "hello widget"
         });
-        // First write: real.
+        // First write: real (newly created).
         let first = tool.execute(args.clone()).await.expect("first write");
         assert!(first.success);
         assert_eq!(first.data["bytes_written"], serde_json::json!(12));
+        assert_eq!(first.data["created"], serde_json::json!(true));
         // Second write, IDENTICAL content: short-circuits — bytes_written 0,
-        // identical flag set, and an explicit move-on hint for the model.
+        // identical flag set, created false, and an explicit move-on hint for the model.
         let second = tool.execute(args).await.expect("second write");
         assert!(second.success, "idempotent rewrite must still succeed");
         assert_eq!(second.data["bytes_written"], serde_json::json!(0));
+        assert_eq!(second.data["created"], serde_json::json!(false));
         assert_eq!(second.data["identical"], serde_json::json!(true));
         assert!(
             second.data["message"]
@@ -221,12 +294,13 @@ mod tests {
                 .contains("NEXT step"),
             "the no-op result must tell the model to move on"
         );
-        // A CHANGED content still writes for real.
+        // A CHANGED content still writes for real, with created=false.
         let third = tool
             .execute(serde_json::json!({ "path": "idem-test.txt", "content": "hello widget v2" }))
             .await
             .expect("changed write");
         assert_eq!(third.data["bytes_written"], serde_json::json!(15));
+        assert_eq!(third.data["created"], serde_json::json!(false));
     }
 
     #[test]
@@ -290,5 +364,40 @@ mod tests {
     fn test_tool_name() {
         let tool = tool();
         assert_eq!(tool.name(), "file_write");
+    }
+
+    #[tokio::test]
+    async fn space_containing_path_emits_shell_path_hint() {
+        let root = tempfile::tempdir().expect("tempdir");
+        let data_dir = root.path().join("Application Support").join("neomind-data");
+        std::fs::create_dir_all(&data_dir).expect("create data_dir");
+        let tool = FileWriteTool::new(data_dir);
+
+        let args = serde_json::json!({
+            "path": "collect_system_resources.py",
+            "content": "print('ok')\n"
+        });
+        let first = tool.execute(args.clone()).await.expect("first write");
+        assert!(first.success);
+        assert_eq!(
+            first.data["shell_path"],
+            serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
+        );
+        let msg = first.data["message"].as_str().unwrap_or("");
+        assert!(msg.contains("path contains spaces"), "{msg}");
+        assert!(
+            msg.contains("$NEOMIND_DATA_DIR/collect_system_resources.py"),
+            "{msg}"
+        );
+
+        // Identical rewrite must carry the same shell_path hint.
+        let second = tool.execute(args).await.expect("second write");
+        assert!(second.success);
+        assert_eq!(
+            second.data["shell_path"],
+            serde_json::json!("\"$NEOMIND_DATA_DIR/collect_system_resources.py\"")
+        );
+        let msg2 = second.data["message"].as_str().unwrap_or("");
+        assert!(msg2.contains("path contains spaces"), "{msg2}");
     }
 }

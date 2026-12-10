@@ -1,4 +1,8 @@
-//! Shared path validation logic for file_write and file_edit tools.
+//! Shared path validation logic for file tools:
+//! - [`PathValidator::resolve_path`]: strict directory allowlist (`data_dir` +
+//!   `NEOMIND_ALLOWED_WRITE_DIRS`) used by `file_write` and `file_edit`.
+//! - [`PathValidator::resolve_read_path`]: open absolute-path reads + minimal
+//!   sensitive denylist used by `file_read`.
 
 use std::path::{Path, PathBuf};
 
@@ -7,8 +11,41 @@ use super::error::{Result, ToolError};
 /// File names that are always forbidden (security-sensitive).
 const FORBIDDEN_NAMES: &[&str] = &[".env"];
 
+/// Secret / credential filenames never readable even under open-read mode.
+const FORBIDDEN_READ_SECRET_NAMES: &[&str] = &[
+    ".netrc",
+    ".pgpass",
+    ".my.cnf",
+    ".npmrc",
+    ".pypirc",
+    ".git-credentials",
+    ".dockercfg",
+];
+
+/// Internal NeoMind secret/key filenames never writable or readable via file tools.
+const FORBIDDEN_INTERNAL_SECRET_NAMES: &[&str] = &[
+    ".jwt_secret",
+    "jwt_secret",
+    "encryption_key",
+    "secret_key",
+    "master_key",
+];
+
+/// Sensitive key / certificate store extensions forbidden for `file_read`.
+const FORBIDDEN_READ_SECRET_EXTENSIONS: &[&str] =
+    &["pem", "key", "p12", "pfx", "jks", "keystore", "kdbx"];
+
+/// SSH private key basenames (without extension); `*.pub` stays allowed.
+const FORBIDDEN_SSH_KEY_NAMES: &[&str] = &["id_rsa", "id_dsa", "id_ecdsa", "id_ed25519", "id_xmss"];
+
 /// Binary extensions that are forbidden.
 const FORBIDDEN_BINARY_EXTENSIONS: &[&str] = &["so", "dll", "exe", "sys"];
+
+/// Binary image extensions forbidden for text file writes (`file_write` / `file_edit`);
+/// models must use `image_edit` instead of writing placeholder text into `.jpg`/`.png`.
+const FORBIDDEN_WRITE_IMAGE_EXTENSIONS: &[&str] = &[
+    "jpg", "jpeg", "png", "webp", "gif", "bmp", "ico", "tif", "tiff",
+];
 
 /// Maximum content size for file_write (1 MB).
 pub const MAX_CONTENT_SIZE: usize = 1024 * 1024;
@@ -17,6 +54,7 @@ pub const MAX_CONTENT_SIZE: usize = 1024 * 1024;
 pub const MAX_FILE_SIZE: usize = 10 * 1024 * 1024;
 
 /// Path validation policy for file tools.
+#[derive(Clone)]
 pub struct PathValidator {
     /// Primary data directory.
     data_dir: PathBuf,
@@ -73,7 +111,13 @@ impl PathValidator {
         if trimmed.is_empty() {
             return Err(ToolError::InvalidArguments("Path cannot be empty".into()));
         }
-        let path = Path::new(trimmed);
+        if trimmed.starts_with("$cached:") || trimmed.starts_with("/cached:") {
+            return Err(ToolError::InvalidArguments(
+                "`$cached:...` / `/cached:...` are read-only cache handles, not writable file paths — pass them to `file_read` or `vision`, or provide a real target file path."
+                    .into(),
+            ));
+        }
+        let path = self.expand_env_and_tilde(trimmed)?;
 
         // Check for ".." as a path component (not just substring)
         for component in path.components() {
@@ -86,12 +130,12 @@ impl PathValidator {
 
         // If relative, resolve against data_dir
         let resolved = if path.is_relative() {
-            self.data_dir.join(path)
+            self.data_dir.join(&path)
         } else {
-            path.to_path_buf()
+            path
         };
 
-        // Check forbidden binary extensions (case-insensitive)
+        // Check forbidden binary and image extensions (case-insensitive)
         if let Some(ext) = resolved.extension().and_then(|e| e.to_str()) {
             let ext_lower = ext.to_lowercase();
             if FORBIDDEN_BINARY_EXTENSIONS.contains(&ext_lower.as_str()) {
@@ -100,11 +144,21 @@ impl PathValidator {
                     ext
                 )));
             }
+            if FORBIDDEN_WRITE_IMAGE_EXTENSIONS.contains(&ext_lower.as_str()) {
+                return Err(ToolError::InvalidArguments(format!(
+                    "file_write is for text files only and cannot write binary image '.{}' files. Use `image_edit` to create or modify images.",
+                    ext
+                )));
+            }
         }
 
-        // Check forbidden names (.env and .env.* variants)
+        // Check forbidden names (.env, .env.* variants, and internal secrets)
         if let Some(name) = resolved.file_name().and_then(|n| n.to_str()) {
-            if FORBIDDEN_NAMES.contains(&name) || name.starts_with(".env.") {
+            let name_lower = name.to_ascii_lowercase();
+            if FORBIDDEN_NAMES.contains(&name_lower.as_str())
+                || name_lower.starts_with(".env.")
+                || FORBIDDEN_INTERNAL_SECRET_NAMES.contains(&name_lower.as_str())
+            {
                 return Err(ToolError::PermissionDenied(format!(
                     "Writing '{}' is not allowed",
                     name
@@ -126,29 +180,294 @@ impl PathValidator {
             )));
         }
 
-        // The memory store (USER.md / KNOWLEDGE.md / PROCEDURES.md / session
-        // notes) lives at <data_dir>/memory and is managed exclusively by the
-        // `memory` tool: the store enforces per-file char budgets and write
-        // serialization that a raw file write bypasses (live incident: a chat
-        // asked to clean up memory rewrote a memory file via file_write,
-        // skipping every limit). Canonicalize both memory_dir and target (or
-        // its nearest existing ancestor) so relative data_dir or symlinks
-        // (e.g. /var -> /private/var or an in-sandbox symlink to memory/)
-        // cannot bypass the guard.
+        self.reject_if_in_memory_dir(&resolved, path_str)?;
+
+        Ok(resolved)
+    }
+
+    /// Resolve and validate a path for `file_read` under open host-read policy
+    /// plus a minimal sensitive denylist:
+    /// - Expands leading `~` / `~/` against `$HOME`
+    /// - Rejects `..` path traversal
+    /// - Resolves relative paths against `data_dir` while allowing arbitrary
+    ///   absolute paths
+    /// - Enforces `<data_dir>/memory/` exclusion (must use the `memory` tool)
+    /// - Blocks sensitive credential/key/auth paths on BOTH lexical and
+    ///   canonicalized paths (prevents symlink bypasses)
+    pub fn resolve_read_path(&self, path_str: &str) -> Result<PathBuf> {
+        let trimmed = path_str.trim();
+        if trimmed.is_empty() {
+            return Err(ToolError::InvalidArguments("Path cannot be empty".into()));
+        }
+
+        let expanded = self.expand_env_and_tilde(trimmed)?;
+
+        // Check for ".." as a path component before joining.
+        for component in expanded.components() {
+            if component == std::path::Component::ParentDir {
+                return Err(ToolError::PermissionDenied(
+                    "Path traversal (..) is not allowed".into(),
+                ));
+            }
+        }
+
+        let resolved = if expanded.is_relative() {
+            self.data_dir.join(&expanded)
+        } else {
+            expanded
+        };
+
+        self.validate_resolved_read_path(&resolved)?;
+
+        Ok(resolved)
+    }
+
+    /// Validate an already-resolved filesystem [`Path`] for `file_read`
+    /// without whitespace trimming, tilde expansion, lossy UTF-8 string
+    /// round-trips, or re-joining `data_dir`.
+    pub fn validate_resolved_read_path(&self, resolved: &Path) -> Result<()> {
+        for component in resolved.components() {
+            if component == std::path::Component::ParentDir {
+                return Err(ToolError::PermissionDenied(
+                    "Path traversal (..) is not allowed".into(),
+                ));
+            }
+        }
+
+        let display_cow = resolved.to_string_lossy();
+        let display = display_cow.as_ref();
+
+        self.reject_if_in_memory_dir(resolved, display)?;
+        Self::reject_if_sensitive_read(resolved, display)?;
+
+        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(resolved) {
+            if canon != resolved {
+                Self::reject_if_sensitive_read(&canon, display)?;
+            }
+        }
+
+        Ok(())
+    }
+
+    fn expand_env_and_tilde(&self, trimmed: &str) -> Result<PathBuf> {
+        fn strip_sep(rest: &str) -> &str {
+            rest.trim_start_matches(['/', '\\'])
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_DATA_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_DATA_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let sub = strip_sep(rest);
+                return Ok(if sub.is_empty() {
+                    self.data_dir.clone()
+                } else {
+                    self.data_dir.join(sub)
+                });
+            }
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_IMAGES_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let images_base = std::env::var_os("NEOMIND_IMAGES_DIR")
+                    .filter(|s| !s.is_empty())
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| self.data_dir.join("images"));
+                let sub = strip_sep(rest);
+                return Ok(if sub.is_empty() {
+                    images_base
+                } else {
+                    images_base.join(sub)
+                });
+            }
+        }
+        Self::expand_tilde(trimmed)
+    }
+
+    fn expand_tilde(trimmed: &str) -> Result<PathBuf> {
+        if trimmed == "~" || trimmed.starts_with("~/") || trimmed.starts_with("~\\") {
+            let home = std::env::var_os("HOME")
+                .or_else(|| std::env::var_os("USERPROFILE"))
+                .map(PathBuf::from)
+                .ok_or_else(|| {
+                    ToolError::PermissionDenied(
+                        "Cannot expand '~': HOME environment variable is not set".into(),
+                    )
+                })?;
+            if trimmed == "~" {
+                Ok(home)
+            } else {
+                Ok(home.join(&trimmed[2..]))
+            }
+        } else {
+            Ok(PathBuf::from(trimmed))
+        }
+    }
+
+    fn reject_if_in_memory_dir(&self, resolved: &Path, path_str: &str) -> Result<()> {
         let memory_dir = self.data_dir.join("memory");
         let in_memory_lexical = resolved.starts_with(&memory_dir);
         let in_memory_canonical = Self::canonicalize_with_nonexistent_tail(&memory_dir)
-            .zip(Self::canonicalize_with_nonexistent_tail(&resolved))
+            .zip(Self::canonicalize_with_nonexistent_tail(resolved))
             .is_some_and(|(canon_mem, canon_target)| canon_target.starts_with(&canon_mem));
-        if in_memory_lexical || in_memory_canonical {
+        let in_memory_case_insensitive = cfg!(any(target_os = "macos", target_os = "windows"))
+            && (resolved
+                .strip_prefix(&self.data_dir)
+                .ok()
+                .is_some_and(|rel| {
+                    matches!(
+                        rel.components().next(),
+                        Some(std::path::Component::Normal(s))
+                            if s.to_string_lossy().eq_ignore_ascii_case("memory")
+                    )
+                })
+                || Self::canonicalize_with_nonexistent_tail(&self.data_dir)
+                    .zip(Self::canonicalize_with_nonexistent_tail(resolved))
+                    .is_some_and(|(canon_data, canon_target)| {
+                        canon_target
+                            .strip_prefix(&canon_data)
+                            .ok()
+                            .is_some_and(|rel| {
+                                matches!(
+                                    rel.components().next(),
+                                    Some(std::path::Component::Normal(s))
+                                        if s.to_string_lossy().eq_ignore_ascii_case("memory")
+                                )
+                            })
+                    }));
+        if in_memory_lexical || in_memory_canonical || in_memory_case_insensitive {
             return Err(ToolError::PermissionDenied(format!(
                 "Path '{}' is inside the memory store. Use the `memory` tool \
                  (action=read/rewrite/...) instead of file tools.",
                 path_str
             )));
         }
+        Ok(())
+    }
 
-        Ok(resolved)
+    fn reject_if_sensitive_read(candidate: &Path, display_path: &str) -> Result<()> {
+        if let Some(ext) = candidate.extension().and_then(|e| e.to_str()) {
+            let ext_lower = ext.to_ascii_lowercase();
+            if FORBIDDEN_BINARY_EXTENSIONS.contains(&ext_lower.as_str()) {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading binary .{} files is not allowed",
+                    ext
+                )));
+            }
+            if FORBIDDEN_READ_SECRET_EXTENSIONS.contains(&ext_lower.as_str()) {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading sensitive key/credential file '{}' is not allowed",
+                    display_path
+                )));
+            }
+        }
+
+        let name_lower = candidate
+            .file_name()
+            .and_then(|n| n.to_str())
+            .map(|n| n.to_ascii_lowercase());
+
+        if let Some(ref name) = name_lower {
+            if FORBIDDEN_NAMES.contains(&name.as_str())
+                || name.starts_with(".env.")
+                || FORBIDDEN_READ_SECRET_NAMES.contains(&name.as_str())
+                || FORBIDDEN_INTERNAL_SECRET_NAMES.contains(&name.as_str())
+            {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading sensitive file '{}' is not allowed",
+                    display_path
+                )));
+            }
+            if !name.ends_with(".pub")
+                && (FORBIDDEN_SSH_KEY_NAMES.contains(&name.as_str())
+                    || FORBIDDEN_SSH_KEY_NAMES
+                        .iter()
+                        .any(|base| name.starts_with(&format!("{base}."))))
+            {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading private SSH key '{}' is not allowed",
+                    display_path
+                )));
+            }
+        }
+
+        let comps: Vec<String> = candidate
+            .components()
+            .filter_map(|c| match c {
+                std::path::Component::Normal(s) => Some(s.to_string_lossy().to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect();
+
+        if comps.iter().any(|c| c == ".gnupg") {
+            return Err(ToolError::PermissionDenied(format!(
+                "Reading sensitive GPG directory path '{}' is not allowed",
+                display_path
+            )));
+        }
+
+        if comps.iter().any(|c| c == ".ssh")
+            && !name_lower.as_deref().is_some_and(|n| n.ends_with(".pub"))
+        {
+            return Err(ToolError::PermissionDenied(format!(
+                "Reading sensitive SSH path '{}' is not allowed",
+                display_path
+            )));
+        }
+
+        if comps.windows(2).any(|w| {
+            matches!(
+                (w[0].as_str(), w[1].as_str()),
+                (".aws", "credentials") | (".kube", "config") | (".docker", "config.json")
+            )
+        }) {
+            return Err(ToolError::PermissionDenied(format!(
+                "Reading sensitive credential path '{}' is not allowed",
+                display_path
+            )));
+        }
+
+        if candidate.is_absolute() {
+            let norm_comps: &[String] = match comps.as_slice() {
+                [first, second, ..] if first == "private" && second == "etc" => &comps[1..],
+                other => other,
+            };
+            if matches!(
+                norm_comps,
+                [etc, target]
+                    if etc == "etc"
+                        && matches!(
+                            target.as_str(),
+                            "shadow"
+                                | "shadow-"
+                                | "gshadow"
+                                | "gshadow-"
+                                | "master.passwd"
+                                | "sudoers"
+                                | "sudoers.d"
+                        )
+            ) || matches!(
+                norm_comps,
+                [etc, dir, ..] if etc == "etc" && dir == "sudoers.d"
+            ) {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading system auth file '{}' is not allowed",
+                    display_path
+                )));
+            }
+            if comps.first().map(String::as_str) == Some("proc")
+                && comps.last().map(String::as_str) == Some("environ")
+            {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading process environment file '{}' is not allowed",
+                    display_path
+                )));
+            }
+        }
+
+        Ok(())
     }
 
     /// Check if a resolved path is under any of the allowed directories.
@@ -480,5 +799,166 @@ mod tests {
         let non_existent = existing.join("b").join("c").join("file.txt");
         let ancestor = PathValidator::find_existing_ancestor(&non_existent);
         assert_eq!(ancestor, Some(existing));
+    }
+
+    #[test]
+    fn test_resolve_read_path_open_host_plus_sensitive_denylist() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let data = dir.path().join("data");
+        let outside = dir.path().join("outside");
+        std::fs::create_dir_all(data.join("memory")).unwrap();
+        std::fs::create_dir_all(outside.join(".ssh")).unwrap();
+        std::fs::create_dir_all(outside.join(".gnupg")).unwrap();
+        std::fs::create_dir_all(outside.join(".aws")).unwrap();
+        std::fs::create_dir_all(outside.join(".kube")).unwrap();
+        std::fs::create_dir_all(outside.join(".docker")).unwrap();
+
+        let v = PathValidator::new(data.clone());
+
+        // Write sandbox (`resolve_path`) STILL rejects outside paths.
+        assert!(v
+            .resolve_path(outside.join("nginx.conf").to_str().unwrap())
+            .is_err());
+
+        // Open-read (`resolve_read_path`) allows arbitrary benign paths outside `data_dir`.
+        assert!(v
+            .resolve_read_path(outside.join("nginx.conf").to_str().unwrap())
+            .is_ok());
+        assert!(v.resolve_read_path("/etc/hosts").is_ok());
+        assert!(v.resolve_read_path("relative.txt").is_ok());
+        assert!(v
+            .resolve_read_path(outside.join(".ssh/id_rsa.pub").to_str().unwrap())
+            .is_ok());
+
+        // Traversal and memory store remain denied.
+        assert!(v.resolve_read_path("../../etc/hosts").is_err());
+        assert!(v.resolve_read_path("memory/USER.md").is_err());
+
+        // Credential, private-key, binary, and system auth paths remain denied.
+        for blocked in [
+            outside.join(".env").to_str().unwrap().to_string(),
+            outside
+                .join(".env.production")
+                .to_str()
+                .unwrap()
+                .to_string(),
+            outside.join("tls.key").to_str().unwrap().to_string(),
+            outside.join("cert.pem").to_str().unwrap().to_string(),
+            outside.join("id_rsa").to_str().unwrap().to_string(),
+            outside.join("id_ed25519").to_str().unwrap().to_string(),
+            outside.join(".ssh/config").to_str().unwrap().to_string(),
+            outside
+                .join(".gnupg/secring.gpg")
+                .to_str()
+                .unwrap()
+                .to_string(),
+            outside
+                .join(".aws/credentials")
+                .to_str()
+                .unwrap()
+                .to_string(),
+            outside.join(".kube/config").to_str().unwrap().to_string(),
+            outside
+                .join(".docker/config.json")
+                .to_str()
+                .unwrap()
+                .to_string(),
+            outside.join("plugin.so").to_str().unwrap().to_string(),
+            outside.join("tool.exe").to_str().unwrap().to_string(),
+            data.join("encryption_key").to_str().unwrap().to_string(),
+            data.join(".jwt_secret").to_str().unwrap().to_string(),
+            "/etc/shadow".to_string(),
+            "/etc/shadow-".to_string(),
+            "/etc/gshadow-".to_string(),
+            "/etc/sudoers".to_string(),
+            "/etc/sudoers.d/admin".to_string(),
+            "/etc/master.passwd".to_string(),
+            "/proc/self/environ".to_string(),
+            "/proc/self/task/1234/environ".to_string(),
+        ] {
+            assert!(
+                v.resolve_read_path(&blocked).is_err(),
+                "sensitive path must be blocked: {blocked}"
+            );
+        }
+
+        // Write sandbox also blocks internal NeoMind secret filenames and mixed-case .ENV.
+        for write_blocked in ["encryption_key", ".jwt_secret", ".ENV", "sub/.Env.local"] {
+            assert!(
+                v.resolve_path(write_blocked).is_err(),
+                "write to internal secret/env must be blocked: {write_blocked}"
+            );
+        }
+
+        // Case-insensitive memory guard before data_dir/memory exists on macOS.
+        if cfg!(any(target_os = "macos", target_os = "windows")) {
+            let fresh = dir.path().join("fresh_case_mem");
+            std::fs::create_dir_all(&fresh).unwrap();
+            let v_fresh = PathValidator::new(fresh);
+            assert!(v_fresh.resolve_path("MEMORY/USER.md").is_err());
+            assert!(v_fresh.resolve_read_path("MEMORY/USER.md").is_err());
+        }
+
+        // Symlink to a sensitive file must also be blocked via canonical check.
+        #[cfg(unix)]
+        {
+            let secret = outside.join(".env");
+            std::fs::write(&secret, "API_KEY=secret\n").unwrap();
+            let link = outside.join("innocent_readme.txt");
+            std::os::unix::fs::symlink(&secret, &link).unwrap();
+            assert!(
+                v.resolve_read_path(link.to_str().unwrap()).is_err(),
+                "symlink to .env must be blocked"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_cached_handles_on_write_and_expands_data_dir_and_tilde() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().join("Application Support").join("neomind");
+        std::fs::create_dir_all(&data).unwrap();
+        let v = PathValidator::new(data.clone());
+
+        assert!(v.resolve_path("$cached:obs_shell#1").is_err());
+        assert!(v.resolve_path("/cached:obs_shell#1").is_err());
+
+        assert_eq!(
+            v.resolve_path("$NEOMIND_DATA_DIR/collect.py").unwrap(),
+            data.join("collect.py")
+        );
+        assert_eq!(
+            v.resolve_read_path("${NEOMIND_DATA_DIR}/collect.py")
+                .unwrap(),
+            data.join("collect.py")
+        );
+        assert_eq!(v.resolve_read_path("$NEOMIND_DATA_DIR").unwrap(), data);
+
+        let home = std::env::var_os("HOME").map(PathBuf::from);
+        if let Some(h) = home {
+            // Only outside-sandbox rejection vs home expansion check; `resolve_read_path`
+            // accepts `~/...`.
+            let read_home = v.resolve_read_path("~/test.txt").unwrap();
+            assert_eq!(read_home, h.join("test.txt"));
+            // `resolve_path` expands `~` rather than treating it as `<data_dir>/~`.
+            let write_res = v.resolve_path("~/outside.txt");
+            if !h.starts_with(&data) {
+                assert!(write_res.is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn write_validator_rejects_image_extensions_with_image_edit_guidance() {
+        let v = validator();
+        for name in ["crane_detection.jpg", "nested/out.png", "preview.WEBP"] {
+            let err = v
+                .resolve_path(name)
+                .expect_err("file_write must reject image extensions");
+            assert!(
+                err.to_string().contains("image_edit"),
+                "error for {name} must point to image_edit: {err}"
+            );
+        }
     }
 }

@@ -314,7 +314,7 @@ impl VisionTool {
     /// vision's resize-on-input behavior via `process_image_bytes`. The free
     /// function returns raw bytes; vision base64-encodes (after optional
     /// Lanczos3 downscale per `config.max_image_dim`) for VLM dispatch.
-    async fn resolve_image(&self, image: &str) -> Result<(String, String)> {
+    async fn resolve_image(&self, image: &str) -> Result<(String, String, Option<(u32, u32)>)> {
         let (bytes, mime): (Vec<u8>, String) =
             resolve_image(image, &self.http_client, MAX_IMAGE_SIZE)
                 .await
@@ -322,22 +322,30 @@ impl VisionTool {
         Ok(self.process_image_bytes(bytes, &mime).await)
     }
 
-    /// Process raw image bytes: optionally resize to `max_image_dim`, then
-    /// base64-encode. The decode/resize/encode pipeline is CPU-intensive
-    /// (Lanczos3 on multi-MB images can take 100-500ms), so it runs on
-    /// `spawn_blocking` to avoid starving the tokio runtime.
-    ///
-    /// Fail-open: resize errors fall back to the original bytes. The only
-    /// hard error path is `spawn_blocking` itself failing (JoinError), which
-    /// is astronomically rare (would require a panic inside the image crate).
-    async fn process_image_bytes(&self, bytes: Vec<u8>, detected_mime: &str) -> (String, String) {
+    /// Process raw image bytes: optionally resize to `max_image_dim`, extract
+    /// pixel dimensions from raw bytes, then base64-encode. Runs on `spawn_blocking`.
+    async fn process_image_bytes(
+        &self,
+        bytes: Vec<u8>,
+        detected_mime: &str,
+    ) -> (String, String, Option<(u32, u32)>) {
         let max_dim = self.config.max_image_dim;
         let mime_owned = detected_mime.to_string();
         match tokio::task::spawn_blocking(move || {
+            let orig_dims = image::ImageReader::new(std::io::Cursor::new(&bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok());
             let (final_bytes, mime) = resize_image_if_needed(bytes, &mime_owned, max_dim);
+            let dims = orig_dims.or_else(|| {
+                image::ImageReader::new(std::io::Cursor::new(&final_bytes))
+                    .with_guessed_format()
+                    .ok()
+                    .and_then(|r| r.into_dimensions().ok())
+            });
             let b64 =
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &final_bytes);
-            (b64, mime)
+            (b64, mime, dims)
         })
         .await
         {
@@ -347,7 +355,7 @@ impl VisionTool {
                 // Bytes were moved into the closure and are unrecoverable on panic.
                 // Return an explicit empty result so the caller surfaces a VLM error
                 // rather than silently sending corrupt data.
-                (String::new(), detected_mime.to_string())
+                (String::new(), detected_mime.to_string(), None)
             }
         }
     }
@@ -446,7 +454,7 @@ impl Tool for VisionTool {
     }
 
     fn description(&self) -> &str {
-        "Analyze/describe images via VLM (returns analysis + width/height). Accepts /api/images/…, $cached:…, http(s) URL, path, or base64."
+        "Analyze image via VLM (width/height + optional locate boxes). Accepts /api/images/…, $cached:…, URL, path, base64."
     }
 
     fn parameters(&self) -> Value {
@@ -454,6 +462,10 @@ impl Tool for VisionTool {
             serde_json::json!({
                 "image": string_property("Image ref (/api/images/…, $cached:…, URL, path, base64)."),
                 "prompt": string_property("Analysis instructions."),
+                "locate": serde_json::json!({
+                    "type": "string",
+                    "description": "Target to locate (returns pixel boxes)."
+                }),
                 "model": serde_json::json!({"type": "string", "description": "Optional VLM model name."})
             }),
             vec!["image".to_string(), "prompt".to_string()],
@@ -471,6 +483,11 @@ impl Tool for VisionTool {
         let prompt = args["prompt"]
             .as_str()
             .ok_or_else(|| ToolError::InvalidArguments("prompt is required".into()))?;
+        let locate = args
+            .get("locate")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
         let model = args.get("model").and_then(|v| v.as_str());
 
         if image.trim().is_empty() {
@@ -482,12 +499,25 @@ impl Tool for VisionTool {
 
         tracing::info!(image_len = image.len(), "Vision tool: resolving image");
 
-        let (data, mime) = self.resolve_image(image).await?;
-        let dims = image::ImageReader::new(std::io::Cursor::new(&data))
-            .with_guessed_format()
-            .ok()
-            .and_then(|r| r.into_dimensions().ok());
-        let analysis = self.analyze(&data, &mime, prompt, model).await?;
+        let (data, mime, dims) = self.resolve_image(image).await?;
+        let localize = wants_localization(prompt, locate);
+        let vlm_prompt = if localize {
+            if let Some((w, h)) = dims {
+                let mut p = prompt.to_string();
+                if let Some(target) = locate {
+                    p.push_str(&format!("\nTarget to locate: {target}."));
+                }
+                p.push_str(&format!(
+                    "\nImage dimensions: {w}x{h} pixels. Include a JSON block with bounding boxes using normalized 0-1000 coordinates [ymin, xmin, ymax, xmax] (top-left origin): {{\"boxes\":[{{\"label\":\"<name>\",\"box_1000\":[ymin,xmin,ymax,xmax]}}]}}."
+                ));
+                p
+            } else {
+                prompt.to_string()
+            }
+        } else {
+            prompt.to_string()
+        };
+        let analysis = self.analyze(&data, &mime, &vlm_prompt, model).await?;
 
         let mut payload = serde_json::json!({
             "analysis": analysis,
@@ -496,6 +526,13 @@ impl Tool for VisionTool {
         if let Some((w, h)) = dims {
             payload["width"] = serde_json::json!(w);
             payload["height"] = serde_json::json!(h);
+            if localize {
+                payload["coordinate_space"] = serde_json::json!(format!("0..{w} x 0..{h} pixels"));
+                let boxes = extract_detected_boxes(&analysis, w, h);
+                if !boxes.is_empty() {
+                    payload["boxes"] = Value::Array(boxes);
+                }
+            }
         }
         Ok(ToolOutput::success(payload))
     }
@@ -504,6 +541,249 @@ impl Tool for VisionTool {
 // ---------------------------------------------------------------------------
 // Vision-only helpers
 // ---------------------------------------------------------------------------
+
+/// True when the caller explicitly requested localization via `locate` or
+/// bounding-box/coordinate keywords in `prompt`.
+pub(crate) fn wants_localization(prompt: &str, locate: Option<&str>) -> bool {
+    if locate.is_some_and(|s| !s.trim().is_empty()) {
+        return true;
+    }
+    let lower = prompt.to_ascii_lowercase();
+    const KEYWORDS: &[&str] = &[
+        "bbox",
+        "bounding box",
+        "coordinates",
+        "locate",
+        "position of",
+        "where is",
+        "检测框",
+        "标注框",
+        "坐标",
+        "具体位置",
+        "框出",
+        "圈出",
+    ];
+    KEYWORDS.iter().any(|kw| lower.contains(kw))
+}
+
+fn norm1000_to_pixel_box(
+    label: &str,
+    ymin: f64,
+    xmin: f64,
+    ymax: f64,
+    xmax: f64,
+    img_w: u32,
+    img_h: u32,
+) -> Option<Value> {
+    if img_w == 0
+        || img_h == 0
+        || !ymin.is_finite()
+        || !xmin.is_finite()
+        || !ymax.is_finite()
+        || !xmax.is_finite()
+    {
+        return None;
+    }
+    let (y1, y2) = if ymin <= ymax {
+        (ymin, ymax)
+    } else {
+        (ymax, ymin)
+    };
+    let (x1, x2) = if xmin <= xmax {
+        (xmin, xmax)
+    } else {
+        (xmax, xmin)
+    };
+    let x1 = x1.clamp(0.0, 1000.0);
+    let x2 = x2.clamp(0.0, 1000.0);
+    let y1 = y1.clamp(0.0, 1000.0);
+    let y2 = y2.clamp(0.0, 1000.0);
+    let px = ((x1 * img_w as f64) / 1000.0).round() as u32;
+    let py = ((y1 * img_h as f64) / 1000.0).round() as u32;
+    let px2 = ((x2 * img_w as f64) / 1000.0).round() as u32;
+    let py2 = ((y2 * img_h as f64) / 1000.0).round() as u32;
+    let px = px.min(img_w.saturating_sub(1));
+    let py = py.min(img_h.saturating_sub(1));
+    let pw = px2.saturating_sub(px).min(img_w - px);
+    let ph = py2.saturating_sub(py).min(img_h - py);
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    Some(serde_json::json!({
+        "label": label,
+        "x": px,
+        "y": py,
+        "width": pw,
+        "height": ph,
+    }))
+}
+
+fn clamp_pixel_box(
+    label: &str,
+    x: f64,
+    y: f64,
+    w: f64,
+    h: f64,
+    img_w: u32,
+    img_h: u32,
+) -> Option<Value> {
+    if img_w == 0
+        || img_h == 0
+        || !x.is_finite()
+        || !y.is_finite()
+        || !w.is_finite()
+        || !h.is_finite()
+    {
+        return None;
+    }
+    let px = (x.max(0.0).round() as u32).min(img_w.saturating_sub(1));
+    let py = (y.max(0.0).round() as u32).min(img_h.saturating_sub(1));
+    let pw = (w.max(0.0).round() as u32).min(img_w - px);
+    let ph = (h.max(0.0).round() as u32).min(img_h - py);
+    if pw == 0 || ph == 0 {
+        return None;
+    }
+    Some(serde_json::json!({
+        "label": label,
+        "x": px,
+        "y": py,
+        "width": pw,
+        "height": ph,
+    }))
+}
+
+fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
+    let bytes = text.as_bytes();
+    for (idx, &b) in bytes.iter().enumerate() {
+        if b != b'{' {
+            continue;
+        }
+        let slice = &text[idx..];
+        let mut depth = 0usize;
+        let mut in_str = false;
+        let mut esc = false;
+        for (rel, ch) in slice.char_indices() {
+            if esc {
+                esc = false;
+                continue;
+            }
+            if in_str {
+                if ch == '\\' {
+                    esc = true;
+                } else if ch == '"' {
+                    in_str = false;
+                }
+                continue;
+            }
+            match ch {
+                '"' => in_str = true,
+                '{' => depth += 1,
+                '}' => {
+                    depth = depth.saturating_sub(1);
+                    if depth == 0 {
+                        let cand = &slice[..=rel];
+                        if let Ok(val) = serde_json::from_str::<Value>(cand) {
+                            if let Some(arr) = val.get("boxes").and_then(|v| v.as_array()) {
+                                return Some(arr.clone());
+                            }
+                        }
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    None
+}
+
+/// Extract normalized `0..1000` or pixel bounding boxes from a VLM response and
+/// convert them into pixel `{label, x, y, width, height}` entries ready for `image_edit`.
+pub(crate) fn extract_detected_boxes(analysis: &str, img_w: u32, img_h: u32) -> Vec<Value> {
+    if img_w == 0 || img_h == 0 || analysis.trim().is_empty() {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+
+    // 1. Structured JSON `{"boxes": [...]}` (box_1000 / box_2d or pixel x/y/width/height).
+    if let Some(arr) = find_json_boxes_array(analysis) {
+        for item in arr {
+            let Some(obj) = item.as_object() else {
+                continue;
+            };
+            let label = obj
+                .get("label")
+                .or_else(|| obj.get("name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("target");
+
+            if let Some(coords) = obj
+                .get("box_1000")
+                .or_else(|| obj.get("box_2d"))
+                .and_then(Value::as_array)
+                .filter(|a| a.len() == 4)
+            {
+                let nums: Option<Vec<f64>> = coords.iter().map(|v| v.as_f64()).collect();
+                if let Some(ns) = nums {
+                    if let Some(b) =
+                        norm1000_to_pixel_box(label, ns[0], ns[1], ns[2], ns[3], img_w, img_h)
+                    {
+                        out.push(b);
+                    }
+                }
+                continue;
+            }
+
+            if let (Some(x), Some(y), Some(w), Some(h)) = (
+                obj.get("x").and_then(Value::as_f64),
+                obj.get("y").and_then(Value::as_f64),
+                obj.get("width").and_then(Value::as_f64),
+                obj.get("height").and_then(Value::as_f64),
+            ) {
+                if let Some(b) = clamp_pixel_box(label, x, y, w, h, img_w, img_h) {
+                    out.push(b);
+                }
+            }
+        }
+        if !out.is_empty() {
+            return out;
+        }
+    }
+
+    // 2. MiniCPM-V / Qwen-VL `<box>ymin xmin ymax xmax</box>` tags (with optional preceding `<ref>...</ref>`).
+    let mut search_from = 0usize;
+    while let Some(rel) = analysis[search_from..].find("<box>") {
+        let start = search_from + rel + "<box>".len();
+        let Some(end_rel) = analysis[start..].find("</box>") else {
+            break;
+        };
+        let end = start + end_rel;
+        let inner = analysis[start..end].trim();
+        let nums: Vec<f64> = inner
+            .split(|c: char| c.is_whitespace() || c == ',' || c == ';')
+            .filter(|t| !t.is_empty())
+            .filter_map(|t| t.parse::<f64>().ok())
+            .collect();
+        if nums.len() == 4 {
+            let prefix = &analysis[search_from..search_from + rel];
+            let label = prefix
+                .rsplit_once("<ref>")
+                .and_then(|(_, rest)| rest.split_once("</ref>").map(|(lbl, _)| lbl.trim()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("target");
+            if let Some(b) =
+                norm1000_to_pixel_box(label, nums[0], nums[1], nums[2], nums[3], img_w, img_h)
+            {
+                out.push(b);
+            }
+        }
+        search_from = end + "</box>".len();
+    }
+
+    out
+}
 
 /// Heuristic: detect a VLM reply that means "I didn't actually receive/see
 /// the image". A text-only model wrongly marked multimodal ignores the image
@@ -986,5 +1266,124 @@ mod candidate_tests {
             tool.execute(empty_prompt).await.is_err(),
             "prompt must be non-empty"
         );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn execute_returns_real_pixel_dimensions() {
+        let (ep, _h) = fake_vlm("\"tiny png\"").await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("dims")));
+        manager
+            .upsert_instance(vlm_instance("vlm-dims", "good-model", &ep))
+            .await
+            .unwrap();
+        set_instance_manager(manager.clone());
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let one_by_one_png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+        let out = tool
+            .execute(serde_json::json!({
+                "image": one_by_one_png,
+                "prompt": "describe"
+            }))
+            .await
+            .expect("vision execute");
+        assert!(out.success);
+        assert_eq!(out.data["width"], serde_json::json!(1));
+        assert_eq!(out.data["height"], serde_json::json!(1));
+    }
+
+    #[test]
+    fn extract_detected_boxes_supports_json_norm1000_pixels_and_minicpm_tags() {
+        assert!(wants_localization(
+            "describe the image",
+            Some("overhead crane")
+        ));
+        assert!(wants_localization("请给出吊机检测框的坐标", None));
+        assert!(!wants_localization("describe this warehouse scene", None));
+
+        let json_norm = r#"Overhead crane is at top-center.
+```json
+{"boxes":[{"label":"crane","box_1000":[50,250,300,750]},{"label":"bad","box_1000":[100,100,100,100]}]}
+```"#;
+        let boxes = extract_detected_boxes(json_norm, 534, 536);
+        assert_eq!(boxes.len(), 1);
+        assert_eq!(boxes[0]["label"], serde_json::json!("crane"));
+        assert_eq!(boxes[0]["x"], serde_json::json!(134));
+        assert_eq!(boxes[0]["y"], serde_json::json!(27));
+        assert_eq!(boxes[0]["width"], serde_json::json!(267));
+        assert_eq!(boxes[0]["height"], serde_json::json!(134));
+
+        let pixel_json =
+            r#"{"boxes":[{"label":"person","x":500,"y":500,"width":200,"height":100}]}"#;
+        let px_boxes = extract_detected_boxes(pixel_json, 534, 536);
+        assert_eq!(px_boxes.len(), 1);
+        assert_eq!(px_boxes[0]["x"], serde_json::json!(500));
+        assert_eq!(px_boxes[0]["width"], serde_json::json!(34)); // clamped to 534 - 500
+        assert_eq!(px_boxes[0]["height"], serde_json::json!(36)); // clamped to 536 - 500
+
+        let tag_out = "<ref>yellow crane</ref><box>10 200 250 800</box>";
+        let tag_boxes = extract_detected_boxes(tag_out, 1000, 1000);
+        assert_eq!(tag_boxes.len(), 1);
+        assert_eq!(tag_boxes[0]["label"], serde_json::json!("yellow crane"));
+        assert_eq!(tag_boxes[0]["x"], serde_json::json!(200));
+        assert_eq!(tag_boxes[0]["y"], serde_json::json!(10));
+        assert_eq!(tag_boxes[0]["width"], serde_json::json!(600));
+        assert_eq!(tag_boxes[0]["height"], serde_json::json!(240));
+
+        assert!(
+            extract_detected_boxes("Just plain prose without coordinates.", 534, 536).is_empty()
+        );
+    }
+
+    #[serial_test::serial]
+    #[tokio::test]
+    async fn execute_with_locate_attaches_coordinate_space_and_pixel_boxes() {
+        let (ep, _h) = fake_vlm(
+            r#""Crane found.\n```json\n{\"boxes\":[{\"label\":\"crane\",\"box_1000\":[0,250,300,750]}]}\n```""#,
+        )
+        .await;
+        let manager = Arc::new(LlmBackendInstanceManager::new(test_store("locate")));
+        manager
+            .upsert_instance(vlm_instance("vlm-locate", "good-model", &ep))
+            .await
+            .unwrap();
+        set_instance_manager(manager.clone());
+
+        let img = image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            100,
+            100,
+            image::Rgba([200, 200, 200, 255]),
+        ));
+        let mut png_bytes = Vec::new();
+        img.write_to(
+            &mut std::io::Cursor::new(&mut png_bytes),
+            image::ImageFormat::Png,
+        )
+        .unwrap();
+        let data_url = format!(
+            "data:image/png;base64,{}",
+            base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &png_bytes)
+        );
+
+        let tool = VisionTool::new(VisionConfig::default(), manager);
+        let out = tool
+            .execute(serde_json::json!({
+                "image": data_url,
+                "prompt": "Find the overhead crane",
+                "locate": "overhead crane"
+            }))
+            .await
+            .expect("vision locate execute");
+        assert!(out.success);
+        assert_eq!(
+            out.data["coordinate_space"],
+            serde_json::json!("0..100 x 0..100 pixels")
+        );
+        assert_eq!(out.data["boxes"][0]["label"], serde_json::json!("crane"));
+        assert_eq!(out.data["boxes"][0]["x"], serde_json::json!(25));
+        assert_eq!(out.data["boxes"][0]["y"], serde_json::json!(0));
+        assert_eq!(out.data["boxes"][0]["width"], serde_json::json!(50));
+        assert_eq!(out.data["boxes"][0]["height"], serde_json::json!(30));
     }
 }

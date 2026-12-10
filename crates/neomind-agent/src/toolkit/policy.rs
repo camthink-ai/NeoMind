@@ -255,5 +255,6 @@ mod tests {
         assert!(deny_reason("ls -la /tmp").is_none());
         assert!(deny_reason("neomind rule list").is_none());
         assert!(deny_reason("cat data/memory/USER.md").is_none());
+        assert!(deny_reason("find / -maxdepth 2 -type f").is_none());
     }
 }

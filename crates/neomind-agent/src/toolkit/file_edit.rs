@@ -339,7 +339,7 @@ impl Tool for FileEditTool {
         };
 
         let post_state = super::file_read::FileState::of(&resolved).ok();
-        Ok(ToolOutput::success(serde_json::json!({
+        let mut payload = serde_json::json!({
             "path": resolved.display().to_string(),
             "state": post_state.map(|st| st.to_json()),
             "edits_applied": applied.len(),
@@ -352,7 +352,16 @@ impl Tool for FileEditTool {
                 replacements,
                 resolved.display()
             ),
-        })))
+        });
+        if let Some((shell_path, suffix)) =
+            super::file_write::build_shell_path_hint(self.validator.data_dir(), &resolved)
+        {
+            payload["shell_path"] = serde_json::Value::String(shell_path);
+            if let Some(msg) = payload["message"].as_str() {
+                payload["message"] = serde_json::Value::String(format!("{msg}{suffix}"));
+            }
+        }
+        Ok(ToolOutput::success(payload))
     }
 }
 

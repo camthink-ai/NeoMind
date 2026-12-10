@@ -172,6 +172,57 @@ pub async fn resolve_image(
     client: &reqwest::Client,
     max_size: usize,
 ) -> Result<(Vec<u8>, String), ImageIoError> {
+    // 0. Reject unresolved/evicted `$cached:` or `/cached:` handles before
+    //    local-path or base64 decoding so models get an actionable error
+    //    instead of `Invalid base64 data: Invalid symbol 36`.
+    let trimmed = input.trim();
+    if trimmed.starts_with("$cached:") || trimmed.starts_with("/cached:") {
+        return Err(ImageIoError::InvalidArguments(format!(
+            "Cached image reference '{}' was not found or has expired. Use `$cached:<key>` (not `/cached:...`), `/api/images/...`, a local file path, or an http(s) URL.",
+            trimmed
+        )));
+    }
+
+    // Expand `$NEOMIND_IMAGES_DIR` / `$NEOMIND_DATA_DIR` before local-path handling.
+    let expanded_env_path = {
+        fn strip_sep(rest: &str) -> &str {
+            rest.trim_start_matches(['/', '\\'])
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_IMAGES_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let base = std::env::var_os("NEOMIND_IMAGES_DIR")
+                    .filter(|s| !s.is_empty())
+                    .map(std::path::PathBuf::from)
+                    .unwrap_or_else(|| neomind_core::paths::data_dir().join("images"));
+                Some(base.join(strip_sep(rest)).display().to_string())
+            } else {
+                None
+            }
+        } else if let Some(rest) = trimmed
+            .strip_prefix("${NEOMIND_DATA_DIR}")
+            .or_else(|| trimmed.strip_prefix("$NEOMIND_DATA_DIR"))
+        {
+            if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
+                let base = neomind_core::paths::data_dir();
+                Some(base.join(strip_sep(rest)).display().to_string())
+            } else {
+                None
+            }
+        } else {
+            None
+        }
+    };
+    if let Some(ref local_path) = expanded_env_path {
+        let bytes = read_local_image(local_path, max_size)?;
+        let mime = detect_mime_from_bytes(&bytes)
+            .unwrap_or("image/jpeg")
+            .to_string();
+        return Ok((bytes, mime));
+    }
+
     // 1. Data URL: data:image/png;base64,... (case-insensitive prefix)
     //    Also handles incomplete data URLs missing the "data:" prefix
     //    (e.g. "image/jpeg;base64,/9j/...") which some callers produce.
@@ -1163,6 +1214,21 @@ mod tests {
                 .await
                 .expect("raw base64 should still work");
             assert_eq!(b64_mime, "image/jpeg");
+        }
+
+        #[tokio::test]
+        async fn resolve_image_gives_actionable_error_for_unresolved_cached_refs() {
+            let client = make_client();
+            for bad in ["$cached:missing_img", "/cached:obs_shell#1"] {
+                let err = resolve_image(bad, &client, 10 * 1024 * 1024)
+                    .await
+                    .expect_err("unresolved cache handle must fail clearly");
+                let msg = err.to_string();
+                assert!(
+                    msg.contains("$cached:<key>") && !msg.contains("Invalid symbol 36"),
+                    "unexpected error for {bad}: {msg}"
+                );
+            }
         }
     }
 }
