@@ -23,7 +23,7 @@ mod ts_tests {
     }
 
     #[test]
-    fn rejects_garbage_and_future() {
+    fn rejects_garbage_future_and_stale_past() {
         let now = chrono::Utc::now().timestamp();
         assert_eq!(extract_client_timestamp(&json!({})), None);
         assert_eq!(
@@ -35,6 +35,18 @@ mod ts_tests {
             extract_client_timestamp(&json!({"timestamp": now + 3600})),
             None
         ); // 未来
+        assert_eq!(
+            extract_client_timestamp(&json!({"timestamp": now - 200 * 86_400})),
+            None
+        ); // >180天旧时钟回拨
+        assert_eq!(
+            extract_client_timestamp(&json!({"timestamp": now - 60 * 86_400})),
+            Some(now - 60 * 86_400)
+        ); // 60天历史回放保留
+        assert_eq!(
+            extract_client_timestamp(&json!({"timestamp": now - 7 * 86_400})),
+            Some(now - 7 * 86_400)
+        );
     }
 }
 

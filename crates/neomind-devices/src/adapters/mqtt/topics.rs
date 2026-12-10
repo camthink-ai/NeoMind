@@ -133,11 +133,16 @@ pub(crate) fn sanitize_auto_device_id(id: String) -> Option<String> {
     }
 }
 
-/// Normalize a raw epoch value to SECONDS with unit auto-detection and a
-/// 5-minute future guard. Shared by MQTT and webhook ingestion — senders
-/// disagree on units (ns/ms/s), and an undetected ms timestamp lands as
-/// year-58,000 seconds, invisible to every time-window query.
+/// Normalize a raw epoch value to SECONDS with unit auto-detection, a
+/// 5-minute future guard, and a 180-day stale-past guard. Shared by MQTT and
+/// webhook ingestion — senders disagree on units (ns/ms/s), an undetected ms
+/// timestamp lands as year-58,000 seconds, and an unsynced stale device RTC
+/// would otherwise be buried behind newer points or immediately purged by
+/// retention (while historical backfills within 180 days stay intact).
 pub(crate) fn normalize_epoch_seconds(raw: i64) -> Option<i64> {
+    const MAX_FUTURE_SKEW_SECS: i64 = 300;
+    const MAX_PAST_SKEW_SECS: i64 = 180 * 86_400;
+
     // unit detection by magnitude: ns ~1e18 (>1e17), ms ~1e12 (>1e11),
     // s ~1e9 (>1e8). Thresholds sit well below current epochs and well
     // above the next-smaller unit, so boundary years can't cross.
@@ -151,8 +156,21 @@ pub(crate) fn normalize_epoch_seconds(raw: i64) -> Option<i64> {
         return None; // implausibly small — not an epoch
     };
     let now = chrono::Utc::now().timestamp();
-    if secs > now + 300 {
+    if secs > now + MAX_FUTURE_SKEW_SECS {
+        tracing::debug!(
+            secs,
+            now,
+            "Rejecting future client timestamp; falling back to receipt time"
+        );
         return None; // > 5 min in the future — reject (clock skew / garbage)
+    }
+    if secs < now - MAX_PAST_SKEW_SECS {
+        tracing::debug!(
+            secs,
+            now,
+            "Rejecting stale past client timestamp (>180d); falling back to receipt time"
+        );
+        return None; // > 180 days stale past — unsynced RTC falls back to receipt time
     }
     Some(secs)
 }
@@ -162,9 +180,10 @@ pub(crate) fn normalize_epoch_seconds(raw: i64) -> Option<i64> {
 /// Recognizes the common field names (`timestamp`, `ts`, `ts_ms`, `ts_ns`,
 /// `time`) and auto-detects the epoch unit (seconds / milliseconds /
 /// nanoseconds) from the magnitude. Returns `None` when absent, malformed,
-/// or implausible (> 5 minutes in the future — a wildly wrong clock must
-/// not corrupt the series). This aligns MQTT ingest with the webhook
-/// path, which already honors `payload.timestamp` (DEF-001).
+/// more than 5 minutes in the future, or more than 180 days in the past
+/// (a wildly wrong device clock falls back to server receipt time). This aligns
+/// MQTT ingest with the webhook path, which already honors `payload.timestamp`
+/// (DEF-001).
 pub(crate) fn extract_client_timestamp(json: &serde_json::Value) -> Option<i64> {
     const FIELDS: [&str; 5] = ["timestamp", "ts", "ts_ms", "ts_ns", "time"];
     let raw = FIELDS.iter().find_map(|f| {

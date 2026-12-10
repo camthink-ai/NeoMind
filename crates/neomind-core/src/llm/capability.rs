@@ -85,6 +85,10 @@ pub fn detect_thinking(model: &str) -> bool {
     if name_lower.contains("lfm2.5") || name_lower.contains("lfm25") {
         return true;
     }
+    // SparkX (builtin catalog uses `Spark-X...` and `sparkx...` with default_thinking=true).
+    if name_lower.contains("sparkx") || name_lower.contains("spark-x") {
+        return true;
+    }
     // LFM3 (LiquidAI, 2026-10): thinks in a leading <think> block before
     // answering (card: "the model first produces a <think>...</think>
     // reasoning block, then responds"). Covers lfm3 and lfm3-vl.
@@ -182,6 +186,8 @@ mod tests {
         assert!(detect_thinking("minicpm4-8b"));
         assert!(detect_thinking("lfm2.5-2.6b:latest"));
         assert!(detect_thinking("lfm25-2.6b"));
+        assert!(detect_thinking("sparkx2.6-1.7b"));
+        assert!(detect_thinking("Spark-X2.6-1.7B"));
         // LFM3 (and lfm3-vl): reasoning-first generation.
         assert!(detect_thinking("lfm3-1.7b"));
         assert!(detect_thinking("lfm3-vl-2b"));

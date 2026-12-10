@@ -757,15 +757,15 @@ fn build_device_list(devs: &[serde_json::Value]) -> serde_json::Value {
 pub async fn get_device(
     client: &ApiClient,
     id: &str,
-    metric: Option<&str>,
+    metrics: &[String],
     commands_only: bool,
 ) -> Result<CliResponse> {
     let data = client.get(&format!("/devices/{}/current", id)).await?;
     let mut sanitized = sanitize_device_current(&data, id);
     if commands_only {
         omit_metrics_for_commands_view(&mut sanitized);
-    } else if let Some(field) = metric {
-        filter_single_metric(&mut sanitized, field);
+    } else if !metrics.is_empty() {
+        filter_metrics(&mut sanitized, metrics);
     }
     // RO success: facts only — no follow-up write/read tutorial in suggestion.
     Ok(CliResponse::success(sanitized, "Device details retrieved"))
@@ -779,32 +779,52 @@ fn omit_metrics_for_commands_view(data: &mut serde_json::Value) {
     }
 }
 
-/// Reduce a /devices/{id}/current response to a single metric field.
+/// Reduce a /devices/{id}/current response to one or more requested metric fields.
 ///
 /// Metric keys may contain dots (e.g. `values.battery`), so this is a flat
-/// key lookup on `metrics`, NOT a JSON-pointer path. If the field is
-/// absent, all metrics are returned with a `_note` explaining the miss.
-fn filter_single_metric(data: &mut serde_json::Value, field: &str) {
+/// key lookup on `metrics`, NOT a JSON-pointer path. If any requested keys
+/// exist, retains only those matches and notes any missing keys in `_note`. If
+/// none match, leaves all metrics intact and attaches a `_note` explaining the miss.
+fn filter_metrics(data: &mut serde_json::Value, fields: &[String]) {
+    let mut requested: Vec<&str> = Vec::new();
+    for field in fields {
+        let trimmed = field.trim();
+        if !trimmed.is_empty() && !requested.contains(&trimmed) {
+            requested.push(trimmed);
+        }
+    }
+    if requested.is_empty() {
+        return;
+    }
     let Some(root) = device_current_root_mut(data) else {
         return;
     };
-    let found = match root.get_mut("metrics").and_then(|v| v.as_object_mut()) {
-        Some(metrics) if metrics.contains_key(field) => {
-            metrics.retain(|k, _| k == field);
-            true
+    let (matched_any, missing) = match root.get_mut("metrics").and_then(|v| v.as_object_mut()) {
+        Some(metrics) => {
+            let missing: Vec<&str> = requested
+                .iter()
+                .copied()
+                .filter(|k| !metrics.contains_key(*k))
+                .collect();
+            let matched_any = missing.len() < requested.len();
+            if matched_any {
+                metrics.retain(|k, _| requested.contains(&k.as_str()));
+            }
+            (matched_any, missing)
         }
-        Some(_) => false,
         None => return,
     };
-    if !found {
+    if !missing.is_empty() {
         if let Some(d) = root.as_object_mut() {
-            d.insert(
-                "_note".into(),
-                serde_json::json!(format!(
-                    "metric '{}' not found; showing all current metrics",
-                    field
-                )),
-            );
+            let note = if matched_any {
+                format!("metric(s) not found: {}", missing.join(", "))
+            } else {
+                format!(
+                    "metric(s) not found: {}; showing all current metrics",
+                    missing.join(", ")
+                )
+            };
+            d.insert("_note".into(), serde_json::json!(note));
         }
     }
 }
@@ -2296,7 +2316,7 @@ mod tests {
                 "device": {"id": "dev-001"}
             }
         });
-        filter_single_metric(&mut resp, "values.battery");
+        filter_metrics(&mut resp, &["values.battery".to_string()]);
         let metrics = resp["data"]["metrics"].as_object().unwrap();
         assert_eq!(metrics.len(), 1, "only the requested field remains");
         assert!(
@@ -2323,7 +2343,7 @@ mod tests {
                 }
             }
         });
-        filter_single_metric(&mut resp, "values.nonexistent");
+        filter_metrics(&mut resp, &["values.nonexistent".to_string()]);
         assert_eq!(
             resp["data"]["metrics"].as_object().unwrap().len(),
             1,
@@ -2341,7 +2361,7 @@ mod tests {
     #[test]
     fn test_filter_single_metric_no_metrics_is_noop() {
         let mut resp = json!({"data": {"device": {"id": "dev-001"}}});
-        filter_single_metric(&mut resp, "values.battery");
+        filter_metrics(&mut resp, &["values.battery".to_string()]);
         assert_eq!(resp["data"]["device"]["id"], "dev-001");
     }
 
@@ -2912,7 +2932,7 @@ mod tests {
         );
         assert!(out["commands"][0].get("payload_template").is_none());
 
-        filter_single_metric(&mut out, "values.battery");
+        filter_metrics(&mut out, &["values.battery".to_string()]);
         let metrics = out["metrics"].as_object().unwrap();
         assert_eq!(metrics.len(), 1);
         assert!(metrics.contains_key("values.battery"));
@@ -3075,7 +3095,7 @@ mod tests {
         });
 
         let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
-        let out = get_device(&client, "d1", None, false).await.unwrap();
+        let out = get_device(&client, "d1", &[], false).await.unwrap();
         assert!(out.success);
         assert!(
             out.suggestion.is_none(),
@@ -3177,7 +3197,7 @@ mod tests {
         });
 
         let client = crate::ApiClient::with_base_url(&format!("http://{addr}/api"));
-        let out = get_device(&client, "dc7ec7d9", None, true).await.unwrap();
+        let out = get_device(&client, "dc7ec7d9", &[], true).await.unwrap();
         assert!(out.success);
         let data = out.data.unwrap();
         assert!(
@@ -3440,5 +3460,79 @@ mod tests {
 
         assert!(extract_batch_metric_entries(json!({})).is_err());
         assert!(extract_batch_metric_entries(json!(42)).is_err());
+    }
+
+    #[test]
+    fn filter_metrics_supports_multiple_fields_and_notes_missing() {
+        use clap::Parser;
+
+        let parsed = crate::dispatch::commands::Args::try_parse_from([
+            "neomind",
+            "device",
+            "get",
+            "9999",
+            "--metric",
+            "values.battery",
+            "--metric",
+            "values.image",
+        ])
+        .expect("repeated --metric flags must parse");
+        match parsed.command {
+            crate::dispatch::commands::Command::Device {
+                device_cmd: crate::dispatch::commands::DeviceCommand::Get { metric, .. },
+            } => assert_eq!(metric, vec!["values.battery", "values.image"]),
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let parsed_csv = crate::dispatch::commands::Args::try_parse_from([
+            "neomind",
+            "device",
+            "get",
+            "9999",
+            "--metrics",
+            "values.battery,values.temp_f",
+        ])
+        .expect("comma-separated --metrics alias must parse");
+        match parsed_csv.command {
+            crate::dispatch::commands::Command::Device {
+                device_cmd: crate::dispatch::commands::DeviceCommand::Get { metric, .. },
+            } => assert_eq!(metric, vec!["values.battery", "values.temp_f"]),
+            other => panic!("unexpected parsed command: {other:?}"),
+        }
+
+        let mut payload = json!({
+            "device": { "id": "9999" },
+            "metrics": {
+                "values.battery": { "value": 76 },
+                "values.temp_f": { "value": 32.0 },
+                "values.image": { "value": "/api/images/9999/values.image/1.jpg" }
+            }
+        });
+        filter_metrics(
+            &mut payload,
+            &[
+                "values.battery".to_string(),
+                "values.image".to_string(),
+                "values.missing".to_string(),
+            ],
+        );
+        let m = payload["metrics"].as_object().unwrap();
+        assert_eq!(m.len(), 2);
+        assert!(m.contains_key("values.battery"));
+        assert!(m.contains_key("values.image"));
+        assert!(payload["_note"]
+            .as_str()
+            .unwrap()
+            .contains("values.missing"));
+
+        let mut all_missing = json!({
+            "metrics": { "values.battery": { "value": 76 } }
+        });
+        filter_metrics(&mut all_missing, &["nope".to_string(), "nope".to_string()]);
+        assert_eq!(all_missing["metrics"].as_object().unwrap().len(), 1);
+        assert_eq!(
+            all_missing["_note"].as_str().unwrap(),
+            "metric(s) not found: nope; showing all current metrics"
+        );
     }
 }

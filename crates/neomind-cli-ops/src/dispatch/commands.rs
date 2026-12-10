@@ -760,9 +760,9 @@ pub enum DeviceCommand {
     /// Returns full device info: metadata, available commands (with `params_example`
     /// and `shell_example`), and current metric values. Pass `--commands` to return
     /// ONLY metadata and available commands (omitting metrics) for fast command
-    /// discovery. Pass `--metric` to return only that one metric's current value —
-    /// avoids pulling all metrics (e.g. AI-camera inference fields) when you want a
-    /// single reading like battery level.
+    /// discovery. Pass `--metric` (repeatable or comma-separated) to return only
+    /// those metric(s)' current values — avoids pulling all metrics (e.g.
+    /// AI-camera inference fields) when you only need specific readings.
     ///
     /// Workflow: Use `device list` for overview, `device get <ID> --commands` before
     /// `device control`, or `device get <ID>` for full detail.
@@ -774,10 +774,10 @@ pub enum DeviceCommand {
         /// Device ID.
         #[arg(required = true)]
         id: String,
-        /// Return only this metric's current value (e.g. `values.battery`).
+        /// Return only these metric(s)' current values (repeatable or comma-separated, e.g. `--metric values.battery --metric values.image`).
         /// Omit to get all metrics.
-        #[arg(long)]
-        metric: Option<String>,
+        #[arg(long, alias = "metrics", value_delimiter = ',')]
+        metric: Vec<String>,
         /// Return only device metadata and supported commands (omit metrics).
         #[arg(long)]
         commands: bool,

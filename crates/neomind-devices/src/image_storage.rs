@@ -569,6 +569,8 @@ fn resolve_internal_path_to_api_url(
     if let Some(rest) = s
         .strip_prefix("$NEOMIND_IMAGES_DIR/")
         .or_else(|| s.strip_prefix("${NEOMIND_IMAGES_DIR}/"))
+        .or_else(|| s.strip_prefix("$NEOMIND_DATA_DIR/images/"))
+        .or_else(|| s.strip_prefix("${NEOMIND_DATA_DIR}/images/"))
     {
         return Ok(Some(format!(
             "/api/images/{}",
@@ -644,6 +646,80 @@ fn resolve_internal_path_to_api_url(
     Ok(Some(format!("/api/images/{}", parts.join("/"))))
 }
 
+fn starts_with_ignore_ascii_case(s: &str, prefix: &str) -> bool {
+    s.as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn looks_like_external_file_path(s: &str) -> bool {
+    if s.is_empty()
+        || s.starts_with("/9j/")
+        || starts_with_ignore_ascii_case(s, "http://")
+        || starts_with_ignore_ascii_case(s, "https://")
+        || s.contains(";base64,")
+    {
+        return false;
+    }
+    // Line-wrapped raw base64 (e.g. JPEG 2000 `/0//...` or JXL `/wo...` with `\n`)
+    // must not be confused with an external local path.
+    if s.contains('\n') || s.contains('\r') {
+        let mut non_ws = 0usize;
+        let all_b64 = s.chars().all(|c| {
+            if c.is_whitespace() {
+                true
+            } else {
+                non_ws += 1;
+                c.is_ascii_alphanumeric() || matches!(c, '+' | '/' | '=')
+            }
+        });
+        if all_b64 && non_ws >= 32 {
+            return false;
+        }
+    }
+    if starts_with_ignore_ascii_case(s, "file://")
+        || s.starts_with("$HOME/")
+        || s.starts_with("${HOME}/")
+    {
+        return true;
+    }
+    let has_image_ext = s.rsplit_once('.').is_some_and(|(_, ext)| {
+        matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "bmp" | "tif" | "tiff"
+        )
+    });
+    if has_image_ext && !s.starts_with("/api/images/") {
+        return true;
+    }
+    let is_windows_drive = s.len() >= 3
+        && s.as_bytes()[0].is_ascii_alphabetic()
+        && s.as_bytes()[1] == b':'
+        && matches!(s.as_bytes()[2], b'\\' | b'/');
+    let has_path_shape = s.starts_with('/')
+        || s.starts_with("~/")
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || is_windows_drive;
+    if !has_path_shape {
+        return false;
+    }
+    s.contains('.')
+        || s.contains('-')
+        || s.contains('\\')
+        || s.chars().any(char::is_whitespace)
+        || s.starts_with("/Users/")
+        || s.starts_with("/home/")
+        || s.starts_with("/tmp/")
+        || s.starts_with("/var/")
+        || s.starts_with("/etc/")
+        || s.starts_with("/opt/")
+        || s.starts_with("~/")
+        || s.starts_with("./")
+        || s.starts_with("../")
+        || is_windows_drive
+}
+
 fn materialize_image_value(
     args: &serde_json::Value,
     data_dir: &Path,
@@ -678,13 +754,36 @@ fn materialize_image_value(
                         return Ok(Value::String(data.to_string()));
                     }
                 }
+                if looks_like_external_file_path(s) {
+                    return Err(format!(
+                        "Cannot pass external local file path '{s}' directly to extension image parameter: \
+                         isolated extensions accept /api/images/... URLs (from neomind device get/history or session images), \
+                         $NEOMIND_IMAGES_DIR/... paths, or base64 data. Use the device's /api/images/... URL, \
+                         copy the file into $NEOMIND_IMAGES_DIR, or call the vision tool directly."
+                    ));
+                }
             }
             Ok(args.clone())
         }
         Value::Object(map) => {
             let mut out = serde_json::Map::with_capacity(map.len());
             for (k, v) in map {
-                let image_field = is_image_param_key(k) || in_image_field;
+                let nested_payload_key = in_image_field
+                    && matches!(
+                        k.to_ascii_lowercase().as_str(),
+                        "data"
+                            | "url"
+                            | "uri"
+                            | "src"
+                            | "base64"
+                            | "content"
+                            | "value"
+                            | "image_url"
+                            | "path"
+                            | "file_path"
+                            | "source"
+                    );
+                let image_field = is_image_param_key(k) || nested_payload_key;
                 let value = if image_field || v.is_object() || v.is_array() {
                     materialize_image_value(v, data_dir, image_field)?
                 } else {
@@ -1221,13 +1320,16 @@ mod tests {
                 .unwrap_err();
         assert!(err.contains("path traversal"), "got: {err}");
 
-        // 6. Files outside data_dir/images are untouched
+        // 6. Files outside data_dir/images are rejected with an actionable error (never read or forwarded as fake base64)
         let outside = data_dir.join("outside.png");
         std::fs::write(&outside, png).unwrap();
-        let out_outside =
+        let outside_err =
             materialize_internal_image_refs_in_value(&json!({ "image": outside }), data_dir)
-                .unwrap();
-        assert_eq!(out_outside["image"], outside.to_string_lossy().as_ref());
+                .unwrap_err();
+        assert!(
+            outside_err.contains("external local file path"),
+            "got: {outside_err}"
+        );
     }
 
     #[test]
@@ -1426,5 +1528,126 @@ mod tests {
         assert_ne!(b64.len() % 4, 0, "premise: NE301 base64 is unpadded");
         let decoded = try_decode_base64_image(ne301).expect("NE301 payload must decode");
         assert_eq!(&decoded[..3], &[0xFF, 0xD8, 0xFF], "should be a JPEG");
+    }
+
+    #[test]
+    fn test_materialize_internal_image_refs_rejects_external_paths_and_keeps_raw_jpeg_base64() {
+        use base64::Engine as _;
+        use serde_json::json;
+
+        let dir = TempDir::new().unwrap();
+        let data_dir = dir.path();
+        let png = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A];
+        let images = data_dir.join("images").join("9999").join("values.image");
+        std::fs::create_dir_all(&images).unwrap();
+        std::fs::write(images.join("1.png"), png).unwrap();
+
+        let err = materialize_internal_image_refs_in_value(
+            &json!({ "image": "/Users/shenmingming/ocr-nameplate/test_plate.png" }),
+            data_dir,
+        )
+        .expect_err("external local path must return actionable error");
+        assert!(err.contains("/api/images/..."), "unexpected error: {err}");
+        assert!(
+            err.contains("NEOMIND_IMAGES_DIR"),
+            "unexpected error: {err}"
+        );
+
+        let raw_jpeg_b64 = "/9j/4AAQSkZJRgABAQEASABIAAD/2wBDAA";
+        let kept =
+            materialize_internal_image_refs_in_value(&json!({ "image": raw_jpeg_b64 }), data_dir)
+                .expect("raw JPEG base64 must pass through untouched");
+        assert_eq!(kept["image"], raw_jpeg_b64);
+
+        let via_env = materialize_internal_image_refs_in_value(
+            &json!({ "image": "$NEOMIND_IMAGES_DIR/9999/values.image/1.png" }),
+            data_dir,
+        )
+        .expect("NEOMIND_IMAGES_DIR ref must resolve to raw base64");
+        assert_eq!(
+            via_env["image"].as_str().unwrap(),
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+
+        let via_data_env = materialize_internal_image_refs_in_value(
+            &json!({ "image": "$NEOMIND_DATA_DIR/images/9999/values.image/1.png" }),
+            data_dir,
+        )
+        .expect("NEOMIND_DATA_DIR/images ref must resolve to raw base64");
+        assert_eq!(
+            via_data_env["image"].as_str().unwrap(),
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+
+        let wrapped_jp2_b64 = "/0//UQABAQEAAAAAAAAAAAAAAAAAAAAA\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
+        let kept_wrapped = materialize_internal_image_refs_in_value(
+            &json!({ "image": wrapped_jp2_b64 }),
+            data_dir,
+        )
+        .expect("wrapped raw base64 starting with '/' must pass through");
+        assert_eq!(kept_wrapped["image"], wrapped_jp2_b64);
+
+        for bad in [
+            "file:///Users/alice/plate.png",
+            "photos/test_plate.png",
+            "test_plate.jpg",
+            "$HOME/Desktop/plate.png",
+        ] {
+            let e = materialize_internal_image_refs_in_value(&json!({ "image": bad }), data_dir)
+                .expect_err("external/relative path must return error");
+            assert!(e.contains("external local file path"), "{bad}: {e}");
+        }
+
+        // Nested metadata keys like `filename: "plate.png"` inside `images` objects must NOT be treated as external image paths.
+        let structured = materialize_internal_image_refs_in_value(
+            &json!({
+                "images": [{ "filename": "plate.png", "data": "/api/images/9999/values.image/1.png" }],
+                "image": "HTTPS://example.com/a.jpg"
+            }),
+            data_dir,
+        )
+        .expect("nested metadata keys and uppercase HTTPS URLs must pass cleanly");
+        assert_eq!(structured["images"][0]["filename"], "plate.png");
+        assert_eq!(
+            structured["images"][0]["data"].as_str().unwrap(),
+            base64::engine::general_purpose::STANDARD.encode(png)
+        );
+        assert_eq!(structured["image"], "HTTPS://example.com/a.jpg");
+
+        // Nested wrapper objects (`image_url.url`, `source.data`) materialize cleanly.
+        let nested_wrapped = materialize_internal_image_refs_in_value(
+            &json!({
+                "images": [{ "image_url": { "url": "/api/images/9999/values.image/1.png" } }],
+                "image": { "source": { "data": "/api/images/9999/values.image/1.png" } }
+            }),
+            data_dir,
+        )
+        .expect("nested image_url/source payloads must materialize");
+        let b64_png = base64::engine::general_purpose::STANDARD.encode(png);
+        assert_eq!(nested_wrapped["images"][0]["image_url"]["url"], b64_png);
+        assert_eq!(nested_wrapped["image"]["source"]["data"], b64_png);
+
+        // Nested `image.path` pointing outside internal images must still be rejected.
+        let nested_ext_err = materialize_internal_image_refs_in_value(
+            &json!({ "image": { "path": "/tmp/plate.png" } }),
+            data_dir,
+        )
+        .expect_err("nested external image.path must be rejected");
+        assert!(nested_ext_err.contains("external local file path"));
+
+        // Non-ASCII UTF-8 hosts/paths immediately after http:// or file:// must not split a codepoint.
+        let idn_http = materialize_internal_image_refs_in_value(
+            &json!({ "image": "http://中文.com/a.jpg" }),
+            data_dir,
+        )
+        .expect("UTF-8 HTTP URL must pass through");
+        assert_eq!(idn_http["image"], "http://中文.com/a.jpg");
+
+        let utf8_file_err = materialize_internal_image_refs_in_value(
+            &json!({ "image": "file://中文/secret" }),
+            data_dir,
+        )
+        .expect_err("UTF-8 file:// URL without image extension must be rejected");
+        assert!(utf8_file_err.contains("external local file path"));
     }
 }

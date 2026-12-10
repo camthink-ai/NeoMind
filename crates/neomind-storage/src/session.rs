@@ -367,6 +367,15 @@ pub struct PendingStreamState {
     /// overwriting the recovered round 1.
     #[serde(default = "default_round")]
     pub current_round: u32,
+    /// Byte length in `thinking` already committed by completed rounds (`IntermediateEnd`).
+    /// `discard_transient_content` truncates back to this boundary instead of wiping
+    /// prior completed rounds' thinking.
+    #[serde(default, skip_serializing_if = "is_zero_usize")]
+    pub thinking_committed_len: usize,
+}
+
+fn is_zero_usize(v: &usize) -> bool {
+    *v == 0
 }
 
 fn default_round() -> u32 {
@@ -433,6 +442,7 @@ impl PendingStreamState {
             tool_calls: None,
             round_contents: None,
             current_round: 1,
+            thinking_committed_len: 0,
         }
     }
 
@@ -453,7 +463,14 @@ impl PendingStreamState {
     /// see [`update_content`]).
     pub fn update_thinking(&mut self, delta: impl Into<String>) {
         self.thinking.push_str(&delta.into());
-        Self::truncate_pending_field(&mut self.thinking);
+        let removed = Self::truncate_pending_field(&mut self.thinking);
+        if removed > 0 {
+            self.thinking_committed_len = if removed >= self.thinking_committed_len {
+                0
+            } else {
+                (self.thinking_committed_len - removed + "…".len()).min(self.thinking.len())
+            };
+        }
         self.stage = StreamStage::Thinking;
         self.updated_at = chrono::Utc::now().timestamp();
     }
@@ -462,6 +479,7 @@ impl PendingStreamState {
     /// [`complete_tool_call`]). Bounded: display-only artifact.
     pub fn push_tool_call(&mut self, call: serde_json::Value) {
         const MAX_PENDING_TOOL_CALLS: usize = 200;
+        self.thinking_committed_len = self.thinking.len();
         let v = self.tool_calls.get_or_insert_with(Vec::new);
         if v.len() >= MAX_PENDING_TOOL_CALLS {
             v.remove(0);
@@ -505,6 +523,7 @@ impl PendingStreamState {
         // Track even on empty content: an intermediate round with no text
         // still advances the round the client must resume into.
         self.current_round = self.current_round.max(round + 1);
+        self.thinking_committed_len = self.thinking.len();
         if self.content.is_empty() {
             return;
         }
@@ -517,19 +536,25 @@ impl PendingStreamState {
     }
 
     /// Discard buffered transient prose before a forced guard/truncation retry
-    /// round without storing it into `round_contents` or advancing `current_round`.
+    /// round without storing it into `round_contents`, advancing `current_round`,
+    /// or wiping prior completed rounds' committed thinking.
     pub fn discard_transient_content(&mut self) {
         self.content.clear();
+        let mut keep = self.thinking_committed_len.min(self.thinking.len());
+        while keep > 0 && !self.thinking.is_char_boundary(keep) {
+            keep -= 1;
+        }
+        self.thinking.truncate(keep);
     }
 
     /// Pending state is a display/recovery artifact — the completed turn is
     /// persisted in full by `persist_history`. Beyond the cap the OLDEST
     /// text is dropped (char-boundary-safe) so a pathological stream cannot
-    /// grow redb writes unboundedly.
-    fn truncate_pending_field(field: &mut String) {
+    /// grow redb writes unboundedly. Returns the number of leading bytes removed.
+    fn truncate_pending_field(field: &mut String) -> usize {
         const MAX_PENDING_FIELD_BYTES: usize = 1024 * 1024;
         if field.len() <= MAX_PENDING_FIELD_BYTES {
-            return;
+            return 0;
         }
         let cut = field.len() - MAX_PENDING_FIELD_BYTES;
         let mut boundary = cut;
@@ -537,6 +562,7 @@ impl PendingStreamState {
             boundary += 1;
         }
         field.replace_range(0..boundary, "…");
+        boundary
     }
 
     /// Update the processing stage.
@@ -2465,6 +2491,30 @@ mod tests {
         assert_eq!(state.content, "最终回答");
         let rounds = state.round_contents.unwrap();
         assert_eq!(rounds.get("1").unwrap().as_str().unwrap(), "第一轮旁白");
+    }
+
+    #[test]
+    fn test_pending_stream_transient_discard_preserves_prior_round_thinking() {
+        let mut state = PendingStreamState::new("s".to_string(), "q".to_string());
+        state.update_thinking("round1-thought");
+        state.update_content("round1-prose");
+        state.rotate_round(1);
+        state.update_thinking("round2-transient-thought");
+        state.update_content("round2-transient-prose");
+        state.discard_transient_content();
+        assert!(state.content.is_empty());
+        assert_eq!(state.thinking, "round1-thought");
+    }
+
+    #[test]
+    fn test_pending_stream_transient_discard_preserves_tool_round_thinking() {
+        let mut state = PendingStreamState::new("s".to_string(), "q".to_string());
+        state.update_thinking("tool-round-thought");
+        state.push_tool_call(serde_json::json!({"name": "shell", "round": 1}));
+        state.update_content("transient-prose");
+        state.discard_transient_content();
+        assert!(state.content.is_empty());
+        assert_eq!(state.thinking, "tool-round-thought");
     }
 
     #[test]

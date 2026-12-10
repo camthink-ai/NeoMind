@@ -233,7 +233,7 @@ pub async fn run_device_cmd_with_context(
             metric,
             commands,
         } => (
-            get_device(&client, &id, metric.as_deref(), commands).await?,
+            get_device(&client, &id, &metric, commands).await?,
             base_format,
         ),
         DeviceCommand::Create {
@@ -310,7 +310,7 @@ pub async fn run_device_cmd_with_context(
             )
         }
         DeviceCommand::Delete { id } => (delete_device(&client, &id).await?, base_format),
-        DeviceCommand::Latest { id } => (get_device(&client, &id, None, false).await?, base_format),
+        DeviceCommand::Latest { id } => (get_device(&client, &id, &[], false).await?, base_format),
         DeviceCommand::History {
             id,
             metric,
