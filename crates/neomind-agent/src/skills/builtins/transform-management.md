@@ -1,6 +1,6 @@
 ---
 id: transform-management
-summary: Convert input data into new metrics and verify the output.
+summary: Transform input data into derived metrics and verify.
 not_for: [visualization (dashboard-management), alerts (rule-management)]
 name: Transform Management & Data Processing
 aliases: [transform, transforms]
@@ -21,7 +21,7 @@ anti_triggers:
 # transform-management
 
 Inspect actual input data and choose scope: global, device_type:<type>, or device:<id>. Preserve the user's formula and units.
-JavaScript must return a value; single-key input is unwrapped to its scalar, while multi-key input remains an object. No imports or async/await. Discover extension commands before using extensions.invoke.
+JavaScript must return a value. Any single-key input JSON (`{"value": 42}` or nested `{"values": {"battery": 75}}`) auto-unwraps that top key (`input = 42` or `input = {"battery": 75}` — use `input.battery`), while `input_raw` always holds the full un-unwrapped object (`input_raw.values.battery`); multi-key JSON keeps `input` as the full object. No imports or async/await. Discover extension commands before using extensions.invoke.
 Test with representative actual input, then create/update if requested. A dry-run that blocks an external call is unverified; catching that exception does not make it validated. Check each output in multi-output work.
 Read back the transform and inspect executions/metrics after real input arrives. Missing output is not zero; report partial failures.
 Rules reference transform:<transform-id>:<field>. Dashboards use transform ID plus plain field; output_prefix is not the resource ID. Use data-sources/metrics for discovery.
@@ -39,7 +39,7 @@ Load detailed code, output, scope, or binding examples only when needed.
 | `neomind transform disable <id>` | Disable a transform |
 | `neomind transform delete <id>` | Delete a transform |
 | `neomind transform metrics` | List virtual metrics from transforms |
-| `neomind transform test-code` | Test transform code |
+| `neomind transform test-code --code 'return ...' --input '<json>'` | Test transform JS directly (or pass `<id>` instead of `--code`) |
 | `neomind transform data-sources` | List transform data sources |
 
 ## Detailed reference
@@ -65,7 +65,7 @@ Always RUN the command yourself and report the real output.
 | `neomind transform disable <id>` | Disable a transform |
 | `neomind transform delete <id>` | Delete a transform |
 | `neomind transform metrics` | List virtual metrics from transforms |
-| `neomind transform test-code` | Test transform code |
+| `neomind transform test-code --code 'return ...' --input '<json>'` | Test transform JS directly (or pass `<id>` instead of `--code`) |
 | `neomind transform data-sources` | List transform data sources |
 
 Transforms process raw metric data into derived values using JavaScript code. They create virtual metrics that can be used in dashboards just like device data.
@@ -76,7 +76,7 @@ Transforms process raw metric data into derived values using JavaScript code. Th
 
 Device data is auto-unwrapped for convenience:
 
-- **Single-key object** (e.g. `{"value": 42}`) → `input = 42` (auto-unwrapped to scalar)
+- **Single-key object** (e.g. `{"value": 42}` or `{"values": {"battery": 75}}`) → top key is unwrapped (`input = 42` or `input = {"battery": 75}`, use `input.battery`). Use `input_raw` (`input_raw.values.battery`) if you always want the un-unwrapped root object.
 - **Multi-key object** (e.g. `{"temperature": 25, "humidity": 60}`) → `input = {temperature: 25, humidity: 60}` (use `input.temperature`)
 
 ```javascript

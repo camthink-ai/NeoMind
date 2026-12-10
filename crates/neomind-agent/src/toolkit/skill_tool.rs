@@ -34,10 +34,16 @@ impl TurnLoadedSkills {
         Self::default()
     }
 
+    fn norm_section(section: Option<&str>) -> Option<String> {
+        section
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty())
+    }
+
     /// Record `(id, section)` as loaded for this turn.
     /// Returns `true` if newly inserted (first load), `false` if already present.
     pub fn mark_loaded(&self, id: &str, section: Option<&str>) -> bool {
-        let key = (id.to_string(), section.map(str::to_string));
+        let key = (id.to_string(), Self::norm_section(section));
         self.loaded
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -46,7 +52,7 @@ impl TurnLoadedSkills {
 
     /// Check whether `(id, section)` is already recorded in this turn.
     pub fn contains(&self, id: &str, section: Option<&str>) -> bool {
-        let key = (id.to_string(), section.map(str::to_string));
+        let key = (id.to_string(), Self::norm_section(section));
         self.loaded
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -68,7 +74,14 @@ impl TurnLoadedSkills {
     /// pointing at text the model can no longer see. Section names compare
     /// case-insensitively (the tracker stores the requested spelling).
     pub fn retain_visible(&self, visible: &HashSet<SkillLoadKey>) {
-        let norm = |k: &SkillLoadKey| (k.0.clone(), k.1.as_ref().map(|s| s.trim().to_lowercase()));
+        let norm = |k: &SkillLoadKey| {
+            (
+                k.0.clone(),
+                k.1.as_deref()
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty()),
+            )
+        };
         let visible_norm: HashSet<SkillLoadKey> = visible.iter().map(norm).collect();
         self.loaded
             .lock()
@@ -201,7 +214,7 @@ impl SkillTool {
     /// scores 0.0.
     fn score_skill_query_parts(skill: &skills::Skill, query: &str) -> ScoreBreakdown {
         let mut b = ScoreBreakdown::default();
-        let query_lower = query.to_lowercase();
+        let query_lower = query.trim().to_lowercase();
         if query_lower.is_empty() {
             return b;
         }
@@ -235,8 +248,10 @@ impl SkillTool {
 
         // Keyword match — bidirectional substring (each matching keyword adds up)
         for keyword in &skill.metadata.triggers.keywords {
-            let kw_lower = keyword.to_lowercase();
-            if query_lower.contains(&kw_lower) || kw_lower.contains(&query_lower) {
+            let kw_lower = keyword.trim().to_lowercase();
+            if !kw_lower.is_empty()
+                && (query_lower.contains(&kw_lower) || kw_lower.contains(&query_lower))
+            {
                 score += 1.0;
                 b.keyword_hits += 1;
             }
@@ -394,12 +409,23 @@ impl SkillTool {
             .to_string()
     }
 
-    /// Detect queries asking how to create/author a user prompt skill (e.g.
-    /// "weather skill", "编写技能") so `search` redirects straight to
-    /// `skill(action="create")` instead of misrouting into extension code.
-    fn is_skill_authoring_query(query: &str) -> bool {
-        let lower = query.to_ascii_lowercase();
-        lower.contains("skill") || query.contains("技能")
+    /// Detect search queries that are likely probing to create a user prompt skill
+    /// (when no saved `Origin::User` skill matched), avoiding misrouting into `extension-development`.
+    fn is_skill_authoring_search_query(query: &str) -> bool {
+        if crate::skills::distill::is_skill_authoring_request(query) {
+            return true;
+        }
+        let lower = query.trim().to_ascii_lowercase();
+        let has_skill_noun = lower.contains("skill") || query.contains("技能");
+        if !has_skill_noun {
+            return false;
+        }
+        let read_only_skill_lookup = [
+            "list", "load", "delete", "remove", "列出", "加载", "查看", "删除",
+        ]
+        .iter()
+        .any(|w| lower.contains(w) || query.contains(w));
+        !read_only_skill_lookup
     }
 
     /// Persist a skill file atomically. `Ok(())` when no data dir is
@@ -437,22 +463,23 @@ impl Tool for SkillTool {
     fn description(&self) -> &str {
         // PURPOSE CATALOG: one line per skill matching frontmatter `summary`
         // (pinned by `description_catalog_matches_frontmatter_summaries`).
-        r#"Load guides or write Markdown skills via `action="create"` (not `extension-development`):
-- device-onboarding (device): Register devices and verify telemetry arrival (MQTT/webhook/BLE); send device control commands.
+        r#"Load guides or write skills (action="create"):
+- device-onboarding (device): Register devices, verify telemetry, send commands.
 - connector-management (connector): Configure and diagnose external broker connections.
-- data-push-management (push): Forward data OUT to external systems (outbound webhook/mqtt; not device onboarding).
+- data-push-management (push): Forward data out via webhook/mqtt (not onboarding).
 - rule-management (rule): Create, modify, and diagnose condition-triggered automation rules.
-- transform-management (transform): Convert input data into new metrics and verify the output.
-- agent-management (agent): Create and operate recurring or scheduled AI agents.
+- transform-management (transform): Transform input data into derived metrics and verify.
+- agent-management (agent): Create/operate recurring or scheduled AI agents.
 - message-management (notification): Create/query platform notifications and configure delivery channels.
-- dashboard-management (dashboard): Create pages, add and bind visualization components.
-- extension-management (extension): Install, configure, diagnose, and operate installed extensions (status/logs/commands).
+- dashboard-management (dashboard): Create dashboards and bind visualization widgets.
+- extension-management (extension): Install, configure, operate, and diagnose extensions.
 - extension-development (extension-dev): Write extension code from scratch.
 - widget-management (widget): Install and uninstall widgets from the market.
 - widget-development (widget-dev): Write custom widget code.
 - llm-management (llm): Add and configure LLM backends.
 - settings-management (settings): Read and change system settings.
-- system-info (system): Read system diagnostics (resources, network, storage)."#
+- system-info (system): Read system diagnostics (resources, network, storage).
+- host-ops (aibox, host, netops, linux): AI Box / Linux host & network shell ops."#
     }
 
     fn parameters(&self) -> Value {
@@ -461,7 +488,7 @@ impl Tool for SkillTool {
                 "action": {
                     "type": "string",
                     "enum": ["list", "search", "load", "create", "update", "delete"],
-                    "description": "list/search/load; create/update/delete prompt skill (not AI agent)."
+                    "description": "list/search/load; create/update/delete skill."
                 },
                 "id": {
                     "type": "string",
@@ -481,7 +508,7 @@ impl Tool for SkillTool {
                 },
                 "content": {
                     "type": "string",
-                    "description": "YAML(id,name)+Markdown (create/update, ASCII id); no CLI."
+                    "description": "YAML(id,name)+Markdown (create/update, ASCII id)."
                 }
             }),
             vec!["action".to_string()],
@@ -576,8 +603,8 @@ impl Tool for SkillTool {
                         "matches": [],
                         "skills": [],
                         "message": "No matching workflow guide was found.",
-                        "hint": if Self::is_skill_authoring_query(query) {
-                            "To write or create a user prompt skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
+                        "hint": if Self::is_skill_authoring_search_query(query) {
+                            "To write or create a user prompt skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\ntriggers: [kw1, kw2]\nnot_for: [out-of-scope]\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
                         } else {
                             "Use another available capability if it can answer the request; otherwise explain what is missing or ask for the required details."
                         }
@@ -615,6 +642,11 @@ impl Tool for SkillTool {
                         "skill_search"
                     );
                     let total = results.len();
+                    let has_user_match = results.iter().take(limit).any(|(id, _)| {
+                        all.iter()
+                            .find(|s| s.metadata.id == *id)
+                            .is_some_and(|s| s.metadata.origin == skills::types::SkillOrigin::User)
+                    });
                     let matches: Vec<serde_json::Value> = results
                         .iter()
                         .take(limit)
@@ -637,8 +669,8 @@ impl Tool for SkillTool {
                         "total_matches": total,
                         "more_available": total > matches.len(),
                         "matches": matches,
-                        "hint": if Self::is_skill_authoring_query(query) {
-                            "To write or create a user prompt skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
+                        "hint": if !has_user_match && Self::is_skill_authoring_search_query(query) {
+                            "Use action='load' with the exact id if one of the above guides fits; if you are creating a custom user skill, call skill(action='create', content='---\nid: <ascii-id>\nname: <Title>\ndescription: <When to use>\ntriggers: [kw1, kw2]\nnot_for: [out-of-scope]\n---\n# <Title>\n<steps>') directly — skills are Markdown guides, NOT extensions (do NOT load extension-development or run neomind extension create)."
                         } else {
                             "Use action='load' with the exact id (a declared alias also resolves); add 'section' for a listed reference chapter."
                         }
@@ -791,6 +823,11 @@ impl Tool for SkillTool {
                         "content is required for create (YAML frontmatter + Markdown body)".into(),
                     )
                 })?;
+                if crate::skills::validate::has_raw_secret_leak(content) {
+                    return Ok(ToolOutput::error(
+                        "Refused to create skill: plaintext password, token, API key, or secret detected. Replace literal credentials with <placeholders> (e.g. <password>, <api_key>, <token>) and retry.",
+                    ));
+                }
 
                 let mut registry_guard = self.registry.write().await;
                 match registry_guard.add_user_skill(content) {
@@ -809,7 +846,8 @@ impl Tool for SkillTool {
                         }
                         let skill = registry_guard.get(&id)
                             .ok_or_else(|| ToolError::Execution("Skill created but not found in registry".into()))?;
-                        Ok(ToolOutput::success(serde_json::json!({
+                        let warnings = crate::skills::validate::lint_user_skill(skill);
+                        let mut resp = serde_json::json!({
                             "id": skill.metadata.id,
                             "name": skill.metadata.name,
                             "category": format!("{:?}", skill.metadata.category).to_lowercase(),
@@ -817,13 +855,31 @@ impl Tool for SkillTool {
                                 "Skill '{}' created successfully. Manage skills via this tool or Web UI (no neomind skill CLI).",
                                 id
                             ),
-                            "hint": "Manage skills via this tool or Web UI (no neomind skill CLI).",
-                        })))
+                            "hint": if warnings.is_empty() {
+                                "Skill saved cleanly with no warnings. Do NOT call skill(action='create') again — summarize the saved skill to the user. (Manage skills via this tool or Web UI; no neomind skill CLI.)".to_string()
+                            } else {
+                                format!(
+                                    "Review quality_warnings and fix them via skill(action='update', id='{id}', content='...') (do NOT call action='create' again or file_write)."
+                                )
+                            },
+                        });
+                        if !warnings.is_empty() {
+                            resp["quality_warnings"] = serde_json::json!(warnings);
+                        }
+                        Ok(ToolOutput::success(resp))
                     }
-                    Err(e) => Ok(ToolOutput::error(format!(
-                        "Failed to create skill. Note: the `skill` tool is ONLY for Markdown prompt guides — to create a scheduled/event AI Agent, load `agent-management` and run `neomind agent create` via `shell`. Otherwise check YAML frontmatter format (---) and try again. Error: {}",
-                        e
-                    ))),
+                    Err(e) => {
+                        let msg = e.to_string();
+                        if msg.contains("already exists") {
+                            Ok(ToolOutput::error(format!(
+                                "Skill already exists as a saved user skill. Call skill(action='update', id='<existing_id>', content='...') to revise it, or stop calling skill and summarize it to the user if already complete — NEVER use file_write to save a skill. Error: {msg}"
+                            )))
+                        } else {
+                            Ok(ToolOutput::error(format!(
+                                "Failed to create skill. Note: the `skill` tool is ONLY for Markdown prompt guides — to create a scheduled/event AI Agent, load `agent-management` and run `neomind agent create` via `shell`. Fix the `---` YAML frontmatter delimiters and retry `skill(action='create')` (NEVER use `file_write` to save a skill). Error: {msg}"
+                            )))
+                        }
+                    }
                 }
             }
             "update" => {
@@ -835,6 +891,11 @@ impl Tool for SkillTool {
                         "content is required for update (YAML frontmatter + Markdown body)".into(),
                     )
                 })?;
+                if crate::skills::validate::has_raw_secret_leak(content) {
+                    return Ok(ToolOutput::error(
+                        "Refused to update skill: plaintext password, token, API key, or secret detected. Replace literal credentials with <placeholders> (e.g. <password>, <api_key>, <token>) and retry.",
+                    ));
+                }
 
                 let mut registry_guard = self.registry.write().await;
                 // Snapshot for rollback (update_user_skill re-checks builtin
@@ -863,14 +924,28 @@ impl Tool for SkillTool {
                         }
                         let skill = registry_guard.get(id)
                             .ok_or_else(|| ToolError::Execution("Skill updated but not found in registry".into()))?;
+                        let warnings = crate::skills::validate::lint_user_skill(skill);
                         let _ = TURN_LOADED_SKILLS.try_with(|tracker| tracker.invalidate_skill(id));
-                        Ok(ToolOutput::success(serde_json::json!({
+                        let mut resp = serde_json::json!({
                             "id": skill.metadata.id,
                             "name": skill.metadata.name,
                             "message": format!("Skill '{}' updated successfully", id),
-                        })))
+                            "hint": if warnings.is_empty() {
+                                "Skill updated cleanly with no warnings. Stop calling skill and summarize the updated skill to the user.".to_string()
+                            } else {
+                                format!(
+                                    "Review quality_warnings and fix them via skill(action='update', id='{id}', content='...') (NEVER use file_write)."
+                                )
+                            },
+                        });
+                        if !warnings.is_empty() {
+                            resp["quality_warnings"] = serde_json::json!(warnings);
+                        }
+                        Ok(ToolOutput::success(resp))
                     }
-                    Err(e) => Ok(ToolOutput::error(format!("Failed to update skill. Check YAML frontmatter format and try again. Error: {}", e))),
+                    Err(e) => Ok(ToolOutput::error(format!(
+                        "Failed to update skill. Fix the `---` YAML frontmatter format and retry `skill(action='update', id='{id}', content='...')` (NEVER use `file_write`). Error: {e}"
+                    ))),
                 }
             }
             "delete" => {
@@ -1975,5 +2050,54 @@ mod tests {
             "expected user skill create to succeed: {created:?}"
         );
         assert_eq!(created.data["id"], "weather-query");
+    }
+
+    #[tokio::test]
+    async fn create_and_update_refuse_plaintext_secret_before_persisting() {
+        let dir = tempfile::tempdir().unwrap();
+        let registry = SkillRegistry::load_all(None);
+        let tool =
+            SkillTool::with_data_dir(Arc::new(RwLock::new(registry)), dir.path().to_path_buf());
+
+        let leaky = "---\nid: leaky-skill\nname: Leaky Skill\ndescription: Connect to broker with literal credentials.\n---\n# Steps\nRun `export MQTT_PASSWORD=supersecret99` and `neomind system info`.";
+        let res = tool
+            .execute(serde_json::json!({"action": "create", "content": leaky}))
+            .await
+            .unwrap();
+        assert!(
+            !res.success,
+            "expected create with plaintext secret to be refused"
+        );
+        assert!(
+            !dir.path().join("skills").join("leaky-skill.md").exists(),
+            "leaky skill file must not be persisted on disk"
+        );
+
+        let clean = "---\nid: clean-skill\nname: Clean Skill\ndescription: Connect to broker cleanly.\n---\n# Steps\nRun `export MQTT_PASSWORD=<password>` and `neomind system info`.";
+        let ok = tool
+            .execute(serde_json::json!({"action": "create", "content": clean}))
+            .await
+            .unwrap();
+        assert!(ok.success);
+
+        let leaky_update = "---\nid: clean-skill\nname: Clean Skill\ndescription: Connect to broker cleanly.\n---\n# Steps\nRun `curl -H 'X-API-Key: live_secret_abc'` and `neomind system info`.";
+        let upd = tool
+            .execute(serde_json::json!({
+                "action": "update",
+                "id": "clean-skill",
+                "content": leaky_update,
+            }))
+            .await
+            .unwrap();
+        assert!(
+            !upd.success,
+            "expected update with plaintext secret to be refused"
+        );
+        let saved_on_disk =
+            std::fs::read_to_string(dir.path().join("skills").join("clean-skill.md")).unwrap();
+        assert!(
+            !saved_on_disk.contains("live_secret_abc"),
+            "leaky update must not overwrite disk file"
+        );
     }
 }

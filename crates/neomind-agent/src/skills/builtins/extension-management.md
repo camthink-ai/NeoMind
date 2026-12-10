@@ -1,6 +1,6 @@
 ---
 id: extension-management
-summary: Install, configure, diagnose, and operate installed extensions (status/logs/commands).
+summary: Install, configure, operate, and diagnose extensions.
 not_for: [writing extension code (extension-development)]
 name: Extension Management (Install/Config/Diagnose)
 aliases: [extension, extensions]

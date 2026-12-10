@@ -1,6 +1,6 @@
 ---
 id: agent-management
-summary: Create and operate recurring or scheduled AI agents.
+summary: Create/operate recurring or scheduled AI agents.
 not_for: [one-off immediate device actions (use device control), threshold rules (rule-management)]
 name: AI Agent Management
 aliases: [agent, agents]
@@ -25,18 +25,18 @@ NEVER use the `skill` tool (`skill(action="create")`) to create an AI Agent — 
 To create a structured AI Agent that writes computed metrics back to a device, run `neomind agent create` via `shell` with `--every <interval> --device-ids <dev_id> --execution-mode structured --no-tools --output-schema <json>` (never guess `--schedule`, `--mode`, or `--bindings`; load section `Execution Modes` for the exact `--output-schema` and `write_targets` JSON format).
 Read an existing conclusion with neomind agent latest-execution <ID> before starting a new run. Resolve names with agent list/get; use the intended agent, not a guessed ID.
 Use neomind agent invoke <ID> [input] for an explicitly requested fresh execution. Input requirements depend on the agent's task and bindings. Executing means the existing run continues; query its result instead of invoking again.
-Choose focused for one-pass analysis, free for tool-driven tasks, structured for schema-validated output. Structured agents require actual bound input; do not substitute memory for missing telemetry.
+Choose focused for one-pass analysis, free for tool-driven tasks, structured for schema-validated output. Structured agents require actual bound input (`Tool` memory mode, `--no-tools`); focused/free default to `Assistant` memory mode (carrying recent execution journal). Match the model to the task: non-tool vision/SLMs for `structured`, 1.7B–4B for `focused`, tool-capable 7B+/cloud models (`supports_tools: true`) for open `free` multi-round loops.
 Choose manual for on-demand work, interval for elapsed periods, cron for local-time schedules, event for telemetry triggers. Cron must use the user's timezone; verify schedule and timezone on readback.
 Creation can activate scheduled work immediately. Preserve scope, bindings and notification intent. For schema, bindings, event filters, notification routing and examples, load the relevant reference section.
 After create/update, read back the configuration. Verify run records and conclusion before claiming the requested analysis completed.
-Chat create workflow: `agent plan-preview --draft '{…}'` (static EffectivePlan, zero reads) → `agent create` → `agent test <id>` or `agent invoke --dry-run` (authorized trial, not formal history) → `agent invoke` (formal). Prefer ID + config_version for later edits; do not paste Chat history into `--prompt`.
+Chat create workflow: `neomind agent plan-preview --draft '{"name":"daily-brief","user_prompt":"Check devices","trigger":{"kind":"manual"},"input":{"requirements":[]},"tool_policy":"disabled"}'` (static EffectivePlan, zero reads) → `agent create` → `agent test <id>` or `agent invoke --dry-run` (authorized trial, not formal history) → `agent invoke` (formal). Prefer ID + config_version for later edits; do not paste Chat history into `--prompt`.
 
 ## Commands
 | Command | Purpose |
 |---|---|
 | `neomind agent list` | List all agents |
 | `neomind agent get <id>` | Agent details |
-| `neomind agent plan-preview` | Static EffectivePlan from draft (no create) |
+| `neomind agent plan-preview --draft '<json>'` | Static EffectivePlan from AgentSpecDraft JSON (no create) |
 | `neomind agent create` | Create a new agent |
 | `neomind agent update <id>` | Update an agent |
 | `neomind agent delete <id>` | Delete an agent |
@@ -68,7 +68,7 @@ All agent operations go through `shell`. Always RUN the command yourself and rep
 |---|---|
 | `neomind agent list` | List all agents |
 | `neomind agent get <id>` | Agent details |
-| `neomind agent plan-preview` | Static EffectivePlan from draft (no create) |
+| `neomind agent plan-preview --draft '<json>'` | Static EffectivePlan from AgentSpecDraft JSON (no create) |
 | `neomind agent create` | Create a new agent |
 | `neomind agent update <id>` | Update an agent |
 | `neomind agent delete <id>` | Delete an agent |
@@ -124,13 +124,13 @@ Cron timezone is separate from the expression — pass `--timezone` (e.g. `Asia/
 
 ## Execution Modes
 
-| Mode | What happens | When to Use |
-|------|--------------|-------------|
-| `focused` (default) | Single-pass on bound data | summaries / checks — **requires** `--device-ids`/`--resources`/`--metrics`/`--commands` |
-| `free` | Multi-round tools | open investigation; bindings optional |
-| `structured` | One constrained inference → `ai:{id}:{field}` | schema labels; **requires** bindings + `--output-schema` |
+| Mode | Default Memory | Tool Policy | What happens | When to Use & Suitable Models |
+|------|----------------|-------------|--------------|-------------------------------|
+| `focused` (default) | `Assistant` (recent journal) | `Disabled` or `Scoped` (`--allowed-tools shell`) | Single-pass on bound data | Summaries / anomaly checks (`--device-ids`/`--metrics`/`--commands` required). Fits **1.7B–4B edge models** or vision models. |
+| `free` | `Assistant` (recent journal) | `Unrestricted` (or `Scoped`) | Multi-round ReAct tools | Open cross-device patrol & multi-step ops; bindings optional. Needs **`supports_tools: true`** (recommended **7B+ / cloud**, or Tool Graph-guided edge models). |
+| `structured` | `Tool` (stateless per-input) | `Disabled` (`--no-tools`) | One constrained JSON inference → `ai:{id}:{field}` | High-frequency schema labels / counts / risk enums (`--output-schema` + bindings required). Ideal for **small non-thinking models & VLMs (`supports_tools: false` OK)**. |
 
-Default focused without bindings → `FOCUSED_REQUIRES_RESOURCES`. Unbound create→invoke→delete → `--execution-mode free`.
+Default focused without bindings → `FOCUSED_REQUIRES_RESOURCES`. Unbound create→invoke→delete → `--execution-mode free`. Override memory explicitly via `memory_mode` (`tool` vs `assistant`) only if needed.
 
 ### Output Contract (structured)
 

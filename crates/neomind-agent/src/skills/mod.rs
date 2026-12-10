@@ -18,10 +18,12 @@
 //! ```
 
 pub mod bm25;
+pub mod distill;
 pub mod matcher;
 pub mod parser;
 pub mod registry;
 pub mod types;
+pub mod validate;
 
 // Re-export main types
 pub use matcher::match_skills;

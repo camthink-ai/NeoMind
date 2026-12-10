@@ -99,36 +99,29 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
         }
 
         // Parse list items (- item)
-        if let Some(item) = trimmed.strip_prefix("- ") {
-            let item = item.trim().trim_matches('"').trim_matches('\'');
+        if let Some(raw_item) = trimmed.strip_prefix("- ") {
+            let no_comment = strip_yaml_inline_comment(raw_item).trim();
+            if current_section == "tool_target" {
+                let item = strip_matching_outer_quotes(no_comment);
+                if let Some((key, value)) = parse_kv(&item) {
+                    if key == "tool" && !value.is_empty() {
+                        tool_targets.push(ToolTarget {
+                            tool: value,
+                            actions: Vec::new(),
+                        });
+                    }
+                }
+                continue;
+            }
+            let item = strip_matching_outer_quotes(no_comment);
+            if item.is_empty() {
+                continue;
+            }
             match current_section {
-                "aliases" => {
-                    if !item.is_empty() {
-                        aliases.push(item.to_string());
-                    }
-                }
-                "not_for" => {
-                    if !item.is_empty() {
-                        not_for.push(item.to_string());
-                    }
-                }
-                "triggers" => {
-                    trigger_keywords.push(item.to_string());
-                }
-                "anti_triggers" => {
-                    anti_trigger_keywords.push(item.to_string());
-                }
-                "tool_target" => {
-                    // Parse "- tool: name" as a new ToolTarget entry
-                    if let Some((key, value)) = parse_kv(item) {
-                        if key == "tool" {
-                            tool_targets.push(ToolTarget {
-                                tool: value.to_string(),
-                                actions: Vec::new(),
-                            });
-                        }
-                    }
-                }
+                "aliases" => aliases.push(item),
+                "not_for" => not_for.push(item),
+                "triggers" => trigger_keywords.push(item),
+                "anti_triggers" => anti_trigger_keywords.push(item),
                 _ => {}
             }
             continue;
@@ -136,14 +129,14 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
 
         // Parse key: value pairs
         if let Some((key, value)) = parse_kv(trimmed) {
-            match key {
+            match key.as_str() {
                 // Top-level fields
                 "id" => {
-                    id = Some(value.to_string());
+                    id = Some(value);
                     current_section = "";
                 }
                 "name" => {
-                    name = Some(value.to_string());
+                    name = Some(value);
                     current_section = "";
                 }
                 "description" => {
@@ -157,7 +150,7 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
                     current_section = "";
                 }
                 "category" => {
-                    category = match value {
+                    category = match value.as_str() {
                         "device" => SkillCategory::Device,
                         "rule" => SkillCategory::Rule,
                         "agent" => SkillCategory::Agent,
@@ -180,11 +173,17 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
                     current_section = "";
                 }
 
-                // Nested section headers with inline values
+                // Nested section headers (also supporting inline lists like `triggers: [a, b]`)
                 "triggers" => {
+                    if !value.trim().is_empty() {
+                        trigger_keywords.extend(parse_list_value(&value));
+                    }
                     current_section = "triggers";
                 }
                 "anti_triggers" => {
+                    if !value.trim().is_empty() {
+                        anti_trigger_keywords.extend(parse_list_value(&value));
+                    }
                     current_section = "anti_triggers";
                 }
                 "tool_target" => {
@@ -194,20 +193,20 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
                     // Header with inline list value (`aliases: [a, b]`) or bare
                     // header with `- item` lines below.
                     if !value.trim().is_empty() {
-                        aliases = parse_list_value(value);
+                        aliases = parse_list_value(&value);
                     }
                     current_section = "aliases";
                 }
                 "not_for" => {
                     if !value.trim().is_empty() {
-                        not_for = parse_list_value(value);
+                        not_for = parse_list_value(&value);
                     }
                     current_section = "not_for";
                 }
 
                 // Section-specific fields
                 "keywords" => {
-                    let items = parse_list_value(value);
+                    let items = parse_list_value(&value);
                     match current_section {
                         "triggers" => trigger_keywords = items,
                         "anti_triggers" => anti_trigger_keywords = items,
@@ -215,16 +214,16 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
                     }
                 }
                 "tool" => {
-                    if current_section == "tool_target" {
+                    if current_section == "tool_target" && !value.trim().is_empty() {
                         tool_targets.push(ToolTarget {
-                            tool: value.to_string(),
+                            tool: value,
                             actions: Vec::new(),
                         });
                     }
                 }
                 "actions" if current_section == "tool_target" => {
                     if let Some(last) = tool_targets.last_mut() {
-                        last.actions = parse_list_value(value);
+                        last.actions = parse_list_value(&value);
                     }
                 }
                 _ => {}
@@ -256,29 +255,107 @@ fn parse_frontmatter(yaml: &str) -> Result<SkillMetadata, ParseError> {
     })
 }
 
-/// Parse a "key: value" line.
-fn parse_kv(line: &str) -> Option<(&str, &str)> {
+fn strip_yaml_inline_comment(s: &str) -> &str {
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+    let bytes = s.as_bytes();
+    for (idx, ch) in s.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if ch == '\\' && in_double {
+            escaped = true;
+            continue;
+        }
+        if ch == '\'' && !in_double {
+            in_single = !in_single;
+        } else if ch == '"' && !in_single {
+            in_double = !in_double;
+        } else if ch == '#'
+            && !in_single
+            && !in_double
+            && (idx == 0 || bytes[idx - 1].is_ascii_whitespace())
+        {
+            return s[..idx].trim_end();
+        }
+    }
+    s.trim_end()
+}
+
+fn strip_matching_outer_quotes(s: &str) -> String {
+    let t = s.trim();
+    if t.len() >= 2 {
+        if let Some(inner) = t.strip_prefix('"').and_then(|r| r.strip_suffix('"')) {
+            // Unescape valid YAML double-quoted strings (`\"` -> `"`, `\\` -> `\`)
+            let mut out = String::with_capacity(inner.len());
+            let mut chars = inner.chars();
+            let mut valid = true;
+            while let Some(ch) = chars.next() {
+                if ch == '\\' {
+                    match chars.next() {
+                        Some('"') => out.push('"'),
+                        Some('\\') => out.push('\\'),
+                        Some('n') => out.push('\n'),
+                        Some('t') => out.push('\t'),
+                        Some(other) => {
+                            out.push('\\');
+                            out.push(other);
+                        }
+                        None => {
+                            valid = false;
+                            break;
+                        }
+                    }
+                } else if ch == '"' {
+                    valid = false;
+                    break;
+                } else {
+                    out.push(ch);
+                }
+            }
+            if valid {
+                return out.trim().to_string();
+            }
+        } else if let Some(inner) = t.strip_prefix('\'').and_then(|r| r.strip_suffix('\'')) {
+            if !inner.contains('\'') || inner.contains("''") {
+                return inner.replace("''", "'").trim().to_string();
+            }
+        }
+    }
+    t.to_string()
+}
+
+/// Parse a "key: value" line (stripping trailing unquoted YAML comments).
+fn parse_kv(line: &str) -> Option<(String, String)> {
     let pos = line.find(':')?;
     let key = line[..pos].trim();
-    let value = line[pos + 1..].trim();
     if key.is_empty() {
         return None;
     }
-    Some((key, value))
+    let val_raw = strip_yaml_inline_comment(line[pos + 1..].trim());
+    let value = strip_matching_outer_quotes(val_raw);
+    Some((key.to_string(), value))
 }
 
 /// Parse a YAML inline list value like "[a, b, c]" or "value".
 fn parse_list_value(value: &str) -> Vec<String> {
-    let value = value.trim();
+    let value = strip_yaml_inline_comment(value.trim()).trim();
     if value.starts_with('[') && value.ends_with(']') {
         let inner = &value[1..value.len() - 1];
         inner
             .split(',')
-            .map(|s| s.trim().trim_matches('"').trim_matches('\'').to_string())
+            .map(|s| strip_matching_outer_quotes(s.trim()))
             .filter(|s| !s.is_empty())
             .collect()
     } else if !value.is_empty() {
-        vec![value.to_string()]
+        let v = strip_matching_outer_quotes(value);
+        if v.is_empty() {
+            Vec::new()
+        } else {
+            vec![v]
+        }
     } else {
         Vec::new()
     }
@@ -431,5 +508,51 @@ Step 2: delete"#;
         let skill_lo = parse_skill(low).unwrap();
         assert_eq!(skill_lo.metadata.priority, 0);
         assert_eq!(skill_lo.metadata.token_budget, 100);
+    }
+
+    #[test]
+    fn test_inline_triggers_and_quoted_scalars_parsed() {
+        let content = r#"---
+id: "inline-trigger-skill"
+name: "Quoted Name"
+description: "Clear intent workflow for diagnostics"
+triggers: [mqtt, 断网, diagnostic]
+anti_triggers: [delete]
+---
+# Body
+1. Step one."#;
+        let skill = parse_skill(content).unwrap();
+        assert_eq!(skill.metadata.id, "inline-trigger-skill");
+        assert_eq!(skill.metadata.name, "Quoted Name");
+        assert_eq!(
+            skill.metadata.triggers.keywords,
+            vec!["mqtt", "断网", "diagnostic"]
+        );
+        assert_eq!(skill.metadata.anti_triggers.keywords, vec!["delete"]);
+    }
+
+    #[test]
+    fn escaped_quotes_inline_comments_and_empty_triggers_handled() {
+        let content = r#"---
+id: escaped-and-clean
+name: "Escaped \"Quote\" Skill"
+description: "Use when user says \"把泵停掉\" or \"shut down the pump\""
+triggers: # inline header comment
+  - ""
+  - "pump off" # comment on item
+anti_triggers:
+  - ""
+---
+# Body
+Steps here."#;
+        let skill = parse_skill(content).unwrap();
+        assert_eq!(skill.metadata.name, "Escaped \"Quote\" Skill");
+        assert!(
+            skill.metadata.description.contains("\"把泵停掉\""),
+            "escaped quote not unescaped: {}",
+            skill.metadata.description
+        );
+        assert_eq!(skill.metadata.triggers.keywords, vec!["pump off"]);
+        assert!(skill.metadata.anti_triggers.keywords.is_empty());
     }
 }

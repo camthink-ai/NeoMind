@@ -1,6 +1,6 @@
 ---
 id: dashboard-management
-summary: Create pages, add and bind visualization components.
+summary: Create dashboards and bind visualization widgets.
 not_for: [connecting devices (device-onboarding), alert conditions (rule-management)]
 name: Dashboard Management & Component Creation
 aliases: [dashboard, dashboards]
@@ -44,9 +44,9 @@ Load widget/layout/binding reference sections before constructing complex config
 | `neomind dashboard get <id>` | Dashboard details |
 | `neomind dashboard create --name "<NAME>"` | Create a new dashboard (ALWAYS quote multi-word `--name`; never pass `--params`) |
 | `neomind dashboard update <id>` | Update name/description/layout (--components needs --replace-all) |
-| `neomind dashboard add-components <id>` (with shell `params: [...]`) | Add components (append mode) |
-| `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
-| `neomind dashboard remove-components <id>` (with shell `params: ["<cid>"]`) | Remove components by ID |
+| `neomind dashboard add-components <id>` (`params: [...]` or `--components '[...]'`) | Add components (append mode) |
+| `neomind dashboard update-component <id> --component-id <cid>` (`params: {...}` or `--set '{...}'`) | **Tweak ONE component** (deep merge — preferred) |
+| `neomind dashboard remove-components <id>` (`params: ["<cid>"]` or `--ids '["<cid>"]'`) | Remove components by ID |
 | `neomind dashboard delete <id>` | Delete a dashboard |
 | `neomind dashboard share <id>` | Share a dashboard (returns `share_url` + live `snapshot_url`) |
 | `neomind dashboard snapshot <id>` | Render dashboard PNG/JPG snapshot (`--width`/`--height`/`--fit`/`--max-kb`/`--rotate`/`--share-url`) |
@@ -56,11 +56,13 @@ Load widget/layout/binding reference sections before constructing complex config
 
 ## Quick Create & Edit Flow (copy-ready)
 1. Create dashboard: `neomind dashboard create --name "<NAME>"` → get `<DASH_ID>`.
-2. Add 2–4 components per `shell` call via structured `params` array (use `params` only, never duplicate string JSON flags in `command`; compact KPI cards `value-card`/`led-indicator` use `h: 1`, `w: 3` or `4`; charts `line-chart`/`bar-chart`/`gauge` use `h: 3` or `4` below row 0):
-   - Device KPI: `{"id":"temp","type":"value-card","title":"Temperature","position":{"x":0,"y":0,"w":3,"h":1},"data_source":{"type":"telemetry","source":"device","id":"<dev_id>","field":"temperature","mode":"latest","sourceId":"<dev_id>","metricId":"temperature"}}`
-   - System KPI: `{"id":"cpu","type":"value-card","title":"CPU","position":{"x":6,"y":0,"w":3,"h":1},"data_source":{"type":"system","source":"system","id":"host","field":"cpu_usage","mode":"latest","sourceId":"host","metricId":"cpu_usage"}}`
-   - Timeseries chart (`line-chart`/`bar-chart`): `{"id":"trend","type":"line-chart","title":"Trend","position":{"x":0,"y":1,"w":6,"h":3},"data_source":[{"type":"telemetry","source":"device","id":"<dev_id>","field":"temperature","mode":"timeseries","sourceId":"<dev_id>","metricId":"temperature","timeWindow":{"type":"last_24hours"}}],"display":{"showLegend":true}}`
-3. Tweak ONE widget in place: `shell` `command="neomind dashboard update-component <DASH_ID> --component-id <cid>"` with `params={"title":"...","position":{"w":3,"h":1},"data_source":{"field":"..."}}`.
+2. Add 1–3 components using structured shell `params` array (or CLI `--components '[...]'` — never combine CLI flags with structured `params`; `position` is optional and auto-arranged on the 12-column grid if omitted):
+   - Device KPI (`value-card` / `led-indicator`): `{"id":"temp","type":"value-card","title":"Temperature","data_source":{"type":"telemetry","source":"device","id":"<dev_id>","field":"<metric>","mode":"latest"}}`
+   - System KPI: `{"id":"cpu","type":"value-card","title":"CPU","data_source":{"type":"system","source":"system","id":"host","field":"cpu_usage","mode":"latest"}}`
+   - Timeseries chart (`line-chart` / `bar-chart`): `{"id":"trend","type":"line-chart","title":"Trend","data_source":[{"type":"telemetry","source":"device","id":"<dev_id>","field":"<metric>","mode":"timeseries","timeWindow":{"type":"last_24hours"}}],"display":{"showLegend":true}}`
+3. Tweak ONE widget in place:
+   - Structured `shell`: `command="neomind dashboard update-component <DASH_ID> --component-id <cid>"`, `params={"title":"New Title"}`
+   - CLI flag form: `neomind dashboard update-component <DASH_ID> --component-id <cid> --set '{"title":"New Title"}'`
 
 ## Detailed reference
 Use skill(action="load", id="dashboard-management", section="<exact returned title>") only for the needed detail. Section titles are returned with this overview.
@@ -80,9 +82,9 @@ Ask → answer from this guide with examples (**zero shell writes**). Inspect �
 | `neomind dashboard get <id>` | Dashboard details |
 | `neomind dashboard create --name "<NAME>"` | Create a new dashboard (ALWAYS quote multi-word `--name`; never pass `--params`) |
 | `neomind dashboard update <id>` | Update name/description/layout (--components needs --replace-all) |
-| `neomind dashboard add-components <id>` (with shell `params: [...]`) | Add components (append mode) |
-| `neomind dashboard update-component <id> --component-id <cid>` (with shell `params: {...}`) | **Tweak ONE component** (deep merge — preferred) |
-| `neomind dashboard remove-components <id>` (with shell `params: ["<cid>"]`) | Remove components by ID |
+| `neomind dashboard add-components <id>` (`params: [...]` or `--components '[...]'`) | Add components (append mode) |
+| `neomind dashboard update-component <id> --component-id <cid>` (`params: {...}` or `--set '{...}'`) | **Tweak ONE component** (deep merge — preferred) |
+| `neomind dashboard remove-components <id>` (`params: ["<cid>"]` or `--ids '["<cid>"]'`) | Remove components by ID |
 | `neomind dashboard delete <id>` | Delete a dashboard |
 | `neomind dashboard share <id>` | Share a dashboard (returns `share_url` + live `snapshot_url`) |
 | `neomind dashboard snapshot <id>` | Render dashboard PNG/JPG snapshot (`--width`/`--height`/`--fit`/`--max-kb`/`--rotate`/`--share-url`) |

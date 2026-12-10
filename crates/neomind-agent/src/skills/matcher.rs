@@ -42,20 +42,20 @@ fn score_skill(skill: &Skill, user_input: &str) -> f32 {
 
     // Keyword matching (+0.4 per exact match)
     for keyword in &skill.metadata.triggers.keywords {
-        let kw_lower = keyword.to_lowercase();
-        if input_lower.contains(&kw_lower) {
+        let kw_lower = keyword.trim().to_lowercase();
+        if !kw_lower.is_empty() && input_lower.contains(&kw_lower) {
             score += 0.4;
         }
     }
 
     // Tool-action matching (+0.5 for tool+action match)
     for target in &skill.metadata.triggers.tool_target {
-        let tool_lower = target.tool.to_lowercase();
-        if input_lower.contains(&tool_lower) {
+        let tool_lower = target.tool.trim().to_lowercase();
+        if !tool_lower.is_empty() && input_lower.contains(&tool_lower) {
             // Check if any action keyword matches
             let action_match = target.actions.iter().any(|action| {
-                let action_lower = action.to_lowercase();
-                input_lower.contains(&action_lower)
+                let action_lower = action.trim().to_lowercase();
+                !action_lower.is_empty() && input_lower.contains(&action_lower)
             });
             if action_match {
                 score += 0.5;
@@ -68,14 +68,11 @@ fn score_skill(skill: &Skill, user_input: &str) -> f32 {
 
     // Anti-trigger exclusion (-1.0 if any anti-trigger keyword matches)
     for anti_kw in &skill.metadata.anti_triggers.keywords {
-        let anti_lower = anti_kw.to_lowercase();
-        if input_lower.contains(&anti_lower) {
+        let anti_lower = anti_kw.trim().to_lowercase();
+        if !anti_lower.is_empty() && input_lower.contains(&anti_lower) {
             score -= 1.0;
         }
     }
-
-    // Priority weight (0-0.1 based on priority)
-    score += (skill.metadata.priority as f32 / 100.0) * 0.1;
 
     score
 }
@@ -105,7 +102,10 @@ pub fn match_skills(
         if bm25_raw > 1.0 {
             score += (bm25_raw - 1.0) * 0.3;
         }
+        // Only apply priority as a tie-breaker when real lexical/BM25 relevance matched
+        // (zero-overlap queries must not auto-inject unrelated skills).
         if score > 0.0 {
+            score += (skill.metadata.priority as f32 / 100.0) * 0.1;
             let body = skill.body_within_budget();
             let token_count = body.len() / 4;
             candidates.push(SkillMatch {
@@ -118,11 +118,12 @@ pub fn match_skills(
         }
     }
 
-    // Sort by score descending
+    // Sort by score descending, with deterministic ID tie-breaker
     candidates.sort_by(|a, b| {
         b.score
             .partial_cmp(&a.score)
             .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.skill_id.cmp(&b.skill_id))
     });
 
     // Apply token budget — truncate individual skills to fit remaining budget
@@ -518,5 +519,56 @@ Control."#;
                 "BM25 full path must route {q:?} to {expect}, got {full_top} (legacy gave {leg_top})"
             );
         }
+    }
+
+    #[test]
+    fn unrelated_query_returns_zero_matches_despite_priority() {
+        let registry = make_test_registry();
+        let budget = TokenBudgetConfig::for_context(16000);
+        let matches = match_skills(&registry, "zzzz_nonexistent_token_999", budget);
+        assert!(
+            matches.is_empty(),
+            "zero-relevance query must return empty matches, got {:?}",
+            matches
+                .iter()
+                .map(|m| (&m.skill_id, m.score))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn empty_trigger_keyword_does_not_force_match() {
+        let mut reg = SkillRegistry::new();
+        reg.reinsert(Skill {
+            metadata: SkillMetadata {
+                id: "empty-kw".into(),
+                name: "Empty KW".into(),
+                description: "Specific skill".into(),
+                summary: String::new(),
+                not_for: vec![],
+                aliases: vec![],
+                category: SkillCategory::General,
+                origin: SkillOrigin::User,
+                priority: 90,
+                token_budget: 300,
+                triggers: SkillTriggers {
+                    keywords: vec!["".into(), "   ".into()],
+                    tool_target: vec![],
+                },
+                anti_triggers: SkillAntiTriggers {
+                    keywords: vec!["".into()],
+                },
+            },
+            body: "Steps".into(),
+        });
+        let matches = match_skills(
+            &reg,
+            "zzzz_nonexistent_token_999",
+            TokenBudgetConfig::for_context(16000),
+        );
+        assert!(
+            matches.is_empty(),
+            "empty keywords must never auto-inject: {matches:?}"
+        );
     }
 }

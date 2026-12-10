@@ -1,6 +1,6 @@
 ---
 id: device-onboarding
-summary: Register devices and verify telemetry arrival (MQTT/webhook/BLE); send device control commands.
+summary: Register devices, verify telemetry, send commands.
 not_for: [reading current values (use the CLI directly), dashboard display (dashboard-management), threshold alerts (rule-management), external brokers (connector-management)]
 name: Device Onboarding Guide
 aliases: [device, onboarding]

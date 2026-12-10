@@ -1,6 +1,6 @@
 ---
 id: data-push-management
-summary: Forward data OUT to external systems (outbound webhook/mqtt; not device onboarding).
+summary: Forward data out via webhook/mqtt (not onboarding).
 not_for: [in-platform notifications (message-management), inbound device HTTP/webhook onboarding into NeoMind (device-onboarding)]
 name: Data Push Management & Target Configuration
 aliases: [push, data-push]

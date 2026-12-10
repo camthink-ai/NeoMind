@@ -181,6 +181,16 @@ neomind agent create --name 'Camera Watch' \
 
 Find the backend ID with `neomind llm list` before creating the agent.
 
+## Model Selection by Agent Mode & Workload
+
+Check `capabilities` (`multimodal`, `supports_tools`, `thinking`) in `neomind llm list` before binding `--llm-backend`:
+
+| Agent Execution Mode | Recommended Model Class | Key Capabilities Needed | Avoid |
+|---|---|---|---|
+| `structured` (`--no-tools`, `--output-schema`) | Compact edge LLM / non-tool VLM (e.g. MiniCPM-V, 1.7B–4B) | `multimodal: true` if camera bound; `supports_tools` NOT needed | Slow heavy reasoning/thinking models on high-frequency triggers |
+| `focused` (bound single-pass digest/judgment) | Edge 1.7B–7B or lightweight cloud | Reliable instruction following; `multimodal: true` for vision; `shell` whitelist only if `--notify on=judgment` | Unbound resources (`focused` requires `--device-ids`/`--metrics`/`--commands`) |
+| `free` (multi-round tool/ops/cross-device patrol) | Strong tool-calling 7B+ or cloud OpenAI/Anthropic/Qwen | **`supports_tools: true`** (mandatory); larger context window | Binding a model with `supports_tools: false` or heavy unthrottled thinking loops |
+
 ## Updating Without Breaking Agents
 
 `llm update` changes the endpoint/model in place — agents referencing the backend pick up the new config on next execution. To safely swap:

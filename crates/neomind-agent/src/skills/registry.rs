@@ -70,6 +70,7 @@ impl SkillRegistry {
             include_str!("../skills/builtins/llm-management.md"),
             include_str!("../skills/builtins/settings-management.md"),
             include_str!("../skills/builtins/system-info.md"),
+            include_str!("../skills/builtins/host-ops.md"),
             include_str!("../skills/builtins/extension-management.md"),
             include_str!("../skills/builtins/widget-management.md"),
         ];

@@ -312,6 +312,15 @@ pub async fn create_skill_handler(
         )
             .into_response();
     }
+    if neomind_agent::skills::validate::has_raw_secret_leak(&req.content) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Refused to save skill: plaintext credential or secret detected. Replace literal secrets with <placeholders>."
+            })),
+        )
+            .into_response();
+    }
 
     let registry = state.agents.session_manager.skill_registry();
     let mut guard = registry.write().await;
@@ -376,6 +385,15 @@ pub async fn update_skill_handler(
                     "Skill content exceeds maximum allowed size of {} bytes",
                     neomind_agent::skills::registry::MAX_SKILL_CONTENT_BYTES
                 )
+            })),
+        )
+            .into_response();
+    }
+    if neomind_agent::skills::validate::has_raw_secret_leak(&req.content) {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(serde_json::json!({
+                "error": "Refused to save skill: plaintext credential or secret detected. Replace literal secrets with <placeholders>."
             })),
         )
             .into_response();
