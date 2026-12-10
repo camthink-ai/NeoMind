@@ -39,11 +39,72 @@ const LEADING_SLASH_REGEX = /^\s*\/([^\s/]*)$/
 export function parseLeadingSlashQuery(
   text: string,
   hasReferences: boolean,
-  hasSelectedSkill: boolean,
+  _hasSelectedSkill = false,
 ): string | null {
-  if (hasReferences || hasSelectedSkill) return null
+  if (hasReferences) return null
   const match = LEADING_SLASH_REGEX.exec(text)
   return match ? match[1] : null
+}
+
+const LEADING_SKILL_PREFIX_REGEX =
+  /^\/([a-zA-Z0-9][a-zA-Z0-9_-]{0,63})(?:[ \t]+([\s\S]*)|)$/
+
+/**
+ * Parse a leading `/skill-id` token emitted by single-shot skill sends
+ * (`/skill-id rest` or bare `/skill-id`). Paths like `/Users/a/b.png` do not
+ * match because `/` follows the first segment directly instead of whitespace.
+ */
+export function parseLeadingSlashSkillPrefix(
+  text: string,
+): { skillId: string; rest: string } | null {
+  const trimmed = text.trimStart()
+  const match = LEADING_SKILL_PREFIX_REGEX.exec(trimmed)
+  if (!match) return null
+  return {
+    skillId: match[1],
+    rest: match[2] ?? '',
+  }
+}
+
+export function isDefaultSkillTriggerText(
+  skill: Pick<SkillSummary, 'name'>,
+  text: string,
+): boolean {
+  const trimmed = text.trim()
+  return (
+    trimmed === `请按「${skill.name}」技能执行` ||
+    trimmed === `Run the "${skill.name}" skill`
+  )
+}
+
+/**
+ * Strip a leading `/skill-id ` prefix from serialized user message contentNodes
+ * when `skillId` resolves to a known skill in `skillsById`. Used when reusing a
+ * historical message back into the composer so the skill chip rebinds cleanly.
+ */
+export function extractLeadingSkillFromContentNodes(
+  nodes: ChatContentNode[],
+  skillsById: ReadonlyMap<string, SkillSummary>,
+): { skill: SkillSummary | null; nodes: ChatContentNode[] } {
+  if (nodes.length === 0 || nodes[0]?.kind !== 'text') {
+    return { skill: null, nodes }
+  }
+  const parsed = parseLeadingSlashSkillPrefix(nodes[0].text)
+  if (!parsed) {
+    return { skill: null, nodes }
+  }
+  const skill = skillsById.get(parsed.skillId)
+  if (!skill) {
+    return { skill: null, nodes }
+  }
+  if (nodes.length === 1 && (parsed.rest === '' || isDefaultSkillTriggerText(skill, parsed.rest))) {
+    return { skill, nodes: [] }
+  }
+  const nextNodes: ChatContentNode[] =
+    parsed.rest.length > 0
+      ? [{ kind: 'text' as const, text: parsed.rest }, ...nodes.slice(1)]
+      : nodes.slice(1)
+  return { skill, nodes: nextNodes }
 }
 
 /**

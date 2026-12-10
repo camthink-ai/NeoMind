@@ -657,4 +657,89 @@ describe('useChatStream', () => {
     expect(onCancelled).toHaveBeenCalledTimes(1)
     expect(latest.pendingBulkDeleteConfirm).toBeNull()
   })
+
+  it('restore preserves prior thinking across TransientIntermediateEnd and drops transient thinking', async () => {
+    const onEnd = vi.fn()
+    render(<Harness sessionId="s1" onEnd={onEnd} />)
+
+    act(() => {
+      latest.restore('round2 partial', 'prior-round-thinking', {
+        currentRound: 2,
+        roundContents: { 1: 'round1 prose' },
+      })
+    })
+    expect(latest.streamingThinking).toBe('prior-round-thinking')
+
+    await act(async () => {
+      emit({ type: 'Thinking', content: ' + bare-promise-thinking', sessionId: 's1' })
+      emit({ type: 'Content', content: ' + bare-promise-prose', sessionId: 's1' })
+      await nextFrame()
+    })
+    expect(latest.streamingThinking).toBe('prior-round-thinking + bare-promise-thinking')
+
+    await act(async () => {
+      emit({ type: 'IntermediateEnd', transient: true, sessionId: 's1' } as ServerMessage)
+      await nextFrame()
+    })
+    expect(latest.streamingThinking).toBe('prior-round-thinking')
+    expect(latest.streamingContent).toBe('')
+
+    // When restored round already executed a tool call, TransientIntermediateEnd keeps all thinking.
+    act(() => {
+      latest.restore('post-tool', 'prior+tool-thinking', {
+        currentRound: 2,
+        toolCalls: [{ id: 'tc1', name: 'shell', arguments: {}, result: 'ok', round: 2 }],
+      })
+    })
+    await act(async () => {
+      emit({ type: 'Thinking', content: '+more', sessionId: 's1' })
+      emit({ type: 'IntermediateEnd', transient: true, sessionId: 's1' } as ServerMessage)
+      await nextFrame()
+    })
+    expect(latest.streamingThinking).toBe('prior+tool-thinking+more')
+  })
+
+  it('restoreIfBehind adopts round advances and detached loop-trimmed snapshots without clobbering live deltas', async () => {
+    render(<Harness sessionId="s1" onEnd={vi.fn()} />)
+
+    act(() => {
+      latest.restore('long repetitive prose tail...', 't0', {
+        currentRound: 1,
+        roundContents: {},
+      })
+    })
+    // Advance via currentRound/roundContents even if content got shorter (loop trim).
+    act(() => {
+      latest.restoreIfBehind('trimmed prose', 't0', {
+        currentRound: 2,
+        roundContents: { 1: 'round1' },
+      })
+    })
+    expect(latest.streamingContent).toBe('trimmed prose')
+    expect(latest.currentRound).toBe(2)
+    expect(latest.roundContents).toEqual({ 1: 'round1' })
+
+    // Detached poll (no live deltas yet) can still adopt another detached trim shrinkage.
+    act(() => {
+      latest.restoreIfBehind('shorter', 't0', {
+        currentRound: 2,
+        roundContents: { 1: 'round1' },
+      })
+    })
+    expect(latest.streamingContent).toBe('shorter')
+
+    // Once a live WS delta arrives after restore, a shorter snapshot must NOT revert live progress.
+    await act(async () => {
+      emit({ type: 'Content', content: ' + live delta tail', sessionId: 's1' })
+      await nextFrame()
+    })
+    expect(latest.streamingContent).toBe('shorter + live delta tail')
+    act(() => {
+      latest.restoreIfBehind('stale shorter', 't0', {
+        currentRound: 2,
+        roundContents: { 1: 'round1' },
+      })
+    })
+    expect(latest.streamingContent).toBe('shorter + live delta tail')
+  })
 })

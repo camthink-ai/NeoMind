@@ -1,6 +1,6 @@
 /** sessions api — split from api.ts 2026-09. */
-import type { ChatSession, SessionHistoryResponse, ToolCall } from '@/types'
-import { fetchAPI, type FetchOptions } from "./client"
+import type { ChatFilePreview, ChatSession, SessionHistoryResponse, ToolCall } from '@/types'
+import { fetchAPI, getApiBase, getApiKey, tokenManager, type FetchOptions } from "./client"
 
 export const sessionsApi = {
   /** Sessions with an in-flight generation (for the list's live spinner).
@@ -71,4 +71,62 @@ export const sessionsApi = {
   // poll would fire an error toast per tick against a struggling backend.
   getPendingStream: (id: string) =>
     fetchAPI<{ hasPending: boolean; sessionId: string; userMessage?: string; content?: string; thinking?: string; toolCalls?: ToolCall[]; roundContents?: Record<number, string>; currentRound?: number; stage?: string; elapsed?: number; startedAt?: number }>(`/sessions/${id}/pending`, { skipErrorToast: true }),
+
+  /** Read-only preview of a workspace file touched by file_write / file_edit. */
+  previewChatFile: (path: string, options?: FetchOptions) =>
+    fetchAPI<ChatFilePreview>(`/chat-files/preview?path=${encodeURIComponent(path)}`, options),
+
+  /** Download a workspace file touched by file_write / file_edit via blob URL. */
+  downloadChatFile: async (
+    path: string,
+    fallbackFileName?: string
+  ): Promise<{ filename: string; bytes: number }> => {
+    const headers: Record<string, string> = {}
+    const token = tokenManager.getToken()
+    if (token) headers['Authorization'] = `Bearer ${token}`
+    const apiKey = getApiKey()
+    if (apiKey) headers['X-API-Key'] = apiKey
+
+    const response = await fetch(
+      `${getApiBase()}/chat-files/download?path=${encodeURIComponent(path)}`,
+      { headers }
+    )
+    if (!response.ok) {
+      try {
+        const body = await response.json()
+        const message =
+          body?.error?.message || body?.message || `Failed to download file (${response.status})`
+        throw new Error(message)
+      } catch (e) {
+        if (e instanceof Error) throw e
+        throw new Error(`Failed to download file (${response.status})`)
+      }
+    }
+
+    const cd = response.headers.get('content-disposition') || ''
+    const rfc5987 = cd.match(/filename\*\s*=\s*UTF-8''([^;]+)/i)
+    const quoted = cd.match(/filename\s*=\s*"([^"]+)"/i) || cd.match(/filename\s*=\s*([^;]+)/i)
+    let filename = fallbackFileName || path.split('/').pop() || 'file'
+    if (rfc5987?.[1]) {
+      try {
+        filename = decodeURIComponent(rfc5987[1].trim())
+      } catch {
+        filename = rfc5987[1].trim()
+      }
+    } else if (quoted?.[1]) {
+      filename = quoted[1].trim()
+    }
+
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const a = document.createElement('a')
+    a.href = url
+    a.download = filename
+    document.body.appendChild(a)
+    a.click()
+    a.remove()
+    setTimeout(() => URL.revokeObjectURL(url), 1000)
+
+    return { filename, bytes: blob.size }
+  },
 }

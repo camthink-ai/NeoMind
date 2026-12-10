@@ -15,7 +15,11 @@ import {
   AtSign,
   BookOpen,
   Box,
+  Check,
+  Copy,
+  Download,
   ExternalLink,
+  FileText,
   LayoutGrid,
   Loader2,
   Play,
@@ -30,6 +34,7 @@ import type {
   AiAgentDetail,
   Automation,
   ChatAttachment,
+  ChatFilePreview,
   ChatReference,
   DashboardResponse,
   Device,
@@ -40,6 +45,8 @@ import type {
 } from "@/types"
 import type { SkillDetail } from "@/types/skill"
 import { api } from "@/lib/api"
+import { copyToClipboard } from "@/lib/clipboard"
+import { useToast } from "@/hooks/use-toast"
 import type { ExplainLoadStatus } from "@/components/automation/RuleWhyNotTriggeredPanel"
 import { Button } from "@/components/ui/button"
 import { SnapshotKV } from "./inspector/shared"
@@ -80,6 +87,11 @@ const DashboardInspectorView = lazy(() =>
 const SkillInspectorView = lazy(() =>
   import("./inspector/SkillInspectorView").then((m) => ({
     default: m.SkillInspectorView,
+  }))
+)
+const FileInspectorView = lazy(() =>
+  import("./inspector/FileInspectorView").then((m) => ({
+    default: m.FileInspectorView,
   }))
 )
 
@@ -133,6 +145,14 @@ export function getEntityKindMeta(kind: ChatAttachment["kind"]) {
         labelZh: "技能",
         labelEn: "Skill",
       }
+    case "file":
+      return {
+        Icon: FileText,
+        color: "text-foreground",
+        iconBg: "bg-muted-30 border border-border",
+        labelZh: "文件",
+        labelEn: "File",
+      }
     default:
       return {
         Icon: Box,
@@ -162,6 +182,7 @@ export function useEntityInspector({
 }: UseEntityInspectorOptions) {
   const { i18n } = useTranslation(["chat", "common"])
   const navigate = useNavigate()
+  const { toast } = useToast()
   const isZh = i18n.language?.toLowerCase().startsWith("zh")
 
   const [refreshNonce, setRefreshNonce] = useState(0)
@@ -183,6 +204,9 @@ export function useEntityInspector({
   const [agentExecutions, setAgentExecutions] = useState<AgentExecution[]>([])
   const [dashboard, setDashboard] = useState<DashboardResponse | null>(null)
   const [skill, setSkill] = useState<SkillDetail | null>(null)
+  const [filePreview, setFilePreview] = useState<ChatFilePreview | null>(null)
+  const [copiedFile, setCopiedFile] = useState(false)
+  const [downloadingFile, setDownloadingFile] = useState(false)
 
   const [testDialogOpen, setTestDialogOpen] = useState(false)
   const [testDevices, setTestDevices] = useState<
@@ -220,6 +244,9 @@ export function useEntityInspector({
     setAgentExecutions([])
     setDashboard(null)
     setSkill(null)
+    setFilePreview(null)
+    setCopiedFile(false)
+    setDownloadingFile(false)
 
     const load = async () => {
       try {
@@ -289,6 +316,10 @@ export function useEntityInspector({
           const sk = await api.getSkill(entityId, { skipErrorToast: true })
           if (cancelled) return
           setSkill(sk)
+        } else if (kind === "file") {
+          const fp = await api.previewChatFile(entityId, { skipErrorToast: true })
+          if (cancelled) return
+          setFilePreview(fp)
         }
       } catch {
         if (!cancelled) setNotFound(true)
@@ -332,7 +363,8 @@ export function useEntityInspector({
       !entityId ||
       !attachment ||
       attachment.kind === "image" ||
-      attachment.kind === "skill"
+      attachment.kind === "skill" ||
+      attachment.kind === "file"
     ) {
       return
     }
@@ -371,8 +403,32 @@ export function useEntityInspector({
     entityId &&
     !notFound &&
     attachment?.kind !== "image" &&
-    attachment?.kind !== "skill"
+    attachment?.kind !== "skill" &&
+    attachment?.kind !== "file"
   )
+
+  const handleCopyFile = () => {
+    if (!filePreview || filePreview.isBinary || filePreview.content == null) return
+    void copyToClipboard(filePreview.content).catch(() => {})
+    setCopiedFile(true)
+    window.setTimeout(() => setCopiedFile(false), 1400)
+  }
+
+  const handleDownloadFile = async () => {
+    if (!entityId || !filePreview || downloadingFile) return
+    setDownloadingFile(true)
+    try {
+      await api.downloadChatFile(entityId, filePreview.fileName)
+    } catch (err) {
+      toast({
+        variant: "destructive",
+        title: isZh ? "下载失败" : "Download failed",
+        description: err instanceof Error ? err.message : undefined,
+      })
+    } finally {
+      setDownloadingFile(false)
+    }
+  }
 
   const footerButtons = (
     <>
@@ -381,6 +437,40 @@ export function useEntityInspector({
           <AtSign className="h-3.5 w-3.5" />
           {isZh ? "引用到聊天" : "Mention"}
         </Button>
+      )}
+      {kind === "file" && entityId && !notFound && filePreview && (
+        <>
+          {!filePreview.isBinary && filePreview.content != null && (
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={handleCopyFile}
+              className="gap-1.5"
+            >
+              {copiedFile ? (
+                <Check className="h-3.5 w-3.5 text-success" />
+              ) : (
+                <Copy className="h-3.5 w-3.5" />
+              )}
+              {copiedFile ? (isZh ? "已复制" : "Copied") : isZh ? "复制全文" : "Copy"}
+            </Button>
+          )}
+          <Button
+            type="button"
+            size="sm"
+            disabled={downloadingFile}
+            onClick={() => void handleDownloadFile()}
+            className="gap-1.5"
+          >
+            {downloadingFile ? (
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+            ) : (
+              <Download className="h-3.5 w-3.5" />
+            )}
+            {isZh ? "下载文件" : "Download"}
+          </Button>
+        </>
       )}
       {kind === "transform" && entityId && !notFound && (
         <Button
@@ -403,6 +493,13 @@ export function useEntityInspector({
     </>
   )
 
+  const fallbackSnapshot =
+    attachment?.kind === "file" && attachment.snapshot
+      ? Object.fromEntries(
+          Object.entries(attachment.snapshot).filter(([k]) => k !== "edits")
+        )
+      : attachment?.snapshot ?? {}
+
   const body = !attachment ? null : loading ? (
     <div className="flex items-center justify-center py-12 text-muted-foreground">
       <Loader2 className="h-5 w-5 animate-spin" />
@@ -414,7 +511,7 @@ export function useEntityInspector({
           ? "该对象当前已不存在或无权访问，以下为对话发生时的历史快照。"
           : "This entity is no longer available. Showing the snapshot captured during the conversation."}
       </div>
-      <SnapshotKV snapshot={attachment.snapshot} />
+      <SnapshotKV snapshot={fallbackSnapshot} />
     </div>
   ) : (
     <Suspense
@@ -487,6 +584,15 @@ export function useEntityInspector({
           key={entityId}
           skill={skill}
           entityId={entityId}
+          isZh={isZh}
+        />
+      )}
+
+      {kind === "file" && filePreview && (
+        <FileInspectorView
+          key={`${entityId}:${attachment.action}:${String(attachment.snapshot?.mtimeMs ?? "")}`}
+          file={filePreview}
+          attachment={attachment}
           isZh={isZh}
         />
       )}

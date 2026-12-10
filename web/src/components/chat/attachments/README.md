@@ -1,6 +1,6 @@
 # Chat Reply Attachments & Inspector Standard
 
-Structured interactive attachments rendered beneath assistant messages in NeoMind Chat (`image`, `device`, `rule`, `transform`, `agent`, `dashboard`, `skill`), together with their unified 3-host detail inspector.
+Structured interactive attachments rendered beneath assistant messages in NeoMind Chat (`image`, `device`, `rule`, `transform`, `agent`, `dashboard`, `skill`, `file`), together with their unified 3-host detail inspector.
 
 ---
 
@@ -18,11 +18,12 @@ Structured interactive attachments rendered beneath assistant messages in NeoMin
 ## 2. Attachment Display Rules (`media` / `card` / `chip`)
 
 - **`media` (`image`)**:
-  - Single image: frameless, aspect-ratio-hugging (`max-h-72 max-w-[min(100%,420px)]`), no double border, no raw UUID footer strip; hover-only translucent download button and meaningful caption.
-  - Multiple images: compact `grid-cols-2 max-w-md` with `h-40 object-cover`.
+  - Single image: frameless, aspect-ratio-hugging (`maxWidth: 520, maxHeight: 300`), no double border, no raw UUID footer strip; hover-only translucent download button and meaningful caption.
+  - Multiple images: full-width count-aware `@container` grid (`2` → `grid-cols-2` `16:10`, `3` → `@[500px]:grid-cols-3` `4:3`, `4+` → `@[560px]:grid-cols-4` `4:3` on wide chat / `2-col` on narrow; default 4 visible with bidirectional expand/collapse).
   - Images already inlined in markdown (`![...](url)`) are automatically deduped on the backend.
 - **`card`** (`created` / `updated` / `executed`):
   - Compact rounded card (`bg-card border-border py-2`), tinted icon box, title, action/status badge, and concise subtitle.
+  - **Unified Dual List Card**: 1 platform entity or 1 file stays a standalone card; **2+ entities** group into a collapsible `Changed resources` (`变更资源`) List Card, and **2+ files** group into a collapsible `Changed files` (`变更文件`) List Card (default 5 visible rows with bidirectional expand/collapse).
   - **No diagonal arrows (`↗`)** on cards or chips.
 - **`chip`** (`queried` / `deleted`):
   - Compact `h-7` (`28px`) pill (`bg-card border-border min-h-0 min-w-0`), icon + title + subtle status dot.
@@ -44,6 +45,7 @@ Always use NeoMind semantic tokens — **never** raw Tailwind palettes (`bg-blue
 | `agent` | `Sparkles` | `text-accent-emerald` |
 | `dashboard` | `LayoutGrid` | `text-accent-indigo` |
 | `skill` | `BookOpen` | — (inspector-only) |
+| `file` | `FileText` | — (inspector-only) |
 
 ---
 

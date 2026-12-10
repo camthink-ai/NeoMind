@@ -97,12 +97,13 @@ describe("MessageAttachments", () => {
     expect(container.querySelector('[data-testid="attachments-media"]')).toBeNull()
   })
 
-  it("collapses cards beyond 3 and chips beyond 6 with expand controls", () => {
-    const cards = Array.from({ length: 5 }, (_, i) =>
+  it("groups 2+ entity cards into a collapsible list card (default 5 rows) and collapses chips beyond 6", () => {
+    const onAttach = vi.fn()
+    const cards = Array.from({ length: 7 }, (_, i) =>
       makeAttachment({
         id: `rule:r${i}`,
         kind: "rule",
-        action: "created",
+        action: i < 2 ? "created" : "updated",
         display: "card",
         entityId: `r${i}`,
         title: `规则 ${i + 1}`,
@@ -121,14 +122,38 @@ describe("MessageAttachments", () => {
 
     render(
       <MemoryRouter>
-        <MessageAttachments attachments={[...cards, ...chips]} />
+        <MessageAttachments attachments={[...cards, ...chips]} onAttachReference={onAttach} />
       </MemoryRouter>
     )
 
-    expect(screen.getAllByTestId("attachment-card-rule")).toHaveLength(3)
+    expect(screen.getByTestId("attachment-entity-list-card")).toBeTruthy()
+    const toggle = screen.getByTestId("attachment-entity-list-toggle")
+    expect(toggle.textContent).toContain("变更资源")
+    expect(toggle.textContent).toContain("7")
+    expect(screen.getByText("2 新建 · 5 修改")).toBeTruthy()
+    expect(screen.getAllByTestId("attachment-card-rule")).toHaveLength(5)
     expect(screen.getAllByTestId("attachment-chip-device")).toHaveLength(6)
 
+    // Inline @ mention works inside grouped Entity List Card
+    fireEvent.click(screen.getByLabelText("引用 规则 1"))
+    expect(onAttach).toHaveBeenCalledWith({
+      type: "rule",
+      id: "r0",
+      label: "规则 1",
+    })
+
+    // Expand 5 -> 7 then collapse back to 5
     fireEvent.click(screen.getByText("展开其余 2 项"))
+    expect(screen.getAllByTestId("attachment-card-rule")).toHaveLength(7)
+    fireEvent.click(screen.getByText("收起"))
+    expect(screen.getAllByTestId("attachment-card-rule")).toHaveLength(5)
+
+    // Collapse & re-expand whole Entity List Card via header toggle
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryAllByTestId("attachment-card-rule")).toHaveLength(0)
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
     expect(screen.getAllByTestId("attachment-card-rule")).toHaveLength(5)
 
     fireEvent.click(screen.getByText("+2"))
@@ -197,6 +222,148 @@ describe("MessageAttachments", () => {
 
     fireEvent.click(cardBtn)
     expect(onInspect).toHaveBeenCalledWith(skillCard)
+  })
+
+  it("renders file cards without an @ mention button and opens inspector on click", () => {
+    const onAttach = vi.fn()
+    const onInspect = vi.fn()
+    const fileCard = makeAttachment({
+      id: "file:widgets/clock.json",
+      kind: "file",
+      action: "created",
+      display: "card",
+      entityId: "widgets/clock.json",
+      title: "clock.json",
+      subtitle: "widgets · 1.2 KB",
+      status: undefined,
+      deepLink: undefined,
+    })
+
+    render(
+      <MemoryRouter>
+        <MessageAttachments
+          attachments={[fileCard]}
+          onAttachReference={onAttach}
+          onInspectAttachment={onInspect}
+        />
+      </MemoryRouter>
+    )
+
+    const cardBtn = screen.getByTestId("attachment-card-file")
+    expect(cardBtn).toBeTruthy()
+    expect(screen.queryByTestId("attachment-file-list-card")).toBeNull()
+    expect(screen.getByText("clock.json")).toBeTruthy()
+    expect(screen.getByText("已创建")).toBeTruthy()
+    expect(screen.getByText("widgets · 1.2 KB")).toBeTruthy()
+    expect(screen.queryByLabelText("引用 clock.json")).toBeNull()
+
+    fireEvent.click(cardBtn)
+    expect(onInspect).toHaveBeenCalledWith(fileCard)
+  })
+
+  it("groups 2+ file attachments into a compact list card with 5-row default collapse", () => {
+    const onInspect = vi.fn()
+    const files: ChatAttachment[] = Array.from({ length: 7 }, (_, i) =>
+      makeAttachment({
+        id: `file:dir-${i}/file-${i}.ts`,
+        kind: "file",
+        action: i < 3 ? "created" : "updated",
+        display: "card",
+        entityId: `dir-${i}/file-${i}.ts`,
+        title: `file-${i}.ts`,
+        subtitle: `dir-${i} · ${(i + 1) * 100} B`,
+        status: undefined,
+        deepLink: undefined,
+        snapshot: {
+          path: `dir-${i}/file-${i}.ts`,
+          size: (i + 1) * 100,
+        },
+      })
+    )
+
+    render(
+      <MemoryRouter>
+        <MessageAttachments
+          attachments={files}
+          onInspectAttachment={onInspect}
+          activeAttachmentId="file:dir-1/file-1.ts"
+        />
+      </MemoryRouter>
+    )
+
+    expect(screen.getByTestId("attachment-file-list-card")).toBeTruthy()
+    const toggleBtn = screen.getByTestId("attachment-file-list-toggle")
+    expect(toggleBtn.textContent).toContain("变更文件")
+    expect(toggleBtn.textContent).toContain("7")
+    expect(screen.getByText("3 新建 · 4 修改")).toBeTruthy()
+    expect(screen.getAllByTestId("attachment-card-file")).toHaveLength(5)
+
+    fireEvent.click(screen.getByText("展开其余 2 个文件"))
+    expect(screen.getAllByTestId("attachment-card-file")).toHaveLength(7)
+
+    fireEvent.click(screen.getByText("file-6.ts"))
+    expect(onInspect).toHaveBeenCalledWith(files[6])
+
+    // Collapse extra rows back to 5
+    fireEvent.click(screen.getByText("收起"))
+    expect(screen.getAllByTestId("attachment-card-file")).toHaveLength(5)
+
+    // Collapse & re-expand the whole list card via header toggle
+    const toggle = screen.getByTestId("attachment-file-list-toggle")
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("false")
+    expect(screen.queryAllByTestId("attachment-card-file")).toHaveLength(0)
+
+    fireEvent.click(toggle)
+    expect(toggle.getAttribute("aria-expanded")).toBe("true")
+    expect(screen.getAllByTestId("attachment-card-file")).toHaveLength(5)
+  })
+
+  it("renders count-aware full-width media grids and supports bidirectional image expand/collapse", () => {
+    const mkImg = (i: number): ChatAttachment =>
+      makeAttachment({
+        id: `image:/api/images/cam-${i}.jpg`,
+        kind: "image",
+        action: "created",
+        display: "media",
+        entityId: undefined,
+        title: `相机 ${i}`,
+        imageUrl: `/api/images/cam-${i}.jpg`,
+      })
+
+    const { rerender } = render(
+      <MemoryRouter>
+        <MessageAttachments attachments={[mkImg(1), mkImg(2)]} />
+      </MemoryRouter>
+    )
+    const grid2 = screen.getByTestId("attachments-media-grid")
+    expect(grid2.className).toContain("grid-cols-2")
+    expect(grid2.className).not.toContain("max-w-md")
+
+    rerender(
+      <MemoryRouter>
+        <MessageAttachments attachments={[mkImg(1), mkImg(2), mkImg(3)]} />
+      </MemoryRouter>
+    )
+    expect(screen.getByTestId("attachments-media-grid").className).toContain("@[500px]:grid-cols-3")
+
+    rerender(
+      <MemoryRouter>
+        <MessageAttachments
+          attachments={[mkImg(1), mkImg(2), mkImg(3), mkImg(4), mkImg(5), mkImg(6)]}
+        />
+      </MemoryRouter>
+    )
+    const grid6 = screen.getByTestId("attachments-media-grid")
+    expect(grid6.className).toContain("@[560px]:grid-cols-4")
+    expect(screen.getAllByRole("img")).toHaveLength(4)
+
+    fireEvent.click(screen.getByText("展开其余 2 张图片"))
+    expect(screen.getAllByRole("img")).toHaveLength(6)
+
+    fireEvent.click(screen.getByText("收起图片"))
+    expect(screen.getAllByRole("img")).toHaveLength(4)
   })
 })
 

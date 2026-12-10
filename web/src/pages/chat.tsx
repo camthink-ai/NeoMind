@@ -34,10 +34,18 @@ import type {
   Message,
 } from "@/types"
 import type { SkillSummary } from "@/types/skill"
-import { applySelectedSkillToSendPayload } from "@/lib/chat/slashSkill"
+import {
+  applySelectedSkillToSendPayload,
+  extractLeadingSkillFromContentNodes,
+} from "@/lib/chat/slashSkill"
+import {
+  getCachedSlashSkillsById,
+  loadSlashSkillsCatalog,
+} from "@/lib/chat/slashSkillCatalog"
 import {
   clearSessionDraft,
   contentNodesToComposerFields,
+  hasPendingDraftForSession,
   loadSessionDraft,
   markDraftForRetry,
   normalizeContentNodes,
@@ -217,7 +225,6 @@ export function ChatPage() {
   const [inspectedAttachment, setInspectedAttachment] = useState<ChatAttachment | null>(null)
   useEffect(() => {
     setInspectedAttachment(null)
-    setSelectedSkill(null)
   }, [urlSessionId, isDesktop])
 
   const handleInspectAttachment = useCallback((att: ChatAttachment) => {
@@ -529,14 +536,17 @@ export function ChatPage() {
     references: [] as ChatReference[],
     nodes: [] as ChatContentNode[],
     images: [] as ChatImage[],
+    selectedSkill: null as SkillSummary | null,
   })
   composerDraftRef.current = {
     input,
     references: chatReferences,
     nodes: chatContentNodes,
     images: attachedImages,
+    selectedSkill,
   }
   const prevDraftSessionRef = useRef<string | null>(null)
+  const suppressDraftSyncRef = useRef(false)
   useEffect(() => {
     // One-time growth bound: nothing deletes drafts of removed sessions.
     pruneSessionDrafts()
@@ -550,62 +560,110 @@ export function ChatPage() {
       // Switching conversations: park the old draft, never inherit it.
       // Ignore a bare "@" left over from peeking at the mention menu.
       const cur = composerDraftRef.current
-      const isBareAtOnly = cur.input.trim() === "@" && cur.references.length === 0
-      if (!isBareAtOnly && (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0)) {
+      const isBareAtOnly = cur.input.trim() === "@" && cur.references.length === 0 && !cur.selectedSkill
+      if (!isBareAtOnly && (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0 || cur.selectedSkill != null)) {
         saveSessionDraft({
           sessionId: prev,
           message: cur.input,
           references: cur.references,
           contentNodes: cur.nodes.length > 0 ? cur.nodes : undefined,
+          selectedSkill: cur.selectedSkill ?? undefined,
           updatedAt: Date.now(),
         })
-      } else if (isBareAtOnly) {
+      } else if (!hasPendingDraftForSession(prev)) {
         clearSessionDraft(prev)
       }
+      suppressDraftSyncRef.current = true
       setInput("")
       setChatReferences([])
       setChatContentNodes([])
+      setSelectedSkill(null)
       setIsCompacting(false)
     }
-    // ?q= onboarding prefill wins over a restored draft.
-    if (searchParams.get("q")) return
+    // ?q= onboarding prefill wins over a restored draft (suppress live-sync so
+    // an existing draft isn't wiped/overwritten unless the user edits/sends).
+    if (searchParams.get("q")) {
+      suppressDraftSyncRef.current = true
+      return
+    }
+    // Do not resurrect an in-flight outgoing send back into the composer when
+    // navigating from /chat -> /chat/:newSessionId before MessageReceived acks.
+    if (hasPendingDraftForSession(target)) return
     const draft = loadSessionDraft(target)
     if (
       !draft ||
-      (!draft.message && draft.references.length === 0) ||
-      (draft.message.trim() === "@" && draft.references.length === 0)
+      (!draft.message && draft.references.length === 0 && !draft.selectedSkill) ||
+      (draft.message.trim() === "@" && draft.references.length === 0 && !draft.selectedSkill)
     ) {
       return
     }
     if (prev !== null) {
       // Switch path: composer was just cleared — always restore.
+      suppressDraftSyncRef.current = true
       setInput(draft.message)
       setChatReferences(draft.references)
       setChatContentNodes(draft.contentNodes ?? [])
+      setSelectedSkill(draft.selectedSkill ?? null)
     } else {
       // Initial mount: never clobber in-progress typing (HMR / late mount).
       const cur = composerDraftRef.current
-      if (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0) return
+      if (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0 || cur.selectedSkill != null) return
+      suppressDraftSyncRef.current = true
       setInput(draft.message)
       setChatReferences(draft.references)
       setChatContentNodes(draft.contentNodes ?? [])
+      setSelectedSkill(draft.selectedSkill ?? null)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [urlSessionId])
-  // Remount across /chat ↔ /chat/:id resets prevDraftSessionRef, so park on
+  // Live-sync draft & selectedSkill into localStorage so page reload preserves them
+  // and dismissing a restored `/` skill immediately clears the stored draft.
+  useEffect(() => {
+    if (suppressDraftSyncRef.current) {
+      suppressDraftSyncRef.current = false
+      return
+    }
+    if (isStreaming || isLoadingSession) return
+    const key = urlSessionId ?? "new"
+    if (prevDraftSessionRef.current !== key) return
+    const isBareAtOnly = input.trim() === "@" && chatReferences.length === 0 && !selectedSkill
+    if (!isBareAtOnly && (input !== "" || chatReferences.length > 0 || chatContentNodes.length > 0 || selectedSkill != null)) {
+      saveSessionDraft({
+        sessionId: key,
+        message: input,
+        references: chatReferences,
+        contentNodes: chatContentNodes.length > 0 ? chatContentNodes : undefined,
+        selectedSkill: selectedSkill ?? undefined,
+        updatedAt: Date.now(),
+      })
+    } else if (
+      input === "" &&
+      chatReferences.length === 0 &&
+      chatContentNodes.length === 0 &&
+      selectedSkill == null &&
+      !hasPendingDraftForSession(key)
+    ) {
+      clearSessionDraft(key)
+    }
+  }, [urlSessionId, input, chatReferences, chatContentNodes, selectedSkill, isStreaming, isLoadingSession])
+  // Remount across /chat ↔ /chat/:id resets prevDraftSessionRef, so park/clear on
   // unmount — same storage keys the switch effect uses.
   useEffect(() => {
     return () => {
       const cur = composerDraftRef.current
-      if (cur.input === "" && cur.references.length === 0 && cur.nodes.length === 0) {
+      const key = prevDraftSessionRef.current ?? urlSessionId ?? "new"
+      if (cur.input === "" && cur.references.length === 0 && cur.nodes.length === 0 && cur.selectedSkill == null) {
+        if (!hasPendingDraftForSession(key)) {
+          clearSessionDraft(key)
+        }
         return
       }
-      const key = prevDraftSessionRef.current ?? urlSessionId ?? "new"
       saveSessionDraft({
         sessionId: key,
         message: cur.input,
         references: cur.references,
         contentNodes: cur.nodes.length > 0 ? cur.nodes : undefined,
+        selectedSkill: cur.selectedSkill ?? undefined,
         updatedAt: Date.now(),
       })
     }
@@ -1025,6 +1083,7 @@ export function ChatPage() {
           message: input,
           references: chatReferences,
           contentNodes: chatContentNodes.length > 0 ? chatContentNodes : undefined,
+          selectedSkill: activeSkill ?? undefined,
           updatedAt: Date.now(),
         })
         toast({ title: t('chat:mention.contentOverLimit'), variant: "destructive" })
@@ -1055,6 +1114,7 @@ export function ChatPage() {
             message: input,
             references: chatReferences,
             contentNodes: chatContentNodes.length > 0 ? chatContentNodes : undefined,
+            selectedSkill: activeSkill ?? undefined,
             updatedAt: Date.now(),
           })
           toast({
@@ -1080,11 +1140,15 @@ export function ChatPage() {
     let targetSessionId = sessionId
     if (isWelcomeMode) {
       const newSessionId = await createSession()
+      if (!sessionUnchangedAfterAwait(draftSession, urlSessionIdRef.current)) {
+        return
+      }
       if (!newSessionId) {
         handleError(new Error('Failed to create session'), { operation: 'Create session', showToast: false })
         return
       }
       targetSessionId = newSessionId
+      clearSessionDraft("new")
       // The remount hint: /chat → /chat/:id is a route CHANGE (full
       // remount) — without it the fresh page shows an idle composer until
       // the pending fetch or first live event lands.
@@ -1131,11 +1195,18 @@ export function ChatPage() {
           references: chatReferences,
           contentNodes: chatContentNodes.length > 0 ? chatContentNodes : undefined,
           images: attachedImages,
-          skill: selectedSkill,
+          selectedSkill,
         }
       : null
 
     if (!isOverrideSend) {
+      composerDraftRef.current = {
+        input: "",
+        references: [],
+        nodes: [],
+        images: [],
+        selectedSkill: null,
+      }
       setInput("")
       setAttachedImages([])
       setChatReferences([])
@@ -1156,11 +1227,12 @@ export function ChatPage() {
         setAttachedImages(draftStash.images)
         setChatReferences(draftStash.references)
         setChatContentNodes(draftStash.contentNodes ?? [])
-        setSelectedSkill(draftStash.skill)
+        setSelectedSkill(draftStash.selectedSkill)
         markDraftForRetry(draftSession, {
           message: draftStash.message,
           references: draftStash.references,
           contentNodes: draftStash.contentNodes,
+          selectedSkill: draftStash.selectedSkill ?? undefined,
         })
       }
       handleError(new Error('No valid session ID'), { operation: 'Send message', showToast: false })
@@ -1186,10 +1258,11 @@ export function ChatPage() {
       authorizeNewOperation,
     )
 
+    const stashSession = targetSessionId || draftSession
     if (!isOverrideSend && draftStash) {
       // Keep draft by request id until server MessageReceived — local
       // ws.send / queue success is NOT a receive-ack.
-      stashPendingDraft(requestId, draftSession, draftStash)
+      stashPendingDraft(requestId, stashSession, draftStash)
     }
     if (!wireOk) {
       // beginTurn already armed the stream machine — reach a terminal
@@ -1205,7 +1278,7 @@ export function ChatPage() {
         setAttachedImages(draftStash.images)
         setChatReferences(draftStash.references)
         setChatContentNodes(draftStash.contentNodes ?? [])
-        setSelectedSkill(draftStash.skill)
+        setSelectedSkill(draftStash.selectedSkill)
       }
       toast({ title: t('chat:errors.sendMessage'), variant: "destructive" })
     } else {
@@ -1236,12 +1309,14 @@ export function ChatPage() {
                 references: live.references,
                 contentNodes: live.nodes,
                 images: live.images,
+                selectedSkill: live.selectedSkill,
               })
             ) {
               setInput(restored.message)
               setAttachedImages(restored.images ?? [])
               setChatReferences(restored.references)
               setChatContentNodes(restored.contentNodes ?? [])
+              setSelectedSkill(restored.selectedSkill ?? null)
             }
           }
         }
@@ -1344,7 +1419,10 @@ export function ChatPage() {
   useEffect(() => {
     const q = searchParams.get("q")
     if (q) {
-      setInput(q)
+      if (composerDraftRef.current.input !== q) {
+        suppressDraftSyncRef.current = true
+        setInput(q)
+      }
       setSearchParams({}, { replace: true })
       inputRef.current?.focus()
     }
@@ -1524,30 +1602,43 @@ export function ChatPage() {
     }
   }
 
-  /** History “fill composer” — restores ordered contentNodes for resend. */
+  /** History “fill composer” — restores ordered contentNodes & single-shot skill for resend. */
   const handleReuseUserMessage = useCallback((message: Message) => {
     const nodes =
       normalizeContentNodes(message.contentNodes) ??
       (message.content ? [{ kind: "text" as const, text: message.content }] : [])
-    const fields = contentNodesToComposerFields(nodes)
-    setInput(fields.message)
-    setChatReferences(fields.references)
-    setChatContentNodes(fields.contentNodes)
-    setInvalidRefs({})
-    const draftSession = sessionId || "new"
-    saveSessionDraft({
-      sessionId: draftSession,
-      message: fields.message,
-      references: fields.references,
-      contentNodes: fields.contentNodes,
-      updatedAt: Date.now(),
-    })
-    // Focus TipTap ProseMirror when present; fall back to legacy textarea.
-    requestAnimationFrame(() => {
-      const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
-      if (pm) pm.focus()
-      else inputRef.current?.focus()
-    })
+
+    const applyFields = (skillsById: ReadonlyMap<string, SkillSummary>) => {
+      const extracted = extractLeadingSkillFromContentNodes(nodes, skillsById)
+      const fields = contentNodesToComposerFields(extracted.nodes)
+      setInput(fields.message)
+      setChatReferences(fields.references)
+      setChatContentNodes(fields.contentNodes)
+      setSelectedSkill(extracted.skill)
+      setInvalidRefs({})
+      const draftSession = sessionId || "new"
+      saveSessionDraft({
+        sessionId: draftSession,
+        message: fields.message,
+        references: fields.references,
+        contentNodes: fields.contentNodes,
+        selectedSkill: extracted.skill ?? undefined,
+        updatedAt: Date.now(),
+      })
+      // Focus TipTap ProseMirror when present; fall back to legacy textarea.
+      requestAnimationFrame(() => {
+        const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
+        if (pm) pm.focus()
+        else inputRef.current?.focus()
+      })
+    }
+
+    const cached = getCachedSlashSkillsById()
+    if (cached.size === 0 && nodes[0]?.kind === "text" && nodes[0].text.trimStart().startsWith("/")) {
+      void loadSlashSkillsCatalog().then(() => applyFields(getCachedSlashSkillsById()))
+      return
+    }
+    applyFields(cached)
   }, [sessionId])
 
   // Append an entity reference from a reply attachment card/chip into the
@@ -1582,6 +1673,7 @@ export function ChatPage() {
       message: fields.message,
       references: fields.references,
       contentNodes: fields.contentNodes,
+      selectedSkill: composerDraftRef.current.selectedSkill ?? undefined,
       updatedAt: Date.now(),
     })
     requestAnimationFrame(() => {

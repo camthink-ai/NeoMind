@@ -3,10 +3,12 @@ import type { SkillSummary } from '@/types/skill'
 import {
   applySelectedSkillToSendPayload,
   buildCreateSkillStarterPrompt,
+  extractLeadingSkillFromContentNodes,
   filterSlashSkills,
   filterSlashSkillsByOrigin,
   matchesCreateSkillAction,
   parseLeadingSlashQuery,
+  parseLeadingSlashSkillPrefix,
   sortSlashSkills,
 } from '../slashSkill'
 
@@ -45,9 +47,10 @@ describe('parseLeadingSlashQuery', () => {
     expect(parseLeadingSlashQuery('/daily extra args', false, false)).toBeNull()
   })
 
-  it('returns null when references or a selected skill already exist', () => {
+  it('returns null when references already exist, but allows switching when a skill is selected', () => {
     expect(parseLeadingSlashQuery('/daily', true, false)).toBeNull()
-    expect(parseLeadingSlashQuery('/daily', false, true)).toBeNull()
+    expect(parseLeadingSlashQuery('/daily', false, true)).toBe('daily')
+    expect(parseLeadingSlashQuery('/', false, true)).toBe('')
   })
 })
 
@@ -172,5 +175,90 @@ describe('applySelectedSkillToSendPayload', () => {
     })
     expect(out.message).toBe('/daily-inspection 请按「每日巡检指南」技能执行')
     expect(out.contentNodes).toBeUndefined()
+  })
+})
+
+describe('parseLeadingSlashSkillPrefix & extractLeadingSkillFromContentNodes', () => {
+  const daily = makeSkill()
+  const skillsById = new Map<string, SkillSummary>([[daily.id, daily]])
+
+  it('parses leading /skill-id tokens and rejects filesystem paths', () => {
+    expect(parseLeadingSlashSkillPrefix('/daily-inspection 检查离线设备')).toEqual({
+      skillId: 'daily-inspection',
+      rest: '检查离线设备',
+    })
+    expect(parseLeadingSlashSkillPrefix('  /daily-inspection')).toEqual({
+      skillId: 'daily-inspection',
+      rest: '',
+    })
+    expect(parseLeadingSlashSkillPrefix('/Users/a/b.png')).toBeNull()
+    expect(parseLeadingSlashSkillPrefix('/api/devices')).toBeNull()
+    expect(parseLeadingSlashSkillPrefix('检查 /daily-inspection')).toBeNull()
+  })
+
+  it('extracts skill binding and strips prefix from plain, mention, and default-trigger nodes', () => {
+    // Plain text
+    expect(
+      extractLeadingSkillFromContentNodes(
+        [{ kind: 'text', text: '/daily-inspection 检查离线设备' }],
+        skillsById,
+      ),
+    ).toEqual({
+      skill: daily,
+      nodes: [{ kind: 'text', text: '检查离线设备' }],
+    })
+
+    // @reference preserved after stripping prefix
+    expect(
+      extractLeadingSkillFromContentNodes(
+        [
+          { kind: 'text', text: '/daily-inspection ' },
+          {
+            kind: 'reference',
+            type: 'device',
+            id: 'dev-1',
+            labelSnapshot: '温室传感器',
+          },
+          { kind: 'text', text: ' 异常' },
+        ],
+        skillsById,
+      ),
+    ).toEqual({
+      skill: daily,
+      nodes: [
+        {
+          kind: 'reference',
+          type: 'device',
+          id: 'dev-1',
+          labelSnapshot: '温室传感器',
+        },
+        { kind: 'text', text: ' 异常' },
+      ],
+    })
+
+    // Default synthesized prompt restores empty input + skill pill
+    expect(
+      extractLeadingSkillFromContentNodes(
+        [{ kind: 'text', text: '/daily-inspection 请按「每日巡检指南」技能执行' }],
+        skillsById,
+      ),
+    ).toEqual({
+      skill: daily,
+      nodes: [],
+    })
+
+    // Unknown /foo leaves nodes unchanged and returns null skill
+    const unknownNodes = [{ kind: 'text' as const, text: '/unknown-cmd hello' }]
+    expect(extractLeadingSkillFromContentNodes(unknownNodes, skillsById)).toEqual({
+      skill: null,
+      nodes: unknownNodes,
+    })
+
+    // Path leaves nodes unchanged
+    const pathNodes = [{ kind: 'text' as const, text: '/Users/a/b hello' }]
+    expect(extractLeadingSkillFromContentNodes(pathNodes, skillsById)).toEqual({
+      skill: null,
+      nodes: pathNodes,
+    })
   })
 })

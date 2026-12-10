@@ -210,6 +210,9 @@ export function useChatStream(options: UseChatStreamOptions) {
   const streamStartRef = useRef<number | null>(null)
   const streamingMessageIdRef = useRef<string | null>(null)
   const isStreamingRef = useRef(false)
+  const roundHadToolCallRef = useRef(false)
+  const restoredThinkingFloorRef = useRef(0)
+  const hadLiveDeltaSinceRestoreRef = useRef(false)
   // Accumulator-continuity flag: set by every hardReset/restore, cleared by
   // beginTurn. When an `end` arrives with this set, the assembled result is
   // missing whatever streamed before the reset — the view must take the
@@ -260,6 +263,9 @@ export function useChatStream(options: UseChatStreamOptions) {
     streamStartRef.current = null
     streamingMessageIdRef.current = null
     isStreamingRef.current = false
+    roundHadToolCallRef.current = false
+    restoredThinkingFloorRef.current = 0
+    hadLiveDeltaSinceRestoreRef.current = false
     setIsStreaming(false)
     setHasReceivedEvent(false)
     setStreamingMessageId(null)
@@ -353,6 +359,8 @@ export function useChatStream(options: UseChatStreamOptions) {
     // re-adding a full copy per round (the compounding-doubling bug).
     thinkingAccRef.current = ""
     accRef.current.thinking = thinking
+    restoredThinkingFloorRef.current = thinking.length
+    hadLiveDeltaSinceRestoreRef.current = false
     if (extras?.toolCalls) {
       accRef.current.toolCalls = [...extras.toolCalls]
       setStreamingToolCalls([...extras.toolCalls])
@@ -361,6 +369,13 @@ export function useChatStream(options: UseChatStreamOptions) {
       roundContentsAccRef.current = { ...extras.roundContents }
       setRoundContents({ ...extras.roundContents })
     }
+    const restoredRound =
+      extras?.currentRound && extras.currentRound > 0
+        ? extras.currentRound
+        : currentRoundRef.current
+    roundHadToolCallRef.current = (extras?.toolCalls ?? []).some(
+      tc => (tc.round ?? 1) === restoredRound,
+    )
     // Resume into the SERVER's round: without this the counter stayed at 1
     // and the next intermediate_end wrote round N's narration into the
     // round-1 slot, clobbering the recovered round 1.
@@ -392,6 +407,9 @@ export function useChatStream(options: UseChatStreamOptions) {
   ) => {
     const localCalls = accRef.current.toolCalls.length
     const snapCalls = extras?.toolCalls?.length ?? 0
+    const snapRound = extras?.currentRound ?? 1
+    const snapRoundCount = Object.keys(extras?.roundContents ?? {}).length
+    const localRoundCount = Object.keys(roundContentsAccRef.current).length
     // Thinking must compare against the ACCUMULATED total (completed rounds
     // + current round): the server snapshot carries the whole turn's
     // thinking, and after a round boundary the current-round slot alone is
@@ -402,7 +420,13 @@ export function useChatStream(options: UseChatStreamOptions) {
     if (
       content.length > accRef.current.content.length ||
       thinking.length > localThinkingLen ||
-      snapCalls > localCalls
+      snapCalls > localCalls ||
+      snapRound > currentRoundRef.current ||
+      snapRoundCount > localRoundCount ||
+      (interruptedRef.current &&
+        !hadLiveDeltaSinceRestoreRef.current &&
+        content.length > 0 &&
+        !accRef.current.content.startsWith(content))
     ) {
       restore(content, thinking, extras)
     }
@@ -494,18 +518,22 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "Thinking":
         markStreamStart()
+        hadLiveDeltaSinceRestoreRef.current = true
         accRef.current.thinking += data.content || ""
         scheduleFlush()
         break
 
       case "Content":
         markStreamStart()
+        hadLiveDeltaSinceRestoreRef.current = true
         accRef.current.content += data.content || ""
         scheduleFlush()
         break
 
       case "ToolCallStart": {
         markStreamStart()
+        hadLiveDeltaSinceRestoreRef.current = true
+        roundHadToolCallRef.current = true
         const toolCall = {
           id: generateId(),
           name: data.tool,
@@ -520,6 +548,8 @@ export function useChatStream(options: UseChatStreamOptions) {
       }
 
       case "ToolCallEnd": {
+        hadLiveDeltaSinceRestoreRef.current = true
+        roundHadToolCallRef.current = true
         const updated = [...accRef.current.toolCalls]
         const idx = updated.findIndex(tc => tc.name === data.tool && tc.result === null)
         if (idx !== -1) {
@@ -541,11 +571,20 @@ export function useChatStream(options: UseChatStreamOptions) {
         if (data.transient) {
           // Transient forced-retry boundary: discard buffered bare-promise prose
           // so it does not appear in roundContents or the restored assistant bubble.
+          // If tools already ran in this round (forced tool-phase summary), keep
+          // the round's thinking visible live to match persisted final_msg.thinking.
           accRef.current.content = ""
-          accRef.current.thinking = ""
+          if (!roundHadToolCallRef.current) {
+            accRef.current.thinking =
+              restoredThinkingFloorRef.current > 0
+                ? accRef.current.thinking.slice(0, restoredThinkingFloorRef.current)
+                : ""
+          }
           flushNow(epochRef.current)
           break
         }
+        roundHadToolCallRef.current = false
+        restoredThinkingFloorRef.current = 0
         if (accRef.current.content) {
           roundContentsAccRef.current[currentRoundRef.current] = accRef.current.content
         }

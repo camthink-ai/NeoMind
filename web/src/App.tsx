@@ -650,7 +650,7 @@ function App() {
                       id="main-scroll-container"
                     >
                     <ErrorBoundary>
-                    <div key={location.pathname.split('/')[1] || 'root'} className="animate-page-enter w-full h-full overflow-hidden">
+                    <div key={location.pathname.split('/')[1] || 'chat'} className="animate-page-enter w-full h-full overflow-hidden">
                     <Routes>
                       <Route path="/" element={<ChatPage />} />
                       <Route path="/chat" element={<ChatPage />} />

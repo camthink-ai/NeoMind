@@ -12,9 +12,29 @@ export type ChatContentNode =
 
 export const CHAT_CONTENT_VERSION_V1 = 1 as const
 
-export type ChatAttachmentKind = 'image' | 'device' | 'rule' | 'transform' | 'agent' | 'dashboard' | 'skill'
+export type ChatAttachmentKind = 'image' | 'device' | 'rule' | 'transform' | 'agent' | 'dashboard' | 'skill' | 'file'
 export type ChatAttachmentAction = 'queried' | 'created' | 'updated' | 'executed' | 'deleted'
 export type ChatAttachmentDisplay = 'media' | 'card' | 'chip'
+
+export interface ChatFileEditSnippet {
+  oldString: string
+  newString: string
+}
+
+export interface ChatFilePreview {
+  path: string
+  fileName: string
+  extension?: string | null
+  language?: string | null
+  mimeType: string
+  size: number
+  mtimeMs: number
+  lineCount?: number | null
+  isBinary: boolean
+  truncated: boolean
+  maxPreviewBytes: number
+  content?: string | null
+}
 
 export interface ChatAttachmentStatus {
   label: string

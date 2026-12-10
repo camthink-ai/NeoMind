@@ -3,6 +3,7 @@
  * Caps mirror the backend (`neomind_api::handlers::chat_refs`).
  */
 import type { ChatContentNode, ChatReference, ClientChatMessage } from "@/types"
+import type { SkillSummary } from "@/types/skill"
 import { CHAT_CONTENT_VERSION_V1 } from "@/types"
 import {
   MAX_LABEL_CHARS,
@@ -260,6 +261,7 @@ export interface SessionChatDraft {
   message: string
   references: ChatReference[]
   contentNodes?: ChatContentNode[]
+  selectedSkill?: SkillSummary | null
   updatedAt: number
 }
 
@@ -347,6 +349,7 @@ export type PendingDraftStash = {
   references: ChatReference[]
   contentNodes?: ChatContentNode[]
   images?: import("@/types").ChatImage[]
+  selectedSkill?: SkillSummary | null
 }
 
 type PendingDraftEntry = {
@@ -371,7 +374,21 @@ export function stashPendingDraft(
     message: stash.message,
     references: stash.references,
     contentNodes: stash.contentNodes,
+    selectedSkill: stash.selectedSkill ?? undefined,
   })
+}
+
+/**
+ * Whether an in-flight `stashPendingDraft` entry currently exists for `sessionId`.
+ * Composer clear/sync/unmount handlers use this so they never delete a pending
+ * retry draft from `localStorage` before the server `MessageReceived` ack lands.
+ */
+export function hasPendingDraftForSession(sessionId: string): boolean {
+  const target = sessionId || "new"
+  for (const entry of pendingDraftByRequestId.values()) {
+    if ((entry.sessionId || "new") === target) return true
+  }
+  return false
 }
 
 /**
@@ -397,6 +414,7 @@ export function settlePendingDraft(
     message: entry.stash.message,
     references: entry.stash.references,
     contentNodes: entry.stash.contentNodes,
+    selectedSkill: entry.stash.selectedSkill ?? undefined,
   })
   return { sessionId: entry.sessionId, ...entry.stash }
 }
@@ -414,6 +432,7 @@ export function canHydrateDraftIntoEditor(
     references: ChatReference[]
     contentNodes?: ChatContentNode[]
     images?: import("@/types").ChatImage[]
+    selectedSkill?: SkillSummary | null
   },
 ): boolean {
   const current = currentSessionId || "new"
@@ -422,6 +441,7 @@ export function canHydrateDraftIntoEditor(
   if (editor.references.length > 0) return false
   if (editor.contentNodes && editor.contentNodes.length > 0) return false
   if (editor.images && editor.images.length > 0) return false
+  if (editor.selectedSkill) return false
   return true
 }
 

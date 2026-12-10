@@ -31,14 +31,24 @@ import {
 } from "@/store/selectors"
 import { useToast } from "@/hooks/use-toast"
 import type { SkillSummary } from "@/types/skill"
-import { applySelectedSkillToSendPayload } from "@/lib/chat/slashSkill"
+import {
+  applySelectedSkillToSendPayload,
+  extractLeadingSkillFromContentNodes,
+} from "@/lib/chat/slashSkill"
+import {
+  getCachedSlashSkillsById,
+  loadSlashSkillsCatalog,
+  seedSlashSkillsCatalog,
+} from "@/lib/chat/slashSkillCatalog"
 import { pickPageAssistant, panelSessionKey, profileFingerprint, readStoredPanelSession, writeStoredPanelSession } from "./pageAssistant"
 import { useLocation } from "react-router-dom"
 import { ChatMessages } from "./ChatMessages"
 import { ChatComposer } from "./ChatComposer"
 import { ContextActionStatus, type ContextActionState } from "./ContextActionStatus"
 import {
+  clearSessionDraft,
   contentNodesToComposerFields,
+  hasPendingDraftForSession,
   loadSessionDraft,
   markDraftForRetry,
   normalizeContentNodes,
@@ -253,6 +263,8 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   const [panelReferences, setPanelReferences] = useState<ChatReference[]>([])
   const [panelContentNodes, setPanelContentNodes] = useState<ChatContentNode[]>([])
   const [selectedSkill, setSelectedSkill] = useState<SkillSummary | null>(null)
+  const panelDraftSessionRef = useRef<string | null>(null)
+  const suppressPanelDraftSyncRef = useRef(false)
   /** Latest composer state — the page-change draft restore reads it without
    *  re-running on every keystroke (E15). */
   const panelComposerRef = useRef({
@@ -260,12 +272,14 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     references: panelReferences,
     nodes: panelContentNodes,
     images: attachedImages,
+    selectedSkill,
   })
   panelComposerRef.current = {
     input,
     references: panelReferences,
     nodes: panelContentNodes,
     images: attachedImages,
+    selectedSkill,
   }
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const editorHostRef = useRef<HTMLElement | null>(null)
@@ -469,6 +483,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       const result = await api.createSession(cfg)
       if (result?.sessionId) {
         panelSessionIdRef.current = result.sessionId
+        panelDraftSessionRef.current = result.sessionId
         setContextTokens(null)
         filterSessionIdRef.current = result.sessionId
         writeStoredPanelSession(currentPageKeyRef.current, result.sessionId, profileFingerprint(baseAssistant))
@@ -493,10 +508,38 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     currentPageKeyRef.current = pageKey
     matchedSkillIdsRef.current = []
 
+    // Park previous page's draft before switching away.
+    const prevDraftSession = panelDraftSessionRef.current
+    if (prevDraftSession) {
+      const cur = panelComposerRef.current
+      const isBareAtOnly = cur.input.trim() === "@" && cur.references.length === 0 && !cur.selectedSkill
+      if (!isBareAtOnly && (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0 || cur.selectedSkill != null)) {
+        saveSessionDraft({
+          sessionId: prevDraftSession,
+          message: cur.input,
+          references: cur.references,
+          contentNodes: cur.nodes.length > 0 ? cur.nodes : undefined,
+          selectedSkill: cur.selectedSkill ?? undefined,
+          updatedAt: Date.now(),
+        })
+      } else if (!hasPendingDraftForSession(prevDraftSession)) {
+        clearSessionDraft(prevDraftSession)
+      }
+    }
+
     // Reset transient state from the previous page's conversation —
     // including a resumed poll: keyed to the OLD page's session, it would
     // re-inject that conversation's content into the new page's panel.
     panelSessionIdRef.current = null
+    panelDraftSessionRef.current = null
+    suppressPanelDraftSyncRef.current = true
+    panelComposerRef.current = {
+      input: "",
+      references: [],
+      nodes: [],
+      images: [],
+      selectedSkill: null,
+    }
         setContextTokens(null)
     sendEpochRef.current += 1
     sendInProgressRef.current = false
@@ -506,6 +549,9 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     setPanelMessages([])
     setIsCompacting(false)
     setContextAction(null)
+    setInput("")
+    setPanelReferences([])
+    setPanelContentNodes([])
     setSelectedSkill(null)
     setIsHistoryLoading(true)
     setResumedPendingPanel(null)
@@ -523,24 +569,34 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     // The poll guard only cleared the key, never the restored stream state.
     let initCancelled = false
     const persistedId = readStoredPanelSession(pageKey, sessionFingerprint)
+    panelDraftSessionRef.current = persistedId ?? null
     if (persistedId) {
       // Draft lifecycle (E15): entering this page's conversation with an
       // EMPTY composer restores its persisted draft (failed-send / refresh
       // recovery). In-progress typing is never clobbered; a successful send
       // clears the key (handleSend).
       const cur = panelComposerRef.current
-      if (cur.input === "" && cur.references.length === 0 && cur.nodes.length === 0) {
+      if (
+        !hasPendingDraftForSession(persistedId) &&
+        cur.input === "" &&
+        cur.references.length === 0 &&
+        cur.nodes.length === 0 &&
+        cur.selectedSkill == null
+      ) {
         const draft = loadSessionDraft(persistedId)
-        if (draft && (draft.message || draft.references.length > 0)) {
+        if (draft && (draft.message || draft.references.length > 0 || draft.selectedSkill)) {
+          suppressPanelDraftSyncRef.current = true
           setInput(draft.message)
           setPanelReferences(draft.references)
           setPanelContentNodes(draft.contentNodes ?? [])
+          setSelectedSkill(draft.selectedSkill ?? null)
         }
       }
       // Load history for this page's persisted session
       api.getSessionHistory(persistedId, undefined, { skipErrorToast: true }).then(result => {
         if (initCancelled) return
         panelSessionIdRef.current = persistedId
+        panelDraftSessionRef.current = persistedId
         setContextTokens(null)
         filterSessionIdRef.current = persistedId
         ws.setSessionId(persistedId)
@@ -570,6 +626,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         // Session no longer exists — clear the bucket; a fresh one (with the
         // page profile) is created lazily on first send.
         localStorage.removeItem(panelSessionKey(pageKey))
+        panelDraftSessionRef.current = null
         setIsHistoryLoading(false)
       })
     } else {
@@ -581,11 +638,44 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     if (assistant && assistant.skillKeywords.length > 0) {
       api.listSkills(1, 100).then(res => {
         if (initCancelled) return
-        matchedSkillIdsRef.current = matchSkills(res.skills || [], assistant.skillKeywords)
+        const skills = res.skills || []
+        seedSlashSkillsCatalog(skills)
+        matchedSkillIdsRef.current = matchSkills(skills, assistant.skillKeywords)
       }).catch(() => { /* skills stay unpinned */ })
     }
     return () => { initCancelled = true }
   }, [pageKey, sessionFingerprint]) // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Live-sync panel composer draft & selectedSkill into localStorage so refresh
+  // preserves them and dismissing a restored `/` skill clears the stored draft.
+  useEffect(() => {
+    if (suppressPanelDraftSyncRef.current) {
+      suppressPanelDraftSyncRef.current = false
+      return
+    }
+    if (isStreaming || isHistoryLoading) return
+    const key = panelSessionIdRef.current ?? panelDraftSessionRef.current
+    if (!key) return
+    const isBareAtOnly = input.trim() === "@" && panelReferences.length === 0 && !selectedSkill
+    if (!isBareAtOnly && (input !== "" || panelReferences.length > 0 || panelContentNodes.length > 0 || selectedSkill != null)) {
+      saveSessionDraft({
+        sessionId: key,
+        message: input,
+        references: panelReferences,
+        contentNodes: panelContentNodes.length > 0 ? panelContentNodes : undefined,
+        selectedSkill: selectedSkill ?? undefined,
+        updatedAt: Date.now(),
+      })
+    } else if (
+      input === "" &&
+      panelReferences.length === 0 &&
+      panelContentNodes.length === 0 &&
+      selectedSkill == null &&
+      !hasPendingDraftForSession(key)
+    ) {
+      clearSessionDraft(key)
+    }
+  }, [pageKey, input, panelReferences, panelContentNodes, selectedSkill, isStreaming, isHistoryLoading])
 
   // Consume attachments/prompts queued when opening the panel from another view
   // (e.g., Dashboard toolbar "Send to AI" screenshot). Runs after page-init so
@@ -621,14 +711,44 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
   // New conversation handler — resets the CURRENT page's bucket
   const handleNewConversation = useCallback(async () => {
     if (isStreaming || isCompacting || sendInProgressRef.current) return
+    const prevSession = panelSessionIdRef.current ?? panelDraftSessionRef.current
+    if (prevSession) {
+      const cur = panelComposerRef.current
+      const isBareAtOnly = cur.input.trim() === "@" && cur.references.length === 0 && !cur.selectedSkill
+      if (!isBareAtOnly && (cur.input !== "" || cur.references.length > 0 || cur.nodes.length > 0 || cur.selectedSkill != null)) {
+        saveSessionDraft({
+          sessionId: prevSession,
+          message: cur.input,
+          references: cur.references,
+          contentNodes: cur.nodes.length > 0 ? cur.nodes : undefined,
+          selectedSkill: cur.selectedSkill ?? undefined,
+          updatedAt: Date.now(),
+        })
+      } else if (!hasPendingDraftForSession(prevSession)) {
+        clearSessionDraft(prevSession)
+      }
+    }
     localStorage.removeItem(panelSessionKey(currentPageKeyRef.current))
     panelSessionIdRef.current = null
-        setContextTokens(null)
+    panelDraftSessionRef.current = null
+    suppressPanelDraftSyncRef.current = true
+    panelComposerRef.current = {
+      input: "",
+      references: [],
+      nodes: [],
+      images: [],
+      selectedSkill: null,
+    }
+    setContextTokens(null)
     isPinnedRef.current = true
     setShowScrollPill(false)
     setPanelMessages([])
     setIsCompacting(false)
     setContextAction(null)
+    setInput("")
+    setPanelReferences([])
+    setPanelContentNodes([])
+    setAttachedImages([])
     setSelectedSkill(null)
     hardReset()
     await createPanelSession()
@@ -800,6 +920,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
             message: input,
             references: panelReferences,
             contentNodes: panelContentNodes.length > 0 ? panelContentNodes : undefined,
+            selectedSkill: activeSkill ?? undefined,
             updatedAt: Date.now(),
           })
         }
@@ -849,10 +970,17 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           references: panelReferences,
           contentNodes: panelContentNodes.length > 0 ? panelContentNodes : undefined,
           images: attachedImages,
-          skill: selectedSkill,
+          selectedSkill,
         }
       : null
     if (!isOverrideSend) {
+      panelComposerRef.current = {
+        input: "",
+        references: [],
+        nodes: [],
+        images: [],
+        selectedSkill: null,
+      }
       setAttachedImages([])
       setInput("")
       setPanelReferences([])
@@ -876,12 +1004,13 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         setAttachedImages(draftStash.images)
         setPanelReferences(draftStash.references)
         setPanelContentNodes(draftStash.contentNodes ?? [])
-        setSelectedSkill(draftStash.skill)
+        setSelectedSkill(draftStash.selectedSkill)
         if (draftSession) {
           markDraftForRetry(draftSession, {
             message: draftStash.message,
             references: draftStash.references,
             contentNodes: draftStash.contentNodes,
+            selectedSkill: draftStash.selectedSkill ?? undefined,
           })
         }
       }
@@ -916,10 +1045,11 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       sentContentNodes,
       authorizeNewOperation,
     )
-    const hasDraftStash = Boolean(!isOverrideSend && draftStash && draftSession)
-    if (hasDraftStash && draftStash && draftSession) {
+    const stashSession = sessionId || draftSession
+    const hasDraftStash = Boolean(!isOverrideSend && draftStash && stashSession)
+    if (hasDraftStash && draftStash && stashSession) {
       // Keep draft by request id until server MessageReceived.
-      stashPendingDraft(requestId, draftSession, draftStash)
+      stashPendingDraft(requestId, stashSession, draftStash)
     }
     if (!wireOk) {
       // beginTurn already armed streaming — terminal-reset even for override sends
@@ -932,7 +1062,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         setAttachedImages(draftStash.images)
         setPanelReferences(draftStash.references)
         setPanelContentNodes(draftStash.contentNodes ?? [])
-        setSelectedSkill(draftStash.skill)
+        setSelectedSkill(draftStash.selectedSkill)
       }
       setSendPhase("idle")
       sendInProgressRef.current = false
@@ -946,37 +1076,34 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
         }
         return
       }
-      // rejected / timeout / queue_drop: always leave a terminal UI state.
+      // rejected / timeout / queue_drop: settle draft for persistence before
+      // bailing on page switches so a newer page's turn is never aborted.
+      ws.dropPendingByRequestId(requestId)
+      const restored = hasDraftStash ? settlePendingDraft(requestId, "failed") : null
+      if (sendEpoch !== sendEpochRef.current) return
       hardReset()
       setSendPhase("idle")
       sendInProgressRef.current = false
-      ws.dropPendingByRequestId(requestId)
-      if (hasDraftStash) {
-        const restored = settlePendingDraft(requestId, "failed")
-        if (restored) {
-          const live = panelComposerRef.current
-          const currentSession = panelSessionIdRef.current
-          const mayHydrate =
-            currentSession != null &&
-            canHydrateDraftIntoEditor(restored.sessionId, currentSession, {
-              message: live.input,
-              references: live.references,
-              contentNodes: live.nodes,
-              images: live.images,
-            })
-          if (mayHydrate) {
-            setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
-            setInput(restored.message)
-            setAttachedImages(restored.images ?? [])
-            setPanelReferences(restored.references)
-            setPanelContentNodes(restored.contentNodes ?? [])
-            if (draftStash?.skill) {
-              setSelectedSkill(draftStash.skill)
-            }
-          }
+      setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
+      if (restored) {
+        const live = panelComposerRef.current
+        const currentSession = panelSessionIdRef.current
+        const mayHydrate =
+          currentSession != null &&
+          canHydrateDraftIntoEditor(restored.sessionId, currentSession, {
+            message: live.input,
+            references: live.references,
+            contentNodes: live.nodes,
+            images: live.images,
+            selectedSkill: live.selectedSkill,
+          })
+        if (mayHydrate) {
+          setInput(restored.message)
+          setAttachedImages(restored.images ?? [])
+          setPanelReferences(restored.references)
+          setPanelContentNodes(restored.contentNodes ?? [])
+          setSelectedSkill(restored.selectedSkill ?? null)
         }
-      } else {
-        setPanelMessages(prev => prev.filter(message => message.id !== pendingUserMessageId))
       }
       const isCompactingReject =
         ack.status === "rejected" && ack.reason === "session_compacting"
@@ -1282,28 +1409,41 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
                 const nodes =
                   normalizeContentNodes(message.contentNodes) ??
                   (message.content ? [{ kind: "text" as const, text: message.content }] : [])
-                const fields = contentNodesToComposerFields(nodes)
-                setInput(fields.message)
-                setPanelReferences(fields.references)
-                setPanelContentNodes(fields.contentNodes)
-                // Draft persistence is session-scoped by design — the panel
-                // never writes the shared welcome-mode "new" bucket (chat
-                // welcome restore reads it; a panel reuse draft surfacing
-                // there would be cross-context bleed). Skip when sessionless.
-                if (panelSessionIdRef.current) {
-                  saveSessionDraft({
-                    sessionId: panelSessionIdRef.current,
-                    message: fields.message,
-                    references: fields.references,
-                    contentNodes: fields.contentNodes,
-                    updatedAt: Date.now(),
+
+                const applyFields = (skillsById: ReadonlyMap<string, SkillSummary>) => {
+                  const extracted = extractLeadingSkillFromContentNodes(nodes, skillsById)
+                  const fields = contentNodesToComposerFields(extracted.nodes)
+                  setInput(fields.message)
+                  setPanelReferences(fields.references)
+                  setPanelContentNodes(fields.contentNodes)
+                  setSelectedSkill(extracted.skill)
+                  // Draft persistence is session-scoped by design — the panel
+                  // never writes the shared welcome-mode "new" bucket (chat
+                  // welcome restore reads it; a panel reuse draft surfacing
+                  // there would be cross-context bleed). Skip when sessionless.
+                  if (panelSessionIdRef.current) {
+                    saveSessionDraft({
+                      sessionId: panelSessionIdRef.current,
+                      message: fields.message,
+                      references: fields.references,
+                      contentNodes: fields.contentNodes,
+                      selectedSkill: extracted.skill ?? undefined,
+                      updatedAt: Date.now(),
+                    })
+                  }
+                  requestAnimationFrame(() => {
+                    const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
+                    if (pm) pm.focus()
+                    else inputRef.current?.focus()
                   })
                 }
-                requestAnimationFrame(() => {
-                  const pm = editorHostRef.current?.querySelector<HTMLElement>(".ProseMirror")
-                  if (pm) pm.focus()
-                  else inputRef.current?.focus()
-                })
+
+                const cached = getCachedSlashSkillsById()
+                if (cached.size === 0 && nodes[0]?.kind === "text" && nodes[0].text.trimStart().startsWith("/")) {
+                  void loadSlashSkillsCatalog().then(() => applyFields(getCachedSlashSkillsById()))
+                  return
+                }
+                applyFields(cached)
               }}
               onAttachReference={(ref) => {
                 const cur = panelComposerRef.current
@@ -1334,6 +1474,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
                     message: fields.message,
                     references: fields.references,
                     contentNodes: fields.contentNodes,
+                    selectedSkill: panelComposerRef.current.selectedSkill ?? undefined,
                     updatedAt: Date.now(),
                   })
                 }

@@ -11,6 +11,7 @@ import {
   composerReplaceTextOnly,
   contentNodesHaveReferences,
   contentNodesToComposerFields,
+  hasPendingDraftForSession,
   loadSessionDraft,
   markDraftForRetry,
   normalizeContentNodes,
@@ -364,5 +365,50 @@ describe("contentProtocol", () => {
     localStorage.setItem("neomind:other", "x")
     pruneSessionDrafts(0)
     expect(localStorage.getItem("neomind:other")).toBe("x")
+  })
+
+  it("persists selectedSkill across draft save, failed send stash, and clears on accepted ack", () => {
+    const skill = {
+      id: "weather-query",
+      name: "天气查询",
+      description: "Query weather",
+      category: "custom",
+      origin: "user" as const,
+      priority: 50,
+      token_budget: 2000,
+      keywords: ["weather", "天气"],
+      body_length: 800,
+    }
+    saveSessionDraft({
+      sessionId: "new",
+      message: "",
+      references: [],
+      selectedSkill: skill,
+      updatedAt: 1,
+    })
+    expect(loadSessionDraft("new")?.selectedSkill?.id).toBe("weather-query")
+
+    stashPendingDraft("req-skill", "s-skill", {
+      message: "天气怎么样？",
+      references: [],
+      selectedSkill: skill,
+    })
+    expect(hasPendingDraftForSession("s-skill")).toBe(true)
+    expect(loadSessionDraft("s-skill")?.selectedSkill?.id).toBe("weather-query")
+
+    const restored = settlePendingDraft("req-skill", "failed")
+    expect(hasPendingDraftForSession("s-skill")).toBe(false)
+    expect(restored?.selectedSkill?.id).toBe("weather-query")
+    expect(loadSessionDraft("s-skill")?.selectedSkill?.id).toBe("weather-query")
+
+    stashPendingDraft("req-skill-ok", "s-skill", {
+      message: "天气怎么样？",
+      references: [],
+      selectedSkill: skill,
+    })
+    expect(hasPendingDraftForSession("s-skill")).toBe(true)
+    expect(settlePendingDraft("req-skill-ok", "accepted")).toBeNull()
+    expect(hasPendingDraftForSession("s-skill")).toBe(false)
+    expect(loadSessionDraft("s-skill")).toBeNull()
   })
 })

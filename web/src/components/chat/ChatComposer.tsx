@@ -53,6 +53,7 @@ import {
   sortSlashSkills,
   type SlashSkillOriginFilter,
 } from "@/lib/chat/slashSkill"
+import { seedSlashSkillsCatalog } from "@/lib/chat/slashSkillCatalog"
 import {
   MAX_REFERENCES,
   mentionKey,
@@ -310,12 +311,11 @@ export function ChatComposer({
 
   const leadingSlashQuery =
     canSlashSkill && mentionQuery === null && !inputDisabled
-      ? parseLeadingSlashQuery(value, references.length > 0, Boolean(selectedSkill))
+      ? parseLeadingSlashQuery(value, references.length > 0, false)
       : null
   const slashOpen =
     canSlashSkill &&
     mentionQuery === null &&
-    !selectedSkill &&
     !inputDisabled &&
     (slashForceOpen || (leadingSlashQuery !== null && slashDismissedText !== value))
   const slashQuery = leadingSlashQuery ?? ""
@@ -384,10 +384,10 @@ export function ChatComposer({
   }, [slashOpen])
 
   useEffect(() => {
-    if (mentionQuery !== null || selectedSkill || inputDisabled) {
+    if (mentionQuery !== null || inputDisabled) {
       setSlashForceOpen(false)
     }
-  }, [mentionQuery, selectedSkill, inputDisabled])
+  }, [mentionQuery, inputDisabled])
 
   useEffect(() => {
     setSlashActive(0)
@@ -405,7 +405,9 @@ export function ChatComposer({
       .listSkills(1, 100, undefined, { skipErrorToast: true })
       .then((res) => {
         if (cancelled) return
-        setSlashSkills(res?.skills ?? [])
+        const skills = res?.skills ?? []
+        setSlashSkills(skills)
+        seedSlashSkillsCatalog(skills)
       })
       .catch(() => {
         if (cancelled) return
@@ -1497,7 +1499,7 @@ export function ChatComposer({
       <div className={cn(
         "rounded-lg border border-input bg-card shadow-sm transition-colors",
         isMobile && "rounded-[1.4rem] border-glass-border bg-card p-1.5 shadow-[0_-1px_2px_oklch(0_0_0/4%),0_2px_8px_-2px_oklch(0_0_0/10%)]",
-        isMobile && mobileExpanded ? "flex flex-col" : isMobile ? "flex items-center gap-0.5" : "",
+        isMobile && mobileExpanded ? "flex flex-col" : isMobile ? "flex flex-wrap items-center gap-0.5" : "",
       )}
       data-chat-composer-surface
       onClick={(event) => {
@@ -1533,7 +1535,7 @@ export function ChatComposer({
       }}>
         {/* Selected /slash skill pill */}
         {selectedSkill && canSlashSkill && (
-          <div className={cn("flex items-center gap-1.5 px-3 pt-2.5", isMobile && !mobileExpanded && "hidden")}>
+          <div className={cn("flex items-center gap-1.5", isMobile && !mobileExpanded ? "w-full basis-full px-2.5 pt-1.5 pb-0.5" : "px-3 pt-2.5")}>
             <span
               data-testid="selected-skill-pill"
               className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted-30 px-2 py-1 text-xs font-medium text-foreground"
@@ -1695,7 +1697,7 @@ export function ChatComposer({
               type="button"
               variant="ghost"
               size="icon-sm"
-              disabled={inputDisabled || Boolean(selectedSkill)}
+              disabled={inputDisabled}
               className={cn(
                 "rounded-lg flex-shrink-0 text-muted-foreground hover:text-foreground",
                 (slashOpen || selectedSkill) && "bg-muted-30 text-foreground",

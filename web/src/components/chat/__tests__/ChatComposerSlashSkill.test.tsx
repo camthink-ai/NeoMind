@@ -223,4 +223,57 @@ describe('ChatComposer slash skill workflow', () => {
     })
     expect(editor).toBeTruthy()
   })
+
+  it('allows switching an already-selected skill via / toolbar button or leading / query', async () => {
+    render(<ControlledComposer />)
+    const ta = screen.getByRole('textbox') as HTMLTextAreaElement
+
+    fireEvent.click(screen.getByLabelText('调用技能 (/)'))
+    await waitFor(() => expect(screen.getByText('每日巡检指南')).toBeTruthy())
+    fireEvent.click(screen.getByText('每日巡检指南'))
+
+    const pill1 = await waitFor(() => screen.getByTestId('selected-skill-pill'))
+    expect(pill1.textContent).toContain('/每日巡检指南')
+
+    // Toolbar / button stays enabled so user can switch directly while keeping typed text
+    fireEvent.change(ta, { target: { value: '检查设备离线' } })
+    const slashBtn = screen.getByLabelText('调用技能 (/)') as HTMLButtonElement
+    expect(slashBtn.disabled).toBe(false)
+    fireEvent.click(slashBtn)
+    await waitFor(() => expect(screen.getByText('Device Onboarding Guide')).toBeTruthy())
+    fireEvent.click(screen.getByText('Device Onboarding Guide'))
+
+    const pill2 = await waitFor(() => screen.getByTestId('selected-skill-pill'))
+    expect(pill2.textContent).toContain('/Device Onboarding Guide')
+    expect(ta.value).toBe('检查设备离线')
+
+    // Typing /daily directly when a skill is already selected also opens the switcher
+    fireEvent.change(ta, { target: { value: '/daily' } })
+    await waitFor(() => expect(screen.getByText('每日巡检指南')).toBeTruthy())
+    fireEvent.click(screen.getByText('每日巡检指南'))
+
+    const pill3 = await waitFor(() => screen.getByTestId('selected-skill-pill'))
+    expect(pill3.textContent).toContain('/每日巡检指南')
+    expect(ta.value).toBe('')
+  })
+
+  it('keeps selected skill pill visible and removable on mobile even when composer is collapsed', async () => {
+    const previousWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
+    try {
+      render(<ControlledComposer />)
+      fireEvent.click(screen.getByLabelText('调用技能 (/)'))
+      await waitFor(() => expect(screen.getByText('每日巡检指南')).toBeTruthy())
+      fireEvent.click(screen.getByText('每日巡检指南'))
+
+      const pill = await waitFor(() => screen.getByTestId('selected-skill-pill'))
+      expect(pill.parentElement?.classList.contains('hidden')).toBe(false)
+      expect(pill.textContent).toContain('/每日巡检指南')
+
+      fireEvent.click(screen.getByLabelText('移除技能 每日巡检指南'))
+      expect(screen.queryByTestId('selected-skill-pill')).toBeNull()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
+    }
+  })
 })
