@@ -349,6 +349,20 @@ pub(super) async fn prepare_turn_history_and_budget(
     };
     drop(state_guard);
 
+    if !album.is_empty() {
+        let mut st = internal_state.write().await;
+        for entry in &album {
+            if entry.is_edited {
+                st.large_data_cache.store_latest_image_ref(&entry.path);
+            }
+        }
+        if st.large_data_cache.original_source_image_ref().is_none() {
+            if let Some(orig) = album.iter().rfind(|e| !e.is_edited) {
+                st.large_data_cache.store_source_image_ref(&orig.path);
+            }
+        }
+    }
+
     // [dup-fix] The caller pushes the current user message into memory BEFORE
     // creating this stream, and the LLM layer appends the user message itself
     // when building the request (`msgs.push(user_msg)` in llm.rs) — drop the
@@ -854,6 +868,10 @@ pub(super) fn drive_react_stream(
         // point (retry after an external state change).
         const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
         let mut successful_image_edits_this_turn: usize = 0;
+        let mut consecutive_unverified_image_edits: usize = 0;
+        let mut this_turn_edited_urls: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut last_turn_edited_url: Option<String> = None;
         // #3 duplicate-call advisory: signatures of NON-reusable tools that
         // SUCCEEDED in the IMMEDIATELY PREVIOUS round. Constraints that keep
         // this safe for legitimate repeats (verified with the user):
@@ -2497,6 +2515,15 @@ pub(super) fn drive_react_stream(
                 let mut pre_observed_indices: std::collections::HashSet<usize> =
                     std::collections::HashSet::new();
 
+                let unverified_edits_snapshot = consecutive_unverified_image_edits;
+                let last_edited_snapshot = last_turn_edited_url.clone();
+                let orig_source_snapshot = internal_state
+                    .read()
+                    .await
+                    .large_data_cache
+                    .original_source_image_ref()
+                    .map(str::to_string);
+
                 for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
                     let tg_bb_for_tools = std::sync::Arc::new(tool_graph_bb.clone());
                     let tool_futures = futures::stream::iter(wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
@@ -2514,6 +2541,8 @@ pub(super) fn drive_react_stream(
                     let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
                     let tg_bb = tg_bb_for_tools.clone();
                     let tg_user_msg = tg_user_msg_for_tools.clone();
+                    let last_edited_for_cap = last_edited_snapshot.clone();
+                    let orig_source_for_cap = orig_source_snapshot.clone();
 
                     async move {
                         // `$cached:` read-back: served from the cache in
@@ -2683,6 +2712,32 @@ pub(super) fn drive_react_stream(
                                     );
                                 }
                             }
+                        }
+
+                        if real_name == "image_edit" && unverified_edits_snapshot >= 3 {
+                            let latest_ref = last_edited_for_cap
+                                .as_deref()
+                                .unwrap_or("the previously edited image");
+                            let vision_target = orig_source_for_cap
+                                .as_deref()
+                                .or(last_edited_for_cap.as_deref())
+                                .unwrap_or("/api/images/...");
+                            let mut msg = format!(
+                                "Blocked 4th consecutive unverified image_edit in this turn (latest output: {latest_ref}). Do NOT blindly redraw again: either return {latest_ref} to the user now, or call vision(image=\"{vision_target}\", locate=\"<target>\") first to inspect or get exact pixel coordinates before any further edit."
+                            );
+                            if let Some(orig) = orig_source_for_cap.as_deref() {
+                                msg.push_str(&format!(" Clean original image: {orig}."));
+                            }
+                            return (
+                                i,
+                                name.clone(),
+                                ToolExecutionResult {
+                                    _name: name.clone(),
+                                    arguments: arguments.clone(),
+                                    result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    operation_id: None,
+                                },
+                            );
                         }
 
                         // Layer 2: Write gate / OperationLedger + failure circuit breaker.
@@ -3338,6 +3393,13 @@ pub(super) fn drive_react_stream(
                         && execution.result.as_ref().is_ok_and(|out| {
                             out.data.get("identical").and_then(|v| v.as_bool()) == Some(true)
                         });
+                    let (
+                        mut edit_input_img,
+                        mut edit_stacked_same_turn,
+                        mut edit_stacked_any_edit,
+                        mut edit_orig_ref,
+                        mut edit_is_reused,
+                    ) = (String::new(), false, false, None::<String>, false);
                     if succeeded {
                         if !matches!(real_name.as_str(), "file_write" | "file_edit") {
                             round_had_verified_success = true;
@@ -3352,9 +3414,15 @@ pub(super) fn drive_react_stream(
                                     .data
                                     .get("_reused")
                                     .is_some_and(|v| !v.is_null());
-                                if !is_reused {
-                                    successful_image_edits_this_turn += 1;
-                                }
+                                let input_img = exec_arguments
+                                    .get("image")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                let stacked_same_turn = !is_reused
+                                    && !input_img.is_empty()
+                                    && this_turn_edited_urls.contains(&input_img);
                                 let src_ref = output
                                     .data
                                     .get("source_image")
@@ -3363,14 +3431,39 @@ pub(super) fn drive_react_stream(
                                         exec_arguments.get("image").and_then(|v| v.as_str())
                                     });
                                 let mut state = internal_state.write().await;
+                                let stacked_any_edit = stacked_same_turn
+                                    || (!is_reused
+                                        && !input_img.is_empty()
+                                        && state.large_data_cache.is_edited_image_ref(&input_img));
                                 if let Some(src) = src_ref {
                                     state.large_data_cache.store_source_image_ref(src);
                                 }
                                 if let Some(url) = output.data.get("url").and_then(|v| v.as_str()) {
                                     state.large_data_cache.store_latest_image_ref(url);
                                 }
+                                let orig_ref = state
+                                    .large_data_cache
+                                    .original_source_image_ref()
+                                    .map(str::to_string);
+                                drop(state);
+                                if !is_reused {
+                                    successful_image_edits_this_turn += 1;
+                                    consecutive_unverified_image_edits += 1;
+                                    if let Some(url) =
+                                        output.data.get("url").and_then(|v| v.as_str())
+                                    {
+                                        this_turn_edited_urls.insert(url.to_string());
+                                        last_turn_edited_url = Some(url.to_string());
+                                    }
+                                }
+                                edit_input_img = input_img;
+                                edit_stacked_same_turn = stacked_same_turn;
+                                edit_stacked_any_edit = stacked_any_edit;
+                                edit_orig_ref = orig_ref;
+                                edit_is_reused = is_reused;
                             }
                         } else if real_name == "vision" {
+                            consecutive_unverified_image_edits = 0;
                             if let Some(img_ref) =
                                 exec_arguments.get("image").and_then(|v| v.as_str())
                             {
@@ -3436,17 +3529,61 @@ pub(super) fn drive_react_stream(
                                 this_round_success_sigs.insert(canonical_sig.clone());
                             }
                             let mut result_value = output.prompt_value();
-                            if real_name == "image_edit"
-                                && succeeded
-                                && successful_image_edits_this_turn >= 2
-                                && output.data.get("_reused").is_none()
-                            {
-                                let note = serde_json::json!(format!(
-                                    "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it. To redo from scratch, pass the original `source_image` URL rather than an edited UUID.",
-                                    successful_image_edits_this_turn
-                                ));
+                            if real_name == "image_edit" && succeeded && !edit_is_reused {
                                 if let Some(obj) = result_value.as_object_mut() {
-                                    obj.entry("_note").or_insert(note);
+                                    if let Some(orig) = edit_orig_ref.as_deref() {
+                                        if !orig.is_empty() && orig != edit_input_img {
+                                            obj.insert(
+                                                "original_source_image".into(),
+                                                serde_json::json!(orig),
+                                            );
+                                        }
+                                    }
+                                    let note_text = if edit_stacked_same_turn {
+                                        match edit_orig_ref.as_deref() {
+                                            Some(orig) => format!(
+                                                "Warning: you passed this turn's already-edited output `{edit_input_img}` into `image_edit`, stacking duplicate overlays on top of earlier edits. To start clean from the original image, pass `original_source_image`: `{orig}` (call `vision(image=\"{orig}\", locate=\"<target>\")` first for exact pixel coordinates)."
+                                            ),
+                                            None => format!(
+                                                "Warning: you passed this turn's already-edited output `{edit_input_img}` into `image_edit`, stacking duplicate overlays on top of earlier edits. Call `vision` first to verify or restart from the clean original image."
+                                            ),
+                                        }
+                                    } else if edit_stacked_any_edit {
+                                        if let Some(orig) = edit_orig_ref.as_deref() {
+                                            format!(
+                                                "Note: `{edit_input_img}` is a previously edited image, NOT the original photo. Unless you intentionally meant to draw on top of that edit, redraw from the clean `original_source_image`: `{orig}` (and call `vision(image=\"{orig}\", locate=\"<target>\")` first if placing a detection box)."
+                                            )
+                                        } else {
+                                            "Note: input appears to be a previously edited image. Unless intentionally stacking onto that edit, start from an [ORIGINAL] image instead.".to_string()
+                                        }
+                                    } else if successful_image_edits_this_turn >= 2 {
+                                        match (
+                                            output.data.get("url").and_then(|v| v.as_str()),
+                                            edit_orig_ref.as_deref(),
+                                        ) {
+                                            (Some(out_url), Some(orig)) => format!(
+                                                "This turn already produced {} edited images (latest: `{out_url}`). Do NOT blindly re-draw again — return `{out_url}` to the user, or call `vision` first to verify or locate coordinates. To redo from scratch, pass `original_source_image`: `{orig}`.",
+                                                successful_image_edits_this_turn
+                                            ),
+                                            (_, Some(orig)) => format!(
+                                                "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it. To redo from scratch, pass `original_source_image`: `{orig}`.",
+                                                successful_image_edits_this_turn
+                                            ),
+                                            (Some(out_url), None) => format!(
+                                                "This turn already produced {} edited images (latest: `{out_url}`). Do NOT blindly re-draw again — return `{out_url}` to the user, or call `vision` first to verify it.",
+                                                successful_image_edits_this_turn
+                                            ),
+                                            (None, None) => format!(
+                                                "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it.",
+                                                successful_image_edits_this_turn
+                                            ),
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
+                                    if !note_text.is_empty() {
+                                        obj.entry("_note").or_insert(serde_json::json!(note_text));
+                                    }
                                 }
                             }
                             if was_dup {

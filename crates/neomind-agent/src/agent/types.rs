@@ -1685,6 +1685,23 @@ impl LargeDataCache {
         self.evict_if_needed();
     }
 
+    pub fn is_edited_image_ref(&self, url: &str) -> bool {
+        let trimmed = url.trim();
+        !trimmed.is_empty()
+            && (self.edited_image_refs.iter().any(|r| r == trimmed)
+                || self
+                    .entries
+                    .get("edited_image")
+                    .is_some_and(|e| e.data == trimmed))
+    }
+
+    pub fn original_source_image_ref(&self) -> Option<&str> {
+        self.entries
+            .get("source_image")
+            .map(|e| e.data.as_str())
+            .filter(|s| !self.is_edited_image_ref(s))
+    }
+
     /// Record the latest `image_edit` output `/api/images/...` URL in the
     /// dedicated `"edited_image"` slot while keeping `"user_image"` and
     /// `"source_image"` intact. This lets `vision` inspect the newest edit,
@@ -5751,5 +5768,11 @@ mod image_reference_tests {
                 "source_image".to_string()
             ))
         );
+        assert_eq!(
+            cache.original_source_image_ref(),
+            Some("/api/images/1111/image/latest.jpg")
+        );
+        assert!(cache.is_edited_image_ref(edit1));
+        assert!(!cache.is_edited_image_ref("/api/images/1111/image/latest.jpg"));
     }
 }

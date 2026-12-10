@@ -16,7 +16,7 @@ use async_trait::async_trait;
 
 use neomind_core::llm::backend::LlmRuntime;
 
-use crate::agent::types::{AgentEvent, AgentInternalState};
+use crate::agent::types::{AgentEvent, AgentInternalState, AgentMessage};
 use crate::testing_helpers::mock_llm::{MockLlmRuntime, MockResponse};
 use crate::toolkit::error::ToolError;
 use crate::toolkit::registry::ToolRegistry;
@@ -3021,4 +3021,188 @@ async fn mid_stream_aborted_hesitation_loop_recovers_via_foreshadow_continue() {
         "expected loop abort + forced tool round + final summary (calls={})",
         rt.call_count()
     );
+}
+
+struct DistinctImageEdit {
+    seq: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for DistinctImageEdit {
+    fn name(&self) -> &str {
+        "image_edit"
+    }
+    fn description(&self) -> &str {
+        "distinct fake image_edit"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(&self, args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        let n = self.seq.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+        let url = format!("/api/images/edit-run-{n}.jpg");
+        Ok(ToolOutput::success(serde_json::json!({
+            "url": url,
+            "source_image": args["image"],
+            "status": "success"
+        })))
+    }
+}
+
+struct FakeVisionTool {
+    calls: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+#[async_trait]
+impl Tool for FakeVisionTool {
+    fn name(&self) -> &str {
+        "vision"
+    }
+    fn description(&self) -> &str {
+        "fake vision"
+    }
+    fn parameters(&self) -> serde_json::Value {
+        serde_json::json!({"type": "object", "properties": {}})
+    }
+    async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(ToolOutput::success(serde_json::json!({
+            "analysis": "crane at top center",
+            "detected_boxes": [{"label": "crane", "x": 180, "y": 10, "width": 220, "height": 120}]
+        })))
+    }
+}
+
+#[tokio::test]
+async fn stacked_image_edit_surfaces_original_source_and_blind_redraw_cap_resets_after_vision() {
+    let orig_device = "/api/images/2222222/image_data/1796895385_orig.jpg";
+    let prior_edit = "/api/images/flower.jpg";
+    let rt = MockLlmRuntime::new(vec![
+        // 1. Model erroneously edits prior edited output `flower.jpg` -> should surface original_source_image + _note
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": prior_edit, "operations": [{"type": "draw_rect", "x": 10, "y": 10, "width": 50, "height": 50}]}),
+        ),
+        // 2. Model switches to orig_device (#2 unverified edit)
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": orig_device, "operations": [{"type": "draw_rect", "x": 20, "y": 20, "width": 50, "height": 50}]}),
+        ),
+        // 3. #3 unverified edit
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": orig_device, "operations": [{"type": "draw_rect", "x": 30, "y": 30, "width": 50, "height": 50}]}),
+        ),
+        // 4. 4th consecutive unverified edit -> blocked before execution!
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": orig_device, "operations": [{"type": "draw_rect", "x": 40, "y": 40, "width": 50, "height": 50}]}),
+        ),
+        // 5. Model calls vision to verify/locate -> resets consecutive_unverified_image_edits
+        MockResponse::tool_call(
+            "vision",
+            serde_json::json!({"image": orig_device, "prompt": "locate crane", "locate": "crane"}),
+        ),
+        // 6. Post-vision image_edit executes cleanly!
+        MockResponse::tool_call(
+            "image_edit",
+            serde_json::json!({"image": orig_device, "operations": [{"type": "draw_rect", "x": 180, "y": 10, "width": 220, "height": 120}]}),
+        ),
+        MockResponse::text("已完成基于原图的吊机框选。"),
+    ]);
+
+    let iface = crate::llm::LlmInterface::default();
+    let rt_dyn: Arc<dyn LlmRuntime> = Arc::new(rt.clone());
+    futures::executor::block_on(iface.set_llm(rt_dyn));
+
+    let mut registry = ToolRegistry::new();
+    let edit_seq = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let vision_calls = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    registry.register(Arc::new(DistinctImageEdit {
+        seq: edit_seq.clone(),
+    }));
+    registry.register(Arc::new(FakeVisionTool {
+        calls: vision_calls.clone(),
+    }));
+    let registry = Arc::new(registry);
+
+    let mut internal = AgentInternalState::new("img-edit-grounding".to_string());
+    internal.memory.push(AgentMessage::tool_result(
+        "shell",
+        serde_json::json!({
+            "exit_code": 0,
+            "stdout": serde_json::json!({
+                "success": true,
+                "data": { "metrics": { "image_data": { "value": orig_device } } }
+            }).to_string()
+        })
+        .to_string(),
+    ));
+    internal.memory.push(AgentMessage::tool_result(
+        "image_edit",
+        serde_json::json!({
+            "url": prior_edit,
+            "source_image": orig_device,
+            "status": "success"
+        })
+        .to_string(),
+    ));
+    let state = Arc::new(tokio::sync::RwLock::new(internal));
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            Arc::new(iface),
+            state.clone(),
+            registry,
+            "在图上框出吊机",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    // Calls #1, #2, #3 execute; #4 is blocked before execute; vision runs; #6 executes => 4 total tool executions + 1 vision.
+    assert_eq!(
+        edit_seq.load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "4th consecutive unverified edit must be blocked before execute, and post-vision edit must run"
+    );
+    assert_eq!(vision_calls.load(std::sync::atomic::Ordering::SeqCst), 1);
+
+    let tool_ends: Vec<(bool, String)> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallEnd {
+                tool,
+                success,
+                result,
+                ..
+            } if tool == "image_edit" => Some((*success, result.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tool_ends.len(),
+        5,
+        "expected 5 image_edit events (4 ok + 1 blocked)"
+    );
+    assert!(tool_ends[0].0);
+    assert!(
+        tool_ends[0].1.contains("original_source_image") && tool_ends[0].1.contains(orig_device),
+        "first edit on prior_edit must surface clean original_source_image: {}",
+        tool_ends[0].1
+    );
+    assert!(!tool_ends[3].0, "4th consecutive unverified edit must fail");
+    assert!(
+        tool_ends[3]
+            .1
+            .contains("Blocked 4th consecutive unverified image_edit"),
+        "unexpected block message: {}",
+        tool_ends[3].1
+    );
+    assert!(tool_ends[4].0, "post-vision image_edit must succeed");
 }

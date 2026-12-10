@@ -27,6 +27,9 @@ pub struct SessionImageEntry {
     pub path: String,
     pub caption: Option<String>,
     pub source_user_text: Option<String>,
+    /// True when produced by `image_edit` / assistant image generation; false for
+    /// clean user uploads and 3-segment device captures (`[ORIGINAL]`).
+    pub is_edited: bool,
 }
 
 fn is_valid_album_image_ext(filename: &str) -> bool {
@@ -232,31 +235,38 @@ pub fn append_attached_handles(
 /// produced by assistant tool calls (e.g. `image_edit`) or persisted image
 /// attachments, so follow-up turns ("圈出图片中的钢筋" after rotating) see
 /// the newly edited image as the latest entry instead of only the original.
+fn is_three_segment_device_path(path: &str) -> bool {
+    path.strip_prefix("/api/images/")
+        .is_some_and(|rest| rest.split('/').count() == 3)
+}
+
 pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> {
     let mut by_path: HashMap<String, usize> = HashMap::new();
     let mut entries: Vec<SessionImageEntry> = Vec::new();
 
-    let mut push_path = |raw_path: &str, caption: Option<String>, source_text: Option<String>| {
-        let Some(path) = durable_image_path(raw_path) else {
-            return;
-        };
-        if let Some(&idx) = by_path.get(path) {
-            if entries[idx].caption.is_none() {
-                if let Some(cap) = caption.filter(|c| !c.trim().is_empty()) {
-                    entries[idx].caption = Some(cap);
+    let mut push_path =
+        |raw_path: &str, caption: Option<String>, source_text: Option<String>, is_edited: bool| {
+            let Some(path) = durable_image_path(raw_path) else {
+                return;
+            };
+            if let Some(&idx) = by_path.get(path) {
+                if entries[idx].caption.is_none() {
+                    if let Some(cap) = caption.filter(|c| !c.trim().is_empty()) {
+                        entries[idx].caption = Some(cap);
+                    }
                 }
+                return;
             }
-            return;
-        }
-        let index = (entries.len() as u32) + 1;
-        by_path.insert(path.to_string(), entries.len());
-        entries.push(SessionImageEntry {
-            index,
-            path: path.to_string(),
-            caption: caption.filter(|c| !c.trim().is_empty()),
-            source_user_text: source_text,
-        });
-    };
+            let index = (entries.len() as u32) + 1;
+            by_path.insert(path.to_string(), entries.len());
+            entries.push(SessionImageEntry {
+                index,
+                path: path.to_string(),
+                caption: caption.filter(|c| !c.trim().is_empty()),
+                source_user_text: source_text,
+                is_edited,
+            });
+        };
 
     for msg in messages {
         if msg.role == "user" {
@@ -272,7 +282,7 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                 }
             };
             for image in images {
-                push_path(&image.data, image.caption.clone(), source.clone());
+                push_path(&image.data, image.caption.clone(), source.clone(), false);
             }
         } else if msg.role == "assistant" {
             // 1. Persisted `image` attachments on the assistant reply.
@@ -288,7 +298,12 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                                 .get("title")
                                 .and_then(|v| v.as_str())
                                 .map(str::to_string);
-                            push_path(url, None, title.or_else(|| Some("generated image".into())));
+                            push_path(
+                                url,
+                                None,
+                                title.or_else(|| Some("generated image".into())),
+                                true,
+                            );
                         }
                     }
                 }
@@ -313,7 +328,7 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                                 .or_else(|| val.get("data").and_then(|d| d.get("url")))
                                 .and_then(|v| v.as_str());
                             if let Some(url) = url {
-                                push_path(url, None, Some("edited image".into()));
+                                push_path(url, None, Some("edited image".into()), true);
                             }
                         }
                     }
@@ -333,7 +348,7 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
             {
                 continue;
             }
-            let mut found = Vec::new();
+            let tool_name = msg.tool_call_name.as_deref();
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
                 let is_failed = val
                     .get("exit_code")
@@ -343,14 +358,43 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                 if is_failed {
                     continue;
                 }
-                collect_durable_urls_from_json(&val, &mut found);
+                if tool_name == Some("image_edit") {
+                    if let Some(src) = val
+                        .get("source_image")
+                        .or_else(|| val.get("data").and_then(|d| d.get("source_image")))
+                        .and_then(|v| v.as_str())
+                    {
+                        push_path(
+                            src,
+                            None,
+                            device_source_label_for_path(src, tool_name),
+                            false,
+                        );
+                    }
+                    if let Some(url) = val
+                        .get("url")
+                        .or_else(|| val.get("data").and_then(|d| d.get("url")))
+                        .and_then(|v| v.as_str())
+                    {
+                        push_path(url, None, Some("edited image".into()), true);
+                    }
+                } else {
+                    let mut found = Vec::new();
+                    collect_durable_urls_from_json(&val, &mut found);
+                    for url in found {
+                        let src = device_source_label_for_path(&url, tool_name);
+                        push_path(&url, None, src, false);
+                    }
+                }
             } else {
+                let mut found = Vec::new();
                 scan_durable_urls_in_text(body, &mut found);
-            }
-            let tool_name = msg.tool_call_name.as_deref();
-            for url in found {
-                let src = device_source_label_for_path(&url, tool_name);
-                push_path(&url, None, src);
+                for url in found {
+                    let is_edited =
+                        tool_name == Some("image_edit") && !is_three_segment_device_path(&url);
+                    let src = device_source_label_for_path(&url, tool_name);
+                    push_path(&url, None, src, is_edited);
+                }
             }
         }
     }
@@ -405,22 +449,39 @@ pub fn format_album_prompt_block(
     let keep = album_entry_keep_for_context(max_context);
     let start = album.len().saturating_sub(keep);
     let omitted = start;
+    let mut window: Vec<&SessionImageEntry> = album[start..].iter().collect();
+    if omitted > 0 && window.iter().all(|e| e.is_edited) {
+        if let Some(orig) = album[..start].iter().rfind(|e| !e.is_edited) {
+            if !window.is_empty() {
+                window.remove(0);
+            }
+            window.insert(0, orig);
+        }
+    }
     let mut out = String::from(
         "## Session images (durable refs — pass these paths to vision / OCR / image_edit)\n\
-         Pixels may be omitted on text-only models; paths remain valid. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>.\n",
+         Pixels may be omitted on text-only models; paths remain valid. Do not invent absolute HTTP URLs. In shell, /api/images/<path> maps to $NEOMIND_IMAGES_DIR/<path>. For a NEW edit/annotation or redoing from scratch, start from an [ORIGINAL] image rather than stacking onto an [EDITED] output.\n",
     );
     if omitted > 0 {
         out.push_str(&format!(
-            "({omitted} earlier image(s) omitted from this block; prefer recent img_N below.)\n"
+            "({omitted} earlier image(s) omitted from this block; prefer [ORIGINAL] entries for new edits.)\n"
         ));
     }
-    for entry in &album[start..] {
+    for entry in window {
+        let tag = if entry.is_edited {
+            "EDITED"
+        } else {
+            "ORIGINAL"
+        };
         let src = entry
             .source_user_text
             .as_deref()
             .map(|s| format!(" — \"{s}\""))
             .unwrap_or_default();
-        out.push_str(&format!("- img_{}: {}{}\n", entry.index, entry.path, src));
+        out.push_str(&format!(
+            "- img_{}: {} [{}]{}\n",
+            entry.index, entry.path, tag, src
+        ));
         if let Some(cap) = entry.caption.as_ref().filter(|c| !c.trim().is_empty()) {
             let clipped: String = cap.chars().take(120).collect();
             out.push_str(&format!("  caption: {clipped}\n"));
@@ -672,5 +733,54 @@ mod tests {
         assert!(
             build_session_album(&[AgentMessage::tool_result("shell", &spaced_fail)]).is_empty()
         );
+    }
+
+    #[test]
+    fn album_tags_original_vs_edited_and_retains_latest_original_under_small_window() {
+        let orig_device = "/api/images/2222222/image_data/1796895385_abc.jpg";
+        let mut history = vec![
+            AgentMessage::user("draw flower"),
+            AgentMessage::tool_result(
+                "shell",
+                serde_json::json!({
+                    "exit_code": 0,
+                    "stdout": serde_json::json!({
+                        "success": true,
+                        "data": { "metrics": { "image_data": { "value": orig_device } } }
+                    }).to_string()
+                })
+                .to_string(),
+            ),
+        ];
+        for i in 1..=5 {
+            history.push(AgentMessage::tool_result(
+                "image_edit",
+                serde_json::json!({
+                    "url": format!("/api/images/edit-{i}.jpg"),
+                    "source_image": orig_device,
+                    "status": "success"
+                })
+                .to_string(),
+            ));
+        }
+
+        let album = build_session_album(&history);
+        assert_eq!(album.len(), 6);
+        assert_eq!(album[0].path, orig_device);
+        assert!(!album[0].is_edited);
+        for e in &album[1..] {
+            assert!(e.is_edited, "expected EDITED for {}", e.path);
+        }
+
+        // With small window keep=4 and 5 edited images after the original,
+        // the latest [ORIGINAL] must survive eviction alongside the 3 newest edits.
+        let block = format_album_prompt_block(&album, Some(8_192)).unwrap();
+        let entry_lines: Vec<&str> = block.lines().filter(|l| l.starts_with("- img_")).collect();
+        assert_eq!(entry_lines.len(), 4, "{block}");
+        assert!(
+            block.contains(&format!("{orig_device} [ORIGINAL]")),
+            "{block}"
+        );
+        assert!(block.contains("/api/images/edit-5.jpg [EDITED]"), "{block}");
     }
 }

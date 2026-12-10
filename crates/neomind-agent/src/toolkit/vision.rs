@@ -457,7 +457,7 @@ impl Tool for VisionTool {
     }
 
     fn description(&self) -> &str {
-        "Analyze image via VLM (width/height + optional locate boxes). Accepts /api/images/…, $cached:…, URL, path, base64."
+        "Analyze image via VLM (width/height + optional locate pixel boxes for image_edit). Accepts /api/images/…, $cached:…, URL, path, base64."
     }
 
     fn parameters(&self) -> Value {

@@ -178,7 +178,9 @@ pub enum Operation {
     },
     #[serde(rename = "draw_circle")]
     DrawCircle {
+        #[serde(alias = "x")]
         cx: i32,
+        #[serde(alias = "y")]
         cy: i32,
         radius: u32,
         #[serde(default = "default_rect_color")]
@@ -466,7 +468,7 @@ impl Tool for ImageEditTool {
     }
 
     fn description(&self) -> &str {
-        "Edit image via ops. Source: $cached:user_image[_N], URL, path, /api/images/…. crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction(horizontal|vertical); resize: width/height,fit(contain|cover|stretch); adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex, rgba, or name."
+        "Edit image via ops. Source: [ORIGINAL] /api/images/…, $cached:user_image, URL, path. Call vision(locate=...) first for box coords, then draw_rect. Ops: crop/draw_rect/blur_rect: x,y,width,height; rotate: angle(90|180|270); flip: direction; resize: width/height,fit?; adjust: brightness/contrast/saturation; grayscale; draw_circle: cx,cy,radius; draw_line/draw_arrow: x1,y1,x2,y2; draw_polygon: points; draw_text: text,position?. Color: hex/rgba/name."
     }
 
     fn parameters(&self) -> Value {
@@ -540,7 +542,8 @@ impl Tool for ImageEditTool {
         ToolCategory::System
     }
 
-    async fn execute(&self, args: Value) -> Result<ToolOutput> {
+    async fn execute(&self, mut args: Value) -> Result<ToolOutput> {
+        normalize_image_edit_args(&mut args);
         validate_operations(&args)?;
         let params: ImageEditParams = serde_json::from_value(args)
             .map_err(|e| ToolError::InvalidArguments(format!("invalid image_edit args: {}", e)))?;
@@ -564,7 +567,7 @@ impl Tool for ImageEditTool {
                 .map_err(ToolError::from)?;
 
         // 2. Decode.
-        let mut img = image::load_from_memory(&bytes)
+        let img = image::load_from_memory(&bytes)
             .map_err(|e| ToolError::Execution(format!("image decode failed: {}", e)))?;
 
         let (w, h) = (img.width(), img.height());
@@ -574,6 +577,10 @@ impl Tool for ImageEditTool {
                 w, h, MAX_DIM, MAX_DIM
             )));
         }
+
+        // Normalize to RGBA8 upfront so JPEG inputs (decoded as RGB8) also
+        // support pixel-diff checks on operation 0.
+        let mut img = image::DynamicImage::ImageRgba8(img.to_rgba8());
 
         // 3. Apply operations atomically (fail -> no file written).
         // Each op reports `pixels_changed` — the "watermark was never visible"
@@ -688,7 +695,10 @@ impl ImageEditTool {
 
         let final_name = match filename {
             None => format!("{}.{}", uuid::Uuid::new_v4(), ext),
-            Some(name) => sanitize_filename(name, ext)?,
+            Some(name) => {
+                let unwrapped = unwrap_images_dir_output_filename(&images_dir, name);
+                sanitize_filename(unwrapped, ext)?
+            }
         };
 
         let mut path = images_dir.join(&final_name);
@@ -715,13 +725,47 @@ impl ImageEditTool {
     }
 }
 
+/// Unwrap `/api/images/<name>` or `<images_dir>/<name>` when a caller echoes
+/// a full path back into `output_filename`; leaves nested/traversal paths intact
+/// so [`sanitize_filename`] rejects them cleanly.
+fn unwrap_images_dir_output_filename<'a>(images_dir: &std::path::Path, raw: &'a str) -> &'a str {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.contains("..") || trimmed.contains('\\') {
+        return raw;
+    }
+    if let Some(rest) = trimmed.strip_prefix("/api/images/") {
+        if !rest.is_empty() && !rest.contains('/') {
+            return rest;
+        }
+        return raw;
+    }
+    let trimmed_path = std::path::Path::new(trimmed);
+    for candidate_dir in [
+        Some(images_dir.to_path_buf()),
+        std::env::current_dir().ok().map(|cwd| cwd.join(images_dir)),
+        std::fs::canonicalize(images_dir).ok(),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        if let Ok(rel) = trimmed_path.strip_prefix(&candidate_dir) {
+            if let Some(rel_str) = rel.to_str() {
+                if !rel_str.is_empty() && !rel_str.contains('/') {
+                    return &trimmed[trimmed.len() - rel_str.len()..];
+                }
+            }
+        }
+    }
+    raw
+}
+
 /// Sanitize a user-supplied filename: reject path components, strip non-alnum
 /// chars (keeping `_`, `-`, `.`), strip any trailing image extension the user
 /// may have included, then re-attach the canonical `expected_ext`.
 fn sanitize_filename(name: &str, expected_ext: &str) -> Result<String> {
     if name.contains('/') || name.contains('\\') || name.contains("..") {
         return Err(ToolError::InvalidArguments(format!(
-            "output_filename contains path components: {}",
+            "output_filename must be a bare filename (e.g. 'result.jpg') or omitted for auto-naming; contains path components: {}",
             name
         )));
     }
@@ -824,6 +868,47 @@ fn count_changed_pixels(before: &[u8], after: &[u8], channels: usize) -> Option<
     )
 }
 
+/// Normalize common schema slips emitted by small models (`fill: true/"true"`
+/// using the op's `color`, and `fill: false/"false"/"none"` omitting fill).
+fn normalize_image_edit_args(args: &mut Value) {
+    let Some(ops) = args.get_mut("operations").and_then(Value::as_array_mut) else {
+        return;
+    };
+    for op in ops {
+        let Some(obj) = op.as_object_mut() else {
+            continue;
+        };
+        let fill_action = match obj.get("fill") {
+            Some(Value::Bool(true)) => Some(true),
+            Some(Value::Bool(false)) => Some(false),
+            Some(Value::String(s)) => {
+                let low = s.trim().to_ascii_lowercase();
+                if low == "true" {
+                    Some(true)
+                } else if low == "false" || low == "none" {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        match fill_action {
+            Some(true) => {
+                let fallback = obj
+                    .get("color")
+                    .cloned()
+                    .unwrap_or_else(|| Value::String("#FF0000".into()));
+                obj.insert("fill".to_string(), fallback);
+            }
+            Some(false) => {
+                obj.remove("fill");
+            }
+            None => {}
+        }
+    }
+}
+
 /// Pre-scan raw `operations` JSON for missing required fields before serde
 /// rejects the whole call with an opaque "missing field `x`". Emits an error
 /// that names the failing operation index and exactly what to add.
@@ -849,7 +934,19 @@ fn validate_operations(args: &Value) -> Result<()> {
         }
         let missing: Vec<&str> = required_fields_for(op_type)
             .iter()
-            .filter(|f| !obj.contains_key(**f))
+            .filter(|f| {
+                if obj.contains_key(**f) {
+                    return false;
+                }
+                if op_type == "draw_circle" {
+                    return match **f {
+                        "cx" => !obj.contains_key("x"),
+                        "cy" => !obj.contains_key("y"),
+                        _ => true,
+                    };
+                }
+                true
+            })
             .copied()
             .collect();
         if !missing.is_empty() {
@@ -1069,16 +1166,28 @@ fn apply_operation(
                 return Err(OpError::NoFont);
             };
             if covered < total {
-                // Missing glyphs rasterize as tofu boxes — surface it instead
-                // of letting the model relay a bare "success" for a garbled
-                // watermark.
-                warnings.push(format!(
-                    "operations[{}]: draw_text — best probed font ({}) still lacks glyphs for {}/{} char(s) (e.g. CJK); they will render as boxes. Install a CJK font (Linux: `apt install fonts-noto-cjk` / `dnf install google-noto-sans-cjk-ttc-fonts`)",
-                    op_index,
-                    font.source,
-                    total - covered,
-                    total
-                ));
+                // Missing glyphs rasterize as tofu boxes — distinguish color/bitmap
+                // emoji from CJK characters so the warning never misleads.
+                let has_emoji = text
+                    .chars()
+                    .any(|c| c as u32 >= 0x1F000 || matches!(c as u32, 0x2600..=0x27BF));
+                if has_emoji {
+                    warnings.push(format!(
+                        "operations[{}]: draw_text — bitmap/color emoji glyphs are not supported by vector fonts ({}/{} char(s) missing in {}); use plain text or draw_circle/draw_polygon shapes instead",
+                        op_index,
+                        total - covered,
+                        total,
+                        font.source
+                    ));
+                } else {
+                    warnings.push(format!(
+                        "operations[{}]: draw_text — best probed font ({}) still lacks glyphs for {}/{} char(s) (e.g. CJK); they will render as boxes. Install a CJK font (Linux: `apt install fonts-noto-cjk` / `dnf install google-noto-sans-cjk-ttc-fonts`)",
+                        op_index,
+                        font.source,
+                        total - covered,
+                        total
+                    ));
+                }
             }
             let (text_w, text_h) = measure_text_box(&font.font, *font_size, text);
             let (rx, ry, defaulted) =
@@ -3323,6 +3432,122 @@ mod color_tests {
         // Case-insensitive RGB/RGBA parses cleanly.
         assert!(parse_color("RGB(10, 20, 30)").is_some());
         assert!(parse_color("RGBA(10, 20, 30, 0.5)").is_some());
+
+        let _ = std::fs::remove_dir_all(&test_root);
+    }
+
+    #[tokio::test]
+    async fn tolerates_circle_xy_alias_bool_fill_and_jpeg_pixels_changed() {
+        let test_root = scratch_dir("test-tmp-image-edit-tolerance-jpeg");
+        let src_jpg = test_root.join("photo.jpg");
+        let rgb = image::RgbImage::from_pixel(64, 64, image::Rgb([220, 220, 220]));
+        rgb.save(&src_jpg).unwrap();
+
+        let tool = ImageEditTool::new(&test_root);
+
+        // 1. JPEG input + draw_circle with x/y aliases + fill: "true" -> positive pixels_changed on op 0.
+        let out = tool
+            .execute(serde_json::json!({
+                "image": src_jpg.to_string_lossy(),
+                "operations": [
+                    { "type": "draw_circle", "x": 32, "y": 32, "radius": 12, "color": "rgba(255,120,180,0.85)", "fill": "true" },
+                    { "type": "draw_rect", "x": 4, "y": 4, "width": 10, "height": 10, "color": "red", "fill": false }
+                ]
+            }))
+            .await
+            .expect("circle x/y alias and boolean fill must succeed");
+        assert!(
+            out.data["operations_detail"][0]["pixels_changed"]
+                .as_u64()
+                .unwrap_or(0)
+                > 0,
+            "JPEG op 0 pixels_changed must be positive, got {:?}",
+            out.data["operations_detail"]
+        );
+
+        // 2. Off-canvas JPEG op 0 must report pixels_changed == 0 + warning.
+        let off = tool
+            .execute(serde_json::json!({
+                "image": src_jpg.to_string_lossy(),
+                "operations": [
+                    { "type": "draw_rect", "x": 500, "y": 500, "width": 20, "height": 20, "color": "red" }
+                ]
+            }))
+            .await
+            .expect("off-canvas still returns success with warning");
+        assert_eq!(
+            off.data["operations_detail"][0]["pixels_changed"].as_u64(),
+            Some(0)
+        );
+        assert!(
+            off.data["warnings"].as_array().is_some_and(|w| w
+                .iter()
+                .any(|v| v.as_str().unwrap_or("").contains("changed 0 pixels"))),
+            "expected 0-pixel warning on JPEG op 0: {:?}",
+            off.data["warnings"]
+        );
+
+        // 3. output_filename accepting <data_dir>/images/flower.jpg & /api/images/flower.jpg while rejecting escapes.
+        let images_sub = test_root.join("images");
+        let full_target = images_sub.join("flower.jpg");
+        let out_full = tool
+            .execute(serde_json::json!({
+                "image": src_jpg.to_string_lossy(),
+                "output_filename": full_target.to_string_lossy(),
+                "operations": [{ "type": "draw_rect", "x": 2, "y": 2, "width": 10, "height": 10 }]
+            }))
+            .await
+            .expect("exact data_dir/images basename should unwrap cleanly");
+        assert_eq!(
+            out_full.data["url"].as_str(),
+            Some("/api/images/flower.jpg")
+        );
+
+        let out_api = tool
+            .execute(serde_json::json!({
+                "image": src_jpg.to_string_lossy(),
+                "output_filename": "/api/images/api_named.jpg",
+                "operations": [{ "type": "draw_rect", "x": 2, "y": 2, "width": 10, "height": 10 }]
+            }))
+            .await
+            .expect("/api/images/<name> should unwrap cleanly");
+        assert_eq!(
+            out_api.data["url"].as_str(),
+            Some("/api/images/api_named.jpg")
+        );
+
+        for bad in ["../escape.jpg", "/etc/passwd", "nested/sub.jpg"] {
+            assert!(
+                tool.execute(serde_json::json!({
+                    "image": src_jpg.to_string_lossy(),
+                    "output_filename": bad,
+                    "operations": [{ "type": "grayscale" }]
+                }))
+                .await
+                .is_err(),
+                "expected rejection for {bad}"
+            );
+        }
+
+        // 4. Emoji missing-glyph warning mentions emoji rather than CJK font install instructions.
+        let emoji_out = tool
+            .execute(serde_json::json!({
+                "image": src_jpg.to_string_lossy(),
+                "operations": [{ "type": "draw_text", "text": "🌸", "position": "center" }]
+            }))
+            .await
+            .expect("emoji draw_text executes with warning");
+        let warn_joined = emoji_out.data["warnings"]
+            .as_array()
+            .map(|a| {
+                a.iter()
+                    .filter_map(|v| v.as_str())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })
+            .unwrap_or_default();
+        assert!(warn_joined.contains("emoji"), "{warn_joined}");
+        assert!(!warn_joined.contains("fonts-noto-cjk"), "{warn_joined}");
 
         let _ = std::fs::remove_dir_all(&test_root);
     }
