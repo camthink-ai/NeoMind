@@ -345,11 +345,12 @@ export function ChatComposer({
       ? streamingPlaceholder
       : placeholder
 
-  // Auto-grow: desktop always; mobile while expanded (collapsed stays one row).
+  // Auto-grow: desktop always; mobile starts at 2 lines (collapsed stays 2 lines, expanded grows to maxHeight).
   // Cap ~4–6 lines then the field scrolls internally (TipTap host / textarea).
-  const growMinHeight = isMobile ? 44 : minHeight
+  const MOBILE_TWO_LINE_MIN_HEIGHT = 60
+  const growMinHeight = isMobile ? MOBILE_TWO_LINE_MIN_HEIGHT : minHeight
   const growMaxHeight = isMobile
-    ? (mobileExpanded ? maxHeight : growMinHeight)
+    ? (mobileExpanded ? Math.max(maxHeight, MOBILE_TWO_LINE_MIN_HEIGHT) : growMinHeight)
     : maxHeight
 
   const syncTextareaHeight = () => {
@@ -1578,7 +1579,7 @@ export function ChatComposer({
             contentNodes={contentNodes}
             placeholder={effectivePlaceholder}
             disabled={inputDisabled}
-            singleLinePlaceholder={isMobile && !mobileExpanded}
+            collapsedLines={isMobile && !mobileExpanded ? 2 : undefined}
             minHeight={growMinHeight}
             maxHeight={growMaxHeight}
             listboxId="chat-mention-listbox"
@@ -1605,7 +1606,7 @@ export function ChatComposer({
             }}
             className={cn(
               isMobile && mobileExpanded && "min-w-0 px-3 pb-1.5 pt-2.5",
-              isMobile && !mobileExpanded && "min-w-0 flex-1 px-2 py-3",
+              isMobile && !mobileExpanded && "min-w-0 flex-1 px-2 py-2.5",
             )}
           />
         ) : (
@@ -1634,12 +1635,12 @@ export function ChatComposer({
             onKeyDown={handleKeyDownInternal}
             role="textbox"
             placeholder={effectivePlaceholder}
-            rows={1}
+            rows={isMobile ? 2 : 1}
             disabled={inputDisabled}
             className={cn(
               "block w-full resize-none bg-transparent px-4 pb-1 pt-3 text-base leading-5 sm:text-sm",
               isMobile && mobileExpanded && "min-w-0 px-3 pb-1.5 pt-2.5",
-              isMobile && !mobileExpanded && "min-w-0 flex-1 overflow-hidden whitespace-nowrap text-ellipsis px-2 py-3",
+              isMobile && !mobileExpanded && "min-w-0 flex-1 overflow-hidden px-2 py-2.5",
               "placeholder:text-muted-foreground",
               "cursor-text caret-foreground focus:outline-none",
               "scroll-mb-32",

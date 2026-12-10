@@ -314,7 +314,7 @@ describe('ChatComposer context actions', () => {
     }
   })
 
-  it('keeps mobile collapsed placeholder on a single truncated line until expanded', () => {
+  it('keeps mobile collapsed composer at two lines with clamped placeholder until expanded', () => {
     const origWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', {
       configurable: true,
@@ -334,11 +334,13 @@ describe('ChatComposer context actions', () => {
       const host = container.querySelector('[data-inline-mention-host]') as HTMLElement
       expect(host).toBeTruthy()
       expect(host.className).toContain('overflow-hidden')
-      expect(host.className).toContain('[&_.is-editor-empty:first-child::before]:truncate')
+      expect(host.className).toContain('[&_.is-editor-empty:first-child::before]:line-clamp-2')
       expect(host.className).not.toContain('overflow-y-auto')
+      expect(host.style.minHeight).toBe('60px')
+      expect(host.style.maxHeight).toBe('60px')
       unmountMention()
 
-      // Fallback textarea also keeps a single-line ellipsis placeholder while collapsed.
+      // Fallback textarea also keeps 2 lines while collapsed without horizontal single-line truncation.
       const { unmount } = render(
         <ChatComposer
           value=""
@@ -348,13 +350,61 @@ describe('ChatComposer context actions', () => {
         />,
       )
       const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
-      expect(textarea.className).toContain('whitespace-nowrap')
-      expect(textarea.className).toContain('text-ellipsis')
+      expect(textarea.rows).toBe(2)
+      expect(textarea.className).not.toContain('whitespace-nowrap')
+      expect(textarea.style.minHeight).toBe('60px')
+      expect(textarea.style.maxHeight).toBe('60px')
       expect(textarea.style.overflowY).toBe('hidden')
 
       fireEvent.focus(textarea)
-      expect(textarea.className).not.toContain('whitespace-nowrap')
       expect(textarea.style.overflowY).toBe('auto')
+      expect(textarea.style.maxHeight).toBe('100px')
+      unmount()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: origWidth,
+      })
+    }
+  })
+
+  it('keeps desktop composer at single line height without mobile two-line clamp', () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1280,
+    })
+    try {
+      const { container, unmount: unmountMention } = render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          onReferencesChange={vi.fn()}
+          placeholder="Ask anything..."
+        />,
+      )
+      const host = container.querySelector('[data-inline-mention-host]') as HTMLElement
+      expect(host).toBeTruthy()
+      expect(host.className).not.toContain('line-clamp-2')
+      expect(host.style.minHeight).toBe('44px')
+      expect(host.style.maxHeight).toBe('100px')
+      unmountMention()
+
+      const { unmount } = render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          placeholder="Ask anything..."
+        />,
+      )
+      const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
+      expect(textarea.rows).toBe(1)
+      expect(textarea.style.minHeight).toBe('44px')
+      expect(textarea.style.maxHeight).toBe('100px')
       unmount()
     } finally {
       Object.defineProperty(window, 'innerWidth', {

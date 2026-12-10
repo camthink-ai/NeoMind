@@ -66,8 +66,8 @@ export interface InlineMentionEditorProps {
   openMentionRequest?: number
   /** TipTap composition lifecycle — host uses this for IME Enter/mention guards. */
   onCompositionChange?: (composing: boolean) => void
-  /** Force collapsed single-line ellipsis placeholder (e.g. mobile unexpanded bar). */
-  singleLinePlaceholder?: boolean
+  /** Clamp collapsed input and placeholder to 1 or 2 lines (e.g. mobile unexpanded bar). */
+  collapsedLines?: 1 | 2
   /** Optional TipTap handle (tests / advanced hosts). */
   editorRef?: React.MutableRefObject<Editor | null>
 }
@@ -114,7 +114,7 @@ export function InlineMentionEditor({
   onBlur,
   openMentionRequest = 0,
   onCompositionChange,
-  singleLinePlaceholder = false,
+  collapsedLines,
   editorRef,
 }: InlineMentionEditorProps) {
   const suggestionKeyDownRef = useRef(onSuggestionKeyDown)
@@ -456,10 +456,10 @@ export function InlineMentionEditor({
       data-inline-mention-host
       className={cn(
         "nm-inline-mention-host w-full px-4 pb-1 pt-3",
-        singleLinePlaceholder ? "overflow-hidden" : "overflow-y-auto",
+        collapsedLines ? "overflow-hidden" : "overflow-y-auto",
         "[&_.ProseMirror]:min-h-[inherit] [&_.ProseMirror]:outline-none",
         "[&_.ProseMirror_p]:m-0 [&_.ProseMirror_p]:leading-5",
-        singleLinePlaceholder
+        collapsedLines
           ? [
               "[&_.is-editor-empty:first-child]:relative",
               "[&_.is-editor-empty:first-child]:overflow-hidden",
@@ -467,8 +467,9 @@ export function InlineMentionEditor({
               "[&_.is-editor-empty:first-child::before]:absolute",
               "[&_.is-editor-empty:first-child::before]:inset-x-0",
               "[&_.is-editor-empty:first-child::before]:top-0",
-              "[&_.is-editor-empty:first-child::before]:block",
-              "[&_.is-editor-empty:first-child::before]:truncate",
+              collapsedLines === 1
+                ? "[&_.is-editor-empty:first-child::before]:block [&_.is-editor-empty:first-child::before]:truncate"
+                : "[&_.is-editor-empty:first-child::before]:line-clamp-2",
               "[&_.is-editor-empty:first-child::before]:text-muted-foreground",
               "[&_.is-editor-empty:first-child::before]:content-[attr(data-placeholder)]",
             ]
