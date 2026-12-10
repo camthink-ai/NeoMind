@@ -798,6 +798,11 @@ fn normalize_clause_for_loop_check(raw: &str) -> String {
                 '.', '!', '?', '。', '！', '？', ':', '：', '；', ';', '，', ',',
             ])
             .trim();
+        for marker in ["**", "__", "*"] {
+            if next.len() > marker.len() * 2 && next.starts_with(marker) && next.ends_with(marker) {
+                next = next[marker.len()..next.len() - marker.len()].trim();
+            }
+        }
         if let Some(inner) = strip_enclosing_brackets(next) {
             next = inner.trim();
         }
@@ -827,16 +832,42 @@ fn normalize_clause_for_loop_check(raw: &str) -> String {
 fn split_prose_sentences(line: &str) -> Vec<&str> {
     let mut parts = Vec::new();
     let mut start = 0usize;
-    let bytes = line.as_bytes();
     let mut i = 0usize;
     while i < line.len() {
         let ch = line[i..].chars().next().unwrap();
         let ch_len = ch.len_utf8();
         let is_cjk_end = matches!(ch, '。' | '！' | '？');
-        let is_ascii_end = matches!(ch, '.' | '!' | '?')
-            && (i + ch_len == line.len() || bytes.get(i + ch_len) == Some(&b' '));
+        let is_ascii_end = if matches!(ch, '.' | '!' | '?') {
+            let mut probe = i + ch_len;
+            while probe < line.len() {
+                let next_ch = line[probe..].chars().next().unwrap();
+                if matches!(next_ch, ')' | ']' | '"' | '\'' | '*' | '_') {
+                    probe += next_ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
+            probe == line.len()
+                || line[probe..]
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+        } else {
+            false
+        };
         if is_cjk_end || is_ascii_end {
-            let end = i + ch_len;
+            let mut end = i + ch_len;
+            while end < line.len() {
+                let next_ch = line[end..].chars().next().unwrap();
+                if matches!(
+                    next_ch,
+                    '）' | ')' | '】' | ']' | '”' | '"' | '\'' | '*' | '_'
+                ) {
+                    end += next_ch.len_utf8();
+                } else {
+                    break;
+                }
+            }
             parts.push(&line[start..end]);
             start = end;
             while start < line.len() && line[start..].starts_with(' ') {
@@ -853,6 +884,12 @@ fn split_prose_sentences(line: &str) -> Vec<&str> {
     parts
 }
 
+fn is_multiline_fence_delimiter(trimmed_line: &str) -> bool {
+    trimmed_line
+        .strip_prefix("```")
+        .is_some_and(|rest| !rest.contains("```"))
+}
+
 fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
     let mut clauses = Vec::new();
     let mut in_fence = false;
@@ -862,7 +899,9 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
             continue;
         }
         if line.starts_with("```") {
-            in_fence = !in_fence;
+            if is_multiline_fence_delimiter(line) {
+                in_fence = !in_fence;
+            }
             continue;
         }
         if in_fence || line.starts_with('|') {
@@ -875,7 +914,20 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
             }
             let norm = normalize_clause_for_loop_check(orig);
             let norm_non_ws = norm.chars().filter(|c| !c.is_whitespace()).count();
-            if (contains_cjk(&norm) && norm_non_ws >= 2) || norm_non_ws >= 12 {
+            let is_divider =
+                !norm.is_empty() && norm.chars().all(|c| matches!(c, '-' | '*' | '_' | '='));
+            let has_alnum = norm.chars().any(|c| c.is_ascii_alphanumeric());
+            let is_structured_data_clause = !is_divider
+                && has_alnum
+                && norm_non_ws >= 3
+                && (orig.starts_with("- ")
+                    || orig.starts_with("* ")
+                    || norm.chars().any(|c| c.is_ascii_digit()));
+            if !is_divider
+                && ((contains_cjk(&norm) && norm_non_ws >= 2)
+                    || norm_non_ws >= 12
+                    || is_structured_data_clause)
+            {
                 clauses.push((orig.to_string(), norm));
             }
         }
@@ -883,24 +935,156 @@ fn extract_normalized_prose_clauses(text: &str) -> Vec<(String, String)> {
     clauses
 }
 
+fn is_hesitation_filler_clause(norm: &str) -> bool {
+    if is_standalone_chinese_hesitation_loop_key(norm)
+        || matches!(
+            norm,
+            "好" | "好的"
+                | "调用 shell"
+                | "调用shell"
+                | "调用工具"
+                | "我现在调用"
+                | "我现在调用工具"
+                | "我现在调用 shell"
+                | "我现在调用shell"
+                | "我调用 shell"
+                | "我调用shell"
+                | "我会调用 shell"
+                | "我会调用shell"
+                | "我将调用 shell"
+                | "我将调用shell"
+                | "我现在真正调用"
+                | "我现在真正调用工具"
+                | "现在真正调用"
+                | "现在真正调用工具"
+                | "现在开始调用"
+                | "我执行"
+                | "我来执行"
+                | "我将执行"
+                | "我会执行"
+                | "执行调用"
+                | "完成调用准备"
+                | "结束思考，执行调用"
+                | "开始调用"
+                | "execute"
+                | "executing"
+                | "calling shell"
+                | "calling tool"
+                | "run now"
+                | "running now"
+        )
+    {
+        return true;
+    }
+    let char_count = norm.chars().count();
+    char_count <= 18
+        && (norm.starts_with('我')
+            || norm.starts_with("现在")
+            || norm.starts_with("好，我")
+            || norm.starts_with("好的，我")
+            || norm.starts_with("调用")
+            || norm.starts_with("执行"))
+        && (norm.contains("调用 shell")
+            || norm.contains("调用shell")
+            || norm.contains("调用工具")
+            || norm.contains("执行脚本")
+            || norm.contains("运行脚本")
+            || norm.contains("运行 python")
+            || norm.contains("运行python")
+            || norm.contains("执行 python")
+            || norm.contains("执行python"))
+}
+
 fn window_has_short_loop(window: &[(String, String)]) -> bool {
-    if window.len() < 10 {
+    if window.len() < 8 {
         return false;
     }
     let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut non_bullet_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
     let mut max_count = 0usize;
-    for (_, norm) in window {
+    let mut non_bullet_max_count = 0usize;
+    let mut max_non_trivial_count = 0usize;
+    let mut max_consec = 0usize;
+    let mut cur_consec = 0usize;
+    let mut prev_norm: Option<&str> = None;
+    let mut window_hesitation = 0usize;
+    let mut window_hesitation_max = 0usize;
+    for (orig, norm) in window {
         let c = counts.entry(norm.as_str()).or_insert(0);
         *c += 1;
         if *c > max_count {
             max_count = *c;
         }
+        if is_hesitation_filler_clause(norm.as_str()) {
+            window_hesitation += 1;
+            if *c > window_hesitation_max {
+                window_hesitation_max = *c;
+            }
+        }
+        let trimmed_orig = orig.trim_start();
+        if !trimmed_orig.starts_with("- ") && !trimmed_orig.starts_with("* ") {
+            let nb = non_bullet_counts.entry(norm.as_str()).or_insert(0);
+            *nb += 1;
+            if *nb > non_bullet_max_count {
+                non_bullet_max_count = *nb;
+            }
+        }
+        if *c > max_non_trivial_count && norm.chars().filter(|ch| !ch.is_whitespace()).count() >= 4
+        {
+            max_non_trivial_count = *c;
+        }
+        if prev_norm == Some(norm.as_str()) {
+            cur_consec += 1;
+        } else {
+            cur_consec = 1;
+            prev_norm = Some(norm.as_str());
+        }
+        if cur_consec > max_consec {
+            max_consec = cur_consec;
+        }
     }
     let unique_count = counts.len();
-    max_count >= 5
-        || (window.len() >= 12
-            && max_count >= 3
-            && (unique_count as f64 / window.len() as f64) <= 0.40)
+    let unique_ratio = unique_count as f64 / window.len() as f64;
+    let tail = &window[window.len().saturating_sub(10)..];
+    let mut tail_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut tail_max = 0usize;
+    for (_, norm) in tail {
+        let c = tail_counts.entry(norm.as_str()).or_insert(0);
+        *c += 1;
+        if *c > tail_max {
+            tail_max = *c;
+        }
+    }
+    let tail_unique_ratio = tail_counts.len() as f64 / tail.len() as f64;
+
+    let tail12 = &window[window.len().saturating_sub(12)..];
+    let mut tail12_hesitation = 0usize;
+    let mut hesitation_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    let mut hesitation_max = 0usize;
+    for (_, norm) in tail12 {
+        if is_hesitation_filler_clause(norm.as_str()) {
+            tail12_hesitation += 1;
+            let hc = hesitation_counts.entry(norm.as_str()).or_insert(0);
+            *hc += 1;
+            if *hc > hesitation_max {
+                hesitation_max = *hc;
+            }
+        }
+    }
+
+    max_consec >= 4
+        || (tail.len() >= 8 && tail_max >= 4 && tail_unique_ratio <= 0.50)
+        || (non_bullet_max_count >= 5 && unique_ratio <= 0.50)
+        || (max_count >= 5 && unique_ratio <= 0.40)
+        || (window.len() >= 12 && max_count >= 3 && unique_ratio <= 0.40)
+        || (window.len() >= 8 && max_non_trivial_count >= 4 && unique_ratio <= 0.50)
+        || (tail12.len() >= 10 && tail12_hesitation >= 6 && hesitation_max >= 2)
+        || (window.len() >= 8
+            && window_hesitation * 2 >= window.len()
+            && window_hesitation >= 5
+            && window_hesitation_max >= 2)
 }
 
 /// Detect degenerate prose outputs stuck repeating the same sentence/clause many
@@ -908,6 +1092,33 @@ fn window_has_short_loop(window: &[(String, String)]) -> bool {
 /// thinking budget exhaustion or in-context imitation of prior loops).
 pub fn is_repetitive_output_loop(text: &str) -> bool {
     let clauses = extract_normalized_prose_clauses(text);
+    let mut max_consec_any = 0usize;
+    let mut cur_consec_any = 0usize;
+    let mut prev_any: Option<&str> = None;
+    for (_, norm) in &clauses {
+        if prev_any == Some(norm.as_str()) {
+            cur_consec_any += 1;
+        } else {
+            cur_consec_any = 1;
+            prev_any = Some(norm.as_str());
+        }
+        if cur_consec_any > max_consec_any {
+            max_consec_any = cur_consec_any;
+        }
+    }
+    if max_consec_any >= 4 {
+        return true;
+    }
+    let all_unique_count = clauses
+        .iter()
+        .map(|(_, norm)| norm.as_str())
+        .collect::<std::collections::HashSet<_>>()
+        .len();
+    let all_unique_ratio = if clauses.is_empty() {
+        1.0
+    } else {
+        all_unique_count as f64 / clauses.len() as f64
+    };
     // Pass 1: standard long clauses (norm_non_ws >= 12)
     let long_clauses: Vec<&str> = clauses
         .iter()
@@ -917,27 +1128,47 @@ pub fn is_repetitive_output_loop(text: &str) -> bool {
     if long_clauses.len() >= 6 {
         let mut counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
         let mut max_count = 0usize;
+        let mut max_consec = 0usize;
+        let mut cur_consec = 0usize;
+        let mut prev: Option<&str> = None;
         for norm in &long_clauses {
             let c = counts.entry(*norm).or_insert(0);
             *c += 1;
             if *c > max_count {
                 max_count = *c;
             }
+            if prev == Some(*norm) {
+                cur_consec += 1;
+            } else {
+                cur_consec = 1;
+                prev = Some(*norm);
+            }
+            if cur_consec > max_consec {
+                max_consec = cur_consec;
+            }
         }
-        let unique_count = counts.len();
-        if max_count >= 3 || (unique_count as f64 / long_clauses.len() as f64) <= 0.45 {
+        let long_unique_ratio = counts.len() as f64 / long_clauses.len() as f64;
+        if max_consec >= 3
+            || (max_count >= 4 && all_unique_ratio <= 0.55)
+            || (max_count >= 3 && all_unique_ratio <= 0.50)
+            || (long_unique_ratio <= 0.45 && all_unique_ratio <= 0.50)
+        {
             return true;
         }
     }
-    // Pass 2: all clauses including short CJK phrases, checked on full stream and trailing window
-    if clauses.len() < 10 {
+    // Pass 2: all clauses including short CJK phrases, checked on full stream and trailing windows
+    if clauses.len() < 8 {
         return false;
     }
     if window_has_short_loop(&clauses) {
         return true;
     }
-    let tail = &clauses[clauses.len().saturating_sub(24)..];
-    window_has_short_loop(tail)
+    let tail24 = &clauses[clauses.len().saturating_sub(24)..];
+    if window_has_short_loop(tail24) {
+        return true;
+    }
+    let tail16 = &clauses[clauses.len().saturating_sub(16)..];
+    window_has_short_loop(tail16)
 }
 
 fn is_standalone_chinese_hesitation_loop_key(norm: &str) -> bool {
@@ -1008,7 +1239,7 @@ pub fn is_repetitive_narration_loop(text: &str) -> bool {
             || orig.contains("调用工具")
             || orig.contains("调用 shell")
             || orig.contains("调用shell")
-            || is_standalone_chinese_hesitation_loop_key(norm)
+            || is_hesitation_filler_clause(norm)
         {
             return true;
         }
@@ -1047,6 +1278,216 @@ pub fn sanitize_repetitive_loop_for_history(text: &str) -> String {
         }
     }
     kept.join("\n")
+}
+
+fn line_normalized_prose_clauses(trimmed_line: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for seg in split_prose_sentences(trimmed_line) {
+        let orig = seg.trim();
+        if orig.is_empty() {
+            continue;
+        }
+        let norm = normalize_clause_for_loop_check(orig);
+        let is_divider =
+            !norm.is_empty() && norm.chars().all(|c| matches!(c, '-' | '*' | '_' | '='));
+        if !is_divider && !norm.is_empty() {
+            out.push(norm);
+        }
+    }
+    out
+}
+
+fn is_divider_line(trimmed: &str) -> bool {
+    !trimmed.is_empty() && trimmed.chars().all(|c| matches!(c, '-' | '*' | '_' | '='))
+}
+
+/// Remove only the trailing repetitive loop from a user-facing reply while
+/// keeping any substantive Markdown report, tables, and code fences intact.
+/// Falls back to [`sanitize_repetitive_loop_for_history`] if the whole output
+/// was repetitive from the start or the trimmed prefix still trips the detector.
+pub fn trim_repetitive_loop_tail(text: &str) -> String {
+    if !is_repetitive_output_loop(text) {
+        return text.to_string();
+    }
+    trim_repetitive_loop_tail_impl(text)
+}
+
+/// Force-trim a trailing repetition loop after a mid-stream abort, even if the
+/// aborted buffer landed near a clause-ratio threshold boundary.
+pub fn trim_repetitive_loop_tail_aborted(text: &str) -> String {
+    trim_repetitive_loop_tail_impl(text)
+}
+
+fn trim_repetitive_loop_tail_impl(text: &str) -> String {
+    let clauses = extract_normalized_prose_clauses(text);
+    let lines: Vec<&str> = text.lines().collect();
+
+    // Pass A: Identify loop clauses directly at the very tail (last <=10 clauses)
+    // and walk backward from the bottom of `lines`, stripping lines whose clauses
+    // all belong to the trailing loop (leaving earlier valid multi-device items intact).
+    for tail_win in [10usize, 16usize] {
+        let tail = &clauses[clauses.len().saturating_sub(tail_win)..];
+        let mut tail_counts: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::new();
+        for (_, norm) in tail {
+            *tail_counts.entry(norm.as_str()).or_insert(0) += 1;
+        }
+        let mut tail_keys: std::collections::HashSet<&str> = tail_counts
+            .into_iter()
+            .filter_map(|(k, c)| {
+                (c >= 3 || (c >= 2 && is_hesitation_filler_clause(k))).then_some(k)
+            })
+            .collect();
+        // Also capture consecutive trailing pairs (e.g. `A\nA`)
+        if let Some((_, last_norm)) = clauses.last() {
+            if clauses.len() >= 2 && clauses[clauses.len() - 2].1 == *last_norm {
+                tail_keys.insert(last_norm.as_str());
+            }
+        }
+        if tail_keys.is_empty() {
+            continue;
+        }
+        let mut cut = lines.len();
+        let mut skipped_trailing_orphan = false;
+        while cut > 0 {
+            let trimmed = lines[cut - 1].trim();
+            if trimmed.is_empty() || is_divider_line(trimmed) {
+                cut -= 1;
+                continue;
+            }
+            if trimmed.starts_with("```") || trimmed.starts_with('|') {
+                break;
+            }
+            let line_clauses = line_normalized_prose_clauses(trimmed);
+            if !line_clauses.is_empty()
+                && line_clauses.iter().all(|c| {
+                    tail_keys.contains(c.as_str()) || is_hesitation_filler_clause(c.as_str())
+                })
+            {
+                cut -= 1;
+                continue;
+            }
+            // Allow stripping one truncated non-loop line at the very bottom if
+            // the line immediately above it belongs to the trailing loop.
+            if !skipped_trailing_orphan && cut == lines.len() && cut >= 2 {
+                let mut probe = cut - 1;
+                while probe > 0
+                    && (lines[probe - 1].trim().is_empty()
+                        || is_divider_line(lines[probe - 1].trim()))
+                {
+                    probe -= 1;
+                }
+                if probe > 0 {
+                    let prev_trimmed = lines[probe - 1].trim();
+                    let prev_clauses = line_normalized_prose_clauses(prev_trimmed);
+                    if !prev_trimmed.starts_with("```")
+                        && !prev_trimmed.starts_with('|')
+                        && !prev_clauses.is_empty()
+                        && prev_clauses.iter().all(|c| {
+                            tail_keys.contains(c.as_str())
+                                || is_hesitation_filler_clause(c.as_str())
+                        })
+                    {
+                        skipped_trailing_orphan = true;
+                        cut = probe - 1;
+                        continue;
+                    }
+                }
+            }
+            break;
+        }
+        while cut > 0
+            && (lines[cut - 1].trim().is_empty() || is_divider_line(lines[cut - 1].trim()))
+        {
+            cut -= 1;
+        }
+        if cut < lines.len() {
+            let candidate = lines[..cut].join("\n");
+            let cand_clauses = extract_normalized_prose_clauses(&candidate);
+            let tail8_hesitation = cand_clauses[cand_clauses.len().saturating_sub(8)..]
+                .iter()
+                .filter(|(_, norm)| is_hesitation_filler_clause(norm.as_str()))
+                .count();
+            if !candidate.trim().is_empty()
+                && !is_repetitive_output_loop(&candidate)
+                && tail8_hesitation < 4
+            {
+                return candidate;
+            }
+        }
+    }
+
+    // Pass B: Forward cut restricted strictly to clauses that actually loop in
+    // the trailing 24 clauses (covering CJK 2-3 char phrases too without chopping
+    // earlier multi-device report bullets).
+    let tail24 = &clauses[clauses.len().saturating_sub(24)..];
+    let mut tail24_counts: std::collections::HashMap<&str, usize> =
+        std::collections::HashMap::new();
+    for (_, norm) in tail24 {
+        *tail24_counts.entry(norm.as_str()).or_insert(0) += 1;
+    }
+    let loop_keys: std::collections::HashSet<&str> = tail24_counts
+        .into_iter()
+        .filter_map(|(k, c)| {
+            let non_ws = k.chars().filter(|ch| !ch.is_whitespace()).count();
+            ((c >= 3 && (non_ws >= 4 || contains_cjk(k)))
+                || c >= 4
+                || (c >= 2 && is_hesitation_filler_clause(k)))
+            .then_some(k)
+        })
+        .collect();
+
+    let mut kept_lines: Vec<&str> = Vec::new();
+    let mut counts: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut total_hesitation_seen = 0usize;
+    let mut in_fence = false;
+
+    'outer: for raw_line in &lines {
+        let trimmed = raw_line.trim();
+        if trimmed.starts_with("```") {
+            if is_multiline_fence_delimiter(trimmed) {
+                in_fence = !in_fence;
+            }
+            kept_lines.push(raw_line);
+            continue;
+        }
+        if in_fence || trimmed.is_empty() || trimmed.starts_with('|') {
+            kept_lines.push(raw_line);
+            continue;
+        }
+        for norm in line_normalized_prose_clauses(trimmed) {
+            if is_hesitation_filler_clause(norm.as_str()) {
+                total_hesitation_seen += 1;
+                if total_hesitation_seen >= 4 {
+                    break 'outer;
+                }
+            }
+            if loop_keys.contains(norm.as_str()) {
+                let entry = counts.entry(norm).or_insert(0);
+                *entry += 1;
+                if *entry >= 3 {
+                    break 'outer;
+                }
+            }
+        }
+        kept_lines.push(raw_line);
+    }
+
+    while let Some(last) = kept_lines.last() {
+        let t = last.trim();
+        if t.is_empty() || is_divider_line(t) {
+            kept_lines.pop();
+        } else {
+            break;
+        }
+    }
+
+    let trimmed = kept_lines.join("\n");
+    if trimmed.trim().is_empty() || is_repetitive_output_loop(&trimmed) {
+        sanitize_repetitive_loop_for_history(text)
+    } else {
+        trimmed
+    }
 }
 
 pub fn is_narration_without_action(text: &str) -> bool {
@@ -1368,19 +1809,23 @@ pub fn user_requested_no_execution(msg: &str) -> bool {
 /// [`narration_nudge_prompt`]) — never both at once.
 const NARRATION_NUDGE_PROMPT_ZH_TEXT_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
 1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即调用所需工具（直接发起工具调用，或仅输出工具调用数组：[{\"name\":\"工具名\",\"arguments\":{...}}]），不要输出其他解释文字。\n\
-2. 如果不需要任何工具，就不要输出空数组 []，直接用文字给用户完整的最终答复。";
+2. 如果不需要任何工具，就不要输出空数组 []，直接用文字给用户完整的最终答复。\n\
+回复直接面向用户，不要在正文中复述或解释系统内部状态、工具调用规则，也不要输出“无需再调用工具”“最终答复结束”等元说明。";
 
 const NARRATION_NUDGE_PROMPT_EN_TEXT_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
 1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool now (via a direct tool call or ONLY the JSON array [{\"name\":\"...\",\"arguments\":{...}}]) with no extra prose.\n\
-2. If no tool is needed, do NOT output an empty array \"[]\" — give the user the complete final answer as plain text.";
+2. If no tool is needed, do NOT output an empty array \"[]\" — give the user the complete final answer as plain text.\n\
+Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
 
 const NARRATION_NUDGE_PROMPT_ZH_NATIVE_TOOLS: &str = "你上一条回复承诺了要执行操作，但没有发出任何工具调用——这不是最终答复。请先判断：\n\
 1. 如果确实需要工具才能完成用户的需求，不要重复说明计划，现在立即通过原生工具调用发起所需工具，不要输出其他解释文字。\n\
-2. 如果不需要任何工具，直接用文字给用户完整的最终答复。";
+2. 如果不需要任何工具，直接用文字给用户完整的最终答复。\n\
+回复直接面向用户，不要在正文中复述或解释系统内部状态、工具调用规则，也不要输出“无需再调用工具”“最终答复结束”等元说明。";
 
 const NARRATION_NUDGE_PROMPT_EN_NATIVE_TOOLS: &str = "Your previous reply promised an action but emitted no tool call — that is not a final answer. Decide first:\n\
 1. If a tool is genuinely required, do NOT repeat your plan — invoke the required tool directly via tool calling now with no extra prose.\n\
-2. If no tool is needed, give the user the complete final answer as plain text.";
+2. If no tool is needed, give the user the complete final answer as plain text.\n\
+Address the user directly; never quote internal task-state or tool-call rules, and never append meta-notes like \"no tool call needed\" or \"final answer complete\".";
 
 /// Pick the nudge prompt in the same language as `language_hint` (the
 /// narration that triggered the guard), using single-format instructions
@@ -1406,7 +1851,7 @@ mod tests {
     use super::{
         is_narration_without_action, is_repetitive_narration_loop, is_repetitive_output_loop,
         narration_nudge_prompt_for_mode, sanitize_repetitive_loop_for_history,
-        user_requested_no_execution,
+        trim_repetitive_loop_tail, user_requested_no_execution,
     };
 
     #[test]
@@ -1676,5 +2121,477 @@ mod tests {
         assert!(user_requested_no_execution(
             "Answer in text only, do not call any tools"
         ));
+    }
+
+    #[test]
+    fn repetitive_output_loop_catches_markdown_bold_cjk_closing_tail_at_four_blocks() {
+        let mut prose = vec![
+            "技能 `neomind-device-analytics` 已保存。",
+            "包含设备状态快照、上报数据解析与图片分析流程。",
+        ];
+        for _ in 0..4 {
+            prose.push("---");
+            prose.push("**（最终答复结束）**");
+            prose.push("（直接输出最终答复。）");
+        }
+        let text = prose.join("\n\n");
+        assert!(
+            is_repetitive_output_loop(&text),
+            "4 repeated bold/parenthetical closing blocks must abort early"
+        );
+
+        let mut alternating = vec![
+            "技能 `neomind-device-analytics` 已保存。",
+            "包含设备状态快照、上报数据解析与图片分析流程。",
+        ];
+        for i in 0..5 {
+            alternating.push("---");
+            alternating.push("**（最终答复结束）**");
+            alternating.push(if i % 2 == 0 {
+                "（直接输出最终答复内容。）"
+            } else {
+                "（直接输出最终答复内容）"
+            });
+        }
+        assert!(
+            is_repetitive_output_loop(&alternating.join("\n\n")),
+            "parenthesized sentence with CJK period inside brackets must normalize uniformly"
+        );
+    }
+
+    #[test]
+    fn repetitive_output_loop_ignores_normal_4_sensor_markdown_bullets_and_tail_trim_preserves_report(
+    ) {
+        let normal_report = [
+            "当前 4 台传感器状态如下：",
+            "- **sensor-01**\n  - 22.4°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-02**\n  - 23.1°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-03**\n  - 24.0°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-04**\n  - 21.8°C\n  - 状态正常\n  - 暂无告警",
+        ]
+        .join("\n");
+        assert!(
+            !is_repetitive_output_loop(&normal_report),
+            "normal 4-device Chinese bullet report must NOT trigger loop detection"
+        );
+
+        let distinct_sections: String = (1..=15)
+            .map(|i| {
+                format!(
+                    "- 节点 dev-{i:02} 完成了固件校准与网络连通性测试，延迟 {}ms，内存与存储余额均达标。",
+                    10 + i
+                )
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let report_body = [
+            "# 巡检报告",
+            "| 设备 | 状态 |\n|---|---|\n| cam-01 | 在线 |\n| cam-02 | 离线 |",
+            "```json\n{\"name\": \"cam-01\", \"ok\": true}\n```",
+            &distinct_sections,
+        ]
+        .join("\n\n");
+        let mut with_tail = vec![report_body.clone()];
+        for _ in 0..6 {
+            with_tail.push("---".to_string());
+            with_tail.push("**（最终答复结束）**".to_string());
+            with_tail.push("（直接输出最终答复。）".to_string());
+        }
+        let full = with_tail.join("\n\n");
+        assert!(is_repetitive_output_loop(&full));
+        let cleaned = trim_repetitive_loop_tail(&full);
+        assert!(
+            cleaned.contains("| cam-01 | 在线 |"),
+            "table must stay intact: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("```json"),
+            "code fence must stay intact: {cleaned}"
+        );
+        assert!(
+            cleaned.chars().count() > 500,
+            "substantive report must not be truncated to 240 chars"
+        );
+        assert!(!is_repetitive_output_loop(&cleaned));
+    }
+
+    #[test]
+    fn repetitive_loop_ignores_5_to_10_device_reports_and_english_3_device_reports() {
+        let ten_sensors: String = (1..=10)
+            .map(|i| format!("- **sensor-{i:02}**\n  - 22.{i}°C\n  - 状态正常\n  - 暂无告警"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        let report_10 = format!("当前 10 台传感器状态如下：\n{ten_sensors}");
+        assert!(
+            !is_repetitive_output_loop(&report_10),
+            "10-device Chinese report with repeated short bullets must not trip"
+        );
+
+        let five_sensors_plus_tail = [
+            "当前 5 台传感器状态如下：",
+            "- **sensor-01**\n  - 22.4°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-02**\n  - 23.1°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-03**\n  - 24.0°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-04**\n  - 21.8°C\n  - 状态正常\n  - 暂无告警",
+            "- **sensor-05**\n  - 20.5°C\n  - 状态正常\n  - 暂无告警",
+            "---",
+            "**（最终答复结束）**",
+            "（直接输出最终答复。）",
+            "---",
+            "**（最终答复结束）**",
+            "（直接输出最终答复。）",
+            "---",
+            "**（最终答复结束）**",
+            "（直接输出最终答复。）",
+            "---",
+            "**（最终答复结束）**",
+            "（直接输出最终答复。）",
+        ]
+        .join("\n");
+        let trimmed = trim_repetitive_loop_tail(&five_sensors_plus_tail);
+        assert!(
+            trimmed.contains("sensor-04") && trimmed.contains("sensor-05"),
+            "must keep all 5 sensors intact: {trimmed}"
+        );
+        assert!(!trimmed.contains("最终答复结束"));
+
+        let english_3 = [
+            "Device summary:",
+            "- cam-01 (192.168.1.10)",
+            "  - Status: Online",
+            "  - Firmware: up to date",
+            "- cam-02 (192.168.1.11)",
+            "  - Status: Online",
+            "  - Firmware: up to date",
+            "- cam-03 (192.168.1.12)",
+            "  - Status: Online",
+            "  - Firmware: up to date",
+        ]
+        .join("\n");
+        assert!(
+            !is_repetitive_output_loop(&english_3),
+            "3-device English status report must not trip Pass 1"
+        );
+    }
+
+    #[test]
+    fn trim_tail_preserves_markdown_report_before_short_cjk_tail_and_handles_inline_fences() {
+        let short_tail_report = [
+            "# 检查结果",
+            "| 设备 | 状态 |\n|---|---|\n| cam-1 | 在线 |",
+            "```json {\"ok\":true} ```",
+            "设备巡检全部完成。",
+            "已完成。",
+            "已完成。",
+            "已完成。",
+            "已完成。",
+            "已完成。",
+        ]
+        .join("\n");
+        assert!(is_repetitive_output_loop(&short_tail_report));
+        let cleaned = trim_repetitive_loop_tail(&short_tail_report);
+        assert!(
+            cleaned.contains("| cam-1 | 在线 |"),
+            "must keep table: {cleaned}"
+        );
+        assert!(
+            cleaned.contains("```json {\"ok\":true} ```"),
+            "must keep inline fence: {cleaned}"
+        );
+        assert!(!cleaned.ends_with("已完成。"));
+
+        let ascii_paren = "Overview done. (Final answer complete.) (Final answer complete.) (Final answer complete.) (Final answer complete.) (Final answer complete.)";
+        assert!(is_repetitive_output_loop(ascii_paren));
+    }
+
+    #[test]
+    fn round12_alternating_hesitation_loop_aborts_early_and_trims_cleanly() {
+        let round12_transcript = r#"脚本已写入（Python 版本，6829 字节），内容完整。现在直接用 Python 运行它生成报告。这是最可靠的方式，不受 shell 路径问题影响。
+
+我执行运行命令。由于之前 shell 报错，我用 python3 直接运行。
+
+我会调用 shell 运行 Python 脚本。由于这是关键执行，我需要一次完成。
+
+让我运行脚本。注意脚本路径在文件内通过 __file__ 定位，所以直接用 python3 运行即可。
+
+调用 shell 运行。
+
+由于脚本路径在 Python 里用 HERE 定位（脚本所在目录），我直接 python3 <脚本路径> 即可。
+
+执行。
+
+我会运行 python3 执行脚本，捕获输出并检查报告文件。
+
+由于需要验证结果，我运行脚本后，还要读取生成的报告。我可以在同一个 shell 调用里先运行脚本，然后检查。但为了清晰，先运行脚本看输出。
+
+我调用 shell 执行 python3 运行脚本。
+
+执行。
+
+由于脚本执行可能耗时（涉及 /proc 读取），设置 timeout。
+
+调用 shell 运行 python3。
+
+我将执行： cd /Users/shenmingming/Library/Application Support/com.neomind.neomind/data && python3 collect_system_resources.py
+
+但 cd 之前失败过。我用绝对路径，避免 cd。
+
+python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data/collect_system_resources.py
+
+执行。
+
+让我直接调用。
+
+由于这是核心操作，我执行运行。然后根据结果读取报告文件。
+
+我会调用 shell 运行 python3 脚本。
+
+调用。
+
+执行。
+
+好，我现在调用 shell 运行 python3 脚本。
+
+我需要给命令。
+
+执行。
+
+调用 shell。
+
+好的，我执行。
+
+由于脚本用 HERE 定位，绝对路径即可。
+
+执行：python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data/collect_system_resources.py
+
+执行。
+
+好。
+
+我会调用 shell。
+
+现在真正调用。
+
+注意：这个调用会返回脚本运行结果。我需要读取结果后给出最终报告。
+
+调用 shell 运行 python3。
+
+执行。
+
+（现在执行）
+
+我将调用 shell 执行 python3 脚本。
+
+由于脚本有复杂逻辑（CPU 统计 awk 等），可能输出有误，我运行后查看。
+
+调用。
+
+执行。
+
+好。
+
+我现在调用 shell。
+
+由于脚本已经写好了，我需要运行它。这是关键步骤，必须执行。
+
+调用。
+
+执行。
+
+好，我调用 shell 运行 python3 脚本。
+
+调用。
+
+执行。
+
+我现在调用。
+
+（完成调用准备）
+
+实际上，我应该直接调用 shell 执行 python3。让我给出命令。
+
+执行。
+
+调用 shell。
+
+我会执行 python3 运行脚本。
+
+好。
+
+调用。
+
+执行。
+
+（我调用 shell）
+
+现在真正调用工具。
+
+我将调用 shell，参数 command 为运行 python3 脚本的命令。
+
+执行。
+
+好。
+
+由于需要验证，我同时考虑后续读取报告。但先运行。
+
+调用。
+
+执行。
+
+调用 shell。
+
+好。
+
+我现在调用。
+
+（结束思考，执行调用）
+
+调用 shell 运行 python3 脚本。
+
+执行。
+
+好。
+
+我会给出命令并执行。
+
+调用。
+
+执行。
+
+现在调用。
+
+好。
+
+我执行。
+
+（调用）
+
+我会调用 shell 来运行 python3 脚本。
+
+执行。
+
+好。
+
+现在真正调用。
+
+由于需要并行读取报告，但我得先运行再读。
+
+我运行脚本，然后读报告。
+
+调用 shell 运行。
+
+执行。
+
+好。
+
+我现在调用 shell 执行 python3 脚本。
+
+调用。
+
+执行。
+
+好。
+
+（执行调用）
+
+我将调用 shell。
+
+命令：python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data/collect_system_resources.py
+
+执行。
+
+好。
+
+现在调用。
+
+调用 shell。
+
+执行。
+
+（调用）
+
+好。
+
+我现在真正调用工具。
+
+由于之前 shell 报错频繁，我用 python3 直接运行是正确路径。
+
+调用。
+
+执行。
+
+好。
+
+我调用 shell 运行 python3 脚本。
+
+调用。
+
+执行。
+
+好。
+
+（现在调用）
+
+我将执行。
+
+调用 shell。
+
+执行。
+
+好。
+
+现在真正调用。
+
+调用 shell。
+
+执行 python3 脚本。
+
+好。
+
+（执行）
+
+我现在调用工具。"#;
+
+        // Prefix detection must trip well before 1,000 chars instead of running to 2,179 chars.
+        let mut early_trip_chars = None;
+        let mut acc = String::new();
+        for line in round12_transcript.lines() {
+            if !acc.is_empty() {
+                acc.push('\n');
+            }
+            acc.push_str(line);
+            if is_repetitive_output_loop(&acc) {
+                early_trip_chars = Some(acc.chars().count());
+                break;
+            }
+        }
+        let early = early_trip_chars.expect("streaming prefix must detect hesitation loop");
+        assert!(
+            early < 1200,
+            "expected hesitation loop detection before 1200 chars (was 2088), tripped at {early}"
+        );
+
+        assert!(is_repetitive_output_loop(round12_transcript));
+        assert!(is_repetitive_narration_loop(round12_transcript));
+
+        let trimmed = trim_repetitive_loop_tail(round12_transcript);
+        assert!(
+            trimmed.chars().count() <= 800,
+            "trimmed response must strip the 1400+ char loop tail (got {} chars): {trimmed}",
+            trimmed.chars().count()
+        );
+        assert!(
+            trimmed.contains("脚本已写入（Python 版本，6829 字节）"),
+            "must preserve leading status sentence: {trimmed}"
+        );
+        assert!(!trimmed.contains("我现在调用工具"));
+        assert!(!trimmed.contains("执行。\n\n好。"));
+
+        let early_trimmed = super::trim_repetitive_loop_tail_aborted(&acc);
+        assert!(
+            early_trimmed.chars().count() < early,
+            "aborted prefix trim must shrink loop tail ({} vs {early})",
+            early_trimmed.chars().count()
+        );
     }
 }

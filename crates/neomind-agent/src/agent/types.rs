@@ -1300,6 +1300,7 @@ impl LargeDataCache {
     fn is_pinned_image_key(key: &str) -> bool {
         key == "user_image"
             || key.starts_with("user_image_")
+            || key == "source_image"
             || key == "edited_image"
             || key == "agent_image"
     }
@@ -1503,22 +1504,40 @@ impl LargeDataCache {
     }
 
     /// Tool-aware image auto-injection lookup:
-    /// - For `image_edit`, prefer the clean original `"user_image"` over
-    ///   `"edited_image"` so repeated watermark/annotation retries do not stack
-    ///   edits on top of previous outputs.
+    /// - For `image_edit`, prefer the newest clean original (`"user_image"` or
+    ///   `"source_image"` by `seq`) over `"edited_image"` so retries and new
+    ///   tasks never stack edits on top of previous outputs unless explicitly asked.
     /// - For inspection tools (`"vision"`, etc.), prefer whichever of
-    ///   `"edited_image"` or `"user_image"` was produced more recently (by
-    ///   monotonic `seq`) so `vision` inspects the latest edit when present
-    ///   and the latest upload when a new image arrives.
+    ///   `"edited_image"`, `"user_image"`, or `"source_image"` has the highest `seq`.
     pub fn get_latest_image_for_tool(&self, tool_name: &str) -> Option<(String, String)> {
         let data_dir = Self::image_data_dir();
         let data_dir = std::path::Path::new(&data_dir);
+
+        let newest_of = |keys: &[&str]| -> Option<(String, String)> {
+            keys.iter()
+                .filter_map(|&k| self.entries.get(k).map(|e| (k, e)))
+                .max_by_key(|(_, e)| e.seq)
+                .map(|(k, e)| (Self::extract_image_data(&e.data, data_dir), k.to_string()))
+        };
+
         if tool_name == "image_edit" {
-            if let Some(user_img) = self.entries.get("user_image") {
-                return Some((
-                    Self::extract_image_data(&user_img.data, data_dir),
-                    "user_image".to_string(),
-                ));
+            if let Some(clean) = newest_of(&["user_image", "source_image"]) {
+                return Some(clean);
+            }
+            // Scan cached non-`edited_image` image entries (e.g. `agent_image` or tool payloads).
+            let mut best: Option<(&String, &CachedLargeResult)> = None;
+            for (key, entry) in &self.entries {
+                if key == "edited_image" || Self::is_schema_example_path(key) {
+                    continue;
+                }
+                let is_image = entry.content_type.starts_with("image/")
+                    || entry.content_type == "application/json+base64";
+                if is_image && best.is_none_or(|(_, prev)| entry.seq > prev.seq) {
+                    best = Some((key, entry));
+                }
+            }
+            if let Some((key, entry)) = best {
+                return Some((Self::extract_image_data(&entry.data, data_dir), key.clone()));
             }
             if let Some(edited_img) = self.entries.get("edited_image") {
                 return Some((
@@ -1526,36 +1545,11 @@ impl LargeDataCache {
                     "edited_image".to_string(),
                 ));
             }
-            return self.get_latest_image();
+            return None;
         }
 
-        match (
-            self.entries.get("edited_image"),
-            self.entries.get("user_image"),
-        ) {
-            (Some(edited), Some(user)) => {
-                if edited.seq >= user.seq {
-                    Some((
-                        Self::extract_image_data(&edited.data, data_dir),
-                        "edited_image".to_string(),
-                    ))
-                } else {
-                    Some((
-                        Self::extract_image_data(&user.data, data_dir),
-                        "user_image".to_string(),
-                    ))
-                }
-            }
-            (Some(edited), None) => Some((
-                Self::extract_image_data(&edited.data, data_dir),
-                "edited_image".to_string(),
-            )),
-            (None, Some(user)) => Some((
-                Self::extract_image_data(&user.data, data_dir),
-                "user_image".to_string(),
-            )),
-            (None, None) => self.get_latest_image(),
-        }
+        newest_of(&["edited_image", "user_image", "source_image"])
+            .or_else(|| self.get_latest_image())
     }
 
     /// Seed the cache with the agent's bound device image so the existing
@@ -1636,11 +1630,62 @@ impl LargeDataCache {
         self.evict_if_needed();
     }
 
+    /// Record a non-edited source image ref (e.g., device snapshot `/api/images/<dev>/...`,
+    /// `http(s)` URL, or local path) so `image_edit` with an omitted `image` arg
+    /// returns to the clean original instead of stacking onto `edited_image`.
+    pub fn store_source_image_ref(&mut self, image_ref: &str) {
+        let trimmed = image_ref.trim();
+        if trimmed.is_empty()
+            || trimmed.starts_with("data:")
+            || trimmed.starts_with("$cached:")
+            || trimmed.starts_with("/cached:")
+        {
+            return;
+        }
+        let supported_ref = trimmed.starts_with("/api/images/")
+            || trimmed.starts_with("http://")
+            || trimmed.starts_with("https://")
+            || trimmed.starts_with('/')
+            || trimmed.starts_with("./");
+        if !supported_ref {
+            return;
+        }
+        if self
+            .entries
+            .get("edited_image")
+            .is_some_and(|e| e.data == trimmed)
+        {
+            return;
+        }
+        if self
+            .entries
+            .get("source_image")
+            .is_some_and(|e| e.data != trimmed)
+        {
+            self.entries.remove("edited_image");
+        }
+        let detected = Self::detect_content_type(trimmed);
+        let content_type = if detected == "text/plain" {
+            "image/url".to_string()
+        } else {
+            detected
+        };
+        let cached = CachedLargeResult {
+            content_type,
+            data: trimmed.to_string(),
+            size_bytes: trimmed.len(),
+            cached_at: chrono::Utc::now().timestamp(),
+            seq: next_cache_seq(),
+        };
+        self.entries.insert("source_image".to_string(), cached);
+        self.evict_if_needed();
+    }
+
     /// Record the latest `image_edit` output `/api/images/...` URL in the
-    /// dedicated `"edited_image"` slot while keeping `"user_image"` intact.
-    /// This lets `vision` (and explicit `$cached:edited_image` / URL calls)
-    /// inspect or chain from the newest edit, while `image_edit` retries with
-    /// omitted/placeholder `image` still start from the clean original photo.
+    /// dedicated `"edited_image"` slot while keeping `"user_image"` and
+    /// `"source_image"` intact. This lets `vision` inspect the newest edit,
+    /// while `image_edit` retries with omitted/placeholder `image` still start
+    /// from the clean original photo.
     pub fn store_latest_image_ref(&mut self, url: &str) {
         let trimmed = url.trim();
         if !trimmed.starts_with("/api/images/") {
@@ -5642,5 +5687,58 @@ mod image_reference_tests {
             .get_latest_image()
             .expect("real image must still cache");
         assert_eq!(latest, real_url);
+    }
+
+    #[test]
+    fn source_image_prevents_image_edit_stacking_and_clears_stale_edit_on_switch() {
+        let mut cache = LargeDataCache::new();
+        let orig_dev = "/api/images/2222222/image_data/orig.jpg";
+        let edit1 = "/api/images/edit1.jpg";
+        cache.store_source_image_ref(orig_dev);
+        cache.store_latest_image_ref(edit1);
+
+        // Without user_image, image_edit still picks clean source_image while vision sees edit1.
+        assert_eq!(
+            cache.get_latest_image_for_tool("image_edit"),
+            Some((orig_dev.to_string(), "source_image".to_string()))
+        );
+        assert_eq!(
+            cache.get_latest_image_for_tool("vision"),
+            Some((edit1.to_string(), "edited_image".to_string()))
+        );
+
+        // Passing the edited output back into store_source_image_ref must be ignored.
+        cache.store_source_image_ref(edit1);
+        assert_eq!(
+            cache.get_latest_image_for_tool("image_edit"),
+            Some((orig_dev.to_string(), "source_image".to_string()))
+        );
+
+        // Switching to a new source image clears the stale edited_image.
+        let orig_dev2 = "/api/images/9999/image/new.jpg";
+        cache.store_source_image_ref(orig_dev2);
+        assert!(cache.resolve_reference("$cached:edited_image").is_none());
+        assert_eq!(
+            cache.get_latest_image_for_tool("vision"),
+            Some((orig_dev2.to_string(), "source_image".to_string()))
+        );
+
+        // Newer user_image beats older source_image; newer source_image beats older user_image.
+        cache.store_user_image("user_image", "data:image/png;base64,AAA");
+        assert_eq!(
+            cache.get_latest_image_for_tool("image_edit"),
+            Some((
+                "data:image/png;base64,AAA".to_string(),
+                "user_image".to_string()
+            ))
+        );
+        cache.store_source_image_ref("/api/images/1111/image/latest.jpg");
+        assert_eq!(
+            cache.get_latest_image_for_tool("image_edit"),
+            Some((
+                "/api/images/1111/image/latest.jpg".to_string(),
+                "source_image".to_string()
+            ))
+        );
     }
 }

@@ -27,6 +27,8 @@ impl CaptureRuntime {
             "top_p": input.params.top_p,
             "top_k": input.params.top_k,
             "cache_prompt": input.params.cache_prompt,
+            "tool_choice": input.tool_choice,
+            "reasoning_budget": input.params.reasoning_budget,
         }));
     }
 }
@@ -2431,4 +2433,187 @@ async fn react_round_followup_preserves_system_prompt_and_tools_prefix() {
         role_and_content(captured[0]["messages"].as_array().unwrap().last().unwrap()),
         role_and_content(&captured[1]["messages"][3])
     );
+}
+
+#[tokio::test]
+async fn summary_for_task_preserves_tools_and_thinking_with_tool_choice_none_on_llamacpp() {
+    struct LlamaCaptureRuntime {
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for LlamaCaptureRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("llamacpp")
+        }
+        fn model_name(&self) -> &str {
+            "sparkx2.6-1.7b"
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.thinking_display = true;
+            caps.function_calling = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "messages": input.messages,
+                "tools": input.tools,
+                "tools_count": input.tools.as_ref().map_or(0, Vec::len),
+                "thinking": input.params.thinking_enabled,
+                "reasoning_budget": input.params.reasoning_budget,
+                "tool_choice": input.tool_choice,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+    iface
+        .set_llm(Arc::new(LlamaCaptureRuntime {
+            inner: MockLlmRuntime::new(vec![
+                MockResponse::text("round1"),
+                MockResponse::text("summary"),
+            ]),
+            requests: requests.clone(),
+        }))
+        .await;
+    iface
+        .set_backend_defaults(BackendRequestDefaults::from(&thinking_instance(true)))
+        .await;
+    iface.set_tool_definitions(vec![tool("shell")]).await;
+
+    drain(
+        iface
+            .chat_stream_with_history("检查设备 9999", &[])
+            .await
+            .unwrap(),
+    )
+    .await;
+    drain(
+        iface
+            .chat_stream_summary_for_task("检查设备 9999", "Summarize concisely.", &[])
+            .await
+            .unwrap(),
+    )
+    .await;
+
+    let captured = requests.lock().unwrap();
+    assert_eq!(captured.len(), 2);
+    assert_eq!(
+        captured[1]["tools_count"], 1,
+        "tools must stay present for KV cache prefix"
+    );
+    assert_eq!(captured[0]["tools"], captured[1]["tools"]);
+    assert_eq!(
+        captured[0]["messages"][0]["content"],
+        captured[1]["messages"][0]["content"]
+    );
+    assert_eq!(captured[1]["tool_choice"], "None");
+    assert_eq!(captured[1]["thinking"], true);
+    assert_eq!(captured[1]["reasoning_budget"], 0);
+}
+
+#[tokio::test]
+async fn summary_for_task_disables_thinking_on_cloud_and_ollama_backends() {
+    struct BackendCaptureRuntime {
+        backend: &'static str,
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for BackendCaptureRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new(self.backend)
+        }
+        fn model_name(&self) -> &str {
+            "qwen3.5-plus"
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.thinking_display = true;
+            caps.function_calling = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "tools_count": input.tools.as_ref().map_or(0, Vec::len),
+                "thinking": input.params.thinking_enabled,
+                "reasoning_budget": input.params.reasoning_budget,
+                "tool_choice": input.tool_choice,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    for (backend, integral) in [
+        ("anthropic", false),
+        ("openai", false),
+        ("qwen", false),
+        ("custom", false),
+        ("ollama", true),
+    ] {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+        iface
+            .set_llm(Arc::new(BackendCaptureRuntime {
+                backend,
+                inner: MockLlmRuntime::new(vec![MockResponse::text("summary")]),
+                requests: requests.clone(),
+            }))
+            .await;
+        iface
+            .set_backend_defaults(BackendRequestDefaults::from(&thinking_instance(integral)))
+            .await;
+        iface.set_tool_definitions(vec![tool("shell")]).await;
+
+        drain(
+            iface
+                .chat_stream_summary_for_task("分析图片", "Summarize concisely.", &[])
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 1);
+        if matches!(backend, "ollama" | "custom") {
+            assert_eq!(captured[0]["tools_count"], 0, "{backend} drops tools");
+            assert!(captured[0]["tool_choice"].is_null());
+            assert_eq!(captured[0]["reasoning_budget"], 0);
+        } else {
+            assert_eq!(captured[0]["tools_count"], 1, "{backend}");
+            assert_eq!(captured[0]["tool_choice"], "None", "{backend}");
+            assert_eq!(
+                captured[0]["thinking"], false,
+                "{backend} must disable thinking on summary/recovery calls"
+            );
+            assert_eq!(captured[0]["reasoning_budget"], 0, "{backend}");
+        }
+    }
 }

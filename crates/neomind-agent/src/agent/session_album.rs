@@ -29,16 +29,169 @@ pub struct SessionImageEntry {
     pub source_user_text: Option<String>,
 }
 
-/// Return the durable relative path when `data` is already an `/api/images/` ref.
+fn is_valid_album_image_ext(filename: &str) -> bool {
+    let Some((_, ext)) = filename.rsplit_once('.') else {
+        return false;
+    };
+    matches!(
+        ext.to_ascii_lowercase().as_str(),
+        "jpg" | "jpeg" | "png" | "gif" | "webp" | "bmp" | "tif" | "tiff"
+    )
+}
+
+/// Return the durable relative path when `data` is a safe `/api/images/` ref.
+///
+/// Accepts:
+/// - 1-segment chat/edited images: `/api/images/<file>.<ext>`
+/// - 3-segment device images: `/api/images/<device_id>/<metric>/<file>.<ext>`
+///
+/// Rejects directory guesses (`/api/images/9999`), 2-segment paths, hidden files,
+/// traversal (`..`), and non-image extensions.
 pub fn durable_image_path(data: &str) -> Option<&str> {
     let trimmed = data.trim();
-    if trimmed.starts_with("/api/images/")
-        && !trimmed[12..].contains('/')
-        && !trimmed.contains("..")
+    let rest = trimmed.strip_prefix("/api/images/")?;
+    if rest.is_empty()
+        || trimmed.contains("..")
+        || trimmed.contains('\\')
+        || trimmed.chars().any(|c| c.is_whitespace() || c.is_control())
     {
-        Some(trimmed)
+        return None;
+    }
+    let parts: Vec<&str> = rest.split('/').collect();
+    if !(parts.len() == 1 || parts.len() == 3) {
+        return None;
+    }
+    if parts
+        .iter()
+        .any(|p| p.is_empty() || *p == "." || *p == ".." || p.starts_with('.'))
+    {
+        return None;
+    }
+    let filename = *parts.last()?;
+    if !is_valid_album_image_ext(filename) {
+        return None;
+    }
+    Some(trimmed)
+}
+
+fn device_source_label_for_path(path: &str, tool_name: Option<&str>) -> Option<String> {
+    let rest = path.strip_prefix("/api/images/")?;
+    let mut parts = rest.split('/');
+    let p0 = parts.next();
+    let p1 = parts.next();
+    let p2 = parts.next();
+    if let (Some(dev), Some(metric), Some(_file), None) = (p0, p1, p2, parts.next()) {
+        Some(format!("device {dev} ({metric})"))
     } else {
-        None
+        Some(format!("{} output", tool_name.unwrap_or("tool")))
+    }
+}
+
+fn scan_durable_urls_in_text(text: &str, out: &mut Vec<String>) {
+    let mut idx = 0;
+    while let Some(pos) = text[idx..].find("/api/images/") {
+        let start = idx + pos;
+        let tail = &text[start..];
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ',' | ')' | ']' | '}' | '`')
+            })
+            .unwrap_or(tail.len());
+        let cand = &tail[..end];
+        if let Some(valid) = durable_image_path(cand) {
+            out.push(valid.to_string());
+        }
+        idx = start + end.max(1);
+    }
+}
+
+fn looks_like_failed_json_fragment(s: &str) -> bool {
+    let mut search_from = 0usize;
+    while let Some(rel) = s[search_from..].find("\"success\"") {
+        let after_key = s[search_from + rel + "\"success\"".len()..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':') {
+            if after_colon.trim_start().starts_with("false") {
+                return true;
+            }
+        }
+        search_from += rel + "\"success\"".len();
+    }
+    let mut err_from = 0usize;
+    while let Some(rel) = s[err_from..].find("\"error\"") {
+        let after_key = s[err_from + rel + "\"error\"".len()..].trim_start();
+        if let Some(after_colon) = after_key.strip_prefix(':') {
+            if !after_colon.trim_start().starts_with("null") {
+                return true;
+            }
+        }
+        err_from += rel + "\"error\"".len();
+    }
+    false
+}
+
+fn collect_durable_urls_from_json(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => scan_durable_urls_in_text(s, out),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_durable_urls_from_json(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.get("success").and_then(|v| v.as_bool()) == Some(false)
+                || map
+                    .get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|c| c != 0)
+            {
+                return;
+            }
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "stderr"
+                        | "error"
+                        | "suggestion"
+                        | "usage_hint"
+                        | "_note"
+                        | "command"
+                        | "description"
+                        | "note"
+                        | "domain_index"
+                        | "working_dir"
+                ) {
+                    continue;
+                }
+                if k == "stdout" {
+                    if let Some(s) = val.as_str() {
+                        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                            collect_durable_urls_from_json(&inner, out);
+                            continue;
+                        }
+                        if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                            for seg in s
+                                .split("\n--- ; ---\n")
+                                .flat_map(|p| p.split("\n--- && ---\n"))
+                            {
+                                let seg_t = seg.trim();
+                                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t)
+                                {
+                                    collect_durable_urls_from_json(&inner, out);
+                                } else if !looks_like_failed_json_fragment(seg_t) {
+                                    scan_durable_urls_in_text(seg_t, out);
+                                }
+                            }
+                            continue;
+                        }
+                        if looks_like_failed_json_fragment(s) {
+                            continue;
+                        }
+                    }
+                }
+                collect_durable_urls_from_json(val, out);
+            }
+        }
+        _ => {}
     }
 }
 
@@ -165,6 +318,39 @@ pub fn build_session_album(messages: &[AgentMessage]) -> Vec<SessionImageEntry> 
                         }
                     }
                 }
+            }
+        } else if msg.role == "tool" {
+            // 3. Successful tool outputs (e.g. `shell` running `device get`,
+            //    `vision` / `image_edit` outputs) carrying durable 1-segment or
+            //    3-segment `/api/images/...` handles.
+            let body = msg.content.as_ref();
+            let trimmed_body = body.trim_start();
+            if trimmed_body.starts_with("Tool execution failed:")
+                || trimmed_body.starts_with("API error (")
+                || trimmed_body.starts_with("Error:")
+                || crate::agent::history_select::tool_outcome_honesty(body)
+                    == crate::agent::history_select::ToolOutcomeHonesty::Failed
+            {
+                continue;
+            }
+            let mut found = Vec::new();
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+                let is_failed = val
+                    .get("exit_code")
+                    .and_then(|c| c.as_i64())
+                    .is_some_and(|c| c != 0)
+                    || val.get("success").and_then(|s| s.as_bool()) == Some(false);
+                if is_failed {
+                    continue;
+                }
+                collect_durable_urls_from_json(&val, &mut found);
+            } else {
+                scan_durable_urls_in_text(body, &mut found);
+            }
+            let tool_name = msg.tool_call_name.as_deref();
+            for url in found {
+                let src = device_source_label_for_path(&url, tool_name);
+                push_path(&url, None, src);
             }
         }
     }
@@ -397,5 +583,94 @@ mod tests {
         let twice = append_attached_handles(&once, [(Some(1), "/api/images/chat-x.jpg".into())]);
         assert_eq!(once.matches("/api/images/chat-x.jpg").count(), 1);
         assert_eq!(twice, once);
+    }
+
+    #[test]
+    fn album_captures_device_three_segment_images_and_rejects_bad_paths() {
+        let shell_out = serde_json::json!({
+            "exit_code": 0,
+            "stdout": serde_json::json!({
+                "success": true,
+                "data": {
+                    "device": { "id": "9999" },
+                    "metrics": {
+                        "values.image": {
+                            "value": "/api/images/9999/values.image/1740640441_abc.jpg"
+                        }
+                    }
+                }
+            }).to_string()
+        })
+        .to_string();
+        let failed_shell_out = serde_json::json!({
+            "exit_code": 1,
+            "stderr": "failed reading /api/images/9999/values.image/stale_err.jpg"
+        })
+        .to_string();
+        let failed_plain_tool_err =
+            "Tool execution failed: Failed to read /api/images/9999/values.image/hallucinated.jpg";
+        let failed_inner_stdout = serde_json::json!({
+            "exit_code": 0,
+            "stdout": r#"{"success":false,"error":"cannot open /api/images/9999/values.image/inner_err.jpg"}"#,
+            "suggestion": "try /api/images/9999/values.image/hint_err.jpg"
+        })
+        .to_string();
+
+        let history = vec![
+            AgentMessage::user("9999上报的数据是什么？"),
+            AgentMessage::tool_result("shell", &shell_out),
+            AgentMessage::tool_result("shell", &failed_shell_out),
+            AgentMessage::tool_result("vision", failed_plain_tool_err),
+            AgentMessage::tool_result("shell", &failed_inner_stdout),
+        ];
+        let album = build_session_album(&history);
+        assert_eq!(album.len(), 1);
+        assert_eq!(
+            album[0].path,
+            "/api/images/9999/values.image/1740640441_abc.jpg"
+        );
+        assert_eq!(
+            album[0].source_user_text.as_deref(),
+            Some("device 9999 (values.image)")
+        );
+        let block = format_album_prompt_block(&album, Some(131_072)).unwrap();
+        assert!(block.contains("/api/images/9999/values.image/1740640441_abc.jpg"));
+        assert!(block.contains("device 9999 (values.image)"));
+
+        // Validation guards
+        assert!(durable_image_path("/api/images/chat-aaa.jpg").is_some());
+        assert!(durable_image_path("/api/images/9999/values.image/frame.png").is_some());
+        assert!(durable_image_path("/api/images/9999").is_none());
+        assert!(durable_image_path("/api/images/a/b.png").is_none());
+        assert!(durable_image_path("/api/images/../../etc/passwd.png").is_none());
+        assert!(durable_image_path("/api/images/.hidden.jpg").is_none());
+
+        // Echoed `command` / `description` / `domain_index` and failed segments in chained stdout must not poison the album.
+        let poisoned_shell = serde_json::json!({
+            "exit_code": 0,
+            "command": "ls /api/images/9999/values.image/echoed_cmd.jpg || true",
+            "description": "check /api/images/9999/values.image/echoed_desc.jpg",
+            "note": "see /api/images/9999/values.image/echoed_note.jpg",
+            "domain_index": "/api/images/9999/values.image/echoed_idx.jpg",
+            "stdout": "{\"success\":false,\"error\":\"missing /api/images/9999/values.image/chain_fail.jpg\"}\n--- ; ---\n{\"success\":true,\"image\":\"/api/images/9999/values.image/chain_ok.jpg\"}"
+        })
+        .to_string();
+        let chain_album =
+            build_session_album(&[AgentMessage::tool_result("shell", &poisoned_shell)]);
+        let chain_paths: Vec<&str> = chain_album.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(
+            chain_paths,
+            vec!["/api/images/9999/values.image/chain_ok.jpg"]
+        );
+
+        // Pretty-printed `"success": false` and truncated single-segment error stdout must not poison the album.
+        let spaced_fail = serde_json::json!({
+            "exit_code": 0,
+            "stdout": "{\n  \"success\": false,\n  \"error\": \"bad /api/images/9999/values.image/spaced_fail.jpg\"\n"
+        })
+        .to_string();
+        assert!(
+            build_session_album(&[AgentMessage::tool_result("shell", &spaced_fail)]).is_empty()
+        );
     }
 }

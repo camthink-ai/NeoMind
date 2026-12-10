@@ -134,8 +134,11 @@ impl IntentCategory {
                 "abnormal",
                 "故障",
                 "fault",
-                "问题",
-                "issue",
+                "告警问题",
+                "设备问题",
+                "故障问题",
+                "alert issue",
+                "device issue",
                 "活跃告警",
                 "active alerts",
                 "确认告警",
@@ -467,5 +470,22 @@ mod tests {
         assert!(IntentCategory::Device.keywords().contains(&"设备"));
         assert!(IntentCategory::Rule.keywords().contains(&"规则"));
         assert!(IntentCategory::Data.keywords().contains(&"数据"));
+    }
+
+    #[test]
+    fn test_intent_classification_alert_avoids_generic_question_word() {
+        let classifier = IntentClassifier::default();
+        assert_ne!(
+            classifier.classify("还有什么问题？").category,
+            IntentCategory::Alert
+        );
+        assert_eq!(
+            classifier.classify("查看活跃告警").category,
+            IntentCategory::Alert
+        );
+        assert_eq!(
+            classifier.classify("故障报警处理").category,
+            IntentCategory::Alert
+        );
     }
 }

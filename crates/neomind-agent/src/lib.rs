@@ -55,6 +55,7 @@ pub mod tools;
 // Re-export commonly used types
 pub use agent::{Agent, AgentConfig, AgentEvent, AgentMessage, LlmBackend};
 pub use error::{NeoMindError, Result};
+pub use neomind_llm_loop::narration_guard;
 pub use session::{CreateSessionOptions, SessionManager};
 
 // Re-export llm_backends types for backward compatibility (merged from neomind-llm crate)

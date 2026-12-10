@@ -144,28 +144,346 @@ fn mask_single_tool_observation(msg: &mut AgentMessage, cache: &mut LargeDataCac
     mask_single_tool_observation_with_min(msg, cache, OBS_MASK_MIN_BYTES)
 }
 
-fn looks_like_help_tool_observation(messages: &[AgentMessage], idx: usize) -> bool {
-    let body = messages[idx].content.as_ref();
-    if (body.contains("Usage:") || body.contains("usage:"))
-        && (body.contains("Options:") || body.contains("Commands:") || body.contains("--help"))
-    {
+/// Split a shell command into top-level segments separated by `;`, `&&`, `||`,
+/// or `\n`, respecting single/double quotes and backslash escapes.
+fn split_top_level_shell_segments(cmd: &str) -> Vec<String> {
+    let mut segments = Vec::new();
+    let mut cur = String::new();
+    let chars: Vec<char> = cmd.chars().collect();
+    let mut i = 0;
+    let mut in_single = false;
+    let mut in_double = false;
+    while i < chars.len() {
+        let ch = chars[i];
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        if ch == '\\' && i + 1 < chars.len() {
+            cur.push(ch);
+            cur.push(chars[i + 1]);
+            i += 2;
+            continue;
+        }
+        if in_double {
+            if ch == '"' {
+                in_double = false;
+            }
+            cur.push(ch);
+            i += 1;
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                cur.push(ch);
+                i += 1;
+            }
+            '"' => {
+                in_double = true;
+                cur.push(ch);
+                i += 1;
+            }
+            ';' | '\n' => {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+                i += 1;
+            }
+            '&' if i + 1 < chars.len() && chars[i + 1] == '&' => {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+                i += 2;
+            }
+            '&' if !cur.ends_with('>') && !cur.ends_with('<') && chars.get(i + 1) != Some(&'>') => {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+                i += 1;
+            }
+            '|' if i + 1 < chars.len() && chars[i + 1] == '|' => {
+                let trimmed = cur.trim();
+                if !trimmed.is_empty() {
+                    segments.push(trimmed.to_string());
+                }
+                cur.clear();
+                i += 2;
+            }
+            _ => {
+                cur.push(ch);
+                i += 1;
+            }
+        }
+    }
+    let trimmed = cur.trim();
+    if !trimmed.is_empty() {
+        segments.push(trimmed.to_string());
+    }
+    segments
+}
+
+/// Return the pre-pipe head of a single shell segment, ignoring `|` inside quotes.
+fn pre_pipe_segment(seg: &str) -> &str {
+    let chars: Vec<(usize, char)> = seg.char_indices().collect();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut i = 0usize;
+    while i < chars.len() {
+        let (byte_idx, ch) = chars[i];
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            }
+        } else if ch == '\\' {
+            i += 2;
+            continue;
+        } else if in_double {
+            if ch == '"' {
+                in_double = false;
+            }
+        } else if ch == '\'' {
+            in_single = true;
+        } else if ch == '"' {
+            in_double = true;
+        } else if ch == '|' {
+            return &seg[..byte_idx];
+        }
+        i += 1;
+    }
+    seg
+}
+
+/// Tokenize a command fragment preserving whether each token contained quotes.
+fn tokenize_pre_pipe_with_quotes(head: &str) -> Vec<(String, bool)> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut was_quoted = false;
+    let mut in_tok = false;
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut chars = head.chars().peekable();
+    while let Some(c) = chars.next() {
+        if in_single {
+            in_tok = true;
+            if c == '\'' {
+                in_single = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        if c == '\\' {
+            in_tok = true;
+            if let Some(next) = chars.next() {
+                cur.push(next);
+            }
+            continue;
+        }
+        if in_double {
+            in_tok = true;
+            if c == '"' {
+                in_double = false;
+            } else {
+                cur.push(c);
+            }
+            continue;
+        }
+        match c {
+            '\'' => {
+                in_single = true;
+                was_quoted = true;
+                in_tok = true;
+            }
+            '"' => {
+                in_double = true;
+                was_quoted = true;
+                in_tok = true;
+            }
+            c if c.is_whitespace() => {
+                if in_tok {
+                    out.push((std::mem::take(&mut cur), was_quoted));
+                    was_quoted = false;
+                    in_tok = false;
+                }
+            }
+            _ => {
+                in_tok = true;
+                cur.push(c);
+            }
+        }
+    }
+    if in_tok {
+        out.push((cur, was_quoted));
+    }
+    out
+}
+
+fn is_env_assignment_tok(tok: &str, quoted: bool) -> bool {
+    if quoted {
+        return false;
+    }
+    let Some((name, _)) = tok.split_once('=') else {
+        return false;
+    };
+    !name.is_empty()
+        && name
+            .chars()
+            .enumerate()
+            .all(|(i, c)| (i > 0 && c.is_ascii_digit()) || c.is_ascii_alphabetic() || c == '_')
+}
+
+fn is_standalone_redirect_op(tok: &str, quoted: bool) -> bool {
+    !quoted && matches!(tok, ">" | ">>" | "1>" | "1>>" | "2>" | "2>>" | "&>" | "&>>")
+}
+
+fn is_inline_redirect_tok(tok: &str, quoted: bool) -> bool {
+    !quoted
+        && (tok.starts_with('>')
+            || tok.starts_with('<')
+            || tok.starts_with("2>")
+            || tok.starts_with("1>")
+            || tok.starts_with("&>"))
+}
+
+/// True only when every non-empty top-level segment in `cmd` is a help
+/// invocation (`--help`, or `neomind ... -h` / `neomind help ...` / `neomind <domain> help`).
+/// Compound commands like `neomind device get 9999 --help; neomind device get 9999`
+/// and human-readable `-h` flags (`df -h`, `du -h`, `free -h`) return `false`.
+fn shell_command_is_pure_help(cmd: &str) -> bool {
+    let segments = split_top_level_shell_segments(cmd);
+    if segments.is_empty() {
+        return false;
+    }
+    segments.iter().all(|seg| {
+        let head = pre_pipe_segment(seg);
+        let raw_tokens = tokenize_pre_pipe_with_quotes(head);
+        let mut tokens: Vec<(String, bool)> = Vec::with_capacity(raw_tokens.len());
+        let mut iter = raw_tokens.into_iter().peekable();
+        while iter
+            .peek()
+            .is_some_and(|(tok, q)| tokens.is_empty() && is_env_assignment_tok(tok, *q))
+        {
+            iter.next();
+        }
+        while let Some((tok, q)) = iter.next() {
+            if is_standalone_redirect_op(&tok, q) {
+                let _ = iter.next();
+                continue;
+            }
+            if is_inline_redirect_tok(&tok, q) {
+                continue;
+            }
+            tokens.push((tok, q));
+        }
+        if tokens.is_empty() {
+            return false;
+        }
+        let dd_pos = tokens
+            .iter()
+            .position(|(tok, q)| !q && tok == "--")
+            .unwrap_or(tokens.len());
+        let before_dd = &tokens[..dd_pos];
+        if before_dd
+            .iter()
+            .any(|(tok, quoted)| !quoted && tok == "--help")
+        {
+            return true;
+        }
+        let Some((bin_tok, bin_quoted)) = tokens.first() else {
+            return false;
+        };
+        let is_neomind = !bin_quoted && (bin_tok == "neomind" || bin_tok.ends_with("/neomind"));
+        if !is_neomind {
+            return false;
+        }
+        if before_dd.iter().any(|(tok, quoted)| !quoted && tok == "-h") {
+            return true;
+        }
+        matches!(
+            tokens.get(1),
+            Some((tok, false)) if tok == "help"
+        ) || (tokens.len() == 3 && matches!(tokens.get(2), Some((tok, false)) if tok == "help"))
+    })
+}
+
+fn body_has_structured_payload(body: &str) -> bool {
+    let has_keys = |s: &str| {
+        s.contains("\"success\":")
+            || s.contains("\"metrics\":")
+            || s.contains("\"device\":")
+            || s.contains("\"data\":")
+            || s.contains("/api/images/")
+    };
+    if has_keys(body) {
         return true;
     }
-    if let Some(prev) = messages[..idx].iter().rev().find(|m| m.role == "assistant") {
-        if let Some(calls) = &prev.tool_calls {
-            let target_id = messages[idx].tool_call_id.as_deref();
-            for call in calls {
-                if target_id.is_some() && Some(call.id.as_str()) != target_id {
-                    continue;
-                }
-                let args_str = call.arguments.to_string();
-                if args_str.contains("--help") || args_str.contains(" -h") {
-                    return true;
-                }
+    if let Ok(val) = serde_json::from_str::<serde_json::Value>(body) {
+        if let Some(stdout) = val.get("stdout").and_then(|v| v.as_str()) {
+            if has_keys(stdout) {
+                return true;
+            }
+            let st_trim = stdout.trim();
+            if ((st_trim.starts_with('{') && st_trim.ends_with('}'))
+                || (st_trim.starts_with('[') && st_trim.ends_with(']')))
+                && serde_json::from_str::<serde_json::Value>(st_trim).is_ok()
+            {
+                return true;
             }
         }
     }
     false
+}
+
+fn looks_like_help_tool_observation(messages: &[AgentMessage], idx: usize) -> bool {
+    let body = messages[idx].content.as_ref();
+    if body_has_structured_payload(body) {
+        return false;
+    }
+
+    if let Some((prev_idx, prev)) = messages[..idx]
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, m)| m.role == "assistant")
+    {
+        if messages[prev_idx + 1..idx]
+            .iter()
+            .all(|m| m.role == "tool" || m.role == "system")
+        {
+            if let Some(calls) = &prev.tool_calls {
+                let tool_pos = messages[prev_idx + 1..idx]
+                    .iter()
+                    .filter(|m| m.role == "tool")
+                    .count();
+                let matched_call = messages[idx]
+                    .tool_call_id
+                    .as_deref()
+                    .filter(|id| !id.is_empty())
+                    .and_then(|target_id| calls.iter().find(|c| c.id == target_id))
+                    .or_else(|| calls.get(tool_pos));
+                if let Some(call) = matched_call {
+                    if let Some(cmd) = call.arguments.get("command").and_then(|v| v.as_str()) {
+                        return shell_command_is_pure_help(cmd);
+                    }
+                    return false;
+                }
+            }
+        }
+    }
+
+    (body.contains("Usage:") || body.contains("usage:"))
+        && (body.contains("Options:") || body.contains("Commands:") || body.contains("--help"))
 }
 
 fn looks_like_failed_tool_observation(body: &str) -> bool {
@@ -3711,5 +4029,228 @@ mod tests {
         // Persisted state.memory must stay untouched.
         assert_eq!(state.memory[2].content.as_ref(), help_out);
         assert_eq!(state.memory[4].content.as_ref(), failed_out);
+    }
+
+    #[test]
+    fn compound_help_plus_device_get_is_not_folded_as_help_noise() {
+        let mut state = AgentInternalState::new("compound-help-keep".into());
+
+        // Case 1: Pure `--help` shell call MUST still fold at the turn boundary.
+        let pure_help_out = format!(
+            "Usage: neomind device get [OPTIONS] <ID>\n\nOptions:\n{}",
+            "  --commands  Show commands\n".repeat(16)
+        );
+        let mut pure_assistant = AgentMessage::assistant("checking device get syntax");
+        pure_assistant.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "call_pure_help".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({ "command": "neomind device get --help" }),
+            result: None,
+            round: None,
+        }]);
+        let mut pure_tool_msg = AgentMessage::tool_result("shell", &pure_help_out);
+        pure_tool_msg.tool_call_id = Some("call_pure_help".to_string());
+
+        // Case 2: Compound `--help; device get 9999` carrying Usage + device JSON MUST stay verbatim.
+        let compound_out = format!(
+            "Usage: neomind device get [OPTIONS] <ID>\nOptions: --commands\n{{\"success\":true,\"data\":{{\"device\":{{\"id\":\"9999\"}},\"metrics\":{{\"values.image\":{{\"value\":\"/api/images/9999/values.image/1.jpg\"}},\"pad\":\"{}\"}}}}}}",
+            "x".repeat(400)
+        );
+        let mut compound_assistant = AgentMessage::assistant("inspecting device 9999");
+        compound_assistant.tool_calls = Some(vec![crate::agent::types::ToolCall {
+            id: "call_compound".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({
+                "command": "neomind device get 9999 --help 2>/dev/null; neomind device get 9999 2>/dev/null | head -c 3000"
+            }),
+            result: None,
+            round: None,
+        }]);
+        let mut compound_tool_msg = AgentMessage::tool_result("shell", &compound_out);
+        compound_tool_msg.tool_call_id = Some("call_compound".to_string());
+
+        state.memory = vec![
+            AgentMessage::user("check 9999"),
+            pure_assistant,
+            pure_tool_msg,
+            compound_assistant,
+            compound_tool_msg,
+            AgentMessage::assistant("done"),
+            AgentMessage::user("analyze its image"),
+        ];
+
+        let mut window = state.memory[..6].to_vec();
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut window,
+            0,
+            None,
+            None,
+            50_000,
+            &mut state,
+            false,
+            Some(8_000),
+            Some(6),
+        );
+        assert_eq!(folded, 1, "only pure --help should fold, not compound data");
+        assert!(
+            window[2].content.starts_with(MASKED_OBSERVATION_PREFIX),
+            "pure --help output must fold: {}",
+            window[2].content
+        );
+        assert_eq!(
+            window[4].content.as_ref(),
+            compound_out,
+            "compound help+data output must stay verbatim in prior turn"
+        );
+    }
+
+    #[test]
+    fn multi_tool_batch_without_call_ids_and_df_h_stay_unfolded() {
+        let mut state = AgentInternalState::new("multi-batch-help-check".into());
+        let help_out = format!(
+            "Usage: neomind device get [OPTIONS] <ID>\n\nOptions:\n{}",
+            "  --commands  Show commands\n".repeat(16)
+        );
+        let df_out = format!(
+            "Filesystem      Size   Used  Avail Capacity  Mounted on\n/dev/disk3s1   460Gi  400Gi   36Gi    92%    /{}",
+            "\n/dev/disk3s2   460Gi   10Gi   36Gi    22%    /System".repeat(10)
+        );
+
+        let mut batch_assistant = AgentMessage::assistant("checking help and disk space");
+        batch_assistant.tool_calls = Some(vec![
+            crate::agent::types::ToolCall {
+                id: "call_1".to_string(),
+                name: "shell".to_string(),
+                arguments: serde_json::json!({ "command": "neomind device get --help" }),
+                result: None,
+                round: None,
+            },
+            crate::agent::types::ToolCall {
+                id: "call_2".to_string(),
+                name: "shell".to_string(),
+                arguments: serde_json::json!({ "command": "df -h" }),
+                result: None,
+                round: None,
+            },
+        ]);
+        // Production stream_core pushes tool_result messages with `tool_call_id: None`.
+        let t1 = AgentMessage::tool_result("shell", &help_out);
+        let t2 = AgentMessage::tool_result("shell", &df_out);
+
+        state.memory = vec![
+            AgentMessage::user("check disk"),
+            batch_assistant,
+            t1,
+            t2,
+            AgentMessage::assistant("done"),
+            AgentMessage::user("summarize"),
+        ];
+
+        let mut window = state.memory[..5].to_vec();
+        let folded = apply_turn_observation_masking_with_opts(
+            &mut window,
+            0,
+            None,
+            None,
+            50_000,
+            &mut state,
+            false,
+            Some(8_000),
+            Some(6),
+        );
+        assert_eq!(
+            folded, 1,
+            "only call[0] (--help) should fold, never call[1] (df -h)"
+        );
+        assert!(window[2].content.starts_with(MASKED_OBSERVATION_PREFIX));
+        assert_eq!(window[3].content.as_ref(), df_out);
+
+        assert!(!shell_command_is_pure_help("df -h"));
+        assert!(!shell_command_is_pure_help("du -h /tmp"));
+        assert!(!shell_command_is_pure_help("free -h"));
+        assert!(!shell_command_is_pure_help("neomind skill search help"));
+        assert!(!shell_command_is_pure_help(
+            "neomind device create --name \"help desk\""
+        ));
+        assert!(shell_command_is_pure_help("neomind device --help"));
+        assert!(shell_command_is_pure_help("neomind help device"));
+        assert!(shell_command_is_pure_help("neomind device help"));
+        assert!(shell_command_is_pure_help(
+            "NEOMIND_JSON=1 neomind device -h"
+        ));
+        assert!(shell_command_is_pure_help(
+            "neomind device --help &>/dev/null"
+        ));
+        assert!(shell_command_is_pure_help(
+            "neomind device help 2>/dev/null"
+        ));
+        assert!(!shell_command_is_pure_help("rg -- --help crates/"));
+
+        // Real shell envelope with escaped JSON in `stdout` + Usage/Options must NOT fold;
+        // non-shell file_read(query="--help") must NOT fold; positional fallback with mismatched id works.
+        let escaped_shell_out = serde_json::json!({
+            "exit_code": 0,
+            "stdout": format!("Usage: probe\nOptions: --foo\n{{\"success\":true,\"pad\":\"{}\"}}", "z".repeat(400)),
+            "stderr": ""
+        })
+        .to_string();
+        let help_text = format!(
+            "Usage: neomind device [OPTIONS]\nOptions:\n{}",
+            "  --commands  Show detailed command help\n".repeat(16)
+        );
+        let mut mixed_assistant = AgentMessage::assistant("running probes");
+        mixed_assistant.tool_calls = Some(vec![
+            crate::agent::types::ToolCall {
+                id: String::new(),
+                name: "shell".to_string(),
+                arguments: serde_json::json!({ "command": "neomind device get --help; echo done" }),
+                result: None,
+                round: None,
+            },
+            crate::agent::types::ToolCall {
+                id: String::new(),
+                name: "file_read".to_string(),
+                arguments: serde_json::json!({ "path": "CLI.md", "query": "--help" }),
+                result: None,
+                round: None,
+            },
+            crate::agent::types::ToolCall {
+                id: String::new(),
+                name: "shell".to_string(),
+                arguments: serde_json::json!({ "command": "neomind device --help" }),
+                result: None,
+                round: None,
+            },
+        ]);
+        let mut m0 = AgentMessage::tool_result("shell", &escaped_shell_out);
+        m0.tool_call_id = Some("provider_id_0".to_string());
+        let m1 = AgentMessage::tool_result("file_read", &help_text);
+        let m2 = AgentMessage::tool_result("shell", &help_text);
+        let mut st2 = AgentInternalState::new("envelope-help-keep".into());
+        st2.memory = vec![
+            AgentMessage::user("probe"),
+            mixed_assistant,
+            m0,
+            m1,
+            m2,
+            AgentMessage::assistant("done"),
+            AgentMessage::user("next"),
+        ];
+        let mut w2 = st2.memory[..6].to_vec();
+        let folded2 = apply_turn_observation_masking_with_opts(
+            &mut w2,
+            0,
+            None,
+            None,
+            50_000,
+            &mut st2,
+            false,
+            Some(8_000),
+            Some(6),
+        );
+        assert_eq!(folded2, 1, "only the genuine --help shell call may fold");
+        assert_eq!(w2[2].content.as_ref(), escaped_shell_out);
+        assert_eq!(w2[3].content.as_ref(), help_text);
+        assert!(w2[4].content.starts_with(MASKED_OBSERVATION_PREFIX));
     }
 }

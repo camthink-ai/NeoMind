@@ -15,10 +15,32 @@ const IMAGE_AWARE_TOOLS: &[&str] = &["image_edit", "vision"];
 /// explicit source references are preserved; placeholders can use the latest cache.
 ///
 /// HTTP(S), internal/local paths, and explicit cache selections are preserved.
+/// Normalize `$cached:<key>` or model typo `/cached:<key>` (with optional whitespace)
+/// into the canonical `$cached:<key>` handle. Returns `None` for non-cache strings.
+pub(crate) fn normalize_cached_ref(s: &str) -> Option<String> {
+    let trimmed = s.trim();
+    if let Some(rest) = trimmed.strip_prefix("$cached:") {
+        Some(format!("$cached:{rest}"))
+    } else {
+        trimmed
+            .strip_prefix("/cached:")
+            .map(|rest| format!("$cached:{rest}"))
+    }
+}
+
 pub(crate) fn resolve_cached_arguments(
     arguments: &serde_json::Value,
     cache: &LargeDataCache,
     tool_name: &str,
+) -> serde_json::Value {
+    resolve_cached_arguments_inner(arguments, cache, tool_name, true)
+}
+
+fn resolve_cached_arguments_inner(
+    arguments: &serde_json::Value,
+    cache: &LargeDataCache,
+    tool_name: &str,
+    is_root: bool,
 ) -> serde_json::Value {
     // file_read is the `$cached:` READ-BACK door: its `path` may BE a
     // reference, and expanding it here would inject the whole blob where a
@@ -30,38 +52,44 @@ pub(crate) fn resolve_cached_arguments(
         return arguments.clone();
     }
     match arguments {
-        // Explicit $cached: reference → resolve
-        serde_json::Value::String(s) if s.starts_with("$cached:") => {
-            if let Some(resolved) = cache.resolve_reference(s) {
+        // Explicit $cached: or /cached: reference → normalize & resolve
+        serde_json::Value::String(s) if normalize_cached_ref(s).is_some() => {
+            let norm = normalize_cached_ref(s).expect("checked Some");
+            if let Some(resolved) = cache.resolve_reference(&norm) {
                 tracing::info!(
-                    reference = %s,
+                    reference = %norm,
                     resolved_bytes = resolved.len(),
                     "Resolved cached data reference in tool arguments"
                 );
                 serde_json::Value::String(resolved)
             } else {
-                tracing::warn!(reference = %s, "Cached data reference not found, using as-is");
-                arguments.clone()
+                tracing::warn!(reference = %norm, "Cached data reference not found, keeping normalized ref");
+                serde_json::Value::String(norm)
             }
         }
         serde_json::Value::Object(map) => {
             let mut resolved: serde_json::Map<String, serde_json::Value> = map
                 .iter()
                 .map(|(k, v)| {
-                    let resolved_val = resolve_cached_arguments(v, cache, tool_name);
+                    let resolved_val = resolve_cached_arguments_inner(v, cache, tool_name, false);
                     // Auto-injection for image arguments:
                     // The LLM cannot reliably pass binary image data — it will copy
                     // truncated previews, output MIME types, or invent values.
                     // If we have cached image data, always prefer it over the LLM's value.
                     if IMAGE_ARG_NAMES.contains(&k.as_str()) {
                         if let serde_json::Value::String(ref s) = resolved_val {
-                            // Pass through valid HTTP(S) URLs — those are legitimate references
+                            // Pass through valid HTTP(S) URLs and explicit file/env references
                             let explicit_reference = v.as_str().is_some_and(|original| {
-                                original.starts_with("$cached:")
-                                    || original.starts_with("http://")
-                                    || original.starts_with("https://")
-                                    || original.starts_with('/')
-                                    || original.starts_with("./")
+                                let trimmed = original.trim();
+                                normalize_cached_ref(trimmed).is_some()
+                                    || trimmed.starts_with("http://")
+                                    || trimmed.starts_with("https://")
+                                    || trimmed.starts_with('/')
+                                    || trimmed.starts_with("./")
+                                    || trimmed.starts_with("$NEOMIND_IMAGES_DIR/")
+                                    || trimmed.starts_with("${NEOMIND_IMAGES_DIR}/")
+                                    || trimmed.starts_with("$NEOMIND_DATA_DIR/")
+                                    || trimmed.starts_with("${NEOMIND_DATA_DIR}/")
                             });
                             if !explicit_reference {
                                 if let Some((image_data, source)) = cache.get_latest_image_for_tool(tool_name) {
@@ -80,17 +108,11 @@ pub(crate) fn resolve_cached_arguments(
                     (k.clone(), resolved_val)
                 })
                 .collect();
-            // Defense-in-depth: if the LLM entirely OMITTED an image argument
-            // (common when chat-uploaded images are visible in its context but
-            // the LLM has no string to pass), and we have a cached user image,
-            // inject it under the canonical `image` key. Without this, tools
-            // like `image_edit` fail with "missing field `image`" before any
-            // tool-specific logic runs.
-            //
-            // CRITICAL: gated on `IMAGE_AWARE_TOOLS` so user-uploaded images
-            // don't leak into tools that have no business receiving image data
-            // (could cause silent privacy leaks via tool arg logging).
-            if IMAGE_AWARE_TOOLS.contains(&tool_name)
+            // Defense-in-depth: if the LLM entirely OMITTED an image argument at
+            // the top level (common when chat-uploaded or device images are cached
+            // in context), inject it under the canonical root `image` key ONLY.
+            if is_root
+                && IMAGE_AWARE_TOOLS.contains(&tool_name)
                 && !resolved
                     .keys()
                     .any(|k| IMAGE_ARG_NAMES.contains(&k.as_str()))
@@ -109,7 +131,7 @@ pub(crate) fn resolve_cached_arguments(
         }
         serde_json::Value::Array(arr) => serde_json::Value::Array(
             arr.iter()
-                .map(|v| resolve_cached_arguments(v, cache, tool_name))
+                .map(|v| resolve_cached_arguments_inner(v, cache, tool_name, false))
                 .collect(),
         ),
         other => other.clone(),
@@ -176,10 +198,9 @@ pub fn try_cached_file_read_with_context(
     if registry.get(&resolved).is_none() || registry.is_disabled(&resolved) {
         return None;
     }
-    let path = arguments.get("path")?.as_str()?;
-    if !path.starts_with("$cached:") {
-        return None;
-    }
+    let raw_path = arguments.get("path")?.as_str()?;
+    let path_owned = normalize_cached_ref(raw_path)?;
+    let path = path_owned.as_str();
     if let Some(query) = arguments
         .get("query")
         .and_then(|v| v.as_str())
@@ -645,5 +666,107 @@ mod tests {
         let vision_after_new_upload =
             resolve_cached_arguments(&serde_json::json!({}), &cache, "vision");
         assert_eq!(vision_after_new_upload["image"], serde_json::json!(new_url));
+    }
+
+    #[test]
+    fn slash_cached_typo_normalizes_for_vision_and_file_read_and_env_image_stays_explicit() {
+        let mut cache = LargeDataCache::new();
+        let big_payload = format!("hello cached stdout\n{}", "x".repeat(40_000));
+        cache.store("shell_stdout", &big_payload);
+        let slash_typo = "/cached:shell_stdout";
+
+        // file_read handles `/cached:...` identically to `$cached:...`
+        let reg = registry_with_file_read();
+        let read_out = try_cached_file_read_with_context(
+            &reg,
+            "file_read",
+            &serde_json::json!({ "path": slash_typo }),
+            &cache,
+            Some(4096),
+        )
+        .expect("file_read must resolve /cached: typo");
+        assert!(read_out.success);
+        assert!(read_out.data["content"]
+            .as_str()
+            .unwrap_or("")
+            .contains("hello cached stdout"));
+
+        // vision resolves `/cached:user_image` and keeps `$NEOMIND_IMAGES_DIR/...` un-overwritten.
+        cache.store_user_image("user_image", "data:image/png;base64,AAA");
+        let vision_slash = resolve_cached_arguments(
+            &serde_json::json!({ "image": "/cached:user_image" }),
+            &cache,
+            "vision",
+        );
+        assert_eq!(
+            vision_slash["image"],
+            serde_json::json!("data:image/png;base64,AAA")
+        );
+
+        let explicit_env = resolve_cached_arguments(
+            &serde_json::json!({ "image": "$NEOMIND_IMAGES_DIR/out.png" }),
+            &cache,
+            "vision",
+        );
+        assert_eq!(
+            explicit_env["image"],
+            serde_json::json!("$NEOMIND_IMAGES_DIR/out.png")
+        );
+    }
+
+    #[test]
+    fn resolve_cached_arguments_never_injects_image_into_nested_operation_objects() {
+        let mut cache = LargeDataCache::new();
+        cache.store_source_image_ref("/api/images/2222222/image_data/orig.jpg");
+
+        let args_with_omitted_image = serde_json::json!({
+            "operations": [
+                { "type": "draw_circle", "cx": 100, "cy": 100, "radius": 25 },
+                { "type": "draw_polygon", "points": [{"x": 10, "y": 20}, {"x": 30, "y": 40}] }
+            ]
+        });
+        let resolved = resolve_cached_arguments(&args_with_omitted_image, &cache, "image_edit");
+        assert_eq!(
+            resolved["image"],
+            serde_json::json!("/api/images/2222222/image_data/orig.jpg")
+        );
+        for op in resolved["operations"].as_array().unwrap() {
+            assert!(
+                op.get("image").is_none(),
+                "nested op must not get image: {op}"
+            );
+            if let Some(pts) = op.get("points").and_then(|p| p.as_array()) {
+                for pt in pts {
+                    assert!(pt.get("image").is_none(), "point must not get image: {pt}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn device_source_image_prevents_image_edit_stacking_without_user_upload() {
+        let mut cache = LargeDataCache::new();
+        cache.store_source_image_ref("/api/images/2222222/image_data/orig.jpg");
+        cache.store_latest_image_ref("/api/images/edit1.jpg");
+
+        let edit_omitted = resolve_cached_arguments(
+            &serde_json::json!({"operations": [{"type": "draw_rect", "x": 1, "y": 2, "width": 10, "height": 10}]}),
+            &cache,
+            "image_edit",
+        );
+        assert_eq!(
+            edit_omitted["image"],
+            serde_json::json!("/api/images/2222222/image_data/orig.jpg")
+        );
+
+        let vision_omitted = resolve_cached_arguments(
+            &serde_json::json!({"prompt": "check edit"}),
+            &cache,
+            "vision",
+        );
+        assert_eq!(
+            vision_omitted["image"],
+            serde_json::json!("/api/images/edit1.jpg")
+        );
     }
 }

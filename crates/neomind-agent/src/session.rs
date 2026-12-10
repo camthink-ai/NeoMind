@@ -2538,6 +2538,44 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.process_message_events_with_authorize_and_skills(
+            session_id,
+            message,
+            authorize_new_operation,
+            content_nodes,
+            None,
+        )
+        .await
+    }
+
+    pub async fn process_message_events_with_authorize_and_skills(
+        &self,
+        session_id: &str,
+        message: &str,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+        selected_skills: Option<&[String]>,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
+        self.process_message_events_inner(
+            session_id,
+            message,
+            None,
+            authorize_new_operation,
+            content_nodes,
+            selected_skills,
+        )
+        .await
+    }
+
+    async fn process_message_events_inner(
+        &self,
+        session_id: &str,
+        message: &str,
+        backend_id: Option<&str>,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+        selected_skills: Option<&[String]>,
+    ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
         self.refuse_if_clearing(session_id).await?;
         let agent = self.get_session(session_id).await?;
 
@@ -2556,8 +2594,6 @@ Assistant: {ar}\n"
             ));
         };
 
-        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
-
         let session_id_owned = session_id.to_string();
         let cancel_senders = self.cancel_senders.clone();
 
@@ -2569,7 +2605,35 @@ Assistant: {ar}\n"
             cancel_token,
         );
 
-        let stream = agent
+        // Configure requested backend ONLY after acquiring the session busy lock
+        // so rejected concurrent requests cannot mutate the active turn's backend.
+        if let Some(backend) = backend_id {
+            if let Err(e) = self
+                .configure_agent_by_backend_id(session_id, backend)
+                .await
+            {
+                tracing::error!(
+                    session_id = %session_id,
+                    backend_id = %backend,
+                    error = %e,
+                    "Failed to configure agent backend for streaming — falling back to current runtime"
+                );
+            }
+        }
+
+        // Apply per-message pinned skills ONLY after acquiring the session busy lock
+        // and snapshot prior pins so turn-setup failures can restore them cleanly.
+        let prev_pinned = if let Some(skills) = selected_skills {
+            let prev = agent.llm_interface().get_pinned_skills().await;
+            agent.set_pinned_skills(skills.to_vec()).await;
+            Some(prev)
+        } else {
+            None
+        };
+
+        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
+
+        let stream = match agent
             .process_stream_events_with_safeguards(
                 message,
                 conversation_summary,
@@ -2578,7 +2642,26 @@ Assistant: {ar}\n"
                 authorize_new_operation,
                 content_nodes,
             )
-            .await?;
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                let rolled = agent.rollback_pending_accept().await;
+                tracing::debug!(
+                    session_id = %session_id,
+                    rolled,
+                    error = %e,
+                    "text stream setup failed; rolled back accept"
+                );
+                if let Some(prev) = prev_pinned {
+                    agent.set_pinned_skills(prev).await;
+                }
+                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
+                    .await;
+                guard.mark_cleaned_up();
+                return Err(e);
+            }
+        };
 
         // [crash window] Persist the turn's start NOW. The user message is
         // already in agent memory at this point, and until persist_history
@@ -2591,6 +2674,9 @@ Assistant: {ar}\n"
         // back so rejected ≡ server (retry must not duplicate user msg / auth).
         if let Err(e) = self.snapshot_history_at_turn_start(session_id).await {
             let rolled = agent.rollback_pending_accept().await;
+            if let Some(prev) = prev_pinned {
+                agent.set_pinned_skills(prev).await;
+            }
             tracing::warn!(
                 session_id = %session_id,
                 rolled,
@@ -2707,33 +2793,13 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = AgentEvent> + Send>>> {
-        // If a specific backend is requested, configure the agent with it
-        if let Some(backend) = backend_id {
-            if let Err(e) = self
-                .configure_agent_by_backend_id(session_id, backend)
-                .await
-            {
-                tracing::error!(
-                    session_id = %session_id,
-                    backend_id = %backend,
-                    error = %e,
-                    "Failed to configure agent backend for streaming — falling back to current runtime"
-                );
-            }
-        }
-
-        // Update pinned skills on the agent if provided
-        if let Some(skills) = selected_skills {
-            if let Ok(agent) = self.get_session(session_id).await {
-                agent.set_pinned_skills(skills.to_vec()).await;
-            }
-        }
-
-        self.process_message_events_with_authorize(
+        self.process_message_events_inner(
             session_id,
             message,
+            backend_id,
             authorize_new_operation,
             content_nodes,
+            selected_skills,
         )
         .await
     }
@@ -2839,22 +2905,35 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
-        // If a specific backend is requested, configure the agent with it
-        if let Some(backend) = backend_id {
-            self.configure_agent_by_backend_id(session_id, backend)
-                .await
-                .map_err(|e| {
-                    tracing::error!(backend_id = %backend, error = ?e, "Failed to configure agent with backend");
-                    e
-                })?;
-        }
-
-        // Companion delegation runs once inside
-        // `process_message_multimodal_stream_authorize` (avoid double MiniCPM).
-        self.process_message_multimodal_stream_authorize(
+        self.process_message_multimodal_with_backend_and_skills_stream_authorize(
             session_id,
             message,
             images,
+            backend_id,
+            None,
+            authorize_new_operation,
+            content_nodes,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub async fn process_message_multimodal_with_backend_and_skills_stream_authorize(
+        &self,
+        session_id: &str,
+        message: &str,
+        images: Vec<String>,
+        backend_id: Option<&str>,
+        selected_skills: Option<&[String]>,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+    ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
+        self.process_message_multimodal_inner(
+            session_id,
+            message,
+            images,
+            backend_id,
+            selected_skills,
             authorize_new_operation,
             content_nodes,
         )
@@ -2881,31 +2960,54 @@ Assistant: {ar}\n"
         authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
         content_nodes: Option<(Vec<serde_json::Value>, u32)>,
     ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
+        self.process_message_multimodal_stream_authorize_and_skills(
+            session_id,
+            message,
+            images,
+            None,
+            authorize_new_operation,
+            content_nodes,
+        )
+        .await
+    }
+
+    async fn process_message_multimodal_stream_authorize_and_skills(
+        &self,
+        session_id: &str,
+        message: &str,
+        images: Vec<String>,
+        selected_skills: Option<&[String]>,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+    ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
+        self.process_message_multimodal_inner(
+            session_id,
+            message,
+            images,
+            None,
+            selected_skills,
+            authorize_new_operation,
+            content_nodes,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn process_message_multimodal_inner(
+        &self,
+        session_id: &str,
+        message: &str,
+        images: Vec<String>,
+        backend_id: Option<&str>,
+        selected_skills: Option<&[String]>,
+        authorize_new_operation: Option<crate::agent::task_continuity::AuthorizeNewOpSubmit>,
+        content_nodes: Option<(Vec<serde_json::Value>, u32)>,
+    ) -> Result<Pin<Box<dyn Stream<Item = super::agent::AgentEvent> + Send>>> {
         self.refuse_if_clearing(session_id).await?;
-        // Check if images are provided and model supports vision
-        if !images.is_empty() {
-            let agent = self.get_session(session_id).await?;
-            if !agent.llm_interface().supports_multimodal().await {
-                // Companion describes the images; the ORIGINAL message +
-                // attachments still go to history (clean bubble), while the
-                // LLM turn consumes the combined prompt via the one-shot
-                // transient on the agent's LLM interface.
-                match delegate_images_to_companion(message, &images).await {
-                    Some(delegation) => {
-                        apply_image_delegation(agent.llm_interface(), delegation).await;
-                    }
-                    None => {
-                        return Err(super::error::NeoMindError::Validation(
-                            "Current model does not support image input. Please select a vision-capable model or remove images before retrying."
-                                .to_string(),
-                        ));
-                    }
-                }
-            }
-        }
         let agent = self.get_session(session_id).await?;
 
-        // Create a cancel signal channel
+        // Create a cancel signal channel BEFORE backend switch / companion delegation /
+        // skill pinning so rejected busy requests cannot mutate in-flight session state.
         let (cancel_tx, cancel_rx) = tokio::sync::watch::channel(false);
         let Some(cancel_token) = self.register_cancel_sender(session_id, cancel_tx).await else {
             return Err(NeoMindError::validation(
@@ -2913,20 +3015,58 @@ Assistant: {ar}\n"
             ));
         };
 
-        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
-
-        let session_id_owned = session_id.to_string();
-        let cancel_senders = self.cancel_senders.clone();
-
         // Guard immediately after registration so any early `?` error below
         // (or stream drop) automatically removes `cancel_token`.
+        let session_id_owned = session_id.to_string();
+        let cancel_senders = self.cancel_senders.clone();
         let mut guard = CancelSenderGuard::new(
             cancel_senders.clone(),
             session_id_owned.clone(),
             cancel_token,
         );
 
-        let stream = agent
+        if let Some(backend) = backend_id {
+            if let Err(e) = self
+                .configure_agent_by_backend_id(session_id, backend)
+                .await
+            {
+                tracing::error!(backend_id = %backend, error = ?e, "Failed to configure agent with backend");
+                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
+                    .await;
+                guard.mark_cleaned_up();
+                return Err(e);
+            }
+        }
+
+        // Validate multimodal support / companion delegation BEFORE mutating pinned skills.
+        if !images.is_empty() && !agent.llm_interface().supports_multimodal().await {
+            match delegate_images_to_companion(message, &images).await {
+                Some(delegation) => {
+                    apply_image_delegation(agent.llm_interface(), delegation).await;
+                }
+                None => {
+                    Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
+                        .await;
+                    guard.mark_cleaned_up();
+                    return Err(super::error::NeoMindError::Validation(
+                        "Current model does not support image input. Please select a vision-capable model or remove images before retrying."
+                            .to_string(),
+                    ));
+                }
+            }
+        }
+
+        let prev_pinned = if let Some(skills) = selected_skills {
+            let prev = agent.llm_interface().get_pinned_skills().await;
+            agent.set_pinned_skills(skills.to_vec()).await;
+            Some(prev)
+        } else {
+            None
+        };
+
+        let safeguards = super::agent::StreamSafeguards::default().with_interrupt_signal(cancel_rx);
+
+        let stream = match agent
             .process_multimodal_stream_events_with_safeguards(
                 message,
                 images,
@@ -2934,13 +3074,39 @@ Assistant: {ar}\n"
                 authorize_new_operation,
                 content_nodes,
             )
-            .await?;
+            .await
+        {
+            Ok(s) => s,
+            Err(e) => {
+                let rolled = agent.rollback_pending_accept().await;
+                let _ = agent.llm_interface().take_image_delegation_captions().await;
+                let _ = agent.llm_interface().take_image_delegation_prompt().await;
+                tracing::debug!(
+                    session_id = %session_id,
+                    rolled,
+                    error = %e,
+                    "multimodal stream setup failed; rolled back accept"
+                );
+                if let Some(prev) = prev_pinned {
+                    agent.set_pinned_skills(prev).await;
+                }
+                Self::remove_cancel_sender_if_token(&cancel_senders, session_id, cancel_token)
+                    .await;
+                guard.mark_cleaned_up();
+                return Err(e);
+            }
+        };
 
         // Accept already ran inside process_multimodal_* (eager). Persist
         // BEFORE returning Ok so WS MessageReceived:accepted means the user
         // message is on disk — same contract as the text path.
         if let Err(e) = self.snapshot_history_at_turn_start(session_id).await {
             let rolled = agent.rollback_pending_accept().await;
+            let _ = agent.llm_interface().take_image_delegation_captions().await;
+            let _ = agent.llm_interface().take_image_delegation_prompt().await;
+            if let Some(prev) = prev_pinned {
+                agent.set_pinned_skills(prev).await;
+            }
             tracing::warn!(
                 session_id = %session_id,
                 rolled,
@@ -5606,5 +5772,292 @@ mod on_demand_memory_tests {
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
         assert!(!manager.is_streaming(&session_id).await);
+    }
+
+    #[tokio::test]
+    async fn busy_session_reject_does_not_overwrite_pinned_skills() {
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+        let agent = manager.get_session(&session_id).await.unwrap();
+
+        agent
+            .set_pinned_skills(vec!["weather-query".to_string()])
+            .await;
+
+        let (guard, _rx) = manager
+            .arm_stream_cancel(&session_id)
+            .await
+            .expect("must acquire busy lock");
+
+        // Concurrent text turn with empty selected_skills must reject and keep existing pin.
+        let err_text = match manager
+            .process_message_events_with_backend_and_skills(
+                &session_id,
+                "hi",
+                None,
+                Some(&[]),
+                None,
+                None,
+            )
+            .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("busy session must reject concurrent text turn"),
+        };
+        assert!(err_text.to_string().contains("already being generated"));
+        assert_eq!(
+            agent.llm_interface().get_pinned_skills().await,
+            vec!["weather-query".to_string()],
+            "rejected busy text turn must NOT wipe active pinned skills"
+        );
+
+        // Concurrent multimodal turn with empty selected_skills must reject and keep existing pin.
+        let err_mm = match manager
+            .process_message_multimodal_with_backend_and_skills_stream_authorize(
+                &session_id,
+                "hi",
+                vec![],
+                None,
+                Some(&[]),
+                None,
+                None,
+            )
+            .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("busy session must reject concurrent multimodal turn"),
+        };
+        assert!(err_mm.to_string().contains("already being generated"));
+        assert_eq!(
+            agent.llm_interface().get_pinned_skills().await,
+            vec!["weather-query".to_string()],
+            "rejected busy multimodal turn must NOT wipe active pinned skills"
+        );
+
+        // Concurrent text/multimodal turn carrying another backend_id while busy must reject
+        // BEFORE calling `configure_agent_by_backend_id`.
+        let err_busy_backend = match manager
+            .process_message_events_with_backend_and_skills(
+                &session_id,
+                "hi",
+                Some("nonexistent-backend-while-busy"),
+                Some(&[]),
+                None,
+                None,
+            )
+            .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("busy session must reject concurrent turn with backend_id"),
+        };
+        assert!(err_busy_backend
+            .to_string()
+            .contains("already being generated"));
+
+        drop(guard);
+        // Wait for async drop cleanup of cancel_token before testing multimodal validation failure.
+        for _ in 0..20 {
+            if !manager.is_streaming(&session_id).await {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+        assert!(!manager.is_streaming(&session_id).await);
+
+        // Multimodal validation failure (text-only model with image and no companion) must:
+        // (1) leave `pinned_skills` untouched, and (2) synchronously clear the busy lock.
+        let mm_err = match manager
+            .process_message_multimodal_with_backend_and_skills_stream_authorize(
+                &session_id,
+                "inspect this",
+                vec!["data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2eoAAAAASUVORK5CYII=".to_string()],
+                None,
+                Some(&[]),
+                None,
+                None,
+            )
+            .await
+        {
+            Err(e) => e,
+            Ok(_) => panic!("unconfigured text-only session must reject multimodal images"),
+        };
+        assert!(
+            mm_err.to_string().contains("does not support image input"),
+            "unexpected error: {mm_err}"
+        );
+        assert_eq!(
+            agent.llm_interface().get_pinned_skills().await,
+            vec!["weather-query".to_string()],
+            "failed multimodal validation must NOT overwrite pinned_skills"
+        );
+        assert!(
+            !manager.is_streaming(&session_id).await,
+            "failed multimodal validation must synchronously release busy lock"
+        );
+    }
+
+    #[tokio::test]
+    async fn initial_llm_setup_failure_rolls_back_accept_and_clears_delegation() {
+        use neomind_core::llm::backend::{
+            BackendCapabilities, BackendId, LlmError, LlmInput, LlmOutput, LlmRuntime, StreamChunk,
+        };
+        use std::pin::Pin;
+
+        struct OverflowLlmRuntime;
+
+        #[async_trait::async_trait]
+        impl LlmRuntime for OverflowLlmRuntime {
+            fn backend_id(&self) -> BackendId {
+                BackendId::new("overflow-mock")
+            }
+
+            fn model_name(&self) -> &str {
+                "overflow-model"
+            }
+
+            fn capabilities(&self) -> BackendCapabilities {
+                BackendCapabilities {
+                    streaming: true,
+                    multimodal: true,
+                    function_calling: false,
+                    multiple_models: false,
+                    max_context: Some(1),
+                    modalities: vec!["text".to_string(), "image".to_string()],
+                    reasoning: Default::default(),
+                    supports_images: true,
+                    thinking_display: false,
+                }
+            }
+
+            async fn generate(&self, _input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+                Err(LlmError::Network("unexpected call".into()))
+            }
+
+            async fn generate_stream(
+                &self,
+                _input: LlmInput,
+            ) -> std::result::Result<
+                Pin<Box<dyn futures::Stream<Item = StreamChunk> + Send>>,
+                LlmError,
+            > {
+                Err(LlmError::Network("unexpected stream call".into()))
+            }
+
+            fn max_context_length(&self) -> usize {
+                1
+            }
+        }
+
+        let manager = SessionManager::memory();
+        let session_id = manager.create_session().await.unwrap();
+        let agent = manager.get_session(&session_id).await.unwrap();
+        agent.set_custom_llm(Arc::new(OverflowLlmRuntime)).await;
+
+        // 1. Text turn-start save failure must roll back accept_user_message.
+        manager.persist_clear_hooks.arm_fail_next_turn_start_save();
+        let text_err = manager
+            .process_message_events_with_backend_and_skills(
+                &session_id,
+                "hello rollback",
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(text_err.is_err(), "turn-start save failure must return Err");
+        assert!(
+            agent.history().await.is_empty(),
+            "failed text turn-start save must roll back accepted user message"
+        );
+
+        // 2. Multimodal turn-start save failure on context-overflow path must both
+        //    roll back accept_user_message AND consume/clear staged image delegation.
+        agent
+            .llm_interface()
+            .set_image_delegation_prompt("stale delegated prompt".into())
+            .await;
+        agent
+            .llm_interface()
+            .set_image_delegation_captions(vec!["stale caption".into()])
+            .await;
+        manager.persist_clear_hooks.arm_fail_next_turn_start_save();
+        let mm_err = manager
+            .process_message_multimodal_with_backend_and_skills_stream_authorize(
+                &session_id,
+                "mm rollback",
+                vec![],
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(
+            mm_err.is_err(),
+            "multimodal turn-start save failure must return Err"
+        );
+        assert!(
+            agent.history().await.is_empty(),
+            "failed multimodal turn-start save must roll back accepted user message"
+        );
+        assert!(
+            agent
+                .llm_interface()
+                .take_image_delegation_prompt()
+                .await
+                .is_none(),
+            "failed/overflow multimodal setup must clear staged delegation prompt"
+        );
+        assert!(
+            agent
+                .llm_interface()
+                .take_image_delegation_captions()
+                .await
+                .is_none(),
+            "failed/overflow multimodal setup must clear staged delegation captions"
+        );
+
+        // 3. Even when turn-start save succeeds on context-overflow early return,
+        //    stream_multimodal.rs must eagerly clear staged delegation prompt/captions.
+        agent
+            .llm_interface()
+            .set_image_delegation_prompt("overflow prompt".into())
+            .await;
+        agent
+            .llm_interface()
+            .set_image_delegation_captions(vec!["overflow caption".into()])
+            .await;
+        let overflow_res = manager
+            .process_message_multimodal_with_backend_and_skills_stream_authorize(
+                &session_id,
+                "mm overflow",
+                vec![],
+                None,
+                None,
+                None,
+                None,
+            )
+            .await;
+        assert!(
+            overflow_res.is_ok(),
+            "context-overflow early return yields structured error stream"
+        );
+        assert!(
+            agent
+                .llm_interface()
+                .take_image_delegation_prompt()
+                .await
+                .is_none(),
+            "context-overflow multimodal early return must consume staged delegation prompt"
+        );
+        assert!(
+            agent
+                .llm_interface()
+                .take_image_delegation_captions()
+                .await
+                .is_none(),
+            "context-overflow multimodal early return must consume staged delegation captions"
+        );
     }
 }

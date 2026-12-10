@@ -64,11 +64,14 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         }
     }
     // Persist eagerly (content-hash idempotent) so album / NM-231 strip see
-    // durable `/api/images/…` handles on this turn; attach companion captions.
+    // durable `/api/images/…` handles on this turn; consume both companion
+    // captions and prompt eagerly so an early overflow return never leaks a
+    // stale delegation prompt into a later multimodal turn.
     let captions = llm_interface
         .take_image_delegation_captions()
         .await
         .unwrap_or_default();
+    let delegated_prompt = llm_interface.take_image_delegation_prompt().await;
     let images_dir = neomind_core::paths::data_dir().join("images");
     let user_images: Vec<AgentMessageImage> = images
         .iter()
@@ -138,7 +141,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         neomind_core::MessageRole::User,
         neomind_core::Content::Parts(parts),
     );
-    let llm_user_msg = match llm_interface.take_image_delegation_prompt().await {
+    let llm_user_msg = match delegated_prompt {
         Some(prompt) => neomind_core::Message::new(
             neomind_core::MessageRole::User,
             neomind_core::Content::Text(prompt),

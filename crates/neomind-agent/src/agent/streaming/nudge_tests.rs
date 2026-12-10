@@ -2387,6 +2387,12 @@ async fn section6_regression_control_write_metric_satisfies_device_write() {
         MockResponse::text("已写入指标 label=ok 到设备 20545d67。"),
     ]);
     let (iface, state, _) = harness(&rt);
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("light-1".to_string());
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeliveryShell {
         commands: commands.clone(),
@@ -2521,6 +2527,12 @@ async fn foreshadow_stall_after_successful_mutation_runs_tool_free_summary() {
         MockResponse::text(summary_text),
     ]);
     let (iface, state, _) = harness(&rt);
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("light-1".to_string());
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeliveryShell {
         commands: commands.clone(),
@@ -2563,5 +2575,446 @@ async fn foreshadow_stall_after_successful_mutation_runs_tool_free_summary() {
             _ => false,
         }),
         "events must not emit 本次未取得结果 after summary recovery"
+    );
+}
+
+#[tokio::test]
+async fn incomplete_tool_json_summary_emits_transient_intermediate_end_after_streamed_prose() {
+    let summary = "最终完整总结：已完成技能创建与设备分析。";
+    // Must be >= 200 chars so `decide_truncation_recovery` leaves `incomplete_tool_json = true`
+    // and exercises the in-turn incomplete_tool_json replacement summary path.
+    let long_chunk = "初步回复草稿：系统已完成部分设备检查并准备整理详细结果，这里继续补充正在收集的多节点传感器温度、湿度、电量、离线时长与规则触发链路状态数据，随后进入下一阶段汇总确认并准备结束当前探测……";
+    let long_partial = format!("{long_chunk}{long_chunk}{long_chunk}");
+    assert!(long_partial.chars().count() >= 200);
+    let mut truncated_resp = MockResponse::text(&long_partial);
+    truncated_resp.finish_reason = Some(neomind_core::llm::backend::FinishReason::Length);
+
+    let rt = MockLlmRuntime::new(vec![truncated_resp, MockResponse::text(summary)]);
+    let (iface, state, registry) = harness(&rt);
+
+    let stream = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface,
+        state.clone(),
+        registry,
+        "总结一下刚才的步骤",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream");
+    let events = collect(stream).await;
+
+    let transient_idx = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
+        .expect("must emit TransientIntermediateEnd before replacement summary");
+    let summary_idx = events
+        .iter()
+        .position(|e| matches!(e, AgentEvent::Content { content, .. } if content.contains("最终完整总结")))
+        .expect("must emit replacement summary content");
+    assert!(
+        transient_idx < summary_idx,
+        "TransientIntermediateEnd must precede replacement summary content"
+    );
+}
+
+#[tokio::test]
+async fn prior_turn_unknown_op_does_not_halt_next_readonly_turn() {
+    use crate::agent::task_continuity::{OperationStatus, StructuredResult, TaskStatus};
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "ping"})),
+        MockResponse::text("设备列表正常，目前共 2 台在线设备。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    {
+        let mut st = state.write().await;
+        st.task_state.goal = Some("Run prior turn mutation".into());
+        let stale_op = st
+            .task_state
+            .begin_new_operation("shell", None, "create", None);
+        st.task_state.complete_operation_unknown(
+            &stale_op,
+            StructuredResult {
+                success: false,
+                summary: "timed out".into(),
+                body: "{}".into(),
+                details_ref: None,
+            },
+        );
+        st.task_state
+            .set_next_action(format!("Inquire status of {stale_op}"), "progress_loop");
+        st.task_state.status = TaskStatus::Halted {
+            reason: "prior turn timed out".into(),
+        };
+        assert_eq!(
+            st.task_state.operation(&stale_op).unwrap().status,
+            OperationStatus::Unknown
+        );
+    }
+
+    let stream = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface,
+        state.clone(),
+        registry,
+        "查一下当前设备状态",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream");
+    let events = collect(stream).await;
+
+    let full_text: String = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Content { content, .. } => Some(content.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        full_text.contains("设备列表正常"),
+        "next read-only turn must complete normally, got events: {events:?}"
+    );
+    assert!(
+        !events.iter().any(|e| match e {
+            AgentEvent::Progress { message, .. } =>
+                message.contains("timed out with an unknown outcome"),
+            _ => false,
+        }),
+        "prior turn Unknown op must NOT halt Turn 2 read-only round: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn succeeded_device_control_with_adapter_accepted_does_not_force_extra_tool_round() {
+    let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let reply = "已向设备 light-1 下发开机指令（适配器已受理）。";
+    assert!(reply.chars().count() < 260);
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device control light-1 turn_on"
+            }),
+        ),
+        MockResponse::text(reply),
+    ]);
+    let (iface, state, _) = harness(&rt);
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("light-1".to_string());
+    let mut registry = ToolRegistry::new();
+    registry.register(Arc::new(DeliveryShell {
+        commands: commands.clone(),
+    }));
+
+    let stream = crate::agent::streaming::process_stream_events_with_safeguards(
+        iface,
+        state,
+        Arc::new(registry),
+        "打开设备 light-1",
+        super::StreamSafeguards::default(),
+        None,
+        None,
+        0,
+    )
+    .await
+    .expect("stream");
+    let events = collect(stream).await;
+
+    assert_eq!(commands.lock().unwrap().len(), 1);
+    assert_eq!(
+        rt.call_count(),
+        2,
+        "succeeded device control must NOT force extra ToolChoice::Required rounds: {events:?}"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TransientIntermediateEnd)),
+        "valid final confirmation must not be discarded by TransientIntermediateEnd: {events:?}"
+    );
+    assert_eq!(joined_content(&events), reply);
+}
+
+#[tokio::test]
+async fn forced_summary_with_whitespace_does_not_double_emit_or_emit_transient_end() {
+    struct MockEmptySkill;
+    #[async_trait]
+    impl Tool for MockEmptySkill {
+        fn name(&self) -> &str {
+            "skill"
+        }
+        fn description(&self) -> &str {
+            "mock skill search"
+        }
+        fn parameters(&self) -> serde_json::Value {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "action": { "type": "string" },
+                    "query": { "type": "string" }
+                },
+                "required": ["action"]
+            })
+        }
+        async fn execute(&self, _args: serde_json::Value) -> Result<ToolOutput, ToolError> {
+            Ok(ToolOutput::success(serde_json::json!({
+                "found": false,
+                "count": 0,
+                "matches": []
+            })))
+        }
+    }
+
+    // Case A: normal forced summary with leading/trailing whitespace must stream ONCE, zero TransientIntermediateEnd.
+    let commands = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let summary_with_ws = "\n\n设备状态正常，当前电池电量 85%。\n";
+    let rt_a = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "shell",
+            serde_json::json!({
+                "command": "neomind device write-metric --device d1 --metric battery --value 85"
+            }),
+        ),
+        MockResponse::text(summary_with_ws),
+    ]);
+    let (iface_a, state_a, _) = harness(&rt_a);
+    let mut reg_a = ToolRegistry::new();
+    reg_a.register(Arc::new(DeliveryShell { commands }));
+    let mut sg_a = super::StreamSafeguards::default();
+    sg_a.max_tool_iterations = 1;
+    let events_a = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface_a,
+            state_a,
+            Arc::new(reg_a),
+            "写入设备 d1 的电池电量",
+            sg_a,
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream a"),
+    )
+    .await;
+    assert!(
+        !events_a
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TransientIntermediateEnd)),
+        "normal summary with leading/trailing newlines must not trigger spurious TransientIntermediateEnd: {events_a:?}"
+    );
+    let trimmed_body = "设备状态正常，当前电池电量 85%。";
+    assert_eq!(joined_content(&events_a).trim(), trimmed_body);
+    assert_eq!(
+        joined_content(&events_a).matches(trimmed_body).count(),
+        1,
+        "summary must appear exactly once: {:?}",
+        joined_content(&events_a)
+    );
+
+    // Case B: skill_exploration_exhausted path with leading/trailing newlines must emit reply ONCE.
+    let rt_b = MockLlmRuntime::new(vec![
+        MockResponse::tool_call(
+            "skill",
+            serde_json::json!({ "action": "search", "query": "missing-1" }),
+        ),
+        MockResponse::tool_call(
+            "skill",
+            serde_json::json!({ "action": "search", "query": "missing-2" }),
+        ),
+        MockResponse::text("\n没有找到匹配的操作指南，当前系统暂不支持该自定义引导。\n"),
+    ]);
+    let (iface_b, state_b, _) = harness(&rt_b);
+    let mut reg_b = ToolRegistry::new();
+    reg_b.register(Arc::new(MockEmptySkill));
+    let events_b = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface_b,
+            state_b,
+            Arc::new(reg_b),
+            "帮我找一下不存在的指南",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream b"),
+    )
+    .await;
+    let body_b = joined_content(&events_b);
+    assert_eq!(
+        body_b.matches("没有找到匹配的操作指南").count(),
+        1,
+        "skill_exploration_exhausted must never emit the reply twice: {body_b:?}"
+    );
+}
+
+#[tokio::test]
+async fn continue_turn_preserves_prior_inquire_unknown_next_action() {
+    use crate::agent::task_continuity::{OperationStatus, StructuredResult, TaskStatus};
+
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text("此前操作状态未知，仍在核查前先等待确认。"),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "check"})),
+        MockResponse::text("已确认任务状态正常。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    {
+        let mut st = state.write().await;
+        st.task_state.turn_count = 1;
+        st.task_state.goal = Some("Create device cam-x".into());
+        let op_id = st
+            .task_state
+            .begin_new_operation("shell", None, "create", None);
+        st.task_state.complete_operation_unknown(
+            &op_id,
+            StructuredResult {
+                success: false,
+                summary: "timed out".into(),
+                body: "{}".into(),
+                details_ref: None,
+            },
+        );
+        st.task_state
+            .set_next_action(format!("Inquire status of {op_id}"), "progress_loop");
+        assert!(st.task_state.next_action.is_some());
+        st.task_state.status = TaskStatus::Halted {
+            reason: "timed out".into(),
+        };
+        assert_eq!(
+            st.task_state.operation(&op_id).unwrap().status,
+            OperationStatus::Unknown
+        );
+        // Simulate accept_user_turn applying TaskDirective::Continue on Turn 2.
+        st.task_state.turn_count = 2;
+        st.task_state
+            .apply_directive(crate::agent::task_continuity::TaskDirective::Continue);
+        assert_eq!(st.task_state.status, TaskStatus::Active);
+        assert!(st.task_state.next_action.is_some());
+    }
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            registry,
+            "继续",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert!(
+        rt.call_count() >= 2,
+        "Continue turn must keep InquireUnknown next_action and trigger follow-up rather than dropping it: {events:?}"
+    );
+}
+
+#[tokio::test]
+async fn tool_round_content_before_tools_hesitation_loop_is_sanitized_in_history() {
+    let loop_prose = "先执行一次检查。\n\n执行。\n\n执行。\n\n执行。\n\n执行。\n\n执行。";
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "ok"})).with_text(loop_prose),
+        MockResponse::text("检查已完成。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state.clone(),
+            registry,
+            "执行检查",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert!(has_tool_call_start(&events, "echo"));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::TransientIntermediateEnd)),
+        "tool round with repetitive pre-tool prose must reset transient display: {events:?}"
+    );
+
+    let st = state.read().await;
+    let assistant_with_tools = st
+        .memory
+        .iter()
+        .find(|m| m.tool_calls.as_ref().is_some_and(|c| !c.is_empty()))
+        .expect("saved tool-call assistant message");
+    assert!(
+        assistant_with_tools.content.contains("先执行一次检查。"),
+        "persisted content must keep leading prose: {}",
+        assistant_with_tools.content
+    );
+    assert!(
+        !assistant_with_tools.content.contains("执行。\n\n执行。"),
+        "persisted content must strip repeated filler: {}",
+        assistant_with_tools.content
+    );
+}
+
+#[tokio::test]
+async fn mid_stream_aborted_hesitation_loop_recovers_via_foreshadow_continue() {
+    let mut long_loop = String::from("我先执行一次检查脚本。");
+    for _ in 0..8 {
+        long_loop.push_str("\n\n调用 shell。\n\n执行。\n\n好。");
+    }
+    let rt = MockLlmRuntime::new(vec![
+        MockResponse::text(&long_loop),
+        MockResponse::tool_call("echo", serde_json::json!({"msg": "ok"})),
+        MockResponse::text("检查已完成。"),
+    ]);
+    let (iface, state, registry) = harness(&rt);
+
+    let events = collect(
+        crate::agent::streaming::process_stream_events_with_safeguards(
+            iface,
+            state,
+            registry,
+            "执行检查",
+            super::StreamSafeguards::default(),
+            None,
+            None,
+            0,
+        )
+        .await
+        .expect("stream"),
+    )
+    .await;
+
+    assert!(
+        has_tool_call_start(&events, "echo"),
+        "mid-stream aborted hesitation loop must trigger ForeshadowContinue to call echo: {events:?}"
+    );
+    assert!(
+        rt.call_count() >= 3,
+        "expected loop abort + forced tool round + final summary (calls={})",
+        rt.call_count()
     );
 }

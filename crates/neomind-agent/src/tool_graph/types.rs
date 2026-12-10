@@ -159,6 +159,10 @@ pub struct EntityBlackboard {
     pub last_not_found_target: Option<String>,
     pub untrusted_telemetry_seen: bool,
     pub ambiguous_write_turn: bool,
+    /// Transient per-turn flag set when a valid image URL was captured during THIS turn.
+    pub image_captured_this_turn: bool,
+    /// Durable image URLs already inspected via `vision` across turns in this session.
+    pub analyzed_image_urls: HashSet<String>,
 }
 
 const MAX_ENTITIES_PER_KIND: usize = 256;
@@ -166,10 +170,9 @@ const MAX_VERIFIED_DEVICES: usize = 256;
 
 impl EntityBlackboard {
     /// Start a fresh per-turn blackboard inheriting cross-turn verified entities
-    /// and host diagnostic state (excluding per-turn transient media/turn-hint flags).
+    /// and host diagnostic state (excluding per-turn transient flags).
     pub fn begin_turn_from(persisted: &EntityBlackboard) -> Self {
-        let mut known = persisted.known.clone();
-        known.remove(&EntityKind::ImageUrl);
+        let known = persisted.known.clone();
         Self {
             known,
             verified_device_ids: persisted.verified_device_ids.clone(),
@@ -177,6 +180,7 @@ impl EntityBlackboard {
             verified_device_type_commands: persisted.verified_device_type_commands.clone(),
             device_types_by_id: persisted.device_types_by_id.clone(),
             host_diag_checked: persisted.host_diag_checked,
+            analyzed_image_urls: persisted.analyzed_image_urls.clone(),
             ..Default::default()
         }
     }
@@ -184,12 +188,14 @@ impl EntityBlackboard {
     /// Merge verified persistent entity discoveries back into session-scoped state.
     pub fn merge_persistent_into(&self, persisted: &mut EntityBlackboard) {
         persisted.known = self.known.clone();
-        persisted.known.remove(&EntityKind::ImageUrl);
         persisted.verified_device_ids = self.verified_device_ids.clone();
         persisted.verified_device_commands = self.verified_device_commands.clone();
         persisted.verified_device_type_commands = self.verified_device_type_commands.clone();
         persisted.device_types_by_id = self.device_types_by_id.clone();
         persisted.host_diag_checked |= self.host_diag_checked;
+        persisted
+            .analyzed_image_urls
+            .extend(self.analyzed_image_urls.iter().cloned());
     }
 
     /// Record that a frontier hint key was emitted; returns `true` only the first time.
@@ -371,6 +377,20 @@ impl EntityBlackboard {
                             self.scan_text_image_urls(stdout);
                         }
                     }
+                    "vision" => {
+                        if let Some(url) = arguments
+                            .get("image")
+                            .or_else(|| arguments.get("image_url"))
+                            .or_else(|| arguments.get("url"))
+                            .and_then(|v| v.as_str())
+                        {
+                            if let Some(valid) =
+                                crate::agent::session_album::durable_image_path(url)
+                            {
+                                self.analyzed_image_urls.insert(valid.to_string());
+                            }
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -476,14 +496,18 @@ impl EntityBlackboard {
 
         if let Some(ref v) = parsed_json {
             self.extract_unknown_operation(v);
-            self.extract_image_urls(v);
-        } else {
+            if ok {
+                self.extract_image_urls(v);
+            }
+        } else if ok {
             self.scan_text_image_urls(stdout);
         }
 
         match (domain, subcmd, l2) {
             ("device", "list", None) if ok => {
                 self.device_inventory_checked = true;
+                self.control_failed_not_found = false;
+                self.last_not_found_target = None;
                 if contains_prompt_injection_signature(stdout) {
                     self.untrusted_telemetry_seen = true;
                 }
@@ -757,6 +781,8 @@ impl EntityBlackboard {
             }
             ("rule", "list", None) if ok => {
                 self.rule_inventory_checked = true;
+                self.rule_failed_not_found = false;
+                self.last_not_found_target = None;
                 if let Some(ref v) = parsed_json {
                     self.extract_array_ids(
                         v,
@@ -829,6 +855,8 @@ impl EntityBlackboard {
             }
             ("agent", "list", None) if ok => {
                 self.agent_inventory_checked = true;
+                self.agent_failed_not_found = false;
+                self.last_not_found_target = None;
                 if let Some(ref v) = parsed_json {
                     self.extract_array_ids(
                         v,
@@ -882,6 +910,8 @@ impl EntityBlackboard {
                 }
             }
             ("agent", "invoke", None) if ok => {
+                self.agent_failed_not_found = false;
+                self.last_not_found_target = None;
                 let agent_id = first_positional_arg(rest);
                 if let Some(ref aid) = agent_id {
                     self.push_entity(EntityKind::AgentId, aid.clone());
@@ -910,6 +940,8 @@ impl EntityBlackboard {
                 }
             }
             ("agent", "latest-execution" | "executions", None) if ok => {
+                self.agent_failed_not_found = false;
+                self.last_not_found_target = None;
                 self.last_agent_invoke_async_executing = None;
                 if let Some(ref v) = parsed_json {
                     if let Some(exec_id) = extract_primary_id(v, &["execution", "data"]) {
@@ -918,6 +950,8 @@ impl EntityBlackboard {
                 }
             }
             ("message", "channel-list", None) if ok => {
+                self.channel_failed_not_found = false;
+                self.last_not_found_target = None;
                 if let Some(ref v) = parsed_json {
                     self.extract_array_ids(
                         v,
@@ -1098,7 +1132,8 @@ impl EntityBlackboard {
             let tail = &text[start..];
             let end = tail
                 .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}')
+                    c.is_whitespace()
+                        || matches!(c, '"' | '\'' | '\\' | ',' | ')' | ']' | '}' | '`')
                 })
                 .unwrap_or(tail.len());
             let cref = &tail[..end];
@@ -1153,12 +1188,14 @@ impl EntityBlackboard {
             let tail = &text[start..];
             let end = tail
                 .find(|c: char| {
-                    c.is_whitespace() || matches!(c, '"' | '\'' | ',' | ')' | ']' | '}')
+                    c.is_whitespace()
+                        || matches!(c, '"' | '\'' | '\\' | ',' | ')' | ']' | '}' | '`')
                 })
                 .unwrap_or(tail.len());
             let url = &tail[..end];
-            if url.len() > "/api/images/".len() {
-                self.push_entity(EntityKind::ImageUrl, url.to_string());
+            if let Some(valid) = crate::agent::session_album::durable_image_path(url) {
+                self.push_entity(EntityKind::ImageUrl, valid.to_string());
+                self.image_captured_this_turn = true;
             }
             idx = start + end.max(1);
         }

@@ -296,7 +296,7 @@ impl LlamaCppRuntime {
 
     fn is_rkllm_endpoint(&self) -> bool {
         let lower = self.model.to_ascii_lowercase();
-        self.replays_reasoning() || lower.contains("-rk") || lower.contains("rknn")
+        lower.contains("-rk") || lower.contains("rknn") || lower.contains("rkllm")
     }
 
     fn apply_tools_and_tool_choice(
@@ -306,11 +306,20 @@ impl LlamaCppRuntime {
         tool_choice: Option<&neomind_core::llm::backend::ToolChoice>,
     ) {
         use neomind_core::llm::backend::ToolChoice;
+        let supports_native = self.capabilities().function_calling;
+        let supports_object_named = self.is_rkllm_endpoint();
+        if supports_object_named
+            && matches!(tool_choice, Some(ToolChoice::None) | None)
+            && req_body.get("reasoning_budget") == Some(&serde_json::json!(0))
+        {
+            // RKLLM ignores per-request `reasoning_budget: 0`; explicitly
+            // disable thinking on summary/no-thinking calls even if `tools`
+            // were omitted under context pressure.
+            req_body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(false);
+        }
         let Some(tools) = tools.filter(|t| !t.is_empty()) else {
             return;
         };
-        let supports_native = self.capabilities().function_calling;
-        let supports_object_named = self.is_rkllm_endpoint();
         let mut filtered_tools: Option<Vec<OpenAiTool>> = None;
 
         if supports_native {
@@ -700,7 +709,6 @@ impl LlmRuntime for LlamaCppRuntime {
             "cache_prompt": cache_prompt,
         });
         apply_thinking_override(&mut req_body, &input.params);
-        let content_grace = think_grace_for_request(&req_body);
 
         if !model.is_empty() {
             req_body["model"] = serde_json::json!(model);
@@ -728,12 +736,15 @@ impl LlmRuntime for LlamaCppRuntime {
             req_body["response_format"] = serde_json::json!({"type": "json_object"});
         }
 
-        // Tools & tool_choice
+        // Tools & tool_choice (must run before `think_grace_for_request` so
+        // `chat_template_kwargs.enable_thinking = false` updates grace consistently
+        // with `generate_stream_events`).
         self.apply_tools_and_tool_choice(
             &mut req_body,
             input.tools.as_deref(),
             input.tool_choice.as_ref(),
         );
+        let content_grace = think_grace_for_request(&req_body);
 
         // Model-loading gate: on 503 "Loading model" wait for /health (≤60s)
         // and resend once before surfacing an error.
@@ -2092,20 +2103,21 @@ mod tests {
     #[tokio::test]
     async fn test_llamacpp_nonstream_repairs_stray_think_closer() {
         let body = "{\"choices\":[{\"message\":{\"content\":\"Plan</think>Answer\",\"reasoning_content\":\"server-reasoning\"},\"finish_reason\":\"stop\"}]}".to_string();
-        let (address, _server) = spawn_once_server(body);
-        let runtime = LlamaCppRuntime::new(
-            LlamaCppConfig::new("spark-test").with_endpoint(format!("http://{address}")),
-        )
-        .unwrap();
-        let output = runtime
-            .generate(neomind_core::llm::backend::LlmInput::new("hello"))
-            .await
+        for (thinking, want_text, want_thinking) in [
+            (false, "Answer", "server-reasoningPlan</think>"),
+            (true, "PlanAnswer", "server-reasoning"),
+        ] {
+            let (address, _server) = spawn_once_server(body.clone());
+            let runtime = LlamaCppRuntime::new(
+                LlamaCppConfig::new("spark-test").with_endpoint(format!("http://{address}")),
+            )
             .unwrap();
-        assert_eq!(output.text, "Answer");
-        assert_eq!(
-            output.thinking.as_deref(),
-            Some("server-reasoningPlan</think>")
-        );
+            let mut input = neomind_core::llm::backend::LlmInput::new("hello");
+            input.params.thinking_enabled = Some(thinking);
+            let output = runtime.generate(input).await.unwrap();
+            assert_eq!(output.text, want_text);
+            assert_eq!(output.thinking.as_deref(), Some(want_thinking));
+        }
     }
 
     /// Paced mock SSE server: accepts one request, then performs the given
@@ -2875,6 +2887,33 @@ mod kv_cache_hit_telemetry_tests {
             Some(&ToolChoice::Required),
         );
         assert!(body_no_fc.get("tool_choice").is_none());
+
+        // 4) Non-RK llama-server with replay_reasoning_content=true must NOT be
+        // treated as RKLLM (KV cache prefix / enable_thinking untouched on ToolChoice::None).
+        let replay_rt = LlamaCppRuntime::new(
+            LlamaCppConfig::new("sparkx2.6-1.7b").with_replay_reasoning_content(true),
+        )
+        .unwrap()
+        .with_capabilities_override(false, true, true, 65536);
+        let mut body_replay = serde_json::json!({"reasoning_budget": 0});
+        replay_rt.apply_tools_and_tool_choice(
+            &mut body_replay,
+            Some(&tools),
+            Some(&ToolChoice::None),
+        );
+        assert!(
+            body_replay.get("chat_template_kwargs").is_none(),
+            "standard llama-server with replay_reasoning_content must not inject enable_thinking=false"
+        );
+
+        // 5) RKLLM with tools=None (stripped under context pressure) and reasoning_budget=0
+        // must still explicitly disable thinking.
+        let mut body_rk_stripped = serde_json::json!({"reasoning_budget": 0});
+        rk_rt.apply_tools_and_tool_choice(&mut body_rk_stripped, None, Some(&ToolChoice::None));
+        assert_eq!(
+            body_rk_stripped["chat_template_kwargs"]["enable_thinking"],
+            false
+        );
     }
 
     #[tokio::test]

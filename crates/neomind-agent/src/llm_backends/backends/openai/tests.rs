@@ -1194,6 +1194,56 @@ fn openai_and_anthropic_serialize_tool_choice_matrix_when_capable() {
         ant_named.tool_choice,
         Some(serde_json::json!({"type": "tool", "name": "shell"}))
     );
+
+    // Anthropic: explicit reasoning_budget=0 disables thinking rather than falling back to 10240.
+    let params = neomind_core::llm::backend::GenerationParams {
+        thinking_enabled: Some(true),
+        reasoning_budget: Some(0),
+        ..Default::default()
+    };
+    let (ant_budget_zero, _) = ant_rt.build_anthropic_request(
+        &LlmInput::new("summarize")
+            .with_params(params)
+            .with_tools(vec![ToolDefinition {
+                name: "shell".into(),
+                description: "shell".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }])
+            .with_tool_choice(ToolChoice::None),
+        false,
+    );
+    assert_eq!(
+        ant_budget_zero.tool_choice,
+        Some(serde_json::json!({"type": "none"}))
+    );
+    assert!(
+        matches!(
+            ant_budget_zero.thinking,
+            Some(super::protocol::AnthropicThinking::Disabled)
+        ),
+        "reasoning_budget=0 on Anthropic must disable thinking: {:?}",
+        ant_budget_zero.thinking
+    );
+
+    // Protocol-first DeepSeek (--type openai + api.deepseek.com): ToolChoice::None omits tools/tool_choice.
+    let ds_via_oai = CloudRuntime::new(
+        CloudConfig::openai("sk-test")
+            .with_base_url_opt(Some("https://api.deepseek.com/v1".to_string()))
+            .with_model("deepseek-reasoner"),
+    )
+    .unwrap();
+    let ds_none = ds_via_oai.build_chat_request(
+        LlmInput::new("summarize")
+            .with_tools(vec![ToolDefinition {
+                name: "shell".into(),
+                description: "shell".into(),
+                parameters: serde_json::json!({"type": "object"}),
+            }])
+            .with_tool_choice(ToolChoice::None),
+        false,
+    );
+    assert!(ds_none.tools.is_none());
+    assert!(ds_none.tool_choice.is_none());
 }
 
 #[tokio::test]

@@ -1216,4 +1216,151 @@ mod tests {
             "successful Wave 1 read must unlock Wave 2 control"
         );
     }
+
+    #[test]
+    fn image_url_persists_across_turns_and_filters_invalid_paths() {
+        let mut session_bb = EntityBlackboard::default();
+        let mut t1 = EntityBlackboard::begin_turn_from(&session_bb);
+
+        // Failed commands or bare directory guesses must NOT enter ImageUrl.
+        t1.observe_shell_result(
+            "neomind device get 9999",
+            false,
+            r#"{"success":false,"error":"cannot open /api/images/9999/values.image/bad.jpg"}"#,
+        );
+        t1.observe_shell_result(
+            "neomind device get 9999",
+            true,
+            r#"{"success":true,"data":{"image":"/api/images/9999"}}"#,
+        );
+        assert!(!t1.has_entity(EntityKind::ImageUrl));
+
+        // Real 3-segment device image URL is captured.
+        t1.observe_shell_result(
+            "neomind device get 9999",
+            true,
+            r#"{"success":true,"data":{"device":{"id":"9999"},"metrics":{"values.image":{"value":"/api/images/9999/values.image/1740640441_abc.jpg"}}}}"#,
+        );
+        assert!(t1.has_entity(EntityKind::ImageUrl));
+        assert!(t1.image_captured_this_turn);
+        t1.merge_persistent_into(&mut session_bb);
+
+        // Unrelated turn inherits ImageUrl but does NOT emit vision_next.
+        let mut t2_other = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(t2_other.has_entity(EntityKind::ImageUrl));
+        assert!(!t2_other.image_captured_this_turn);
+        assert!(
+            build_frontier_hint("分析整个系统运行情况", &mut t2_other)
+                .is_none_or(|h| !h.contains("vision")),
+            "unrelated turn should not nag vision_next"
+        );
+
+        // Image follow-up turn emits vision_next with the exact concrete URL.
+        let mut t2_img = EntityBlackboard::begin_turn_from(&session_bb);
+        let hint = build_frontier_hint("分析下图片的内容", &mut t2_img).unwrap();
+        assert!(hint.contains("vision"), "{hint}");
+        assert!(
+            hint.contains("/api/images/9999/values.image/1740640441_abc.jpg"),
+            "{hint}"
+        );
+
+        // Non-image `url` query (webhook/dashboard URL) must NOT false-trigger vision_next.
+        let mut t2_webhook = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(
+            build_frontier_hint("给我设备 2 的 webhook url", &mut t2_webhook)
+                .is_none_or(|h| !h.contains("vision")),
+            "generic webhook url prompt must not trigger vision_next"
+        );
+
+        // Cross-device image query when another device is mentioned must NOT emit 9999's stale image:
+        // (a) brand-new unverified device "8888" mentioned for the first time
+        let mut t2_new_dev = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(
+            build_frontier_hint("查看设备 8888 的最新图片", &mut t2_new_dev)
+                .is_none_or(|h| !h.contains("9999")),
+            "brand-new device 8888 must not leak device 9999's image URL"
+        );
+
+        // (b) verified device "8888" also suppresses stale image
+        session_bb.verified_device_ids.insert("8888".to_string());
+        let mut t2_cross = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(
+            build_frontier_hint("查看设备 8888 的最新图片", &mut t2_cross)
+                .is_none_or(|h| !h.contains("9999")),
+            "cross-device image prompt must not leak device 9999's image URL"
+        );
+
+        // (c) token-boundary: cam1 vs cam10, and "10分钟" must not false-suppress 9999 when "10" is known
+        let mut cam1_bb = EntityBlackboard::default();
+        cam1_bb.known.insert(
+            EntityKind::ImageUrl,
+            vec!["/api/images/cam1/values.image/1.jpg".into()],
+        );
+        cam1_bb.verified_device_ids.insert("cam10".to_string());
+        let mut t2_cam10 = EntityBlackboard::begin_turn_from(&cam1_bb);
+        assert!(
+            build_frontier_hint("查看 cam10 的最新图片", &mut t2_cam10)
+                .is_none_or(|h| !h.contains("cam1/")),
+            "cam10 query must not match cam1 substring and leak cam1's image"
+        );
+
+        let mut time_bb = session_bb.clone();
+        time_bb.verified_device_ids.insert("10".to_string());
+        let mut t2_time_phrase = EntityBlackboard::begin_turn_from(&time_bb);
+        let time_hint = build_frontier_hint("分析10分钟前的图片", &mut t2_time_phrase);
+        assert!(
+            time_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("/api/images/9999/values.image/1740640441_abc.jpg")),
+            "\"10分钟前\" must not collide with device ID 10: {time_hint:?}"
+        );
+
+        // Noun + time-unit ("相机 10分钟前" / "camera 10min ago") must not trigger false cross-device suppression,
+        // while backticked new device ID ("设备 `8888`") must suppress stale 9999's image.
+        let mut t2_cam_time = EntityBlackboard::begin_turn_from(&session_bb);
+        let cam_time_hint = build_frontier_hint("分析相机 10分钟前的图片", &mut t2_cam_time);
+        assert!(
+            cam_time_hint
+                .as_deref()
+                .is_some_and(|h| h.contains("/api/images/9999/values.image/1740640441_abc.jpg")),
+            "\"相机 10分钟前\" must keep 9999's unanalyzed image hint: {cam_time_hint:?}"
+        );
+        let mut t2_backtick_dev = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(
+            build_frontier_hint("查看设备 `8888` 的最新图片", &mut t2_backtick_dev)
+                .is_none_or(|h| !h.contains("9999")),
+            "backticked new device 8888 must suppress stale 9999 image"
+        );
+
+        // Multi-device images: select matching device URL instead of only checking the last URL.
+        let mut multi_bb = EntityBlackboard::default();
+        multi_bb.known.insert(
+            EntityKind::ImageUrl,
+            vec![
+                "/api/images/cam-1/values.image/1.jpg".into(),
+                "/api/images/cam-2/values.image/2.jpg".into(),
+            ],
+        );
+        let mut t2_multi = EntityBlackboard::begin_turn_from(&multi_bb);
+        let multi_hint = build_frontier_hint("分析 cam-1 的最新图片", &mut t2_multi).unwrap();
+        assert!(
+            multi_hint.contains("/api/images/cam-1/values.image/1.jpg"),
+            "must select matching cam-1 image URL: {multi_hint}"
+        );
+
+        // Already-analyzed image URL must not re-nag vision_next in later turns.
+        t2_img.observe_tool_result(
+            "vision",
+            &serde_json::json!({ "image": "/api/images/9999/values.image/1740640441_abc.jpg" }),
+            true,
+            r#"{"success":true}"#,
+        );
+        t2_img.merge_persistent_into(&mut session_bb);
+        let mut t3_after_vision = EntityBlackboard::begin_turn_from(&session_bb);
+        assert!(
+            build_frontier_hint("把刚才的图片总结一下", &mut t3_after_vision)
+                .is_none_or(|h| !h.contains("vision")),
+            "already-analyzed image URL must not re-emit vision_next"
+        );
+    }
 }

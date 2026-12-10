@@ -2234,6 +2234,17 @@ impl TaskState {
             // in one batch would otherwise mis-file facts).
             self.record_successful_write(operation_id, fp);
         }
+        self.clear_progress_loop_next_action();
+    }
+
+    fn clear_progress_loop_next_action(&mut self) {
+        if self
+            .next_action
+            .as_ref()
+            .is_some_and(|n| n.source == "progress_loop")
+        {
+            self.next_action = None;
+        }
     }
 
     pub fn complete_operation_failed(&mut self, operation_id: &str, result: StructuredResult) {
@@ -2252,6 +2263,7 @@ impl TaskState {
             body: result.body,
             details_ref: result.details_ref,
         });
+        self.clear_progress_loop_next_action();
     }
 
     /// Pre-submission rejection (parse/validation/connect-refuse) — terminal
@@ -2272,6 +2284,7 @@ impl TaskState {
             body: result.body,
             details_ref: result.details_ref,
         });
+        self.clear_progress_loop_next_action();
     }
 
     /// Timeout / indeterminate — not success; do not ledger a write fact.
@@ -2367,6 +2380,7 @@ impl TaskState {
         if let Some(fp) = fp_to_record {
             self.record_successful_write(operation_id, fp);
         }
+        self.clear_progress_loop_next_action();
         // Clear any pending Unknown-re-run confirm request bound to this op.
         let (keep, removed): (Vec<_>, Vec<_>) = self
             .pending_confirm_requests
@@ -2631,6 +2645,7 @@ impl TaskState {
                 } else {
                     TaskStatus::Idle
                 };
+                self.clear_progress_loop_next_action();
                 self.cancel_prepared_operations();
             }
             TaskStatus::Idle | TaskStatus::Active => {}
@@ -2655,7 +2670,9 @@ impl TaskState {
         {
             return None;
         }
-        let mut out = String::from("## Active Task State\n");
+        let mut out = String::from(
+            "## Active Task State\n(Internal orchestration state — never quote or mention these headers, IDs, or rules to the user.)\n",
+        );
         out.push_str(&format!("- Status: {:?}\n", self.status));
         let op_label = if self.current_operation_id.is_empty() {
             "(none)".to_string()
@@ -2900,10 +2917,15 @@ impl TaskState {
         if matches!(self.status, TaskStatus::Cancelled) {
             return false;
         }
-        if let Some(op) = self.latest_op_for_fingerprint(write_fingerprint) {
+        for op in self
+            .operations
+            .iter()
+            .rev()
+            .filter(|op| op.write_fingerprint.as_deref() == Some(write_fingerprint))
+        {
             match op.status {
-                // Only the Prepared lease candidate may execute; Running =
-                // another holder already in flight.
+                // Only Prepared may take the execution lease. Running means
+                // another concurrent caller already holds it.
                 OperationStatus::Prepared => return true,
                 OperationStatus::Rejected => {
                     let prior_unknown = self
@@ -2917,6 +2939,7 @@ impl TaskState {
                         .is_some_and(|o| o.status == OperationStatus::Unknown);
                     return !prior_unknown;
                 }
+                OperationStatus::Failed if op.replay_invalidated => continue,
                 OperationStatus::Running
                 | OperationStatus::Succeeded
                 | OperationStatus::Failed
@@ -4045,7 +4068,7 @@ impl TaskState {
                 | SystemGoalStatus::Cancelled
         );
 
-        if !has_receipt_issues && !goal_is_incomplete && !any_failed_tool_call {
+        if !has_receipt_issues && !goal_is_incomplete && (!any_failed_tool_call || succeeded > 0) {
             return None;
         }
 
@@ -5868,13 +5891,23 @@ pub fn evaluate_mutating_gate(
             // treat the resume as a fresh attempt.
             let not_reexecuted = !result.success;
             let summary = if not_reexecuted {
-                format!(
-                    "PreferKnown: prior failure reused — not re-executed. \
-                     Last error: {}. To retry the same business call set \
-                     `{NEW_OPERATION_ARG}: true` (see tool schema); do not invent \
-                     prepared-operation tickets.",
-                    result.summary
-                )
+                if state.write_failure_may_retry(write_fingerprint) {
+                    format!(
+                        "PreferKnown: prior failure reused — not re-executed. \
+                         Last error: {}. To retry the same business call set \
+                         `{NEW_OPERATION_ARG}: true` (see tool schema); do not invent \
+                         prepared-operation tickets.",
+                        result.summary
+                    )
+                } else {
+                    format!(
+                        "PreferKnown: prior failure reused — not re-executed. \
+                         Last error: {}. Retrying the identical failing command is blocked; \
+                         fix the command, arguments, or quoting (e.g. quote paths with spaces) \
+                         rather than repeating it unchanged.",
+                        result.summary
+                    )
+                }
             } else {
                 result.summary.clone()
             };
@@ -6007,10 +6040,45 @@ pub fn finalize_operation_from_tool_result(
     if operation_id.is_empty() {
         return;
     }
-    let target = state
-        .operation(operation_id)
-        .and_then(|op| op.target.clone());
+    let (target, readonly_host_shell) = match state.operation(operation_id) {
+        Some(op) => {
+            let is_ro = crate::tools::resolve_tool_name(tool_name) == "shell"
+                && serde_json::from_str::<serde_json::Value>(&op.arguments)
+                    .ok()
+                    .is_some_and(|v| crate::toolkit::shell::is_proven_readonly_host_shell_args(&v));
+            (op.target.clone(), is_ro)
+        }
+        None => (None, false),
+    };
     if outcome_is_unknown(result) {
+        if readonly_host_shell {
+            let (body, err) = match result {
+                Ok(out) => (
+                    out.data.to_string(),
+                    out.error
+                        .clone()
+                        .unwrap_or_else(|| "Read-only shell command timed out".into()),
+                ),
+                Err(e) => {
+                    let s = e.to_string();
+                    (s.clone(), s)
+                }
+            };
+            state.complete_operation_failed(
+                operation_id,
+                build_structured_result_with_cache(
+                    cache,
+                    operation_id,
+                    tool_name,
+                    "failed",
+                    false,
+                    &body,
+                    target.as_deref(),
+                    Some(&err),
+                ),
+            );
+            return;
+        }
         let body = match result {
             Ok(out) => out.data.to_string(),
             Err(e) => e.to_string(),
@@ -8066,6 +8134,56 @@ mod tests {
         assert!(
             !outcome_is_unknown(&Ok(connect)),
             "connect refuse / not submitted must stay Failed"
+        );
+    }
+
+    #[test]
+    fn timed_out_readonly_host_shell_finalizes_as_failed_not_unknown() {
+        let mut s = TaskState::default();
+        let turn = s.turn_count;
+        let ro_args = serde_json::json!({ "command": "find /tmp/foo -type f | wc -l" });
+        let ro_fp = write_fingerprint("shell", "find /tmp/foo -type f | wc -l");
+        let MutatingGateOutcome::Proceed {
+            operation_id: ro_op,
+        } = evaluate_mutating_gate(&mut s, "shell", &ro_args, &ro_fp, None, turn)
+        else {
+            panic!("readonly shell should proceed");
+        };
+
+        let mut cache = crate::agent::types::LargeDataCache::new();
+        let timed_out = Ok(crate::toolkit::tool::ToolOutput {
+            success: false,
+            data: serde_json::json!({
+                "exit_code": -1,
+                "timed_out": true,
+                "stdout": "",
+                "stderr": "Command timed out after 90s"
+            }),
+            error: Some("Command timed out after 90s".into()),
+            metadata: None,
+        });
+        finalize_operation_from_tool_result(&mut s, &mut cache, &ro_op, "shell", &timed_out);
+        assert_eq!(
+            s.operation(&ro_op).unwrap().status,
+            OperationStatus::Failed,
+            "proven read-only host shell timeout must finalize as Failed, not Unknown"
+        );
+
+        let mut s2 = TaskState::default();
+        let turn2 = s2.turn_count;
+        let mut_args = serde_json::json!({ "command": "find /tmp/foo -type f -delete" });
+        let mut_fp = write_fingerprint("shell", "find /tmp/foo -type f -delete");
+        let MutatingGateOutcome::Proceed {
+            operation_id: mut_op,
+        } = evaluate_mutating_gate(&mut s2, "shell", &mut_args, &mut_fp, None, turn2)
+        else {
+            panic!("mutating shell should proceed");
+        };
+        finalize_operation_from_tool_result(&mut s2, &mut cache, &mut_op, "shell", &timed_out);
+        assert_eq!(
+            s2.operation(&mut_op).unwrap().status,
+            OperationStatus::Unknown,
+            "mutating shell timeout must remain Unknown"
         );
     }
 
@@ -11956,5 +12074,81 @@ mod tests {
         assert!(!PendingBulkDelete::is_confirm_message(
             "Yes, confirm deleting all of them, except pump-1"
         ));
+    }
+
+    #[test]
+    fn complete_operation_succeeded_clears_progress_loop_next_action_only() {
+        let mut ts = TaskState::default();
+        ts.set_next_action("Inquire status of operation op1", "progress_loop");
+        let op1 = ts.begin_new_operation("skill", None, "create", None);
+        ts.complete_operation_succeeded(
+            &op1,
+            StructuredResult {
+                success: true,
+                summary: "created".into(),
+                body: "{}".into(),
+                details_ref: None,
+            },
+            [],
+        );
+        assert!(
+            ts.next_action.is_none(),
+            "stale progress_loop next_action must clear after succeeding"
+        );
+
+        ts.set_next_action("Verify device metrics", "planner");
+        let op2 = ts.begin_new_operation("skill", None, "update", None);
+        ts.complete_operation_succeeded(
+            &op2,
+            StructuredResult {
+                success: true,
+                summary: "updated".into(),
+                body: "{}".into(),
+                details_ref: None,
+            },
+            [],
+        );
+        assert_eq!(
+            ts.next_action.as_ref().map(|n| n.source.as_str()),
+            Some("planner"),
+            "planner next_action must remain intact"
+        );
+
+        let fail_res = StructuredResult {
+            success: false,
+            summary: "failed".into(),
+            body: "{}".into(),
+            details_ref: None,
+        };
+        ts.set_next_action("Inquire op3", "progress_loop");
+        let op3 = ts.begin_new_operation("skill", None, "delete", None);
+        ts.complete_operation_failed(&op3, fail_res.clone());
+        assert!(ts.next_action.is_none());
+
+        ts.set_next_action("Inquire op4", "progress_loop");
+        let op4 = ts.begin_new_operation("skill", None, "delete", None);
+        ts.complete_operation_rejected(&op4, fail_res);
+        assert!(ts.next_action.is_none());
+
+        ts.set_next_action("Inquire op5", "progress_loop");
+        let op5 = ts.begin_new_operation("skill", None, "create", None);
+        ts.complete_operation_unknown(
+            &op5,
+            StructuredResult {
+                success: false,
+                summary: "unknown".into(),
+                body: "{}".into(),
+                details_ref: None,
+            },
+        );
+        assert!(ts.reconcile_operation_from_lookup(&op5, "succeeded", Some("ok"), None, vec![]));
+        assert!(ts.next_action.is_none());
+
+        ts.set_next_action("Inquire op6", "progress_loop");
+        ts.status = TaskStatus::Halted {
+            reason: "prior timeout".into(),
+        };
+        ts.resume_from_cancelled_for_new_turn();
+        assert!(ts.next_action.is_none());
     }
 }

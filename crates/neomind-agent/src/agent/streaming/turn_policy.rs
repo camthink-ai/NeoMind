@@ -56,6 +56,7 @@ pub(crate) struct TaskStateView {
     pub has_active_unfinished_op: bool,
     pub has_successful_mutations: bool,
     pub any_failed_tool_call: bool,
+    pub failed_tool_calls: usize,
     pub has_unknown_current_op: bool,
 }
 
@@ -80,9 +81,11 @@ pub(crate) struct GuardPolicy {
 pub(crate) struct NoToolObservation {
     pub is_narration_reply: bool,
     pub is_degenerate_output: bool,
+    pub is_repetitive_loop: bool,
     pub round_is_nudge: bool,
     pub has_saved_nudge_narration: bool,
     pub has_shell_tool: bool,
+    pub reply_chars: usize,
     pub conclusion_redirect_prompt: Option<String>,
     pub onboarding_redirect_prompt: Option<String>,
 }
@@ -310,6 +313,13 @@ pub(crate) fn decide_no_tool(
             wall_clock_left,
         );
 
+    let has_tool_failure = task.any_failed_tool_call || task.failed_tool_calls > 0;
+    let repeated_failure_substantive_reply = !unfinished_signal
+        && !obs.is_repetitive_loop
+        && task.failed_tool_calls >= 2
+        && obs.reply_chars >= 200;
+    let post_failure_retry_exhausted =
+        !unfinished_signal && has_tool_failure && budget.foreshadow_continues >= 1;
     let stall_gate = if policy.task_state_primary_signal {
         true
     } else {
@@ -318,6 +328,8 @@ pub(crate) fn decide_no_tool(
     let foreshadow_continue_allowed = !policy.behavioral_guards
         && !policy.guards_disabled
         && shared_continue_budget_left
+        && !repeated_failure_substantive_reply
+        && !post_failure_retry_exhausted
         && should_foreshadow_continue(
             needs_action_retry,
             budget.foreshadow_continues < budget.max_foreshadow_continues && stall_gate,
@@ -343,7 +355,11 @@ pub(crate) fn decide_no_tool(
                 "plan_only",
             )
         } else if !policy.behavioral_guards {
-            let reason = if !shared_continue_budget_left {
+            let reason = if repeated_failure_substantive_reply {
+                "repeated_tool_failures"
+            } else if post_failure_retry_exhausted {
+                "post_failure_budget_exhausted"
+            } else if !shared_continue_budget_left {
                 "shared_budget_exhausted"
             } else if !stall_gate {
                 "consecutive_stall"
@@ -404,9 +420,12 @@ pub(crate) fn decide_no_tool(
         let directive =
             crate::agent::narration_nudge_prompt_for_mode(lang_hint, policy.native_tools)
                 .to_string();
+        let deescalate_after_failure =
+            foreshadow_continue_allowed && has_tool_failure && !unfinished_signal;
         let tool_choice = if !policy.no_execution_requested
             && !policy.greeting_input
             && !policy.guards_disabled
+            && !deescalate_after_failure
             && (!task.has_successful_mutations || task.has_active_unfinished_op)
         {
             Some(ToolChoice::Required)
@@ -440,6 +459,7 @@ pub(crate) fn decide_no_tool(
 
     // 5. Turn-end narration label / post-mutation grounded summary
     let label_allowed = !policy.guards_disabled
+        && !repeated_failure_substantive_reply
         && should_label_narration(
             obs.is_narration_reply,
             policy.no_execution_requested,
@@ -457,6 +477,8 @@ pub(crate) fn decide_no_tool(
                 "turn_ends_on_promise"
             } else if policy.guards_disabled {
                 "guard_mode_off"
+            } else if repeated_failure_substantive_reply {
+                "repeated_tool_failures"
             } else if policy.no_execution_requested {
                 "plan_only"
             } else {
@@ -519,9 +541,11 @@ mod tests {
         NoToolObservation {
             is_narration_reply: false,
             is_degenerate_output: false,
+            is_repetitive_loop: false,
             round_is_nudge: false,
             has_saved_nudge_narration: false,
             has_shell_tool: true,
+            reply_chars: 0,
             conclusion_redirect_prompt: None,
             onboarding_redirect_prompt: None,
         }
@@ -721,5 +745,170 @@ mod tests {
         let mut exhausted = budget;
         exhausted.truncation_retries = 1;
         assert!(decide_truncation_recovery(true, false, 0, 50, &exhausted, &pol).is_none());
+    }
+
+    #[test]
+    fn foreshadow_continue_converges_after_tool_failures() {
+        let mut pol = default_policy();
+        pol.task_state_primary_signal = true;
+
+        // 1) >=2 failed tool calls with substantive explanation (>=200 chars): stop immediately.
+        let mut obs_long = no_tool_obs();
+        obs_long.is_narration_reply = true;
+        obs_long.reply_chars = 240;
+        let task_two_fails = TaskStateView {
+            any_failed_tool_call: true,
+            failed_tool_calls: 2,
+            ..Default::default()
+        };
+        let d_stop = decide_no_tool(
+            &obs_long,
+            &default_budget(),
+            &task_two_fails,
+            &pol,
+            "分析图片",
+            "",
+        );
+        assert_eq!(d_stop.action, NextAction::Complete);
+        assert!(
+            d_stop.ledger_events.iter().any(|(k, o, r)| {
+                *k == GuardKind::NarrationLabel
+                    && *o == GuardOutcome::Suppressed
+                    && *r == "repeated_tool_failures"
+            }),
+            "substantive explanation after >=2 failures must suppress NarrationLabel"
+        );
+        assert!(d_stop.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "repeated_tool_failures"
+        }));
+
+        // 2) First retry after 1 failure with short reply: allowed, but tool_choice de-escalated to None.
+        let mut obs_short = no_tool_obs();
+        obs_short.is_narration_reply = true;
+        obs_short.reply_chars = 60;
+        let task_one_fail = TaskStateView {
+            any_failed_tool_call: true,
+            failed_tool_calls: 1,
+            ..Default::default()
+        };
+        let d_first = decide_no_tool(
+            &obs_short,
+            &default_budget(),
+            &task_one_fail,
+            &pol,
+            "分析图片",
+            "",
+        );
+        assert!(matches!(
+            d_first.action,
+            NextAction::ForceToolRound {
+                kind: GuardKind::ForeshadowContinue,
+                tool_choice: None,
+                ..
+            }
+        ));
+
+        // 3) Second foreshadow after any tool failure (`foreshadow_continues >= 1`): stop.
+        let mut budget_used_one = default_budget();
+        budget_used_one.foreshadow_continues = 1;
+        let d_second = decide_no_tool(
+            &obs_short,
+            &budget_used_one,
+            &task_one_fail,
+            &pol,
+            "分析图片",
+            "",
+        );
+        assert_eq!(d_second.action, NextAction::Complete);
+        assert!(d_second.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "post_failure_budget_exhausted"
+        }));
+    }
+
+    #[test]
+    fn repetitive_loop_abort_is_not_treated_as_repeated_failure_substantive_reply() {
+        let pol = GuardPolicy {
+            behavioral_guards: false,
+            guards_disabled: false,
+            no_execution_requested: false,
+            greeting_input: false,
+            native_tools: true,
+            prefers_chinese: true,
+            task_state_primary_signal: false,
+        };
+        let task_failed_with_mutations = TaskStateView {
+            has_active_unfinished_op: false,
+            has_successful_mutations: true,
+            any_failed_tool_call: true,
+            failed_tool_calls: 4,
+            has_unknown_current_op: false,
+        };
+
+        // 1) Long aborted loop (`is_repetitive_loop = true`) must trigger ForeshadowContinue
+        //    rather than skipping as "repeated_tool_failures".
+        let mut loop_obs = no_tool_obs();
+        loop_obs.is_narration_reply = true;
+        loop_obs.is_repetitive_loop = true;
+        loop_obs.reply_chars = 2179;
+        let d_loop = decide_no_tool(
+            &loop_obs,
+            &default_budget(),
+            &task_failed_with_mutations,
+            &pol,
+            "编写脚本收集系统资源并生成 md 报告",
+            "",
+        );
+        assert!(
+            matches!(
+                d_loop.action,
+                NextAction::ForceToolRound {
+                    kind: GuardKind::ForeshadowContinue,
+                    ..
+                }
+            ),
+            "repetitive loop must not be misclassified as substantive failure explanation: {:?}",
+            d_loop.action
+        );
+
+        // 2) Once foreshadow_continues is already spent after tool failures, an aborted
+        //    loop must still finalize via PostMutationSummary rather than suppressing NarrationLabel.
+        let mut spent_budget = default_budget();
+        spent_budget.foreshadow_continues = 1;
+        let d_summary = decide_no_tool(
+            &loop_obs,
+            &spent_budget,
+            &task_failed_with_mutations,
+            &pol,
+            "编写脚本收集系统资源并生成 md 报告",
+            "",
+        );
+        assert_eq!(
+            d_summary.action,
+            NextAction::FinalizeWithSummary {
+                reason: FinalizeReason::PostMutationSummary,
+            }
+        );
+
+        // 3) Genuine non-loop substantive failure explanation (`is_repetitive_loop = false`,
+        //    reply_chars >= 200) still suppresses both continue and narration label.
+        loop_obs.is_repetitive_loop = false;
+        let d_substantive = decide_no_tool(
+            &loop_obs,
+            &default_budget(),
+            &task_failed_with_mutations,
+            &pol,
+            "编写脚本收集系统资源并生成 md 报告",
+            "",
+        );
+        assert_eq!(d_substantive.action, NextAction::Complete);
+        assert!(d_substantive.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "repeated_tool_failures"
+        }));
     }
 }

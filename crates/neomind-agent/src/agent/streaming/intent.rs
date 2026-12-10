@@ -910,6 +910,42 @@ pub(crate) fn build_incomplete_action_note_with_results(
     successful_mutations: &[String],
     tool_results: &[(String, String)],
 ) -> Option<String> {
+    incomplete_action_note_inner(
+        user_message,
+        executed_commands,
+        successful_mutations,
+        tool_results,
+        true,
+    )
+}
+
+/// Whether the user requested an action that was NOT yet delivered by any
+/// matching mutation (unlike [`build_incomplete_action_note_with_results`],
+/// already-delivered `device control` commands with an adapter/extension/device
+/// receipt return `false` here so turn policy does not force another tool round).
+pub(crate) fn is_action_undelivered_with_results(
+    user_message: &str,
+    executed_commands: &[&str],
+    successful_mutations: &[String],
+    tool_results: &[(String, String)],
+) -> bool {
+    incomplete_action_note_inner(
+        user_message,
+        executed_commands,
+        successful_mutations,
+        tool_results,
+        false,
+    )
+    .is_some()
+}
+
+fn incomplete_action_note_inner(
+    user_message: &str,
+    executed_commands: &[&str],
+    successful_mutations: &[String],
+    tool_results: &[(String, String)],
+    include_delivery_receipt: bool,
+) -> Option<String> {
     if !user_message_requires_action(user_message) {
         return None;
     }
@@ -933,7 +969,7 @@ pub(crate) fn build_incomplete_action_note_with_results(
         .find(|c| mutation_satisfies_action_for_user(c, domain, action, user_message));
     let delivered = matched_mutation.is_some();
     if delivered {
-        if domain == "device" {
+        if include_delivery_receipt && domain == "device" {
             if let Some(matched_cmd) = matched_mutation {
                 if let Some(receipt) =
                     find_delivery_receipt_for_matched_mutation(matched_cmd, tool_results)

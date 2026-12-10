@@ -436,7 +436,9 @@ impl CloudRuntime {
             Some(false) => Some(AnthropicThinking::Disabled),
             None => None,
             Some(true) => {
-                if max_tokens <= MIN_ANTHROPIC_THINKING_BUDGET {
+                if input.params.reasoning_budget == Some(0)
+                    || max_tokens <= MIN_ANTHROPIC_THINKING_BUDGET
+                {
                     Some(AnthropicThinking::Disabled)
                 } else {
                     let desired = input
@@ -652,13 +654,25 @@ impl CloudRuntime {
         // `input.tools` is moved into the request below. Native providers
         // produce byte-identical messages.
         let supports_native = self.capabilities().function_calling;
+        let omit_tools_for_none = matches!(
+            input.tool_choice.as_ref(),
+            Some(neomind_core::llm::backend::ToolChoice::None)
+        ) && matches!(
+            self.param_provider(),
+            CloudProvider::DeepSeek | CloudProvider::GLM | CloudProvider::MiniMax
+        );
+        let effective_tools = if omit_tools_for_none {
+            None
+        } else {
+            input.tools
+        };
         let messages = text_tool_calls::prepare_messages(
             input.messages,
-            input.tools.as_deref(),
+            effective_tools.as_deref(),
             supports_native,
         );
 
-        let has_tools = input.tools.as_ref().is_some_and(|t| !t.is_empty());
+        let has_tools = effective_tools.as_ref().is_some_and(|t| !t.is_empty());
         let tool_choice = if has_tools && supports_native {
             input.tool_choice.as_ref().and_then(|tc| {
                 use neomind_core::llm::backend::ToolChoice;
@@ -686,9 +700,7 @@ impl CloudRuntime {
             frequency_penalty: input.params.frequency_penalty,
             presence_penalty: input.params.presence_penalty,
             stream,
-            tools: input
-                .tools
-                .map(|tools| tools.into_iter().map(OpenAiTool::from).collect()),
+            tools: effective_tools.map(|tools| tools.into_iter().map(OpenAiTool::from).collect()),
             tool_choice,
             stream_options: if stream {
                 Some(StreamOptions {

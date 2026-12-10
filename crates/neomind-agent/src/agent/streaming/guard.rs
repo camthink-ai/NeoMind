@@ -567,7 +567,8 @@ pub(crate) fn forced_summary_prompt() -> &'static str {
      do not invent protocols, brands, device types, commands, or a successful search. \
      Describe capability limits only if established by the available tools. \
      Ask one concise question if a user-provided detail would unblock the task. \
-     Do NOT output tool calls or promise that background work will continue."
+     Do NOT output tool calls or promise that background work will continue. \
+     Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
 }
 
 #[cfg(test)]

@@ -194,7 +194,11 @@ impl ThinkContentFilter {
     /// without any hold.
     pub(crate) fn with_grace(grace_chars: usize) -> Self {
         Self {
-            phase: Phase::Probing,
+            phase: if grace_chars == 0 {
+                Phase::Streaming
+            } else {
+                Phase::Probing
+            },
             pending: String::new(),
             code: CodeState::default(),
             stats: ThinkFilterStats::default(),
@@ -211,6 +215,7 @@ impl ThinkContentFilter {
         let stats = self.stats();
         if stats.markers_stripped > 0 || stats.chars_reclassified > 0 {
             tracing::warn!(
+                grace = self.grace,
                 markers_stripped = stats.markers_stripped,
                 chars_reclassified = stats.chars_reclassified,
                 "think_filter_strip: repaired think markers misrouted into the content channel"
@@ -293,8 +298,14 @@ impl ThinkContentFilter {
                         }
                         Some((pos, tag_len, true)) => {
                             // A nested open inside an unclosed block is not a
-                            // protocol boundary — consume it and keep the
-                            // reasoning channel open.
+                            // protocol boundary — preserve preceding reasoning,
+                            // consume the redundant tag, and keep reasoning open.
+                            if pos > 0 {
+                                self.stats.chars_reclassified +=
+                                    self.pending[..pos].chars().count();
+                                thinking.push_str(&self.pending[..pos]);
+                            }
+                            self.stats.markers_stripped += 1;
                             self.pending.drain(..pos + tag_len);
                             self.code = state_at_hit;
                         }
@@ -609,5 +620,23 @@ mod tests {
         let (thinking, content, _) = run_with(&mut filter, &["A<think>tail"]);
         assert_eq!(content, "A");
         assert_eq!(thinking, "tail");
+    }
+
+    #[test]
+    fn zero_grace_is_consistent_across_single_chunk_and_nested_think_keeps_reasoning() {
+        // Single-chunk vs streamed parity under grace=0.
+        let mut single = ThinkContentFilter::with_grace(0);
+        let (th_s, c_s, stats_s) = run_with(&mut single, &["preface </think>answer"]);
+        assert_eq!(th_s, "");
+        assert_eq!(c_s, "preface answer");
+        assert_eq!(stats_s.markers_stripped, 1);
+        assert_eq!(stats_s.chars_reclassified, 0);
+
+        // Nested <think> inside an active block preserves prior reasoning and records stats.
+        let (th_n, c_n, stats_n) = run(&["<think>step 1 <think>step 2</think>done"]);
+        assert_eq!(th_n, "step 1 step 2</think>");
+        assert_eq!(c_n, "done");
+        assert_eq!(stats_n.markers_stripped, 3);
+        assert!(stats_n.chars_reclassified >= "step 1 step 2</think>".chars().count());
     }
 }

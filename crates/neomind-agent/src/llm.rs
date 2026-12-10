@@ -953,6 +953,39 @@ impl LlmInterface {
         false
     }
 
+    /// Whether the active runtime honors per-request `reasoning_budget: 0` while
+    /// preserving full prompt + tool prefix + thinking state (`llamacpp`).
+    pub(crate) async fn supports_kv_preserving_summary(&self) -> bool {
+        if self.tool_definitions.read().await.is_empty() {
+            return false;
+        }
+        let Ok(runtime) = self.get_runtime().await else {
+            return false;
+        };
+        if !runtime.capabilities().function_calling {
+            return false;
+        }
+        runtime.backend_id().as_str() == "llamacpp"
+    }
+
+    /// Cloud backends that honor native `ToolChoice::None` while keeping tools in
+    /// the request, but ignore `reasoning_budget: 0` and require `thinking_override = Some(false)`.
+    async fn supports_cloud_tool_choice_none(&self) -> bool {
+        if self.tool_definitions.read().await.is_empty() {
+            return false;
+        }
+        let Ok(runtime) = self.get_runtime().await else {
+            return false;
+        };
+        if !runtime.capabilities().function_calling {
+            return false;
+        }
+        matches!(
+            runtime.backend_id().as_str(),
+            "openai" | "anthropic" | "google" | "grok" | "qwen"
+        )
+    }
+
     /// Remember the raw (uncalibrated) prompt estimate for the next measured
     /// `prompt_eval` observation (S3-3), plus its calibrated counterpart.
     pub async fn note_raw_prompt_estimate(&self, estimated: usize) {
@@ -2354,19 +2387,15 @@ impl LlmInterface {
     /// volatile time placeholders or injecting per-turn dynamic state:
     ///   1. Static base prompt
     ///   2. Session suffix (`system_prompt_suffix`)
-    ///   3. Pinned skills (`pinned_block`)
-    ///   4. Conversation summary (`with_history_summary`, stable between compactions)
+    ///   3. Conversation summary (`with_history_summary`, stable between compactions)
     ///
-    /// Keeping turn-volatile blocks (`## Skill Reference`, `## Active Task State`,
-    /// session album, `## Current Task:`) OUT of `messages[0]` keeps `messages[0]`
-    /// and all subsequent prior-turn history byte-identical across turns, preserving
-    /// both token-level KV prefixes (`llama.cpp`) and message-boundary KV caches
-    /// (RK1828). `inject_time_placeholders` then appends sticky `## Current time`.
-    async fn assemble_static_system_prompt(
-        &self,
-        history: Option<&[Message]>,
-        pinned_block: &str,
-    ) -> String {
+    /// Keeping turn-volatile blocks (single-shot `/skill` `## Pinned Skill:`,
+    /// `## Skill Reference`, `## Active Task State`, session album, `## Current Task:`)
+    /// OUT of `messages[0]` keeps `messages[0]` and all subsequent prior-turn history
+    /// byte-identical across turns, preserving both token-level KV prefixes (`llama.cpp`)
+    /// and message-boundary KV caches (RK1828). `inject_time_placeholders` then
+    /// appends sticky `## Current time`.
+    async fn assemble_static_system_prompt(&self, history: Option<&[Message]>) -> String {
         let mut prompt = self.build_base_system_prompt().await;
 
         if let Some(suffix) = self.system_prompt_suffix.read().await.clone() {
@@ -2377,21 +2406,16 @@ impl LlmInterface {
             }
         }
 
-        if !pinned_block.is_empty() {
-            prompt.push('\n');
-            prompt.push_str(pinned_block);
-            prompt.push('\n');
-        }
-
         Self::with_history_summary(prompt, history)
     }
 
     /// Collect turn-volatile context sections in fixed order:
-    ///   1. Transient skill body (`## Skill Reference`) & recent-usage note
-    ///   2. Task state (`## Active Task State`)
-    ///   3. Session image album
-    ///   4. Per-turn intent addon (`## Current Task: ...`)
-    ///   5. Optional one-shot `exclude_skill` fallback notice
+    ///   1. Single-shot `/skill` body (`## Pinned Skill: ...`)
+    ///   2. Transient skill body (`## Skill Reference`) & recent-usage note
+    ///   3. Task state (`## Active Task State`)
+    ///   4. Session image album
+    ///   5. Per-turn intent addon (`## Current Task: ...`)
+    ///   6. Optional one-shot `exclude_skill` fallback notice
     async fn assemble_turn_dynamic_sections(
         &self,
         user_message: Option<&str>,
@@ -2401,6 +2425,10 @@ impl LlmInterface {
         let mut sections: Vec<String> = Vec::new();
 
         if !crate::skills::disabled_by_env() {
+            let trimmed_pinned = pinned_block.trim();
+            if !trimmed_pinned.is_empty() {
+                sections.push(trimmed_pinned.to_string());
+            }
             let budget = skill_bodies_token_budget(self.max_context_length().await);
             let transient = self.get_skill_context().await;
             if let Some(body) = transient.as_deref() {
@@ -2514,9 +2542,7 @@ impl LlmInterface {
         exclude_skill: bool,
     ) -> (String, Option<String>) {
         let pinned_block = self.assemble_pinned_skill_block().await;
-        let assembled = self
-            .assemble_static_system_prompt(history, &pinned_block)
-            .await;
+        let assembled = self.assemble_static_system_prompt(history).await;
         let system = self.inject_time_placeholders(assembled, None).await;
         let sections = self
             .assemble_turn_dynamic_sections(user_message, exclude_skill, &pinned_block)
@@ -2545,9 +2571,7 @@ impl LlmInterface {
         history: Option<&[Message]>,
     ) -> String {
         let pinned_block = self.assemble_pinned_skill_block().await;
-        let mut prompt = self
-            .assemble_static_system_prompt(history, &pinned_block)
-            .await;
+        let mut prompt = self.assemble_static_system_prompt(history).await;
         let dynamic = self
             .assemble_turn_dynamic_sections(user_message, false, &pinned_block)
             .await;
@@ -3428,10 +3452,46 @@ impl LlmInterface {
         instruction: &str,
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.chat_stream_internal(
-            format!("Original user request:\n{original_request}\n\nFinal response instructions:\n{instruction}"),
-            Some(history), false, Some(false), Some(original_request),
-        ).await
+        let prompt = format!(
+            "Original user request:\n{original_request}\n\nFinal response instructions:\n{instruction}"
+        );
+        if self.supports_kv_preserving_summary().await {
+            self.chat_stream_internal_with_opts(
+                prompt,
+                Some(history),
+                true,
+                None,
+                Some(original_request),
+                false,
+                Some(neomind_core::llm::backend::ToolChoice::None),
+                true,
+            )
+            .await
+        } else if self.supports_cloud_tool_choice_none().await {
+            self.chat_stream_internal_with_opts(
+                prompt,
+                Some(history),
+                true,
+                Some(false),
+                Some(original_request),
+                false,
+                Some(neomind_core::llm::backend::ToolChoice::None),
+                true,
+            )
+            .await
+        } else {
+            self.chat_stream_internal_with_opts(
+                prompt,
+                Some(history),
+                false,
+                Some(false),
+                Some(original_request),
+                false,
+                None,
+                false,
+            )
+            .await
+        }
     }
 
     /// Send a multimodal chat message (with images) with streaming response.
@@ -4056,11 +4116,16 @@ impl LlmInterface {
         // producing incomplete output that gets silently discarded.
         // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
 
+        let tool_choice_none = matches!(
+            tool_choice,
+            Some(neomind_core::llm::backend::ToolChoice::None)
+        );
         let round_reasoning_budget = resolve_round_reasoning_budget_with_prompt_mode(
             include_tools,
             keep_full_prompt,
             task_message.is_some(),
             thinking_enabled,
+            tool_choice_none,
         );
 
         let params = neomind_core::llm::backend::GenerationParams {
@@ -4329,8 +4394,9 @@ pub(crate) fn resolve_round_reasoning_budget_with_prompt_mode(
     keep_full_prompt: bool,
     is_followup_round: bool,
     thinking_enabled: Option<bool>,
+    tool_choice_none: bool,
 ) -> Option<i32> {
-    if !include_tools && !keep_full_prompt {
+    if tool_choice_none || (!include_tools && !keep_full_prompt) {
         return parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0);
     }
     resolve_round_reasoning_budget(true, is_followup_round, thinking_enabled)
@@ -5064,6 +5130,49 @@ mod tests {
         );
     }
 
+    #[tokio::test]
+    async fn assemble_prompt_parts_keeps_messages0_identical_across_single_shot_skill_turns() {
+        use crate::skills::SkillRegistry;
+
+        let interface = LlmInterface::new(ChatConfig::default());
+        let mut registry = SkillRegistry::new();
+        let yaml = "---\nid: pin-a\nname: PinA\ncategory: general\norigin: user\ntoken_budget: 800\n---\nFollow these steps.";
+        registry.add_user_skill(yaml).expect("parse pin skill");
+        interface
+            .set_skill_registry(std::sync::Arc::new(tokio::sync::RwLock::new(registry)))
+            .await;
+
+        interface.set_pinned_skills(vec!["pin-a".into()]).await;
+        let (sys_with_skill, ctx_with_skill) = interface
+            .assemble_prompt_parts(Some("/pin-a check devices"), None, false)
+            .await;
+
+        interface.set_pinned_skills(vec![]).await;
+        let (sys_without_skill, ctx_without_skill) = interface
+            .assemble_prompt_parts(Some("check devices"), None, false)
+            .await;
+
+        assert_eq!(
+            sys_with_skill, sys_without_skill,
+            "single-shot /skill must not mutate static messages[0] system prefix"
+        );
+        assert!(
+            !sys_with_skill.contains("## Pinned Skill:"),
+            "messages[0] must not embed Pinned Skill body"
+        );
+        let ctx_with = ctx_with_skill.expect("turn_context present when /skill selected");
+        assert!(
+            ctx_with.contains("## Pinned Skill: PinA") && ctx_with.contains("Follow these steps."),
+            "turn_context must carry single-shot /skill body: {ctx_with}"
+        );
+        assert!(
+            ctx_without_skill
+                .as_deref()
+                .is_none_or(|ctx| !ctx.contains("## Pinned Skill:")),
+            "next turn without /skill must omit Pinned Skill from turn_context"
+        );
+    }
+
     #[test]
     fn image_delegation_prompt_is_one_shot() {
         let rt = tokio::runtime::Builder::new_current_thread()
@@ -5785,11 +5894,15 @@ mod tests {
         assert_eq!(parse_reasoning_budget_value(None, 1536), Some(1536));
         // T0 pure-advisory keeps full prompt & initial reasoning budget while summary uses 0
         assert_eq!(
-            resolve_round_reasoning_budget_with_prompt_mode(false, true, false, Some(true)),
+            resolve_round_reasoning_budget_with_prompt_mode(false, true, false, Some(true), false),
             Some(1536)
         );
         assert_eq!(
-            resolve_round_reasoning_budget_with_prompt_mode(false, false, false, Some(true)),
+            resolve_round_reasoning_budget_with_prompt_mode(false, false, false, Some(true), false),
+            Some(0)
+        );
+        assert_eq!(
+            resolve_round_reasoning_budget_with_prompt_mode(true, true, true, Some(true), true),
             Some(0)
         );
     }

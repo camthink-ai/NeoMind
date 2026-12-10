@@ -458,20 +458,112 @@ pub fn build_frontier_hint_for_turn(
         });
     }
 
+    let lower_msg = user_message.to_ascii_lowercase();
+    let asks_about_image = [
+        "image",
+        "photo",
+        "picture",
+        "snapshot",
+        "screenshot",
+        "vision",
+        "ocr",
+        "图片",
+        "图像",
+        "照片",
+        "画面",
+        "截图",
+        "看图",
+        "识别",
+    ]
+    .iter()
+    .any(|kw| lower_msg.contains(kw));
     if vision_available
         && known.contains(&EntityKind::ImageUrl)
         && !blackboard.completed_nodes.contains("native:vision")
+        && (blackboard.image_captured_this_turn || asks_about_image)
     {
         if let Some(vision_node) = native_consumers_of(EntityKind::ImageUrl).first() {
-            if blackboard.mark_hint_emitted("vision_next") {
-                return Some(if zh {
-                    format!(
-                        "[Tool Graph] 已捕获图片 `/api/images/...`，可调用 `{}` 进行视觉理解。",
-                        vision_node.tool_name
-                    )
-                } else {
-                    format!("[Tool Graph] Image `/api/images/...` captured; call `{}` to inspect visual content.", vision_node.tool_name)
+            let candidate_url = blackboard
+                .known
+                .get(&EntityKind::ImageUrl)
+                .and_then(|urls| {
+                    let matching_dev = if !blackboard.image_captured_this_turn {
+                        urls.iter().rev().find(|u| {
+                            !blackboard.analyzed_image_urls.contains(u.as_str())
+                                && u.strip_prefix("/api/images/")
+                                    .and_then(|rest| rest.split('/').next())
+                                    .is_some_and(|dev| {
+                                        contains_device_id_mention(user_message, dev)
+                                    })
+                        })
+                    } else {
+                        None
+                    };
+                    matching_dev
+                        .or_else(|| {
+                            urls.iter()
+                                .rev()
+                                .find(|u| !blackboard.analyzed_image_urls.contains(u.as_str()))
+                        })
+                        .or_else(|| {
+                            if blackboard.image_captured_this_turn {
+                                urls.last()
+                            } else {
+                                None
+                            }
+                        })
+                })
+                .map(String::as_str);
+
+            let cross_device_stale = !blackboard.image_captured_this_turn
+                && candidate_url.is_some_and(|url| {
+                    let Some(rest) = url.strip_prefix("/api/images/") else {
+                        return false;
+                    };
+                    let mut segs = rest.split('/');
+                    let (Some(url_dev), Some(_), Some(_), None) =
+                        (segs.next(), segs.next(), segs.next(), segs.next())
+                    else {
+                        return false;
+                    };
+                    if contains_device_id_mention(user_message, url_dev) {
+                        return false;
+                    }
+                    mentions_different_device_id(user_message, url_dev)
+                        || blackboard
+                            .verified_device_ids
+                            .iter()
+                            .chain(
+                                blackboard
+                                    .known
+                                    .get(&EntityKind::DeviceId)
+                                    .into_iter()
+                                    .flat_map(|v| v.iter()),
+                            )
+                            .any(|other| {
+                                !other.eq_ignore_ascii_case(url_dev)
+                                    && other.len() >= 2
+                                    && contains_device_id_mention(user_message, other)
+                            })
                 });
+
+            if let Some(latest_url) = candidate_url
+                .filter(|_| !cross_device_stale)
+                .map(str::to_string)
+            {
+                if blackboard.mark_hint_emitted("vision_next") {
+                    return Some(if zh {
+                        format!(
+                            "[Tool Graph] 已捕获图片 `{latest_url}`，可调用 `{}` 进行视觉理解。",
+                            vision_node.tool_name
+                        )
+                    } else {
+                        format!(
+                            "[Tool Graph] Image `{latest_url}` captured; call `{}` to inspect visual content.",
+                            vision_node.tool_name
+                        )
+                    });
+                }
             }
         }
     }
@@ -613,6 +705,143 @@ fn contains_token_ci(text: &str, needle: &str) -> bool {
     }
     text.split(|c: char| !c.is_ascii_alphanumeric() && c != '-' && c != '_')
         .any(|tok| tok.eq_ignore_ascii_case(needle))
+}
+
+fn is_numeric_unit_suffix(after: &str) -> bool {
+    let trimmed = after.trim_start_matches(' ');
+    const CJK_UNITS: &[&str] = &[
+        "分钟", "分", "秒", "小时", "天", "周", "月", "年", "张", "个", "台", "次", "条", "倍",
+        "%", "°",
+    ];
+    if CJK_UNITS.iter().any(|u| trimmed.starts_with(u)) {
+        return true;
+    }
+    let after_word: String = trimmed
+        .chars()
+        .take_while(|c| c.is_ascii_alphabetic())
+        .collect();
+    matches!(
+        after_word.to_ascii_lowercase().as_str(),
+        "ms" | "s"
+            | "sec"
+            | "secs"
+            | "m"
+            | "min"
+            | "mins"
+            | "h"
+            | "hr"
+            | "hrs"
+            | "hour"
+            | "hours"
+            | "d"
+            | "day"
+            | "days"
+            | "px"
+            | "kb"
+            | "mb"
+    )
+}
+
+fn contains_device_id_mention(text: &str, device_id: &str) -> bool {
+    if device_id.is_empty() {
+        return false;
+    }
+    let all_digits = device_id.chars().all(|c| c.is_ascii_digit());
+    let is_id_char = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
+    let mut i = 0usize;
+    while i < text.len() {
+        let ch = text[i..].chars().next().unwrap();
+        if !is_id_char(ch) {
+            i += ch.len_utf8();
+            continue;
+        }
+        let start = i;
+        while i < text.len() {
+            let c = text[i..].chars().next().unwrap();
+            if is_id_char(c) {
+                i += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let tok = &text[start..i];
+        if !tok.eq_ignore_ascii_case(device_id) {
+            continue;
+        }
+        if all_digits && is_numeric_unit_suffix(&text[i..]) {
+            continue;
+        }
+        return true;
+    }
+    false
+}
+
+/// True when `user_message` names an explicit device-ID token after a device
+/// noun (even for a brand-new device not yet present in the blackboard) that
+/// differs from `url_dev`.
+fn mentions_different_device_id(user_message: &str, url_dev: &str) -> bool {
+    const NOUNS: &[&str] = &[
+        "设备",
+        "相机",
+        "摄像头",
+        "传感器",
+        "device",
+        "camera",
+        "sensor",
+    ];
+    let lower = user_message.to_ascii_lowercase();
+    for noun in NOUNS {
+        let mut search_from = 0usize;
+        while let Some(rel) = lower[search_from..].find(noun) {
+            let after_idx = search_from + rel + noun.len();
+            search_from = after_idx;
+            if let Some(after) = user_message.get(after_idx..) {
+                let trimmed = after.trim_start_matches(|c: char| {
+                    c.is_whitespace()
+                        || matches!(
+                            c,
+                            ':' | '：'
+                                | '#'
+                                | '号'
+                                | '`'
+                                | '\''
+                                | '"'
+                                | '「'
+                                | '『'
+                                | '《'
+                                | '('
+                                | '（'
+                        )
+                });
+                let tok: String = trimmed
+                    .chars()
+                    .take_while(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+                    .collect();
+                let digit_len = tok.bytes().take_while(|b| b.is_ascii_digit()).count();
+                if digit_len > 0 {
+                    if digit_len == tok.len() && is_numeric_unit_suffix(&trimmed[digit_len..]) {
+                        continue;
+                    }
+                    let tail = &tok[digit_len..];
+                    if !tail.is_empty()
+                        && tail.chars().all(|c| c.is_ascii_alphabetic())
+                        && is_numeric_unit_suffix(tail)
+                    {
+                        continue;
+                    }
+                }
+                if tok.len() >= 2
+                    && tok
+                        .chars()
+                        .any(|c| c.is_ascii_digit() || matches!(c, '-' | '_'))
+                    && !tok.eq_ignore_ascii_case(url_dev)
+                {
+                    return true;
+                }
+            }
+        }
+    }
+    false
 }
 
 fn flag_value(rest: &[String], flag: &str) -> Option<String> {

@@ -822,7 +822,9 @@ pub(super) fn drive_react_stream(
         let turn_started_at = Instant::now();
         // Accumulate ALL tool results across rounds for final summary
         let mut all_round_tool_results: Vec<(String, String)> = Vec::new();
-        let mut any_failed_tool_call = false;
+        let mut has_unrecovered_tool_failure = false;
+        let mut last_round_had_failed_tool_call = false;
+        let mut recent_failed_tool_calls: usize = 0;
         // Every (tool + arguments) call executed this turn; a round with
         // zero NEW signatures is repetition, not exploration.
         let mut seen_tool_sigs: std::collections::HashSet<String> =
@@ -841,6 +843,7 @@ pub(super) fn drive_react_stream(
         // device control / extension commands: re-running those may be the
         // point (retry after an external state change).
         const REUSABLE_TOOLS: &[&str] = &["image_edit", "vision"];
+        let mut successful_image_edits_this_turn: usize = 0;
         // #3 duplicate-call advisory: signatures of NON-reusable tools that
         // SUCCEEDED in the IMMEDIATELY PREVIOUS round. Constraints that keep
         // this safe for legitimate repeats (verified with the user):
@@ -1210,7 +1213,7 @@ pub(super) fn drive_react_stream(
                             .task_state
                             .build_summary_goal_status_fact_block(
                                 current_turn_id,
-                                any_failed_tool_call,
+                                has_unrecovered_tool_failure,
                             )
                     };
                     let failure_guard = match goal_fact_block {
@@ -1417,7 +1420,7 @@ pub(super) fn drive_react_stream(
                                 reason: super::turn_policy::FinalizeReason::BackendUnavailable
                             }
                         ) {
-                            let has_errors = any_failed_tool_call;
+                            let has_errors = has_unrecovered_tool_failure;
 
                             let fallback_base = if has_errors {
                                 "The tool calls above encountered errors and the LLM failed to generate a follow-up response. \
@@ -1455,6 +1458,9 @@ pub(super) fn drive_react_stream(
 
                             match summary_result {
                                 Ok(s) => {
+                                    let mut summary_buf = String::new();
+                                    let mut check_bytes = 0usize;
+                                    let mut aborted = false;
                                     let mut pin = Box::pin(s);
                                     while let Some(chunk) =
                                         next_chunk_or_timeout(&mut pin, safeguards.max_stream_duration).await
@@ -1462,11 +1468,39 @@ pub(super) fn drive_react_stream(
                                         match chunk {
                                             Ok((text, is_thinking)) => {
                                                 if !is_thinking {
+                                                    summary_buf.push_str(&text);
                                                     yield AgentEvent::content(text);
+                                                    if summary_buf.len() >= 256
+                                                        && summary_buf.len().saturating_sub(check_bytes) >= 96
+                                                    {
+                                                        check_bytes = summary_buf.len();
+                                                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&summary_buf) {
+                                                            tracing::warn!("Mid-stream repetitive loop detected in backend-error fallback summary — aborting early");
+                                                            aborted = true;
+                                                            break;
+                                                        }
+                                                    }
                                                 }
                                             }
                                             Err(_) => break,
                                         }
+                                    }
+                                    let cleaned_raw = remove_tool_calls_from_response(&summary_buf);
+                                    let cleaned = if aborted {
+                                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(&cleaned_raw)
+                                    } else {
+                                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
+                                    };
+                                    if aborted || cleaned != cleaned_raw.trim() {
+                                        yield AgentEvent::TransientIntermediateEnd;
+                                        if !cleaned.trim().is_empty() {
+                                            yield AgentEvent::content(cleaned.clone());
+                                        }
+                                    }
+                                    if !cleaned.trim().is_empty() {
+                                        let mut state = internal_state.write().await;
+                                        state.register_response(&cleaned);
+                                        state.push_message(AgentMessage::assistant(&cleaned));
                                     }
                                 }
                                 Err(se) => {
@@ -1890,26 +1924,26 @@ pub(super) fn drive_react_stream(
                                     // Safe to yield — no JSON pattern detected
                                     yield AgentEvent::content(text.clone());
                                     yielded_up_to = buffer.len();
-
-                                    if !tool_calls_detected
-                                        && buffer.len() >= 256
-                                        && buffer.len().saturating_sub(last_loop_check_bytes) >= 96
-                                    {
-                                        last_loop_check_bytes = buffer.len();
-                                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&buffer) {
-                                            tracing::warn!(
-                                                round = tool_iteration_count + 1,
-                                                bytes = buffer.len(),
-                                                chars = buffer.chars().count(),
-                                                "Mid-stream repetitive prose loop detected — aborting stream early"
-                                            );
-                                            stream_loop_aborted = true;
-                                            // Drop the active HTTP response stream immediately so single-slot
-                                            // backends (RK1828 NPU / llama-server) cancel decoding before any
-                                            // follow-up foreshadow_continue or summary call opens a new request.
-                                            stream = Box::pin(futures::stream::empty());
-                                            break;
-                                        }
+                                }
+                                if !tool_calls_detected
+                                    && !text.is_empty()
+                                    && buffer.len() >= 256
+                                    && buffer.len().saturating_sub(last_loop_check_bytes) >= 96
+                                {
+                                    last_loop_check_bytes = buffer.len();
+                                    if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&buffer) {
+                                        tracing::warn!(
+                                            round = tool_iteration_count + 1,
+                                            bytes = buffer.len(),
+                                            chars = buffer.chars().count(),
+                                            "Mid-stream repetitive prose loop detected — aborting stream early"
+                                        );
+                                        stream_loop_aborted = true;
+                                        // Drop the active HTTP response stream immediately so single-slot
+                                        // backends (RK1828 NPU / llama-server) cancel decoding before any
+                                        // follow-up foreshadow_continue or summary call opens a new request.
+                                        stream = Box::pin(futures::stream::empty());
+                                        break;
                                     }
                                 }
                             }
@@ -1945,19 +1979,28 @@ pub(super) fn drive_react_stream(
                                     partial_content.len()
                                 );
                             } else {
-                                let partial_msg = if !thinking_content.is_empty() {
-                                    let cleaned_thinking = cleanup_thinking_content(&thinking_content);
-                                    AgentMessage::assistant_with_thinking(&partial_content, &cleaned_thinking)
-                                        .with_raw_thinking(&thinking_content)
-                                } else {
-                                    AgentMessage::assistant(&partial_content)
-                                };
-                                internal_state.write().await.push_message(partial_msg);
-                                tracing::debug!("Saved partial response on error: {} chars content, {} chars thinking",
-                                    partial_content.len(), thinking_content.len());
+                                let sanitized_partial =
+                                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                        &remove_tool_calls_from_response(&partial_content),
+                                    );
+                                if !sanitized_partial.trim().is_empty() || !thinking_content.is_empty() {
+                                    let partial_msg = if !thinking_content.is_empty() {
+                                        let cleaned_thinking = cleanup_thinking_content(&thinking_content);
+                                        AgentMessage::assistant_with_thinking(&sanitized_partial, &cleaned_thinking)
+                                            .with_raw_thinking(&thinking_content)
+                                    } else {
+                                        AgentMessage::assistant(&sanitized_partial)
+                                    };
+                                    internal_state.write().await.push_message(partial_msg);
+                                    tracing::debug!(
+                                        "Saved partial response on error: {} chars content, {} chars thinking",
+                                        sanitized_partial.len(),
+                                        thinking_content.len()
+                                    );
+                                }
                             }
                         }
-                        break;
+                        break 'multi_round_loop;
                     }
                 }
             }
@@ -2710,6 +2753,42 @@ pub(super) fn drive_react_stream(
                                         fingerprint = %fp,
                                         "Same-op resume: preferring known Operation result"
                                     );
+                                    if !crate::toolkit::tool::effective_success(&real_name, &output) {
+                                        let err_text = output
+                                            .error
+                                            .clone()
+                                            .unwrap_or_else(|| "prefer_known failure".to_string());
+                                        let loop_msg = {
+                                            let mut m = failed_map.lock().unwrap();
+                                            let entry = m
+                                                .entry(failure_sig.clone())
+                                                .or_insert((0, String::new()));
+                                            entry.0 += 1;
+                                            entry.1 = err_text;
+                                            loop_break_message(entry.0, &entry.1)
+                                        };
+                                        if let Some(msg) = loop_msg {
+                                            drop(state);
+                                            tracing::warn!(
+                                                tool = %name,
+                                                "Loop break: repeated PreferKnown failed resume — stopping retry loop"
+                                            );
+                                            return (
+                                                i,
+                                                name.clone(),
+                                                ToolExecutionResult {
+                                                    _name: name.clone(),
+                                                    arguments: arguments.clone(),
+                                                    result: Err(
+                                                        crate::toolkit::error::ToolError::Execution(
+                                                            msg,
+                                                        ),
+                                                    ),
+                                                    operation_id: Some(operation_id),
+                                                },
+                                            );
+                                        }
+                                    }
                                     return (
                                         i,
                                         name.clone(),
@@ -2818,13 +2897,18 @@ pub(super) fn drive_react_stream(
                                         &real_name, out,
                                     ) =>
                                 {
+                                    let is_identical_noop = real_name == "file_write"
+                                        && out
+                                            .data
+                                            .get("identical")
+                                            .and_then(|v| v.as_bool())
+                                            == Some(true);
                                     let mut m = failed_map.lock().unwrap();
-                                    if tracked_operation_id.is_some() {
-                                        // A successful mutation changes system state and
-                                        // invalidates prior failure strikes (e.g. 404 reads
-                                        // before a resource was created).
+                                    if tracked_operation_id.is_some() && !is_identical_noop {
+                                        // A real state change invalidates prior failure
+                                        // strikes (whereas an identical file_write no-op must not).
                                         m.clear();
-                                    } else {
+                                    } else if !is_identical_noop {
                                         m.remove(&failure_sig);
                                     }
                                     None
@@ -2987,6 +3071,7 @@ pub(super) fn drive_react_stream(
                 let mut round_progress_results: Vec<(String, String)> = Vec::new();
                 let mut round_has_errors = false;
                 let mut round_had_verified_success = false;
+                let mut round_had_recovery_success = false;
                 let mut round_other_progress = false;
                 let mut round_had_skill = false;
                 let mut round_had_help = false;
@@ -3121,7 +3206,23 @@ pub(super) fn drive_react_stream(
                                 &result_fp,
                                 summary,
                             );
-                            if matches!(real_name.as_str(), "file_write" | "file_edit") {
+                            let is_identical_noop_write = real_name == "file_write"
+                                && execution.result.as_ref().is_ok_and(|out| {
+                                    out.data.get("identical").and_then(|v| v.as_bool())
+                                        == Some(true)
+                                });
+                            let is_host_mutating_shell = real_name == "shell"
+                                && exec_arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|cmd| {
+                                        !cmd.trim_start().starts_with("neomind ")
+                                            && super::intent::is_mutation_command(&cmd.to_lowercase())
+                                    });
+                            if (matches!(real_name.as_str(), "file_write" | "file_edit")
+                                && !is_identical_noop_write)
+                                || is_host_mutating_shell
+                            {
                                 state.task_state.invalidate_failed_shell_operations();
                             }
                             if let Ok(out) = &execution.result {
@@ -3195,18 +3296,68 @@ pub(super) fn drive_react_stream(
                             Some("create" | "update" | "delete")
                         );
                     round_had_skill |= real_name == "skill" && !is_skill_mutation;
+                    let is_identical_noop_write = real_name == "file_write"
+                        && execution.result.as_ref().is_ok_and(|out| {
+                            out.data.get("identical").and_then(|v| v.as_bool()) == Some(true)
+                        });
                     if succeeded {
                         if !matches!(real_name.as_str(), "file_write" | "file_edit") {
                             round_had_verified_success = true;
                         }
+                        if !is_identical_noop_write && !(real_name == "skill" && !is_skill_mutation)
+                        {
+                            round_had_recovery_success = true;
+                        }
                         if real_name == "image_edit" {
                             if let Ok(output) = &execution.result {
+                                let is_reused = output
+                                    .data
+                                    .get("_reused")
+                                    .is_some_and(|v| !v.is_null());
+                                if !is_reused {
+                                    successful_image_edits_this_turn += 1;
+                                }
+                                let src_ref = output
+                                    .data
+                                    .get("source_image")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| {
+                                        exec_arguments.get("image").and_then(|v| v.as_str())
+                                    });
+                                let mut state = internal_state.write().await;
+                                if let Some(src) = src_ref {
+                                    state.large_data_cache.store_source_image_ref(src);
+                                }
                                 if let Some(url) = output.data.get("url").and_then(|v| v.as_str()) {
-                                    internal_state
-                                        .write()
-                                        .await
-                                        .large_data_cache
-                                        .store_latest_image_ref(url);
+                                    state.large_data_cache.store_latest_image_ref(url);
+                                }
+                            }
+                        } else if real_name == "vision" {
+                            if let Some(img_ref) =
+                                exec_arguments.get("image").and_then(|v| v.as_str())
+                            {
+                                internal_state
+                                    .write()
+                                    .await
+                                    .large_data_cache
+                                    .store_source_image_ref(img_ref);
+                            }
+                        } else if real_name == "shell" {
+                            if let Ok(output) = &execution.result {
+                                let cmd = exec_arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if !is_bulk_shell_list_command(cmd) {
+                                    if let Some(dev_img) =
+                                        extract_last_device_image_url(&output.data)
+                                    {
+                                        internal_state
+                                            .write()
+                                            .await
+                                            .large_data_cache
+                                            .store_source_image_ref(&dev_img);
+                                    }
                                 }
                             }
                         }
@@ -3231,7 +3382,10 @@ pub(super) fn drive_react_stream(
                         }
                     }
                     round_has_errors |= !succeeded;
-                    any_failed_tool_call |= !succeeded;
+                    if !succeeded {
+                        has_unrecovered_tool_failure = true;
+                        recent_failed_tool_calls += 1;
+                    }
                     let image_failure = image_failure_progress(&name, &exec_arguments, &execution.result);
                     if is_new_call && image_failure.is_none() {
                         round_new_calls += 1;
@@ -3244,6 +3398,19 @@ pub(super) fn drive_react_stream(
                                 this_round_success_sigs.insert(canonical_sig.clone());
                             }
                             let mut result_value = output.prompt_value();
+                            if real_name == "image_edit"
+                                && succeeded
+                                && successful_image_edits_this_turn >= 2
+                                && output.data.get("_reused").is_none()
+                            {
+                                let note = serde_json::json!(format!(
+                                    "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it. To redo from scratch, pass the original `source_image` URL rather than an edited UUID.",
+                                    successful_image_edits_this_turn
+                                ));
+                                if let Some(obj) = result_value.as_object_mut() {
+                                    obj.entry("_note").or_insert(note);
+                                }
+                            }
                             if was_dup {
                                 let advisory = serde_json::json!(
                                     "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again / 你上一轮已做过完全相同的调用且已成功；若在验证改动请说明差异，否则不要重复"
@@ -3355,6 +3522,10 @@ pub(super) fn drive_react_stream(
                 }
 
                 last_round_success_sigs = this_round_success_sigs;
+                if !round_has_errors && round_had_recovery_success {
+                    has_unrecovered_tool_failure = false;
+                    recent_failed_tool_calls = 0;
+                }
                 // Update recently executed tools list (for multi-round context)
                 all_round_tool_results.extend(tool_call_results.iter().cloned());
                 for (name, _result) in &tool_call_results {
@@ -3395,7 +3566,15 @@ pub(super) fn drive_react_stream(
                     if let Some((key, streak)) =
                         failing_or_similar_shell_streak(&recently_executed_commands, round_has_errors)
                     {
-                        if let Some(hint) = shell_loop_hint(&key, streak, round_has_errors) {
+                        let is_neomind_cli = recently_executed_commands
+                            .back()
+                            .is_some_and(|c| c.trim_start().starts_with("neomind "));
+                        if let Some(hint) = shell_loop_hint_for_command(
+                            &key,
+                            streak,
+                            round_has_errors,
+                            is_neomind_cli,
+                        ) {
                             if let Some(last_shell) = tool_call_results
                                 .iter_mut()
                                 .rev()
@@ -3501,8 +3680,8 @@ pub(super) fn drive_react_stream(
                     status_poll_progress_rounds =
                         status_poll_progress_rounds.saturating_add(1);
                 }
-                // Only the *current* Operation if it is Unknown — never
-                // treat an older historical Unknown as a permanent halt.
+                // Only the *current* Operation from THIS turn if it is Unknown — never
+                // let a stale Unknown from a prior turn halt every subsequent read-only turn.
                 let write_unknown_op = {
                     let state = internal_state.read().await;
                     let cur = state.task_state.current_operation_id.clone();
@@ -3510,8 +3689,8 @@ pub(super) fn drive_react_stream(
                         .task_state
                         .operation(&cur)
                         .filter(|op| {
-                            op.status
-                                == crate::agent::task_continuity::OperationStatus::Unknown
+                            op.origin_turn_id == current_turn_id
+                                && op.status == crate::agent::task_continuity::OperationStatus::Unknown
                         })
                         .map(|op| op.operation_id.clone())
                 };
@@ -3551,12 +3730,15 @@ pub(super) fn drive_react_stream(
                         counts_as_task_success = false,
                         "Chat tool loop / unknown-write stop — forcing final summary (halt ≠ success)"
                     );
-                    yield AgentEvent::progress(
-                        "Repeated the same calls with no new information — generating final response..."
+                    let progress_msg = match progress_decision {
+                        crate::agent::task_continuity::ProgressDecision::InquireUnknown { .. } => {
+                            "An operation timed out with an unknown outcome — generating final response..."
+                                .to_string()
+                        }
+                        _ => "Repeated the same calls with no new information — generating final response..."
                             .to_string(),
-                        "summarizing",
-                        0,
-                    );
+                    };
+                    yield AgentEvent::progress(progress_msg, "summarizing", 0);
                 }
                 // Read-only streak force-end: the act-now directive was
                 // injected and the model STILL produced another all-
@@ -3695,7 +3877,9 @@ pub(super) fn drive_react_stream(
                 let response_to_save = if content_before_tools.is_empty() {
                     String::new()
                 } else {
-                    remove_tool_calls_from_response(&content_before_tools)
+                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                        &remove_tool_calls_from_response(&content_before_tools),
+                    )
                 };
                 let initial_msg = if !thinking_content.is_empty() {
                     let cleaned_thinking = cleanup_thinking_content(&thinking_content);
@@ -3752,7 +3936,17 @@ pub(super) fn drive_react_stream(
                             .trim_start_matches("```json").trim_start_matches("```")
                             .trim();
                         if !cleaned.is_empty() {
-                            round_contents_map.insert(round_num, cleaned.to_string());
+                            let is_loop = neomind_llm_loop::narration_guard::is_repetitive_output_loop(cleaned);
+                            let sanitized = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(cleaned);
+                            if is_loop && sanitized != cleaned {
+                                yield AgentEvent::TransientIntermediateEnd;
+                                if !sanitized.trim().is_empty() {
+                                    yield AgentEvent::content(sanitized.clone());
+                                }
+                            }
+                            if !sanitized.trim().is_empty() {
+                                round_contents_map.insert(round_num, sanitized);
+                            }
                         }
                     }
 
@@ -3760,6 +3954,7 @@ pub(super) fn drive_react_stream(
                     tool_calls.clear();
                     content_before_tools.clear();
                     thinking_content.clear();
+                    last_round_had_failed_tool_call = round_has_errors;
 
                     yield AgentEvent::IntermediateEnd;
                     continue 'multi_round_loop;
@@ -3857,7 +4052,7 @@ pub(super) fn drive_react_stream(
                             .task_state
                             .build_summary_goal_status_fact_block(
                                 current_turn_id,
-                                any_failed_tool_call || has_errors,
+                                has_unrecovered_tool_failure || has_errors,
                             )
                     };
                     let summary_prompt = match summary_fact_block {
@@ -3871,6 +4066,11 @@ pub(super) fn drive_react_stream(
                         &summary_history,
                     ).await;
 
+                    let mut summary_emitted_transient = false;
+                    let mut pending_ws = String::new();
+                    let needs_summary_transient_reset = !content_before_tools.is_empty();
+                    let mut summary_last_loop_bytes = 0usize;
+                    let mut summary_loop_aborted = false;
 
                     match summary_result {
                         Ok(stream) => {
@@ -3883,7 +4083,28 @@ pub(super) fn drive_react_stream(
                                         if !is_thinking {
                                             final_content.push_str(&text);
                                             if !skill_exploration_exhausted {
-                                                yield AgentEvent::content(text);
+                                                if !summary_emitted_transient {
+                                                    pending_ws.push_str(&text);
+                                                    if !pending_ws.trim().is_empty() {
+                                                        if needs_summary_transient_reset {
+                                                            yield AgentEvent::TransientIntermediateEnd;
+                                                        }
+                                                        summary_emitted_transient = true;
+                                                        yield AgentEvent::content(std::mem::take(&mut pending_ws));
+                                                    }
+                                                } else {
+                                                    yield AgentEvent::content(text);
+                                                }
+                                            }
+                                            if final_content.len() >= 256
+                                                && final_content.len().saturating_sub(summary_last_loop_bytes) >= 96
+                                            {
+                                                summary_last_loop_bytes = final_content.len();
+                                                if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&final_content) {
+                                                    tracing::warn!("Mid-stream repetitive loop detected in tool-phase summary — aborting early");
+                                                    summary_loop_aborted = true;
+                                                    break;
+                                                }
                                             }
                                         }
                                     }
@@ -3902,21 +4123,58 @@ pub(super) fn drive_react_stream(
                     if skill_exploration_exhausted {
                         // Validate before display; the fallback is a last resort,
                         // not the normal wording of every guarded turn.
-                        if !super::guard::usable_exploration_reply(&final_content) {
-                            final_content = super::guard::guide_exploration_reply(&user_message).to_string();
+                        let cleaned_raw = remove_tool_calls_from_response(&final_content);
+                        let cleaned = if summary_loop_aborted {
+                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                                &cleaned_raw,
+                            )
+                        } else {
+                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                &cleaned_raw,
+                            )
+                        };
+                        final_content = if super::guard::usable_exploration_reply(&cleaned) {
+                            cleaned
+                        } else {
+                            super::guard::guide_exploration_reply(&user_message).to_string()
+                        };
+                        if needs_summary_transient_reset {
+                            yield AgentEvent::TransientIntermediateEnd;
                         }
                         yield AgentEvent::content(final_content.clone());
-                    }
-
-                    // If summary also failed, fall back to formatted tool results
-                    if final_content.trim().is_empty() {
-                        final_content = format_tool_results(&deduped_results);
-                        tracing::info!(
-                            "Summary call produced empty content, using formatted tool results ({} chars)",
-                            final_content.len()
-                        );
-                        yield AgentEvent::content(final_content.clone());
                     } else {
+                        let cleaned_raw = remove_tool_calls_from_response(&final_content);
+                        let cleaned_final = if summary_loop_aborted {
+                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                                &cleaned_raw,
+                            )
+                        } else {
+                            neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                &cleaned_raw,
+                            )
+                        };
+                        if cleaned_final.trim().is_empty() {
+                            final_content = format_tool_results(&deduped_results);
+                            tracing::info!(
+                                "Summary call produced empty content, using formatted tool results ({} chars)",
+                                final_content.len()
+                            );
+                            if needs_summary_transient_reset || summary_emitted_transient {
+                                yield AgentEvent::TransientIntermediateEnd;
+                            }
+                            yield AgentEvent::content(final_content.clone());
+                        } else if summary_loop_aborted
+                            || cleaned_final != final_content.trim()
+                            || !summary_emitted_transient
+                        {
+                            if needs_summary_transient_reset || summary_emitted_transient {
+                                yield AgentEvent::TransientIntermediateEnd;
+                            }
+                            yield AgentEvent::content(cleaned_final.clone());
+                            final_content = cleaned_final;
+                        } else {
+                            final_content = cleaned_final;
+                        }
                         tracing::info!(
                             "Summary call succeeded ({} chars)",
                             final_content.len()
@@ -3937,7 +4195,9 @@ pub(super) fn drive_react_stream(
                 } else {
                     // LLM produced some content before tools in this last round
                     // Clean and save it as the final response
-                    let cleaned_content = remove_tool_calls_from_response(&content_before_tools);
+                    let cleaned_content = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                        &remove_tool_calls_from_response(&content_before_tools),
+                    );
                     let mut final_msg = AgentMessage::assistant(&cleaned_content);
                     final_msg.thinking = if all_rounds_thinking.is_empty() { None } else { Some(all_rounds_thinking.clone()) };
                     final_msg.round_thinking = round_thinking_val;
@@ -4041,25 +4301,52 @@ pub(super) fn drive_react_stream(
                     prefers_chinese: crate::agent::text_prefers_chinese(&user_message),
                     task_state_primary_signal: true,
                 };
-                let (ts_active_unfinished, ts_unknown_current) = {
+                let trimmed_reply = raw_response.trim();
+                let (ts_active_unfinished, ts_unknown_current, clear_stale_progress_loop) = {
                     let st = internal_state.read().await;
-                    let active = st.task_state.status == crate::agent::task_continuity::TaskStatus::Active
-                        && (st.task_state.next_action.is_some()
-                            || st.task_state.operations.iter().any(|op| {
-                                op.origin_turn_id == current_turn_id
-                                    && matches!(
-                                        op.status,
-                                        crate::agent::task_continuity::OperationStatus::Prepared
-                                            | crate::agent::task_continuity::OperationStatus::Running
-                                    )
-                            }));
+                    let has_active_op_in_turn = st.task_state.operations.iter().any(|op| {
+                        op.origin_turn_id == current_turn_id
+                            && matches!(
+                                op.status,
+                                crate::agent::task_continuity::OperationStatus::Prepared
+                                    | crate::agent::task_continuity::OperationStatus::Running
+                            )
+                    });
                     let cur_op_id = st.task_state.current_operation_id.as_str();
                     let unknown = st.task_state.operation(cur_op_id).is_some_and(|op| {
-                        op.status == crate::agent::task_continuity::OperationStatus::Unknown
+                        op.origin_turn_id == current_turn_id
+                            && op.status == crate::agent::task_continuity::OperationStatus::Unknown
                     });
-                    (active, unknown)
+                    // On a Continue follow-up turn, the carried-over Unknown op
+                    // from an earlier turn must retain its `InquireUnknown`
+                    // next_action rather than being pruned as stale.
+                    let has_unresolved_unknown_op = st.task_state.operation(cur_op_id).is_some_and(
+                        |op| op.status == crate::agent::task_continuity::OperationStatus::Unknown,
+                    );
+                    let mut stale = false;
+                    let next_action_unfinished = st.task_state.next_action.as_ref().is_some_and(|next| {
+                        stale = next.source == "progress_loop"
+                            && !has_unresolved_unknown_op
+                            && (!successful_mutations.is_empty()
+                                || !is_narration_reply
+                                || has_unrecovered_tool_failure);
+                        !stale
+                    });
+                    let active = st.task_state.status == crate::agent::task_continuity::TaskStatus::Active
+                        && (next_action_unfinished || has_active_op_in_turn);
+                    (active, unknown, stale)
                 };
-                let trimmed_reply = raw_response.trim();
+                if clear_stale_progress_loop {
+                    let mut st = internal_state.write().await;
+                    if st
+                        .task_state
+                        .next_action
+                        .as_ref()
+                        .is_some_and(|n| n.source == "progress_loop")
+                    {
+                        st.task_state.next_action = None;
+                    }
+                }
                 let is_clarifying_q = trimmed_reply.ends_with('?') || trimmed_reply.ends_with('？');
                 let clarify_pause_allowed =
                     not_found_pause || (ambiguous_pause && is_clarifying_q);
@@ -4068,14 +4355,14 @@ pub(super) fn drive_react_stream(
                     && !greeting_input
                     && !is_clarifying_q
                     && !clarify_pause_allowed
+                    && !last_round_had_failed_tool_call
                     && trimmed_reply.chars().count() < 260
-                    && super::intent::build_incomplete_action_note_with_results(
+                    && super::intent::is_action_undelivered_with_results(
                         &user_message,
                         &cmds_for_redirect,
                         &successful_mutations,
                         &all_round_tool_results,
-                    )
-                    .is_some();
+                    );
                 let task_view = super::turn_policy::TaskStateView {
                     has_active_unfinished_op: !no_execution_requested
                         && !greeting_input
@@ -4083,17 +4370,23 @@ pub(super) fn drive_react_stream(
                         && !finalize_pause_allowed
                         && (ts_active_unfinished || undelivered_action),
                     has_successful_mutations: !successful_mutations.is_empty(),
-                    any_failed_tool_call,
+                    any_failed_tool_call: has_unrecovered_tool_failure,
+                    failed_tool_calls: recent_failed_tool_calls,
                     has_unknown_current_op: ts_unknown_current,
                 };
                 let no_tool_obs = super::turn_policy::NoToolObservation {
                     is_narration_reply,
                     is_degenerate_output: is_degenerate_final_output(&raw_response),
+                    is_repetitive_loop: stream_loop_aborted
+                        || neomind_llm_loop::narration_guard::is_repetitive_output_loop(
+                            &raw_response,
+                        ),
                     round_is_nudge,
                     has_saved_nudge_narration: nudge_saved_narration
                         .as_deref()
                         .is_some_and(|s| !s.trim().is_empty()),
                     has_shell_tool,
+                    reply_chars: trimmed_reply.chars().count(),
                     conclusion_redirect_prompt: redirect_prompt,
                     onboarding_redirect_prompt: onboarding_prompt,
                 };
@@ -4211,7 +4504,12 @@ pub(super) fn drive_react_stream(
                                     degenerate_chars = raw_response.chars().count(),
                                     "Post-nudge round degenerated to an empty JSON container — restoring the pre-nudge narration as the final reply"
                                 );
-                                raw_response = restored;
+                                raw_response = restored.clone();
+                                if yielded_up_to > 0 {
+                                    yield AgentEvent::TransientIntermediateEnd;
+                                }
+                                yield AgentEvent::content(restored);
+                                yielded_up_to = buffer.len();
                             }
                         }
                         let label_narration =
@@ -4266,7 +4564,7 @@ pub(super) fn drive_react_stream(
                         .task_state
                         .build_summary_goal_status_fact_block(
                             current_turn_id,
-                            any_failed_tool_call,
+                            has_unrecovered_tool_failure,
                         );
                     let summary_prompt = match fact_block {
                         Some(block) => format!("{summary_base}\n\n{block}"),
@@ -4298,6 +4596,7 @@ pub(super) fn drive_react_stream(
                             yielded_up_to = buffer.len();
                             yield AgentEvent::content(cleaned);
                             recovered_foreshadow_via_summary = true;
+                            incomplete_tool_json = false;
                         }
                     }
                 }
@@ -4408,16 +4707,19 @@ pub(super) fn drive_react_stream(
                         "The previous tool call was interrupted mid-execution. \
                          Summarize what you were trying to do and ask the user \
                          if they want you to continue. \
-                         Do NOT output any tool calls — give a direct text response."
+                         Do NOT output any tool calls — give a direct text response. \
+                         Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
                     } else {
                         "Based on the tool execution results gathered so far, \
                          provide a concise summary of what was accomplished. \
                          If the task is incomplete, explain what still needs to be done \
                          and ask the user if they want to continue. \
-                         Do NOT output any tool calls — give a direct text response."
+                         Do NOT output any tool calls — give a direct text response. \
+                         Speak directly to the user; never quote internal task-state headers, tool rules, or meta-notes."
                     };
 
-                    let summary_result = llm_interface.chat_stream_summary(
+                    let summary_result = llm_interface.chat_stream_summary_for_task(
+                        &user_message,
                         summary_prompt,
                         &summary_history,
                     ).await;
@@ -4425,6 +4727,13 @@ pub(super) fn drive_react_stream(
                     match summary_result {
                         Ok(stream) => {
                             let mut summary_content = String::new();
+                            let mut emitted_transient_reset = false;
+                            let mut pending_ws = String::new();
+                            let mut loop_check_bytes = 0usize;
+                            let mut summary_loop_aborted = false;
+                            let needs_transient_reset = !raw_response.is_empty()
+                                || stream_loop_aborted
+                                || yielded_up_to > 0;
                             let mut pin = Box::pin(stream);
                             while let Some(chunk) =
                                 next_chunk_or_timeout(&mut pin, safeguards.max_stream_duration).await
@@ -4433,7 +4742,28 @@ pub(super) fn drive_react_stream(
                                     Ok((text, is_thinking)) => {
                                         if !is_thinking {
                                             summary_content.push_str(&text);
-                                            yield AgentEvent::content(text);
+                                            if !emitted_transient_reset {
+                                                pending_ws.push_str(&text);
+                                                if !pending_ws.trim().is_empty() {
+                                                    if needs_transient_reset {
+                                                        yield AgentEvent::TransientIntermediateEnd;
+                                                    }
+                                                    emitted_transient_reset = true;
+                                                    yield AgentEvent::content(std::mem::take(&mut pending_ws));
+                                                }
+                                            } else {
+                                                yield AgentEvent::content(text);
+                                            }
+                                            if summary_content.len() >= 256
+                                                && summary_content.len().saturating_sub(loop_check_bytes) >= 96
+                                            {
+                                                loop_check_bytes = summary_content.len();
+                                                if neomind_llm_loop::narration_guard::is_repetitive_output_loop(&summary_content) {
+                                                    tracing::warn!("Mid-stream repetitive loop detected in incomplete_tool_json summary — aborting early");
+                                                    summary_loop_aborted = true;
+                                                    break;
+                                                }
+                                            }
                                         }
                                     }
                                     Err(e) => {
@@ -4443,7 +4773,40 @@ pub(super) fn drive_react_stream(
                                 }
                             }
                             if !summary_content.trim().is_empty() {
-                                raw_response = summary_content;
+                                let cleaned_raw = remove_tool_calls_from_response(&summary_content);
+                                let cleaned_summary = if summary_loop_aborted {
+                                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                                        &cleaned_raw,
+                                    )
+                                } else {
+                                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                                        &cleaned_raw,
+                                    )
+                                };
+                                if cleaned_summary.trim().is_empty() {
+                                    if needs_transient_reset || emitted_transient_reset {
+                                        yield AgentEvent::TransientIntermediateEnd;
+                                    }
+                                    raw_response.clear();
+                                    recovered_foreshadow_via_summary = false;
+                                } else if summary_loop_aborted
+                                    || cleaned_summary != summary_content.trim()
+                                    || !emitted_transient_reset
+                                {
+                                    if needs_transient_reset || emitted_transient_reset {
+                                        yield AgentEvent::TransientIntermediateEnd;
+                                    }
+                                    yield AgentEvent::content(cleaned_summary.clone());
+                                    yielded_up_to = buffer.len();
+                                    raw_response = cleaned_summary;
+                                    recovered_foreshadow_via_summary =
+                                        !neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
+                                } else {
+                                    yielded_up_to = buffer.len();
+                                    raw_response = cleaned_summary;
+                                    recovered_foreshadow_via_summary =
+                                        !neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response);
+                                }
                             }
                         }
                         Err(e) => {
@@ -4488,7 +4851,7 @@ pub(super) fn drive_react_stream(
                         .task_state
                         .build_summary_goal_status_fact_block(
                             current_turn_id,
-                            any_failed_tool_call,
+                            has_unrecovered_tool_failure,
                         );
                     let retry_prompt = match retry_fact_block {
                         Some(block) => format!("{retry_base}\n\n{block}"),
@@ -4508,14 +4871,22 @@ pub(super) fn drive_react_stream(
                     .await
                     {
                         Ok((cleaned, retry_content)) => {
+                            let needs_transient_reset = orig_len > 0 || yielded_up_to > 0;
                             if !cleaned.trim().is_empty() {
+                                if needs_transient_reset {
+                                    yield AgentEvent::TransientIntermediateEnd;
+                                }
                                 raw_response = cleaned.clone();
+                                yielded_up_to = buffer.len();
                                 yield AgentEvent::content(cleaned);
                                 tracing::info!(
                                     content_len = raw_response.len(),
                                     "Tool-free no-thinking recovery succeeded"
                                 );
                             } else if !all_round_tool_results.is_empty() {
+                                if needs_transient_reset {
+                                    yield AgentEvent::TransientIntermediateEnd;
+                                }
                                 let deduped = deduplicate_tool_results(&all_round_tool_results);
                                 let formatted = format_tool_results(&deduped);
                                 tracing::warn!(
@@ -4523,8 +4894,12 @@ pub(super) fn drive_react_stream(
                                     "Tool-free recovery produced empty content; falling back to formatted tool results"
                                 );
                                 raw_response = formatted.clone();
+                                yielded_up_to = buffer.len();
                                 yield AgentEvent::content(formatted);
                             } else {
+                                if needs_transient_reset {
+                                    yield AgentEvent::TransientIntermediateEnd;
+                                }
                                 let retry_was_tool_calls = !retry_content.trim().is_empty();
                                 tracing::warn!(
                                     thinking_chars = thinking_content.chars().count(),
@@ -4540,11 +4915,15 @@ pub(super) fn drive_react_stream(
                                     "Sorry, the model could not produce a response. Please retry.\n[reason: the model returned empty content after retry — the backend may be slow, over its real context limit, or rejecting the request shape]"
                                         .to_string();
                                 raw_response = fallback.clone();
+                                yielded_up_to = buffer.len();
                                 yield AgentEvent::content(fallback);
                             }
                         }
                         Err(e) => {
                             tracing::error!("Retry LLM call failed: {}", e);
+                            if orig_len > 0 || yielded_up_to > 0 {
+                                yield AgentEvent::TransientIntermediateEnd;
+                            }
                             let fallback = if !all_round_tool_results.is_empty() {
                                 let deduped = deduplicate_tool_results(&all_round_tool_results);
                                 format_tool_results(&deduped)
@@ -4554,6 +4933,7 @@ pub(super) fn drive_react_stream(
                                 )
                             };
                             raw_response = fallback.clone();
+                            yielded_up_to = buffer.len();
                             yield AgentEvent::content(fallback);
                         }
                     }
@@ -4563,22 +4943,35 @@ pub(super) fn drive_react_stream(
                     || neomind_llm_loop::narration_guard::is_repetitive_output_loop(&raw_response))
                     && !recovered_foreshadow_via_summary
                 {
-                    let sanitized =
-                        neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
-                            &remove_tool_calls_from_response(&raw_response),
-                        );
-                    if !sanitized.is_empty() && sanitized != raw_response {
+                    let cleaned_raw = remove_tool_calls_from_response(&raw_response);
+                    let sanitized = if stream_loop_aborted {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                            &cleaned_raw,
+                        )
+                    } else {
+                        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_raw)
+                    };
+                    if sanitized.is_empty() && stream_loop_aborted {
+                        yield AgentEvent::TransientIntermediateEnd;
+                        yielded_up_to = buffer.len();
+                        raw_response.clear();
+                    } else if !sanitized.is_empty() && sanitized != raw_response {
                         yield AgentEvent::TransientIntermediateEnd;
                         yield AgentEvent::content(sanitized.clone());
+                        yielded_up_to = buffer.len();
                         raw_response = sanitized;
                     }
                 }
 
                 // Clean any embedded tool call JSON and truncate repetitive loop poison before saving
-                let response_to_save =
-                    neomind_llm_loop::narration_guard::sanitize_repetitive_loop_for_history(
-                        &remove_tool_calls_from_response(&raw_response),
-                    );
+                let cleaned_for_save = remove_tool_calls_from_response(&raw_response);
+                let response_to_save = if stream_loop_aborted {
+                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(
+                        &cleaned_for_save,
+                    )
+                } else {
+                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned_for_save)
+                };
 
                 let mut initial_msg = if !thinking_content.is_empty() {
                     let cleaned_thinking = cleanup_thinking_content(&thinking_content);
@@ -4675,22 +5068,27 @@ async fn collect_tool_free_summary(
     if let Some(prev) = transient_guard_assistant.take() {
         state_guard.pop_trailing_transient_assistant(&prev);
     }
+    let keep_full_kv_history = llm_interface.supports_kv_preserving_summary().await;
     let retry_history: Vec<neomind_core::Message> = {
         let (context, _) =
             turn_context.build_for_llm_with_masking(&mut state_guard, effective_max, llm_interface);
-        let non_system: Vec<&AgentMessage> = context.iter().collect();
-        let keep = non_system.len().saturating_sub(max_non_system_msgs);
-        context
-            .iter()
-            .filter(|m| m.role == "system")
-            .chain(
-                non_system[keep..]
-                    .iter()
-                    .copied()
-                    .filter(|m| m.role != "system"),
-            )
-            .map(|m| m.to_core())
-            .collect()
+        if keep_full_kv_history {
+            context.iter().map(|m| m.to_core()).collect()
+        } else {
+            let non_system: Vec<&AgentMessage> = context.iter().collect();
+            let keep = non_system.len().saturating_sub(max_non_system_msgs);
+            context
+                .iter()
+                .filter(|m| m.role == "system")
+                .chain(
+                    non_system[keep..]
+                        .iter()
+                        .copied()
+                        .filter(|m| m.role != "system"),
+                )
+                .map(|m| m.to_core())
+                .collect()
+        }
     };
     drop(state_guard);
 
@@ -4700,6 +5098,8 @@ async fn collect_tool_free_summary(
         .map_err(|e| anyhow::anyhow!("{e}"))?;
 
     let mut retry_content = String::new();
+    let mut loop_check_bytes = 0usize;
+    let mut summary_loop_aborted = false;
     let mut pin = Box::pin(retry_stream);
     const RETRY_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
     const RETRY_TOTAL_BUDGET: std::time::Duration = std::time::Duration::from_secs(180);
@@ -4716,6 +5116,18 @@ async fn collect_tool_free_summary(
             Ok((text, is_thinking)) => {
                 if !is_thinking {
                     retry_content.push_str(&text);
+                    if retry_content.len() >= 256
+                        && retry_content.len().saturating_sub(loop_check_bytes) >= 96
+                    {
+                        loop_check_bytes = retry_content.len();
+                        if neomind_llm_loop::narration_guard::is_repetitive_output_loop(
+                            &retry_content,
+                        ) {
+                            tracing::warn!("Mid-stream repetitive loop detected in tool-free summary retry — aborting early");
+                            summary_loop_aborted = true;
+                            break;
+                        }
+                    }
                 }
             }
             Err(e) => {
@@ -4734,6 +5146,11 @@ async fn collect_tool_free_summary(
             content
         }
         _ => retry_content.clone(),
+    };
+    let cleaned = if summary_loop_aborted {
+        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail_aborted(&cleaned)
+    } else {
+        neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned)
     };
     Ok((cleaned, retry_content))
 }
@@ -4806,6 +5223,94 @@ pub(crate) fn calibrated_outer_history_budget(
         crate::agent::token_calibration::FACTOR_MAX,
     );
     ((calibrated_cap as f64) / factor).floor() as usize
+}
+
+fn is_bulk_shell_list_command(cmd: &str) -> bool {
+    let actions = crate::tool_graph::catalog::parse_all_neomind_actions(cmd);
+    !actions.is_empty()
+        && actions.iter().all(|a| {
+            matches!(
+                a.subcmd.as_str(),
+                "list" | "types" | "virtual-metrics" | "data-sources" | "plan-preview"
+            )
+        })
+}
+
+fn scan_device_image_urls_in_text(text: &str, out: &mut Vec<String>) {
+    let mut idx = 0usize;
+    while let Some(rel) = text[idx..].find("/api/images/") {
+        let start = idx + rel;
+        let tail = &text[start..];
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ',' | ')' | ']' | '}' | '`')
+            })
+            .unwrap_or(tail.len());
+        let cand = &tail[..end];
+        if let Some(valid) = crate::agent::session_album::durable_image_path(cand) {
+            if valid
+                .strip_prefix("/api/images/")
+                .is_some_and(|rest| rest.split('/').count() == 3)
+            {
+                out.push(valid.to_string());
+            }
+        }
+        idx = start + end.max(1);
+    }
+}
+
+fn collect_device_image_urls_from_json(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => scan_device_image_urls_in_text(s, out),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_device_image_urls_from_json(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.get("success").and_then(|v| v.as_bool()) == Some(false)
+                || map
+                    .get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|c| c != 0)
+            {
+                return;
+            }
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "stderr"
+                        | "error"
+                        | "suggestion"
+                        | "usage_hint"
+                        | "_note"
+                        | "command"
+                        | "description"
+                        | "note"
+                        | "domain_index"
+                        | "working_dir"
+                ) {
+                    continue;
+                }
+                if k == "stdout" {
+                    if let Some(s) = val.as_str() {
+                        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                            collect_device_image_urls_from_json(&inner, out);
+                            continue;
+                        }
+                    }
+                }
+                collect_device_image_urls_from_json(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn extract_last_device_image_url(data: &serde_json::Value) -> Option<String> {
+    let mut found = Vec::new();
+    collect_device_image_urls_from_json(data, &mut found);
+    found.pop()
 }
 
 /// A new filename is not progress when the image operation still fails.
@@ -4901,11 +5406,26 @@ fn failing_or_similar_shell_streak(
 
 /// Format an earlier, sharper recovery hint on failing shell streaks (`2, 4, …`)
 /// and the standard exploration hint every `LOOP_STREAK_THRESHOLD` otherwise.
+#[cfg_attr(not(test), allow(dead_code))]
 fn shell_loop_hint(key: &str, streak: usize, round_has_errors: bool) -> Option<String> {
+    shell_loop_hint_for_command(key, streak, round_has_errors, true)
+}
+
+fn shell_loop_hint_for_command(
+    key: &str,
+    streak: usize,
+    round_has_errors: bool,
+    is_neomind_cli: bool,
+) -> Option<String> {
     if round_has_errors {
         if streak >= 2 && streak.is_multiple_of(2) {
+            if is_neomind_cli {
+                return Some(format!(
+                    "\n\nLOOP HINT: {streak} consecutive failing \"{key}\" calls without succeeding. STOP guessing flags — run `neomind {key} --help` NOW to verify the required positional `<ID>` and exact options, pass JSON via shell `params` OR a single CLI flag (never both), or re-read the skill/original request."
+                ));
+            }
             return Some(format!(
-                "\n\nLOOP HINT: {streak} consecutive failing \"{key}\" calls without succeeding. STOP guessing flags — run `neomind {key} --help` NOW to verify the required positional `<ID>` and exact options, pass JSON via shell `params` OR a single CLI flag (never both), or re-read the skill/original request."
+                "\n\nLOOP HINT: {streak} consecutive failing host shell \"{key}\" calls without succeeding. STOP repeating the same command — read the stderr carefully, wrap any paths containing spaces in double quotes (or use \"$NEOMIND_DATA_DIR/...\"), check OS command availability (e.g. macOS vs Linux), or change your approach."
             ));
         }
         return None;
@@ -5404,6 +5924,13 @@ mod history_budget_tests {
         let (_, streak4) = failing_or_similar_shell_streak(&cmds, false).unwrap();
         assert_eq!(streak4, 4);
         assert!(shell_loop_hint(&key, streak4, false).is_some());
+
+        // Host shell command streaks must NOT tell the model to run `neomind <host_cmd> --help`.
+        let host_hint =
+            shell_loop_hint_for_command("bash /Users/x/Library/Application", 2, true, false)
+                .expect("host hint at streak 2");
+        assert!(!host_hint.contains("neomind bash"));
+        assert!(host_hint.contains("$NEOMIND_DATA_DIR"));
     }
 
     #[test]

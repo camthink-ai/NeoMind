@@ -797,6 +797,302 @@ async fn matrix_11_native_nudge_omits_text_json_and_restores_on_empty_array() {
     assert!(joined_content(&events).contains("我现在使用 shell 工具为您读取设备详情"));
 }
 
+/// Fault-injection #1: Real `FileWriteTool` + real `ShellTool` inside a
+/// macOS-style `Application Support` directory with spaces.
+/// - `file_write` returns `shell_path` / quoted path hint
+/// - unquoted `bash .../Application Support/...` fails cleanly with split-path hint
+/// - repeating the exact failed unquoted command hits `PreferKnown` WITHOUT
+///   instructing `_new_operation: true`
+/// - quoted `bash ".../collect_info.sh"` runs cleanly and succeeds (`COLLECT_OK`).
+#[tokio::test]
+async fn macos_space_path_file_write_shell_prefer_known_recovery() {
+    use neomind_agent::toolkit::shell::ShellTool;
+    use neomind_agent::toolkit::{FileWriteTool, ShellConfig};
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let space_dir = tmp.path().join("Application Support").join("neomind-data");
+    std::fs::create_dir_all(&space_dir).expect("mkdir Application Support/neomind-data");
+    let script_path = space_dir.join("collect_info.sh");
+    let script_str = script_path.to_string_lossy().to_string();
+    let unquoted_cmd = format!("bash {script_str}");
+    let quoted_cmd = format!("bash \"{script_str}\"");
+
+    let rt = Arc::new(
+        MockLlmRuntime::new(vec![
+            MockResponse::tool_call(
+                "file_write",
+                serde_json::json!({
+                    "path": script_str,
+                    "content": "#!/bin/sh\necho COLLECT_OK\n"
+                }),
+            ),
+            MockResponse::tool_call("shell", serde_json::json!({ "command": unquoted_cmd })),
+            MockResponse::tool_call("shell", serde_json::json!({ "command": unquoted_cmd })),
+            MockResponse::tool_call("shell", serde_json::json!({ "command": quoted_cmd })),
+            MockResponse::text("已成功执行 collect_info.sh，输出 COLLECT_OK。"),
+        ])
+        .with_function_calling()
+        .with_max_context(32768),
+    );
+
+    let iface = Arc::new(LlmInterface::default());
+    iface.set_llm(rt.clone()).await;
+    let mut reg = ToolRegistry::new();
+    reg.register(Arc::new(FileWriteTool::new(space_dir.clone())));
+    reg.register(Arc::new(ShellTool::new(ShellConfig {
+        enabled: true,
+        timeout_secs: 15,
+        ..Default::default()
+    })));
+    let state = Arc::new(RwLock::new(AgentInternalState::new(
+        "macos-space-path-replay".to_string(),
+    )));
+
+    let events = run_turn(iface, state, Arc::new(reg), "创建并执行资源收集脚本").await;
+
+    let captured = rt.captured_messages();
+    assert!(
+        captured.len() >= 5,
+        "expected at least 5 LLM calls across write/fail/prefer-known/recover/final; got {}",
+        captured.len()
+    );
+    let after_write_prompt = captured[1].to_string();
+    assert!(
+        after_write_prompt.contains("shell_path") && after_write_prompt.contains(&script_str),
+        "file_write output must expose shell_path hint: {after_write_prompt}"
+    );
+    let after_prefer_known_prompt = captured[3].to_string();
+    assert!(
+        !after_prefer_known_prompt.contains("_new_operation\":true")
+            && !after_prefer_known_prompt.contains("_new_operation\": true"),
+        "PreferKnown on un-invalidated failed shell op must NOT instruct `_new_operation: true`: {after_prefer_known_prompt}"
+    );
+    let tool_ends: Vec<String> = events
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::ToolCallEnd {
+                tool,
+                result,
+                success,
+                ..
+            } => Some(format!("{tool}:{success}:{result}")),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        tool_ends
+            .iter()
+            .any(|s| s.contains("shell:true:") && s.contains("COLLECT_OK")),
+        "quoted shell run must execute cleanly and output COLLECT_OK; got: {tool_ends:?}"
+    );
+    assert!(joined_content(&events).contains("COLLECT_OK"));
+}
+
+/// Fault-injection #2: Two early tool failures followed by a clean recovery
+/// command must reset `has_unrecovered_tool_failure` / `recent_failed_tool_calls`
+/// so a later mid-stream aborted hesitation loop still recovers via
+/// `ForeshadowContinue` and never injects contradictory `- status: failed`.
+#[tokio::test]
+async fn recovered_early_failures_do_not_suppress_aborted_loop_recovery_or_claim_failed() {
+    let hesitation_loop = "我现在调用 shell 运行脚本。\n执行。\n好，现在调用。\n".repeat(16);
+    assert!(hesitation_loop.len() > 300);
+
+    let rt = Arc::new(
+        MockLlmRuntime::new(vec![
+            MockResponse::tool_call(
+                "shell",
+                serde_json::json!({ "command": "neomind device get fail-once-1" }),
+            ),
+            MockResponse::tool_call(
+                "shell",
+                serde_json::json!({ "command": "neomind device get fail-once-2" }),
+            ),
+            MockResponse::tool_call(
+                "shell",
+                serde_json::json!({ "command": "neomind device list" }),
+            ),
+            MockResponse::text(&hesitation_loop),
+            MockResponse::tool_call(
+                "shell",
+                serde_json::json!({ "command": "neomind system info" }),
+            ),
+            MockResponse::text("系统与设备状态已核查完成。"),
+        ])
+        .with_function_calling()
+        .with_max_context(32768),
+    );
+
+    let (iface, state, registry, calls) = setup_harness(rt.clone(), true);
+    let events = run_turn(iface, state.clone(), registry, "查询设备列表并检查系统信息").await;
+
+    let executed = calls.lock().unwrap().clone();
+    assert!(
+        executed.iter().any(|c| c == "neomind system info"),
+        "recovered early failures must NOT suppress ForeshadowContinue after aborted hesitation loop; executed: {executed:?}"
+    );
+    let captured = rt.captured_messages();
+    for (idx, msg) in captured.iter().enumerate().skip(3) {
+        let s = msg.to_string();
+        assert!(
+            !s.contains("- status: failed"),
+            "captured prompt #{idx} after clean recovery must not claim `- status: failed`: {s}"
+        );
+    }
+    let last_transient_idx = events
+        .iter()
+        .rposition(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
+        .expect("aborted hesitation loop recovery should emit TransientIntermediateEnd");
+    let post_transient_content: String = events[last_transient_idx + 1..]
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Content { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    assert!(post_transient_content.contains("系统与设备状态已核查完成"));
+    assert!(
+        !post_transient_content.contains("我现在调用 shell 运行脚本"),
+        "post-transient final content must not contain hesitation loop: {post_transient_content}"
+    );
+    let persisted = last_assistant_memory(&state);
+    assert!(persisted.contains("系统与设备状态已核查完成"));
+    assert!(
+        !persisted.contains("我现在调用 shell 运行脚本"),
+        "persisted assistant history must not retain hesitation loop: {persisted}"
+    );
+}
+
+/// Fault-injection #3: Mid-stream `Err(...)` after partial repetitive prose
+/// must trim the repetitive loop tail before saving to history, emit
+/// `AgentEvent::Error`, break `'multi_round_loop`, and NOT double-save.
+#[tokio::test]
+async fn stream_error_sanitizes_partial_loop_and_does_not_double_save() {
+    use futures::Stream;
+    use neomind_core::llm::backend::{
+        BackendCapabilities, BackendId, LlmError, LlmOutput, StreamChunk,
+    };
+    use std::pin::Pin;
+
+    struct StreamErrorLoopRuntime;
+
+    #[async_trait]
+    impl LlmRuntime for StreamErrorLoopRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("mock-err-loop")
+        }
+        fn model_name(&self) -> &str {
+            "mock-err-loop"
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            BackendCapabilities {
+                streaming: true,
+                function_calling: true,
+                max_context: Some(32768),
+                ..Default::default()
+            }
+        }
+        async fn generate(&self, _input: LlmInput) -> Result<LlmOutput, LlmError> {
+            Ok(LlmOutput {
+                text: String::new(),
+                finish_reason: neomind_core::llm::backend::FinishReason::Stop,
+                usage: None,
+                thinking: None,
+                tool_calls: None,
+            })
+        }
+        async fn generate_stream(
+            &self,
+            _input: LlmInput,
+        ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+            // Keep chunk under 256 bytes so mid-stream abort does not pre-empt
+            // the trailing stream `Err(...)`, while still tripping loop trimming.
+            let partial = format!("巡检完成。\n{}", "反复确认提示词执行。\n".repeat(5));
+            let chunks: Vec<StreamChunk> = vec![
+                Ok((partial, false)),
+                Err(LlmError::Generation("simulated connection drop".into())),
+            ];
+            Ok(Box::pin(futures::stream::iter(chunks)))
+        }
+        fn max_context_length(&self) -> usize {
+            32768
+        }
+    }
+
+    let rt: Arc<dyn LlmRuntime> = Arc::new(StreamErrorLoopRuntime);
+    let iface = Arc::new(LlmInterface::default());
+    iface.set_llm(rt).await;
+    let reg = Arc::new(ToolRegistry::new());
+    let state = Arc::new(RwLock::new(AgentInternalState::new(
+        "stream-err-loop".to_string(),
+    )));
+
+    let events = run_turn(iface, state.clone(), reg, "汇报系统状态").await;
+
+    assert!(
+        events.iter().any(|e| matches!(e, AgentEvent::Error { .. })),
+        "stream error event must be emitted"
+    );
+    let st = state.read().await;
+    let assistants: Vec<String> = st
+        .memory
+        .iter()
+        .filter(|m| m.role == "assistant")
+        .map(|m| m.content.to_string())
+        .collect();
+    assert_eq!(
+        assistants.len(),
+        1,
+        "partial error save must persist exactly 1 assistant message (no double-save): {assistants:?}"
+    );
+    assert!(
+        assistants[0].contains("巡检完成。"),
+        "saved partial reply must preserve substantive prefix: {:?}",
+        assistants[0]
+    );
+    assert!(
+        assistants[0].matches("反复确认提示词执行").count() <= 1,
+        "repetitive loop tail must be trimmed before saving partial reply: {:?}",
+        assistants[0]
+    );
+}
+
+/// Fault-injection #4: `RestoreDegenerateNudge` must stream content after the
+/// `TransientIntermediateEnd` barrier that matches the persisted assistant
+/// history so live UI bubbles and DB-reloaded history stay identical.
+#[tokio::test]
+async fn restore_degenerate_nudge_yields_content_matching_persisted_history() {
+    let rt = Arc::new(
+        MockLlmRuntime::new(vec![
+            MockResponse::text("我现在使用 shell 工具为您读取设备详情。"),
+            MockResponse::text("[]"),
+        ])
+        .with_function_calling(),
+    );
+    let (iface, state, registry, _) = setup_harness(rt, true);
+    let events = run_turn(iface, state.clone(), registry, "读取 dev-1 详情").await;
+
+    let last_transient_idx = events
+        .iter()
+        .rposition(|e| matches!(e, AgentEvent::TransientIntermediateEnd))
+        .expect("nudge retry should emit TransientIntermediateEnd before RestoreDegenerateNudge");
+    let post_transient_content: String = events[last_transient_idx + 1..]
+        .iter()
+        .filter_map(|e| match e {
+            AgentEvent::Content { content, .. } => Some(content.clone()),
+            _ => None,
+        })
+        .collect();
+    let persisted = last_assistant_memory(&state);
+    assert!(
+        post_transient_content.contains("我现在使用 shell 工具为您读取设备详情"),
+        "restored content must be streamed after TransientIntermediateEnd: {post_transient_content:?}"
+    );
+    assert_eq!(
+        post_transient_content, persisted,
+        "streamed post-transient content must match persisted assistant message"
+    );
+}
+
 /// Live smoke test (#13 & #14) against bundled llama-server on `http://127.0.0.1:29375`.
 /// Skipped by default; run with `-- --ignored`.
 #[cfg(feature = "llamacpp")]
