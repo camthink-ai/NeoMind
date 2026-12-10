@@ -1646,7 +1646,7 @@ mod tests {
             );
             #[cfg(unix)]
             assert!(
-                !dir.path().join("sub/deep/a").symlink_metadata().is_ok(),
+                dir.path().join("sub/deep/a").symlink_metadata().is_err(),
                 "the escaping link must never be created"
             );
         }

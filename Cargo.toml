@@ -80,7 +80,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "rus
 # (bundles Mozilla roots statically — friendlier for aarch64 cross-compile, and
 # consistent with the project's rustls-not-openssl direction).
 tokio-tungstenite = { version = "0.24", features = ["rustls-tls-webpki-roots"] }
-lettre = { version = "0.11", default-features = false, features = ["smtp-transport", "hostname", "builder", "tokio1-rustls", "ring", "rustls-native-certs"] }
+lettre = { version = "0.11.26", default-features = false, features = ["smtp-transport", "hostname", "builder", "tokio1-rustls", "ring", "rustls-native-certs"] }
 
 # Image processing (decode headers for dimensions + image_edit tool formats)
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "tiff", "gif"] }

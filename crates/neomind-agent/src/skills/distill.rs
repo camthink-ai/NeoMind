@@ -606,9 +606,11 @@ pub fn format_skill_distill_prompt(trajectory: &SessionTrajectory) -> String {
         sections
             .iter()
             .filter(|s| {
-                !(drop_pitfalls && pitfalls_section.as_ref().is_some_and(|pf| *s == pf))
-                    && !(drop_params && params_section.as_ref().is_some_and(|ps| *s == ps))
-                    && *s != &required_format
+                let is_dropped_pitfalls =
+                    drop_pitfalls && pitfalls_section.as_ref().is_some_and(|pf| *s == pf);
+                let is_dropped_params =
+                    drop_params && params_section.as_ref().is_some_and(|ps| *s == ps);
+                !(is_dropped_pitfalls || is_dropped_params || *s == &required_format)
             })
             .cloned()
             .collect::<Vec<_>>()

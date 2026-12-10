@@ -3404,7 +3404,8 @@ pub(super) fn drive_react_stream(
                         if !matches!(real_name.as_str(), "file_write" | "file_edit") {
                             round_had_verified_success = true;
                         }
-                        if !is_identical_noop_write && !(real_name == "skill" && !is_skill_mutation)
+                        if !is_identical_noop_write
+                            && (real_name != "skill" || is_skill_mutation)
                         {
                             round_had_recovery_success = true;
                         }

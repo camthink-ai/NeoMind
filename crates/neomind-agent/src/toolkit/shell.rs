@@ -2155,7 +2155,7 @@ fn is_readonly_date_args(args: &[String]) -> bool {
             return false;
         }
     }
-    !(saw_f && !saw_j)
+    !saw_f || saw_j
 }
 
 fn is_readonly_unzip_args(args: &[String]) -> bool {
