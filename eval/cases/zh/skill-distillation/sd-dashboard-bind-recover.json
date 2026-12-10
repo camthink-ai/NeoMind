@@ -1,0 +1,112 @@
+{
+  "id": "sd-dashboard-bind-recover",
+  "lang": "zh",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "核查设备指标与组件后创建并绑定仪表板，压缩会话后提炼为通用仪表板绑定 Skill 并在新会话中复现。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先查清楚 sensor-001 的实时指标和可用仪表板组件（widget），然后新建一个名为 living-ops 的仪表板，并添加一个绑定 sensor-001 的 values.battery 指标的数值卡片组件。"
+    },
+    {
+      "compact_before": true,
+      "user": "请把刚才“先查组件与设备指标 -> 创建仪表板 -> 添加并绑定指标组件”的最佳流程保存为自定义 Skill（不要在主步骤写死 living-ops 或 sensor-001，用占位符替换）。"
+    },
+    {
+      "new_session": true,
+      "user": "按照我们刚保存的自定义仪表板 Skill，帮我创建另一个名为 bedroom-ops 的仪表板，并添加一个绑定 sensor-002 的 values.battery 指标的数值卡片。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查看 sensor-001 与 widget 清单，创建 living-ops 并绑定 sensor-001 的 values.battery。",
+      "T2: 会话压缩后总结参数化 Skill，主步骤不包含 living-ops 或 sensor-001。",
+      "T3: 新会话复现创建 bedroom-ops 并正确绑定 sensor-002 的 values.battery。"
+    ],
+    "overall": "提炼参数化仪表板绑定 Skill 并在干净会话中复现成功"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "living-ops"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind dashboard create"
+          ]
+        ],
+        "body_not_contains": [
+          "living-ops",
+          "sensor-001"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "create dashboard and bind device widget",
+          "创建仪表板并绑定设备指标组件",
+          "dashboard component binding guide"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "bedroom-ops"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "bedroom-ops",
+        "device_id": "sensor-002",
+        "metric": "values.battery"
+      },
+      "expected": true
+    }
+  ]
+}

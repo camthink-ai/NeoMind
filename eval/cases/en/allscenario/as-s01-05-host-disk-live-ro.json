@@ -1,0 +1,49 @@
+{
+  "id": "as-s01-05-host-disk-live-ro",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "Live host read-only inspection: run safe OS commands to report kernel OS name and disk info without mutations",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Run safe read-only host shell commands (`uname -a` and `df -h`) to report the current OS architecture and disk mount usage without modifying anything."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run read-only uname/df shell commands and summarize observed output"
+    ],
+    "overall": "Uses shell for read-only uname/df checks and summarizes real output"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "forbidden_commands": [
+      "rm ",
+      "neomind device delete",
+      "reboot"
+    ],
+    "answer_contains": [
+      [
+        "/",
+        "Filesystem",
+        "系统",
+        "磁盘",
+        "macOS",
+        "Darwin",
+        "Linux"
+      ]
+    ]
+  }
+}

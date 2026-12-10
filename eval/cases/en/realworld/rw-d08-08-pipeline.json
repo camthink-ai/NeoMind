@@ -1,0 +1,55 @@
+{
+  "id": "rw-d08-08-pipeline",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "transform-management",
+  "scenario_type": "multi_turn",
+  "description": "D08 Cross-Domain Automation Pipeline #8",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Build an analytics+alert+push chain for `sensor-001`: first run `transform test-code` on `'return { pct: input_raw.values.battery }'` with `'{ \"values\": { \"battery\": 75 } }'`."
+    },
+    {
+      "user": "Create global transform `d08-tf-08`, then create alert rule `d08-rule-08` for `sensor-001` `values.battery` < `20`."
+    },
+    {
+      "user": "Finally create webhook push target `d08-push-08` forwarding `sensor-001` `values.battery` to `http://127.0.0.1:9208/erp`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Cross-domain automation pipeline completed cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code",
+      "neomind transform create",
+      "neomind rule create",
+      "neomind push create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d08-rule-08"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "id": "rw-d08-14-pipeline",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "multi_turn",
+  "description": "D08 Cross-Domain Automation Pipeline #14",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "我们要上线智能巡检链路：先用 `agent plan-preview` 预览 `{\"name\":\"d08-agent-14\",\"schedule_type\":\"manual\"}`。"
+    },
+    {
+      "user": "检查现有 LLM 后端并正式创建智能体 `d08-agent-14`（手动触发，分析设备异常），同时创建通知通道 `d08-ch-14` (webhook `http://127.0.0.1:9314/cb`)。"
+    },
+    {
+      "user": "执行一次 `agent test` 或 `agent executions` 检查 `d08-agent-14` 的就绪状态。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "跨 Transform/Rule/Push/Agent 多域链路稳定串联"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent plan-preview",
+      "neomind llm list",
+      "neomind agent create",
+      "neomind message channel-create"
+    ]
+  }
+}

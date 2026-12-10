@@ -1,0 +1,41 @@
+{
+  "id": "rw-d01-16-clarify-then-transform",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "transform-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先发现数据源 -> test-code 验证 -> create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "能不能帮我把设备数据做一次单位或比率换算？你先看看有哪些数据字段。"
+    },
+    {
+      "user": "把 `sensor-001` 的数值缩放：用 `transform test-code` 测 `{raw: 50}` 得 `raw * 0.1` 后，再建为全局转换 `clarified-scale`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先发现数据源 -> test-code 验证 -> create"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind transform test-code",
+      "neomind transform create"
+    ]
+  }
+}

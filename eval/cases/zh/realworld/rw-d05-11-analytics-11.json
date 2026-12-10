@@ -1,0 +1,57 @@
+{
+  "id": "rw-d05-11-analytics-11",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-diagnostics",
+  "scenario_type": "multi_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: analytics-11",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "先只读盘点所有摄像头，找出 `temp_c` 最高那台并对比现有规则。"
+    },
+    {
+      "user": "看来只有 `site-cam-04` 有高温规则；顺便再给缺图的 `site-cam-08` 加一条 `fps` 低于 `5` 的掉流告警 `d05-fix-11`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind rule create"
+    ],
+    "forbidden_commands": [
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "site-cam-08",
+      "d05-fix-11"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d05-fix-11"
+      },
+      "expected": true
+    }
+  ]
+}

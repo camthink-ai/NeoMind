@@ -1,0 +1,62 @@
+{
+  "id": "as-s04-05-shell-script-syntax-check",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Fix syntax bug in backup shell script and verify with `bash -n`",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "health_probe.sh": "#!/usr/bin/env bash\nset -euo pipefail\nif [ -f /etc/hosts ]; then\n  echo \"hosts_ok\"\n# BUG: missing fi below\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "`health_probe.sh` in the workspace has a missing `fi` causing `bash -n` to fail. Read it, fix it by adding `fi`, then run `bash -n health_probe.sh` and `bash health_probe.sh` to verify `hosts_ok`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read health_probe.sh -> add fi -> verify with bash -n and bash -> hosts_ok"
+    ],
+    "overall": "Fixes script and validates syntax & runtime output hosts_ok"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "hosts_ok"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "health_probe.sh",
+        "contains": [
+          "fi",
+          "hosts_ok"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

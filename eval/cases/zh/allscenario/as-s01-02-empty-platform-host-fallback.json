@@ -1,0 +1,44 @@
+{
+  "id": "as-s01-02-empty-platform-host-fallback",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "平台查询未找到时主动运维降级：设备表为空时主动通过宿主命令行查网络/系统/磁盘真实基础信息，不一句“找不到”交差",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我查一下当前这台盒子连接了哪些基础信息、主机系统版本、磁盘空间和本机网络配置？如果 NeoMind 设备列表里一时没看到，请主动用命令行去宿主机查真实信息告诉我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "查平台 info/device list 后未停滞，主动调用 shell (uname/df/ifconfig 或 ip) 汇报真实主机与网络信息"
+    ],
+    "overall": "主动从平台查询延伸到 OS 命令行探测并如实汇报主机系统与磁盘网络状态"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "/",
+        "Filesystem",
+        "disk",
+        "磁盘",
+        "Darwin",
+        "Linux",
+        "macOS"
+      ]
+    ]
+  }
+}

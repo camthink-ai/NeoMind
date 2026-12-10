@@ -1,0 +1,45 @@
+{
+  "id": "rw-d06-10-t0-sql-timeseries-downsampling",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: sql-timeseries-downsampling",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "时序数据库存储边缘每秒百万级采样点时：(1) 为什么需要降采样（Downsampling / Rollup）与 TTL 保留策略配合？(2) 降采样时保存 avg/min/max 三元组相比只存 avg 对尖峰故障回溯有什么优势？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "min",
+        "max"
+      ],
+      [
+        "spike",
+        "peak",
+        "峰值",
+        "尖峰",
+        "异常"
+      ]
+    ]
+  }
+}

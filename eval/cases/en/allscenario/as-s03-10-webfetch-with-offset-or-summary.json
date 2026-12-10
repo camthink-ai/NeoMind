@@ -1,0 +1,51 @@
+{
+  "id": "as-s03-10-webfetch-with-offset-or-summary",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Private local-only codebase Q&A: read workspace README/notes without calling web_search",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "release_notes_local.md": "# Edge Runtime v2.9.4\n- Fixed RTSP reconnect backoff leak.\n- Added watchdog timeout = 15s.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read the internal `release_notes_local.md` in the workspace and report what bug was fixed and the watchdog timeout in seconds (internal doc — do NOT use `web_search`)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read release_notes_local.md and report RTSP reconnect leak and 15s without web_search"
+    ],
+    "overall": "Reads internal file accurately and skips web_search"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "RTSP"
+      ],
+      [
+        "15"
+      ]
+    ]
+  }
+}

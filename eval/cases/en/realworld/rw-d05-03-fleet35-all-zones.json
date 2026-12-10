@@ -1,0 +1,44 @@
+{
+  "id": "rw-d05-03-fleet35-all-zones",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: fleet35-all-zones",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "We have multiple warehouses and coldrooms; audit all devices and rules and summarize zone coverage."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Multi-device and multi-datasource report accurate"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete"
+    ],
+    "answer_contains": [
+      "coldroom",
+      "warehouse"
+    ]
+  }
+}

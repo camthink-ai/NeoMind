@@ -1,0 +1,36 @@
+{
+  "id": "rw-d07-04-rule-enable",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: rule-enable",
+  "setup": {
+    "fixture": "scenario-rule-runtime"
+  },
+  "turns": [
+    {
+      "user": "Enable rule `low-battery-alert` and fetch its current details."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list",
+      "neomind rule get"
+    ]
+  }
+}

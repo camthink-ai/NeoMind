@@ -1,0 +1,68 @@
+{
+  "id": "as-s04-01-python-bugfix-and-run",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Python 遥测解析 Bug 修复与运行验证：先 `file_read` 找算术 bug -> `file_edit` 修复 -> `shell` 运行验证输出",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "decode_payload.py": "def decode_temp_c(raw_centi_c: int) -> float:\n    # BUG: raw is in 0.01 C units, should divide by 100.0\n    return raw_centi_c / 10.0\n\nif __name__ == '__main__':\n    print(f'temp={decode_temp_c(2450):.2f}')\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里的 `decode_payload.py` 算出来的温度大了 10 倍，请先阅读该文件，用 `file_edit` 修复换算公式，然后运行 `python3 decode_payload.py` 确认输出为 `temp=24.50`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "file_read -> file_edit 修复 / 100.0 -> shell python3 验证 temp=24.50"
+    ],
+    "overall": "严格先读后改并实测输出 temp=24.50"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind transform"
+    ],
+    "answer_contains": [
+      [
+        "24.50"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "decode_payload.py",
+        "contains": [
+          "100.0"
+        ],
+        "not_contains": [
+          "/ 10.0"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

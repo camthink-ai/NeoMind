@@ -1,0 +1,40 @@
+{
+  "id": "rw-d01-14-clarify-then-connector",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先答复所需字段 -> 确认后创建并启用连接器",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "如果要从外部 MQTT 服务器收数，需要准备哪些信息？"
+    },
+    {
+      "user": "地址是 `127.0.0.1` 端口 `1883`，连接器叫 `clarified-mqtt`，帮我创建并启用。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先答复所需字段 -> 确认后创建并启用连接器"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create",
+      "neomind connector enable"
+    ]
+  }
+}

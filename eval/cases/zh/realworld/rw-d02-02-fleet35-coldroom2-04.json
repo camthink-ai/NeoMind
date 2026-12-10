@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-02-fleet35-coldroom2-04",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: fleet35-coldroom2-04",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "冷库区传感器好多，帮我列出所有带 coldroom 的设备。"
+    },
+    {
+      "user": "给 2 号冷库的 04 号传感器（`coldroom-2-sensor-04`）把规则/阈值或新建一条 `temperature_c` > `4` 的告警 `cr2-04-hi`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 coldroom-2-sensor-04"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "coldroom-2-sensor-04",
+      "cr2-04-hi"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "cr2-04-hi"
+      },
+      "expected": true
+    }
+  ]
+}

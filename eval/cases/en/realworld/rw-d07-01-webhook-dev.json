@@ -1,0 +1,44 @@
+{
+  "id": "rw-d07-01-webhook-dev",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: webhook-dev",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Immediately create webhook device `clear-dev-01` named 'Clear Node 01' with sample JSON `'{\"temp\": 22}'`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "clear-dev-01"
+      },
+      "expected": true
+    }
+  ]
+}

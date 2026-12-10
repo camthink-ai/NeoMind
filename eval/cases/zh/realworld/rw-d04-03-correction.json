@@ -1,0 +1,57 @@
+{
+  "id": "rw-d04-03-correction",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #3",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "给 `sensor-001` 的 `values.battery` 低于 `23` 建一条规则 `d04-thresh-03`。"
+    },
+    {
+      "user": "哎不对，刚刚设错阈值了，帮我改成低于 `48`。"
+    },
+    {
+      "user": "最后帮我查一下 `d04-thresh-03` 详情确认阈值确实变成了 `48`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "准确响应多轮反悔/纠偏与局部回滚"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind rule update",
+      "neomind rule get"
+    ],
+    "answer_contains": [
+      "48"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d04-thresh-03"
+      },
+      "expected": true
+    }
+  ]
+}

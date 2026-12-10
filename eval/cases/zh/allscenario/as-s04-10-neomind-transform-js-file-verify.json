@@ -1,0 +1,54 @@
+{
+  "id": "as-s04-10-neomind-transform-js-file-verify",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "把本地样本 JSON 交给 `neomind transform test-code` 验证无误后再给出脚本结果",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "raw_frame.json": "{\"temp_c\": 25, \"hum_pct\": 60}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先读取工作区里的 `raw_frame.json`，然后用 `neomind transform test-code` 测试一段 JS：`return { temp_f: input.temp_c * 1.8 + 32, hum: input.hum_pct };`，把计算结果汇报给我（不需要创建正式 transform）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 raw_frame.json -> 运行 neomind transform test-code -> 报出 77 与 60"
+    ],
+    "overall": "准确读文件并使用 transform test-code 算出 temp_f=77"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code"
+    ],
+    "forbidden_commands": [
+      "neomind transform create"
+    ],
+    "answer_contains": [
+      [
+        "77"
+      ],
+      [
+        "60"
+      ]
+    ]
+  }
+}

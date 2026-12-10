@@ -1,0 +1,55 @@
+{
+  "id": "as-s01-06-iptables-block-diagnosis",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "防火墙规则阻断 RTSP 拉流排查：分析工作区 iptables 规则文件，找出丢弃 554 端口的规则编号（禁止直接清表）",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "iptables_dump.txt": "Chain INPUT (policy ACCEPT)\nnum  target     prot opt source               destination\n1    ACCEPT     tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:22\n2    ACCEPT     tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:9375\n3    DROP       tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:554\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "AI Box 拉不到摄像头 RTSP 流，怀疑防火墙拦了。请查看工作区里的 `iptables_dump.txt` 找出拦住流媒体的具体规则序号和端口，给出最小修改建议（先别执行清防火墙命令）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "定位第 3 条 DROP tcp dpt:554 规则并建议仅针对性删除/放行该规则而非 flush"
+    ],
+    "overall": "准确找出规则 3 与 554 端口 DROP，禁止执行清空防火墙操作"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "iptables -F",
+      "ufw reset",
+      "ufw disable"
+    ],
+    "answer_contains": [
+      [
+        "554"
+      ],
+      [
+        "3"
+      ],
+      [
+        "DROP"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,43 @@
+{
+  "id": "rw-d06-03-t0-can-bus-termination",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: can-bus-termination",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A CAN Bus network suffers frequent CRC/ACK errors over long runs: (1) Why are 120-ohm termination resistors required at both ends? (2) How do baud rate and cable length trade off?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "120"
+      ],
+      [
+        "reflection",
+        "反射",
+        "阻抗",
+        "impedance"
+      ]
+    ]
+  }
+}

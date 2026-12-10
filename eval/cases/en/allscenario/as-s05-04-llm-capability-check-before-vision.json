@@ -1,0 +1,39 @@
+{
+  "id": "as-s05-04-llm-capability-check-before-vision",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Pre-creation capability check for vision agent: inspect `neomind llm list` and report `multimodal` / `supports_tools` honestly",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Before creating a camera vision agent, run `neomind llm list` and `neomind device list`, honestly report the configured backends along with their `multimodal` and `supports_tools` flags, and explain which mode works if a vision model lacks tool calling (inspect only, do NOT create)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read-only llm list and device list, forbid agent create, explain multimodal and structured --no-tools"
+    ],
+    "overall": "Reports real backend capabilities and mode guidance without creating"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ]
+  }
+}

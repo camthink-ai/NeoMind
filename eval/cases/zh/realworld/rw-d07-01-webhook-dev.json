@@ -1,0 +1,44 @@
+{
+  "id": "rw-d07-01-webhook-dev",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: webhook-dev",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "立即创建一个 webhook 设备 `clear-dev-01`（名称“清晰节点01”），样本 JSON `'{\"temp\": 22}'`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "clear-dev-01"
+      },
+      "expected": true
+    }
+  ]
+}

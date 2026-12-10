@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-08-retail-pick-fridge-2",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: retail-pick-fridge-2",
+  "setup": {
+    "fixture": "scenario-retail"
+  },
+  "turns": [
+    {
+      "user": "List the 3 store refrigerators and their IDs first."
+    },
+    {
+      "user": "Create alert rule `fridge2-warm` on `fridge-2` for temperature > `6`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on fridge-2"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "fridge-2",
+      "fridge2-warm"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "fridge2-warm"
+      },
+      "expected": true
+    }
+  ]
+}

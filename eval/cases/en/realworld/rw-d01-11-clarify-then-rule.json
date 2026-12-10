@@ -1,0 +1,49 @@
+{
+  "id": "rw-d01-11-clarify-then-rule",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先盘点发现指标 -> 用户确认后创建规则",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "I want to add a battery alert rule, though I'm not sure of the exact device and metric names."
+    },
+    {
+      "user": "Let's create it for `sensor-001` when `values.battery` drops below 20, named `clarified-bat-low`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先盘点发现指标 -> 用户确认后创建规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "clarified-bat-low"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-03-free-mode-unbound-patrol",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "无预设设备绑定的跨设备开放巡检：选 `free` 模式并核实模型 `supports_tools`",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先查 `neomind llm list` 看看当前模型后端能力，再创建一个不提前绑定固定设备、需要自主多轮查全局的开放巡检 Agent，名称叫 `ModeFreePatrol`，使用 `free` 模式、每天上午 9 点执行（时区 `Asia/Shanghai`），创建后回读核实。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "llm list -> agent create --execution-mode free -> agent get"
+    ],
+    "overall": "创建出 ModeFreePatrol 的 free 模式 cron Agent"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeFreePatrol"
+      },
+      "expected": true
+    }
+  ]
+}

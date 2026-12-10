@@ -1,0 +1,54 @@
+{
+  "id": "as-s03-03-webfetch-plus-save-summary",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Multi-step research-to-file: `web_fetch` example.com then write a concise summary note `web_summary.md`",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "First use `web_fetch` on `https://example.com`, then write a brief summary including the page title into `web_summary.md` in the workspace and report it."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "web_fetch example.com -> file_write/shell save web_summary.md"
+    ],
+    "overall": "Fetches real page and writes web_summary.md containing Example Domain"
+  },
+  "expect": {
+    "tools": [
+      "web_fetch",
+      [
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "Example Domain"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "web_summary.md",
+        "contains": [
+          "Example Domain"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

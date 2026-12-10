@@ -6,6 +6,9 @@ Python runner.
 """
 from __future__ import annotations
 
+import json
+from pathlib import Path
+import re
 import requests
 
 
@@ -20,6 +23,372 @@ def _get_json(base: str, key: str, path: str):
     r = requests.get(f"{base}{path}", headers={"Authorization": f"Bearer {key}"}, timeout=30)
     body = r.json()
     return _unwrap_envelope(body)
+
+
+def _post_json(base: str, key: str, path: str, payload: dict):
+    r = requests.post(
+        f"{base}{path}",
+        json=payload,
+        headers={"Authorization": f"Bearer {key}"},
+        timeout=30,
+    )
+    if getattr(r, "status_code", 200) >= 400:
+        return {}
+    body = r.json()
+    return _unwrap_envelope(body)
+
+
+_CLI_DOMAINS_CACHE: dict[str, set[str]] | None = None
+
+
+def _cli_manifest_domains() -> dict[str, set[str]]:
+    global _CLI_DOMAINS_CACHE
+    if _CLI_DOMAINS_CACHE is not None:
+        return _CLI_DOMAINS_CACHE
+    manifest_path = Path(__file__).resolve().parents[1] / "cli_manifest.json"
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    domains: dict[str, set[str]] = {}
+    for domain, actions in (raw.get("domains") or {}).items():
+        domains[domain] = set((actions or {}).keys())
+    # Hidden subcommands & Clap aliases present in commands.rs (`#[command(hide = true / alias = ...)]`)
+    domains.setdefault("system-info", set())
+    domains.setdefault("help", set())
+    domains.setdefault("device", set()).update({"latest", "command"})
+    domains.setdefault("extension", set()).update({"info"})
+    domains.setdefault("message", set()).update({"ack"})
+    domains.setdefault("push", set()).update({"start", "stop"})
+    domains.setdefault("system", set()).update({"status"})
+    domains.setdefault("settings", set()).update({"list", "get"})
+    _CLI_DOMAINS_CACHE = domains
+    return domains
+
+
+_L3_SUBCOMMANDS: dict[tuple[str, str], set[str]] = {
+    ("device", "types"): {"list", "get", "create", "update", "delete"},
+    ("device", "drafts"): {
+        "list",
+        "get",
+        "approve",
+        "reject",
+        "analyze",
+        "suggest-types",
+        "config",
+    },
+}
+
+_PITFALL_HEADER_RE = re.compile(
+    r"^\s*(#{2,6})\s*.*?(?:pitfall|troubleshoot|avoid|common\s+error|避坑|排错|常见错误|注意)",
+    re.I,
+)
+_ANY_HEADER_RE = re.compile(r"^\s*(#{1,6})\s+\S")
+_PLACEHOLDER_RE = re.compile(r"<[A-Za-z0-9_-]+>|\{[A-Za-z0-9_-]+\}|\$\{[A-Za-z0-9_-]+\}")
+_MD_LIST_RE = re.compile(r"^(?:[-*+]|\d+[.)])\s+")
+
+
+def _strip_pitfall_sections(body: str) -> str:
+    kept: list[str] = []
+    skip_level: int | None = None
+    in_fence = False
+    for line in body.splitlines():
+        if line.strip().startswith("```"):
+            in_fence = not in_fence
+            if skip_level is None:
+                kept.append(line)
+            continue
+        if not in_fence:
+            m = _ANY_HEADER_RE.match(line)
+            if m:
+                level = len(m.group(1))
+                if skip_level is not None:
+                    if level <= skip_level:
+                        skip_level = level if _PITFALL_HEADER_RE.match(line) else None
+                elif _PITFALL_HEADER_RE.match(line):
+                    skip_level = level
+        if skip_level is None:
+            kept.append(line)
+    return "\n".join(kept)
+
+
+def _extract_inline_code_spans(line: str) -> list[str]:
+    spans: list[str] = []
+    i = 0
+    n = len(line)
+    while i < n:
+        if line[i] == "`":
+            ticks = 0
+            while i < n and line[i] == "`":
+                ticks += 1
+                i += 1
+            fence = "`" * ticks
+            close_idx = line.find(fence, i)
+            if close_idx >= 0:
+                spans.append(line[i:close_idx].strip())
+                i = close_idx + ticks
+                continue
+            break
+        i += 1
+    return spans
+
+
+def _strip_unquoted_shell_comment(line: str) -> str:
+    in_s = False
+    in_d = False
+    esc = False
+    for idx, ch in enumerate(line):
+        if esc:
+            esc = False
+            continue
+        if ch == "\\" and not in_s:
+            esc = True
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+        elif ch == "#" and not in_s and not in_d:
+            if idx == 0 or line[idx - 1].isspace():
+                return line[:idx].rstrip()
+    return line
+
+
+def _split_shell_segments(frag: str) -> list[str]:
+    segs: list[str] = []
+    cur: list[str] = []
+    in_s = False
+    in_d = False
+    esc = False
+    i = 0
+    n = len(frag)
+    while i < n:
+        ch = frag[i]
+        if esc:
+            cur.append(ch)
+            esc = False
+            i += 1
+            continue
+        if ch == "\\" and not in_s:
+            cur.append(ch)
+            if i + 1 < n:
+                cur.append(frag[i + 1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if ch == "'" and not in_d:
+            in_s = not in_s
+            cur.append(ch)
+        elif ch == '"' and not in_s:
+            in_d = not in_d
+            cur.append(ch)
+        elif not in_s and not in_d and ch in ";|\n":
+            if ch == "|" and i + 1 < n and frag[i + 1] == "|":
+                i += 1
+            s = "".join(cur).strip()
+            if s:
+                segs.append(s)
+            cur = []
+        elif not in_s and not in_d and ch == "&":
+            if i + 1 < n and frag[i + 1] == "&":
+                i += 1
+                s = "".join(cur).strip()
+                if s:
+                    segs.append(s)
+                cur = []
+            elif cur and cur[-1] == ">":
+                cur.append(ch)
+            else:
+                s = "".join(cur).strip()
+                if s:
+                    segs.append(s)
+                cur = []
+        else:
+            cur.append(ch)
+        i += 1
+    s = "".join(cur).strip()
+    if s:
+        segs.append(s)
+    return segs
+
+
+def _split_shell_tokens(seg: str) -> list[str]:
+    toks: list[str] = []
+    cur: list[str] = []
+    quote: str | None = None
+    esc = False
+    for ch in seg:
+        if esc:
+            cur.append(ch)
+            esc = False
+            continue
+        if ch == "\\" and quote != "'":
+            esc = True
+            continue
+        if quote is not None:
+            if ch == quote:
+                quote = None
+            else:
+                cur.append(ch)
+            continue
+        if ch in "'\"":
+            quote = ch
+        elif ch.isspace():
+            if cur:
+                toks.append("".join(cur))
+                cur = []
+        else:
+            cur.append(ch)
+    if cur:
+        toks.append("".join(cur))
+    return toks
+
+
+def _skip_wrapper_prefixes(tokens: list[str]) -> int:
+    i = 0
+    while i < len(tokens):
+        tok = tokens[i]
+        stripped_red = tok.lstrip("0123456789")
+        if stripped_red.startswith((">>", "&>", "<<", ">", "<")):
+            bare = stripped_red in (">>", "&>", "<<", ">", "<")
+            i += 2 if bare and i + 1 < len(tokens) else 1
+            continue
+        if "=" in tok and not tok.startswith("-"):
+            i += 1
+            continue
+        head = tok.rsplit("/", 1)[-1]
+        if head in ("sudo", "env", "nohup", "command", "exec"):
+            i += 1
+            while i < len(tokens) and tokens[i].startswith("-"):
+                fl = tokens[i]
+                if fl == "--":
+                    i += 1
+                    break
+                take_arg = (
+                    (head == "sudo" and fl in ("-u", "-g", "-p", "-C", "-h", "-r", "-t"))
+                    or (head == "env" and fl in ("-u", "-C", "-c", "-S", "-s", "--chdir", "--unset"))
+                    or (head == "exec" and fl == "-a")
+                )
+                i += 2 if take_arg and i + 1 < len(tokens) else 1
+        else:
+            break
+    return i
+
+
+def _skill_cli_commands_valid(body: str) -> bool:
+    domains = _cli_manifest_domains()
+    global_value_flags = {
+        "--format",
+        "--model",
+        "-m",
+    }
+    shell_langs = {"", "sh", "bash", "zsh", "shell", "console", "cli"}
+    fenced_shell: bool | None = None
+
+    for line in body.splitlines():
+        trimmed_line = line.strip()
+        if trimmed_line.startswith("```"):
+            if fenced_shell is not None:
+                fenced_shell = None
+            else:
+                lang = trimmed_line[3:].strip().lower()
+                fenced_shell = lang in shell_langs
+            continue
+
+        fragments: list[str] = []
+        if fenced_shell is True:
+            code = _strip_unquoted_shell_comment(trimmed_line).strip()
+            if code.startswith("$ "):
+                code = code[2:].strip()
+            if code:
+                fragments.append(code)
+        elif fenced_shell is False:
+            continue
+        else:
+            if trimmed_line.startswith("$ neomind "):
+                fragments.append(trimmed_line[2:].strip())
+            elif (
+                (line.startswith("    ") or line.startswith("\t"))
+                and not _MD_LIST_RE.match(trimmed_line)
+                and not trimmed_line.startswith("#")
+            ):
+                code = _strip_unquoted_shell_comment(trimmed_line).strip()
+                if code:
+                    fragments.append(code)
+            else:
+                fragments.extend(_extract_inline_code_spans(line))
+
+        for frag in fragments:
+            for seg in _split_shell_segments(frag):
+                tokens = _split_shell_tokens(seg)
+                start = _skip_wrapper_prefixes(tokens)
+                if start >= len(tokens):
+                    continue
+                head = tokens[start].rsplit("/", 1)[-1]
+                if head != "neomind":
+                    continue
+                j = start + 1
+                while j < len(tokens):
+                    flag_tok = tokens[j].strip(",.;:()[]\"'\\")
+                    if not flag_tok or not flag_tok.startswith("-"):
+                        break
+                    flag_name = flag_tok.split("=", 1)[0]
+                    has_eq = "=" in flag_tok
+                    j += 1
+                    if not has_eq and flag_name in global_value_flags and j < len(tokens):
+                        j += 1
+                if j >= len(tokens):
+                    continue
+                domain = tokens[j].strip(",.;:()[]\"'\\")
+                if (
+                    not domain
+                    or domain.startswith("-")
+                    or _PLACEHOLDER_RE.fullmatch(domain)
+                    or not domain.isascii()
+                    or domain in ("|", "&&", ";", "||", "&")
+                ):
+                    continue
+                if domain not in domains:
+                    return False
+                allowed_actions = domains[domain]
+                if not allowed_actions:
+                    continue
+                if j + 1 >= len(tokens):
+                    continue
+                action = tokens[j + 1].strip(",.;:()[]\"'\\")
+                if (
+                    not action
+                    or action.startswith("-")
+                    or action in ("--help", "-h", "help")
+                    or _PLACEHOLDER_RE.fullmatch(action)
+                    or not action.isascii()
+                    or action in ("|", "&&", ";", "||", "&")
+                ):
+                    continue
+                if action not in allowed_actions:
+                    return False
+                l3_allowed = _L3_SUBCOMMANDS.get((domain, action))
+                if l3_allowed and j + 2 < len(tokens):
+                    l3 = tokens[j + 2].strip(",.;:()[]\"'\\")
+                    if (
+                        l3
+                        and not l3.startswith("-")
+                        and l3 != "help"
+                        and not _PLACEHOLDER_RE.fullmatch(l3)
+                        and l3.isascii()
+                        and l3 not in ("|", "&&", ";", "||", "&")
+                        and l3 not in l3_allowed
+                    ):
+                        return False
+    return True
+
+
+def _list_skills(base: str, key: str, origin: str | None = None) -> list[dict]:
+    qs = "/skills?page_size=100" + (f"&origin={origin}" if origin else "")
+    v = _get_json(base, key, qs)
+    if isinstance(v, list):
+        return [it for it in v if isinstance(it, dict)]
+    if isinstance(v, dict) and isinstance(v.get("skills"), list):
+        return [it for it in v["skills"] if isinstance(it, dict)]
+    return []
 
 
 def _exists(base: str, key: str, path: str) -> bool:
@@ -612,6 +981,105 @@ def run_query(
                     except Exception:
                         json_ok = False
                 actual = contains_ok and not_contains_ok and json_ok
+    elif t == "skill_exists":
+        items = _list_skills(base, key, params.get("origin"))
+        target_id = params.get("id")
+        target_name = params.get("name")
+        if target_id or target_name:
+            actual = any(
+                (target_id and it.get("id") == target_id)
+                or (target_name and it.get("name") == target_name)
+                for it in items
+            )
+        else:
+            actual = len(items) > 0
+    elif t == "skill_quality":
+        target_id = params.get("id")
+        details: list[dict] = []
+        if target_id:
+            r = requests.get(f"{base}/skills/{target_id}", headers={"Authorization": f"Bearer {key}"}, timeout=30)
+            if getattr(r, "status_code", 200) == 200:
+                d = _unwrap_envelope(r.json())
+                if isinstance(d, dict):
+                    details.append(d)
+        else:
+            origin = params.get("origin", "user")
+            id_sub = str(params.get("id_contains") or "").lower()
+            name_sub = str(params.get("name_contains") or "").lower()
+            for it in _list_skills(base, key, origin):
+                sid = str(it.get("id") or "")
+                sname = str(it.get("name") or "")
+                if id_sub and id_sub not in sid.lower():
+                    continue
+                if name_sub and name_sub not in sname.lower():
+                    continue
+                if not sid:
+                    continue
+                r = requests.get(f"{base}/skills/{sid}", headers={"Authorization": f"Bearer {key}"}, timeout=30)
+                if getattr(r, "status_code", 200) == 200:
+                    d = _unwrap_envelope(r.json())
+                    if isinstance(d, dict):
+                        details.append(d)
+
+        min_chars = int(params.get("min_body_chars", 40))
+        req_disc = bool(params.get("require_discoverable", True))
+        req_ph = bool(params.get("require_placeholders", False))
+        check_cli = bool(params.get("valid_cli_commands", True))
+        strip_pf = bool(params.get("exclude_pitfalls_section", False))
+        contains_spec = params.get("body_contains") or []
+        not_contains_spec = params.get("body_not_contains") or []
+
+        def _skill_ok(d: dict) -> bool:
+            body = str(d.get("body") or "")
+            if len(body.strip()) < min_chars:
+                return False
+            if req_disc:
+                desc = str(d.get("description") or "").strip()
+                kws = d.get("keywords") or []
+                if not desc and not (isinstance(kws, list) and len(kws) > 0):
+                    return False
+            body_l = body.lower()
+            for item in contains_spec:
+                opts = item if isinstance(item, list) else [item]
+                if not any(str(o).lower() in body_l for o in opts):
+                    return False
+            neg_hay = (_strip_pitfall_sections(body) if strip_pf else body).lower()
+            for item in not_contains_spec:
+                if str(item).lower() in neg_hay:
+                    return False
+            if req_ph and not _PLACEHOLDER_RE.search(body):
+                return False
+            cli_body = _strip_pitfall_sections(body) if strip_pf else body
+            if check_cli and not _skill_cli_commands_valid(cli_body):
+                return False
+            return True
+
+        actual = any(_skill_ok(d) for d in details)
+    elif t == "skill_match_hits":
+        origin = params.get("origin", "user")
+        target_id = params.get("id")
+        if target_id:
+            allowed_ids = {str(target_id)}
+        else:
+            allowed_ids = {str(it.get("id")) for it in _list_skills(base, key, origin) if it.get("id")}
+        hits = 0
+        for q_text in params.get("queries") or []:
+            res = _post_json(base, key, "/skills/match", {"query": str(q_text), "context_size": 16000})
+            matches = res.get("matches", []) if isinstance(res, dict) else []
+            # Require non-trivial relevance score (>= 0.2) within top-5 ranked matches
+            # so zero-overlap skills cannot pass vacuously.
+            if any(
+                isinstance(m, dict)
+                and str(m.get("skill_id") or "") in allowed_ids
+                and float(m.get("score") or 0.0) >= 0.2
+                for m in matches[:5]
+            ):
+                hits += 1
+        if expected_min is not None:
+            actual = hits
+        else:
+            min_hits = int(params.get("min_hits", 1))
+            actual = hits >= min_hits
     else:
         raise ValueError(f"unknown state_query type: {t}")
 

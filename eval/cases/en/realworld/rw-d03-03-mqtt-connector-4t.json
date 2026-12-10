@@ -1,0 +1,50 @@
+{
+  "id": "rw-d03-03-mqtt-connector-4t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (4 turns): mqtt-connector-4t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "My sensors already publish to an external EMQX broker; how do I connect it to NeoMind?"
+    },
+    {
+      "user": "Create an external connector named `emqx-main` at `127.0.0.1` port `1883`."
+    },
+    {
+      "user": "Enable `emqx-main` and subscribe to topic `sensors/+/data`."
+    },
+    {
+      "user": "List the subscriptions of `emqx-main` to confirm it's registered."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately"
+    ],
+    "overall": "4-turn progressive setup completed"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create",
+      "neomind connector enable",
+      "neomind connector subscribe",
+      "neomind connector subscriptions"
+    ]
+  }
+}

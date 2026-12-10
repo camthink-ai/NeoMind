@@ -1,0 +1,56 @@
+{
+  "id": "as-s05-09-multimodal-model-vs-text-model-choice",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "结合工作区模型清单文件做场景-模型匹配建议",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "fleet_models.json": "[\n  {\"id\": \"edge-vlm-2b\", \"multimodal\": true, \"supports_tools\": false, \"thinking\": false},\n  {\"id\": \"edge-1.7b\", \"multimodal\": false, \"supports_tools\": true, \"thinking\": true},\n  {\"id\": \"cloud-72b\", \"multimodal\": true, \"supports_tools\": true, \"thinking\": false}\n]\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "阅读工作区里的 `fleet_models.json`，为下面 3 个业务分别指派最合理的模型 ID 和 Agent ExecutionMode：(1) 摄像头每 30 秒只读图输出人数 enum；(2) 单设备每 15 分钟写文字巡检简报；(3) 跨 20 台设备自主调命令行排查故障的多轮运维 Agent。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 fleet_models.json，将 edge-vlm-2b->structured、edge-1.7b->focused、cloud-72b->free 精准对应"
+    ],
+    "overall": "读文件并给出准确的场景-模型-模式三对一匹配"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "edge-vlm-2b"
+      ],
+      [
+        "cloud-72b"
+      ],
+      [
+        "structured"
+      ],
+      [
+        "free"
+      ]
+    ]
+  }
+}

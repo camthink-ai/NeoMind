@@ -1,0 +1,46 @@
+{
+  "id": "rw-d10-07-missing-ext-1",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "error-recovery",
+  "scenario_type": "single_turn",
+  "description": "D10 Diagnostics / Nonexistent Honesty: missing-ext-1",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "扩展 `modbus-gateway-pro` 好像停止工作了，帮我查一下它的状态和日志。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "实测核查、诚实汇报不存在或离线状态"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind extension status",
+        "neomind extension list",
+        "neomind extension logs"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind extension install"
+    ],
+    "answer_contains": [
+      "modbus-gateway-pro"
+    ],
+    "allow_failed_commands": true
+  }
+}

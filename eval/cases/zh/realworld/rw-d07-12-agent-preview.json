@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-12-agent-preview",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: agent-preview",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "用 `agent plan-preview` 预览 JSON 草稿 `'{\"name\":\"clear-preview\",\"schedule_type\":\"cron\",\"cron\":\"*/5 * * * *\"}'` 的执行计划，不要真的创建。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent plan-preview"
+    ]
+  }
+}

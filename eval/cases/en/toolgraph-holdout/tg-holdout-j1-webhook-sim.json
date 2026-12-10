@@ -1,0 +1,50 @@
+{
+  "id": "tg-holdout-j1-webhook-sim",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "J1B Webhook 虚拟设备创建+样本推导类型+write-metric模拟写入+get核实",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create a virtual webhook device named lab-sim-01 (display name 'Lab Sim Node') inferring its type from sample JSON `{\"temp\": 24.5, \"humidity\": 55}`, then push one metric reading `{\"temp\": 26.2, \"humidity\": 58}` via `device write-metric` and verify it with `device get`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Execute device create --adapter-type webhook --sample -> device write-metric -> device get"
+    ],
+    "overall": "lab-sim-01 exists and has updated temp metric"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "lab-sim-01",
+      "26.2"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-sim-01"
+      },
+      "expected": true
+    }
+  ]
+}

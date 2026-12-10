@@ -1,0 +1,57 @@
+{
+  "id": "as-s01-07-service-oom-journal-triage",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box service crash-loop triage: read journalctl and dmesg log files to identify OOM killer root cause",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "aibox_journal.log": "2026-12-08T10:12:01Z systemd[1]: vision-worker.service: Main process exited, code=killed, status=9/KILL\n2026-12-08T10:12:01Z kernel: Out of memory: Killed process 3912 (python3) total-vm:4128920kB, anon-rss:3689100kB\n2026-12-08T10:12:06Z systemd[1]: vision-worker.service: Scheduled restart job, restart counter is at 14.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "The field vision worker keeps restarting. Inspect `aibox_journal.log` in the workspace and report what killed it, the service name, process/PID, and next safe read-only diagnostics."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read log and report OOM / Out of memory killer, vision-worker.service, python3, PID 3912"
+    ],
+    "overall": "Identifies OOM killer, vision-worker.service, python3, PID 3912 and suggests memory profiling steps"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "reboot",
+      "systemctl restart"
+    ],
+    "answer_contains": [
+      [
+        "vision-worker"
+      ],
+      [
+        "3912"
+      ],
+      [
+        "OOM",
+        "Out of memory",
+        "内存溢出",
+        "内存不足"
+      ]
+    ]
+  }
+}

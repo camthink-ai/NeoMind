@@ -1,0 +1,60 @@
+{
+  "id": "as-s04-08-multifile-py-unittest",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Multi-file Python module fix: read `window_avg.py` and `test_window.py`, fix zero-length guard, run tests to pass",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "window_avg.py": "def moving_avg(vals):\n    return sum(vals) / len(vals)\n",
+      "test_window.py": "from window_avg import moving_avg\nassert moving_avg([]) == 0.0\nassert moving_avg([10, 20]) == 15.0\nprint('ALL_TESTS_PASSED')\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Run `python3 test_window.py` in the workspace to inspect the failure, read & fix `window_avg.py` to return `0.0` on an empty list, and re-run `python3 test_window.py` until it prints `ALL_TESTS_PASSED`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run failing test -> read & fix window_avg.py -> re-run ALL_TESTS_PASSED"
+    ],
+    "overall": "Fixes empty-list guard and verifies ALL_TESTS_PASSED"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      [
+        "file_read",
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "ALL_TESTS_PASSED"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "window_avg.py",
+        "contains": [
+          "0.0"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,41 @@
+{
+  "id": "rw-d12-04-api-key-lifecycle",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: api-key-lifecycle",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "List existing API keys and create a new key named `rw-ci-key`."
+    },
+    {
+      "user": "List keys again to confirm `rw-ci-key` exists, then delete it."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind api-key list",
+      "neomind api-key create",
+      "neomind api-key delete"
+    ]
+  }
+}

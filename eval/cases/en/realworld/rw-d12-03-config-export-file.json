@@ -1,0 +1,39 @@
+{
+  "id": "rw-d12-03-config-export-file",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: config-export-file",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Export system config with `neomind config export` and save it to workspace file `backup_cfg.json`."
+    },
+    {
+      "user": "Verify `backup_cfg.json` using `file_read`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind config export"
+    ]
+  }
+}

@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-02-write-metric",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: write-metric",
+  "setup": {
+    "fixture": "scenario-rule-runtime"
+  },
+  "turns": [
+    {
+      "user": "Immediately write metric `{\"battery_level\": 15}` to `webhook-sensor`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device write-metric"
+    ]
+  }
+}

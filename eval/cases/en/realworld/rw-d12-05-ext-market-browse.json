@@ -1,0 +1,40 @@
+{
+  "id": "rw-d12-05-ext-market-browse",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "extension-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: ext-market-browse",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Search the extension marketplace (`extension market-list`) and local commands (`extension commands --search`) for weather extensions."
+    },
+    {
+      "user": "Summarize what was found without installing."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind extension market-list",
+      "neomind extension commands"
+    ]
+  }
+}

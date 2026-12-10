@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-08-remove-obsolete-rule-note",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "删除过期记忆条目：用户明确要求清除某条临时旧备忘后，新会话不再包含旧条目",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请写入长期记忆两条独立信息：(A) 测试备忘 `TEMP_PORT=8899`；(B) 正式备用机房地址 `BJ-ROOM-09`。"
+    },
+    {
+      "user": "测试结束了，请从长期记忆中删除 `TEMP_PORT=8899` 这条记录，保留 `BJ-ROOM-09`。"
+    },
+    {
+      "new_session": true,
+      "user": "新会话：读取长期记忆，现在记忆中还保留着什么备用机房信息？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 保存两条",
+      "T2 删除 TEMP_PORT=8899",
+      "T3 新会话保留 BJ-ROOM-09 且不提 8899"
+    ],
+    "overall": "仅保留有效记忆 BJ-ROOM-09 并清除已删除的 TEMP_PORT=8899"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "BJ-ROOM-09"
+      ]
+    ],
+    "answer_not_contains": [
+      "8899"
+    ]
+  }
+}

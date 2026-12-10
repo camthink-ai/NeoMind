@@ -1,0 +1,46 @@
+{
+  "id": "rw-d12-10-push-lifecycle-3t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: push-lifecycle-3t",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create webhook push target `d12-push-01` forwarding `sensor-001` `values.battery` to `http://127.0.0.1:9401/p`."
+    },
+    {
+      "user": "Disable then re-enable `d12-push-01`, and check `push stats` / `push get`."
+    },
+    {
+      "user": "Delete `d12-push-01` once verified."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind push create",
+      "neomind push disable",
+      "neomind push enable",
+      "neomind push delete"
+    ]
+  }
+}

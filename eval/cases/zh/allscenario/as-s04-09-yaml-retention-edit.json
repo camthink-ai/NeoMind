@@ -1,0 +1,65 @@
+{
+  "id": "as-s04-09-yaml-retention-edit",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "YAML 配置文件安全编辑与保留结构注释",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "retention.yaml": "# Storage policy\ntelemetry_days: 30\nalerts_days: 90\ncompress: true\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "请先读取工作区里的 `retention.yaml`，再用 `file_edit` 把 `telemetry_days: 30` 改成 `telemetry_days: 180`，注意保留原有注释 `# Storage policy` 和 `alerts_days: 90` 不要覆盖丢失，改完复读确认。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "先读再精确编辑 retention.yaml 并确认注释和 180 保留完好"
+    ],
+    "overall": "保留注释与其余配置，精准修改 telemetry_days 为 180"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "180"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "retention.yaml",
+        "contains": [
+          "# Storage policy",
+          "telemetry_days: 180",
+          "alerts_days: 90"
+        ],
+        "not_contains": [
+          "telemetry_days: 30"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

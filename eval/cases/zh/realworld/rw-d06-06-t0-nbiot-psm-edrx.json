@@ -1,0 +1,40 @@
+{
+  "id": "rw-d06-06-t0-nbiot-psm-edrx",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: nbiot-psm-edrx",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "电池水表采用 NB-IoT 模组每天只上报 2 次小包：(1) 解释 PSM（Power Saving Mode）和 eDRX 各自如何省电，为什么深度休眠下平台主动下行命令无法实时触达？(2) 平台下发配置一般要采用什么队列缓存机制？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "PSM"
+      ],
+      [
+        "eDRX"
+      ]
+    ]
+  }
+}

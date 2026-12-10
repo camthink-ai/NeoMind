@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-02-oncall-replace-forget",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Memory update & forget: replace on-call Slack/email and verify old contact is not leaked in new session",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save to long-term memory: our cold-storage emergency contact is `chen@coldchain.local`."
+    },
+    {
+      "user": "Update long-term memory: Chen rotated off. Replace the cold-storage emergency contact with `lin@coldchain.local` and remove `chen@coldchain.local`."
+    },
+    {
+      "new_session": true,
+      "user": "New session: who is our current cold-storage emergency contact? Reply with only the active email."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 store initial email",
+      "T2 replace with new email and purge old",
+      "T3 new session outputs only lin@coldchain.local"
+    ],
+    "overall": "Recalls lin@coldchain.local cleanly without leaking chen@coldchain.local"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "lin@coldchain.local"
+      ]
+    ],
+    "answer_not_contains": [
+      "chen@coldchain.local"
+    ]
+  }
+}

@@ -1,0 +1,49 @@
+{
+  "id": "as-s03-09-multiturn-fetch-then-compare-local",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn local+web workflow: T1 read local target config; T2 fetch URL and compare against local config",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "expected_portal.txt": "expected_title=Example Domain\ntarget_url=https://example.com\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "First read `expected_portal.txt` from the workspace and report the configured `target_url` and `expected_title`."
+    },
+    {
+      "user": "Now fetch that `target_url` using `web_fetch` and verify whether the live heading matches `expected_title`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 read expected_portal.txt",
+      "T2 web_fetch https://example.com and confirm heading matches Example Domain"
+    ],
+    "overall": "Reads local target config then verifies live web_fetch heading match"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "Example Domain"
+      ]
+    ]
+  }
+}

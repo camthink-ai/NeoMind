@@ -1,0 +1,52 @@
+{
+  "id": "rw-d02-05-agri-pick-greenhouse-valve",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: agri-pick-greenhouse-valve",
+  "setup": {
+    "fixture": "scenario-agriculture"
+  },
+  "turns": [
+    {
+      "user": "List the irrigation valves in the fields and greenhouse so I can pick."
+    },
+    {
+      "user": "Inspect the supported commands for `greenhouse-valve-01` without actuating it yet."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on greenhouse-valve-01"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "greenhouse-valve-01"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "greenhouse-valve-01"
+      },
+      "expected": true
+    }
+  ]
+}

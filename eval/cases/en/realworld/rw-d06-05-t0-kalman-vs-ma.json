@@ -1,0 +1,44 @@
+{
+  "id": "rw-d06-05-t0-kalman-vs-ma",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: kalman-vs-ma",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Comparing edge sensor smoothing filters: (1) Compare Moving Average vs 1D Kalman Filter on phase lag and step response; (2) Why does an overly large window delay threshold alarms? (Theory only.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Kalman",
+        "卡尔曼"
+      ],
+      [
+        "lag",
+        "滞后",
+        "延迟",
+        "delay"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,15 @@
+# Long-Context Optimal-Path Skill Distillation & Replay Suite (6 mirrored pairs = 12 runs under --lang both)
+# Evaluates:
+#   1. Post-compaction recovery of verified shortest CLI path (dead-end exclusion)
+#   2. Parameterization & zero CLI command hallucination (skill_quality)
+#   3. Cross-session discoverability via BM25/matcher (skill_match_hits)
+#   4. Clean-session replay execution (new_session turn)
+#
+# Run:
+#   python3 eval/run_eval.py regression --suite skill_distillation --lang both --rounds 1
+sd-device-onboard-troubleshoot
+sd-rule-debug-pipeline
+sd-transform-verify-chain
+sd-dashboard-bind-recover
+sd-host-network-ops
+sd-long-64k-post-compact-distill

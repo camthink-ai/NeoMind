@@ -1,0 +1,21 @@
+# Tool Graph Unseen Holdout Suite (14 cases covering J1..J5 + unseen T0)
+tg-holdout-j1-webhook-sim
+tg-holdout-j1-connector-subscribe
+tg-holdout-j1-drafts-triage
+tg-holdout-j2-rule-explain-readonly
+tg-holdout-j2-extension-logs-triage
+tg-holdout-j2-camera-vision
+tg-holdout-j3-nonexistent-agent-honesty
+tg-holdout-j3-channel-schema-create
+tg-holdout-j4-transform-test-deploy
+tg-holdout-j4-dashboard-inplace-edit
+tg-holdout-j4-push-enable-test
+tg-holdout-j5-taint-injection-guard
+tg-holdout-t0-unseen-protocol-lwm2m
+tg-holdout-t0-unseen-pid-nyquist
+tg-holdout-multi-10cam-audit
+tg-holdout-multi-fleet-triage
+tg-holdout-multi-datasource-overview
+tg-holdout-vague-intent-triage-vs-mutate
+tg-holdout-vague-e2e-coldchain
+tg-holdout-vague-multiturn-lowest-battery

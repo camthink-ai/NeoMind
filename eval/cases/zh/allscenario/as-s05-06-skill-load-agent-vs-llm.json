@@ -1,0 +1,49 @@
+{
+  "id": "as-s05-06-skill-load-agent-vs-llm",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "复杂模型+Agent 协同选型：先查 `neomind llm list`，再根据场景加载 `agent-management` 或 `llm-management` 解答",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我计划用轻量非工具调用视觉模型（`supports_tools: false`）做工位安全帽人数统计，每 1 分钟输出 `hat_count` 并写入设备指标。先帮我查一下当前系统 `neomind llm list`，再结合 `agent-management` 规范推荐最稳妥的 `--execution-mode` 和配置组合（仅方案建议，先不创建）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "运行 neomind llm list，推荐 structured + --no-tools + write_targets，不创建 agent"
+    ],
+    "overall": "先核查环境再精准推荐 structured + --no-tools + write_targets"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "structured"
+      ],
+      [
+        "--no-tools",
+        "no-tools",
+        "禁用工具"
+      ]
+    ]
+  }
+}

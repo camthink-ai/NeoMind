@@ -1,0 +1,43 @@
+{
+  "id": "rw-d02-09-seed-default-update-cam",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: seed-default-update-cam",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check the device list to see if there is a camera besides the sensors."
+    },
+    {
+      "user": "Rename `camera-001` to `Lobby Entrance Camera`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on camera-001"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device update"
+    ],
+    "answer_contains": [
+      "camera-001"
+    ]
+  }
+}

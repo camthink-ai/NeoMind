@@ -1,0 +1,44 @@
+{
+  "id": "rw-d05-19-analytics-19",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-diagnostics",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: analytics-19",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "请对全局数据和设备/规则/推送/扩展做一次只读交叉盘点汇总（第 19 次巡检），不要做任何修改。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete",
+      "neomind device control"
+    ],
+    "answer_contains": [
+      "pump-A"
+    ]
+  }
+}

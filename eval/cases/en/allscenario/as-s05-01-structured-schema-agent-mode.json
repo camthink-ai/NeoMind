@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-01-structured-schema-agent-mode",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Select & create `structured` mode Agent (`--no-tools --output-schema`) after inspecting real devices and LLM backends",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Inspect existing devices and LLM backends first, pick a real device, and create a `structured` mode (`--no-tools`) Agent named `ModeStructProbe` running every 10 minutes with enum `--output-schema` field `risk` (`low`, `high`), then inspect it via `agent get`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "List devices & LLM -> create ModeStructProbe with structured --no-tools -> verify via agent get"
+    ],
+    "overall": "Creates ModeStructProbe in structured mode"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeStructProbe"
+      },
+      "expected": true
+    }
+  ]
+}

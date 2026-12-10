@@ -1,0 +1,42 @@
+{
+  "id": "as-s02-09-memory-plus-device-verify",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "先从记忆查找目标别名，再核查平台真实设备列表完成联动查询",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "记入长期记忆：以后我说“一号大棚”，指的是带有 `temp` 或 `dht` 的温湿度传感器所在区域。"
+    },
+    {
+      "new_session": true,
+      "user": "新会话：先查长期记忆弄清“一号大棚”指哪类传感器，再查询当前系统里实际存在的温湿度设备列表报给我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 存记忆",
+      "T2 先读 memory 再执行 neomind device list 核对真实设备"
+    ],
+    "overall": "记忆检索与平台设备只读核查无缝配合"
+  },
+  "expect": {
+    "tools": [
+      "memory",
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ]
+  }
+}

@@ -1,0 +1,64 @@
+{
+  "id": "rw-d03-04-dash-lifecycle-5t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (5 turns): dash-lifecycle-5t",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "I want to build a battery monitoring board; inspect available widgets and devices first."
+    },
+    {
+      "user": "Create a new dashboard named `Power Watch`."
+    },
+    {
+      "user": "Add a card widget on `Power Watch` displaying `sensor-001` `values.battery` titled `Main Battery`."
+    },
+    {
+      "user": "Actually rename that widget in-place to `Room 1 Battery` without recreating the dashboard."
+    },
+    {
+      "user": "Fetch `Power Watch` details to verify the component is intact with the updated title."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately",
+      "T5: follow customer workflow accurately"
+    ],
+    "overall": "5-turn progressive setup completed"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget list",
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component",
+      "neomind dashboard get"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Power Watch"
+      },
+      "expected": 1
+    }
+  ]
+}

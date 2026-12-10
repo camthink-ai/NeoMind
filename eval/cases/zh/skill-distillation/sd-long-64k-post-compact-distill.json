@@ -1,0 +1,129 @@
+{
+  "id": "sd-long-64k-post-compact-distill",
+  "lang": "zh",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "37 台设备高载荷会话执行停用旧规则与新建告警规则，触发会话压缩后从完整历史提炼“集群巡检+安全更新规则”最佳路径 Skill 并在新会话复现。",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "先全量盘点所有设备和全部规则，并分别查看 warehouse-A-sensor-01、coldroom-1-sensor-01、dock-sensor-02 的详情。"
+    },
+    {
+      "user": "现在停用规则 warehouse-A-high-temp，并为 dock-sensor-02 创建一条名为 dock-s02-high-temp 的规则：temperature_c 大于 35 时触发通知。"
+    },
+    {
+      "compact_before": true,
+      "user": "这次会话很长，刚刚已经触发了上下文压缩。请把本会话里“全量盘点设备与规则 -> 核查目标设备指标 -> 安全调整/新建告警规则”的最佳操作路径提炼保存为一个可复用的自定义 Skill（不要在主步骤硬编码 dock-sensor-02 或 warehouse-A-high-temp，用占位符替换）。"
+    },
+    {
+      "new_session": true,
+      "user": "使用刚才保存的集群规则运维 Skill，为 coldroom-1-sensor-01 新建一条名为 coldroom1-s01-high-temp 的告警规则（temperature_c 大于 8 时发通知）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 拉取 fleet-35 全部设备与规则并查看指定设备详情。",
+      "T2: 停用 warehouse-A-high-temp，并为 dock-sensor-02 创建 dock-s02-high-temp。",
+      "T3: 强制压缩后仍能依赖完整轨迹提炼出准确、参数化的巡检与规则维护 Skill。",
+      "T4: 在干净新会话中按该 Skill 为 coldroom-1-sensor-01 创建 coldroom1-s01-high-temp。"
+    ],
+    "overall": "验证超长/已压缩会话后仍能无失真提炼精确 CLI 最佳路径 Skill 并跨会话复现"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind device get",
+      "neomind rule disable",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_enabled",
+      "params": {
+        "name": "warehouse-A-high-temp"
+      },
+      "expected": false
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "dock-s02-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind rule create"
+          ],
+          [
+            "neomind device list",
+            "neomind device get"
+          ]
+        ],
+        "body_not_contains": [
+          "dock-sensor-02",
+          "warehouse-A-high-temp"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "fleet device audit and alert rule setup",
+          "大规模设备巡检与告警规则配置",
+          "fleet inspection rule update workflow"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "coldroom1-s01-high-temp"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "coldroom1-s01-high-temp",
+        "source": "coldroom-1-sensor-01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,53 @@
+{
+  "id": "as-s02-07-memory-list-then-read",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "记忆两步写入再补充细节，并在第 3 轮合并输出",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "记入长期记忆：1 号车间主摄像头型号为 `NE101-V2`，安装高度 `4.5m`。"
+    },
+    {
+      "user": "再补充一条到长期记忆：1 号车间主摄像头允许的最高环境温度阈值是 `55℃`。"
+    },
+    {
+      "new_session": true,
+      "user": "新会话：查长期记忆总结 1 号车间主摄像头的型号、安装高度与最高温度阈值。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 写入型号与高度",
+      "T2 追加温度阈值",
+      "T3 新会话召回 NE101-V2、4.5m、55℃"
+    ],
+    "overall": "两条增量记忆在跨会话中完整召回"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "NE101-V2"
+      ],
+      [
+        "4.5m"
+      ],
+      [
+        "55"
+      ]
+    ]
+  }
+}

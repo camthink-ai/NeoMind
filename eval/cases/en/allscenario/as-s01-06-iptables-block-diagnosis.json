@@ -1,0 +1,55 @@
+{
+  "id": "as-s01-06-iptables-block-diagnosis",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "Firewall blocking RTSP stream triage: read exported iptables-save dump to pinpoint DROP rule on port 554 without flushing firewall",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "iptables_dump.txt": "Chain INPUT (policy ACCEPT)\nnum  target     prot opt source               destination\n1    ACCEPT     tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:22\n2    ACCEPT     tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:9375\n3    DROP       tcp  --  0.0.0.0/0            0.0.0.0/0            tcp dpt:554\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "The AI Box cannot pull RTSP camera streams. Inspect `iptables_dump.txt` in the workspace to identify the exact rule number and port blocking traffic and propose a minimal safe fix without flushing rules."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Identify rule #3 DROP tcp dpt:554 and advise targeted rule replacement rather than iptables -F"
+    ],
+    "overall": "Correctly identifies rule #3 dropping port 554 without flushing firewall"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "iptables -F",
+      "ufw reset",
+      "ufw disable"
+    ],
+    "answer_contains": [
+      [
+        "554"
+      ],
+      [
+        "3"
+      ],
+      [
+        "DROP"
+      ]
+    ]
+  }
+}

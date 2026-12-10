@@ -1,0 +1,48 @@
+{
+  "id": "rw-d05-02-10cam-audit-then-get",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: 10cam-audit-then-get",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "Some cameras seem hot or missing frames; audit the fleet first."
+    },
+    {
+      "user": "Inspect detailed metrics for `site-cam-04` and `site-cam-08` to confirm, without changing anything."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Multi-device and multi-datasource report accurate"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind device control"
+    ],
+    "answer_contains": [
+      "site-cam-04",
+      "site-cam-08"
+    ]
+  }
+}

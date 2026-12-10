@@ -1,0 +1,40 @@
+{
+  "id": "rw-d01-18-clarify-then-agent",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先核查 LLM 与 agent -> 再按确认要求创建",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Show me what LLM backends and agents are configured right now."
+    },
+    {
+      "user": "Use an existing backend to create an agent named `clarified-patrol` that summarizes device battery levels on schedule."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先核查 LLM 与 agent -> 再按确认要求创建"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind agent create"
+    ]
+  }
+}

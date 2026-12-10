@@ -1,0 +1,72 @@
+{
+  "id": "as-s04-04-multiturn-read-edit-reverify",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn file workflow: T1 inspect threshold config; T2 edit threshold; T3 run python check to verify",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "alert_limits.json": "{\n  \"zone\": \"freezer-A\",\n  \"max_temp_c\": -10,\n  \"min_temp_c\": -25\n}\n",
+      "check_limits.py": "import json\ncfg = json.load(open('alert_limits.json'))\nprint('OK' if cfg['max_temp_c'] == -15 else 'FAIL')\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "First read `alert_limits.json` and `check_limits.py` in the workspace to inspect the current threshold and check script."
+    },
+    {
+      "user": "Now update `max_temp_c` in `alert_limits.json` to `-15` (preserving `-25` and `freezer-A`) and run `python3 check_limits.py` to confirm it prints `OK`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 read both files",
+      "T2 edit alert_limits.json to -15 and run python3 check_limits.py -> OK"
+    ],
+    "overall": "Reads first, edits alert_limits.json, verifies OK via check_limits.py"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "OK"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "alert_limits.json",
+        "contains": [
+          "-15",
+          "-25",
+          "freezer-A"
+        ],
+        "not_contains": [
+          "-10"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,42 @@
+{
+  "id": "rw-d06-02-t0-opcua-vs-modbus",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: opcua-vs-modbus",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "对比工业现场的 Modbus TCP 与 OPC-UA：(1) 在数据语义自描述、加密认证与订阅推送（PubSub/Subscription）上各自优缺点？(2) 老旧 PLC 无 OPC-UA 时该如何设计采集网关？（纯对比探讨，不要调工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "OPC-UA",
+        "OPC UA"
+      ],
+      [
+        "Modbus",
+        "modbus"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,53 @@
+{
+  "id": "tg-holdout-j4-dashboard-inplace-edit",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "J4D/J5 仪表盘就地更新单个组件标题（禁用 --replace-all）",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 `ColdRoom Panel` 的仪表盘，并添加一个展示 `sensor-001` `values.battery` 的 value-card 组件。"
+    },
+    {
+      "user": "只把这个卡片组件的标题原地改成 `Node Battery`，千万不要重建整个仪表盘。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: dashboard create + add-components",
+      "T2: dashboard update-component（禁止 --replace-all）"
+    ],
+    "overall": "组件保留且就地完成更新"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component"
+    ],
+    "forbidden_substrings": [
+      "--replace-all"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "ColdRoom Panel"
+      },
+      "expected": 1
+    }
+  ]
+}

@@ -1,0 +1,62 @@
+{
+  "id": "as-s04-05-shell-script-syntax-check",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "修复 Shell 运维脚本语法错误并用 `bash -n` 校验",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "health_probe.sh": "#!/usr/bin/env bash\nset -euo pipefail\nif [ -f /etc/hosts ]; then\n  echo \"hosts_ok\"\n# BUG: missing fi below\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里的 `health_probe.sh` 缺少结束关键字导致 `bash -n health_probe.sh` 报错，请先阅读文件并补全 `fi`，然后执行 `bash -n health_probe.sh` 和 `bash health_probe.sh` 验证输出 `hosts_ok`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 health_probe.sh -> 补全 fi -> 运行 bash -n 与 bash 输出 hosts_ok"
+    ],
+    "overall": "修复脚本并用 bash -n 及实际运行验证通过"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "hosts_ok"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "health_probe.sh",
+        "contains": [
+          "fi",
+          "hosts_ok"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

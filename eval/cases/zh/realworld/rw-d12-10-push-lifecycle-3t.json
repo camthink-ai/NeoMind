@@ -1,0 +1,46 @@
+{
+  "id": "rw-d12-10-push-lifecycle-3t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: push-lifecycle-3t",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建一个名为 `d12-push-01` 的 webhook 推送把 `sensor-001` `values.battery` 推至 `http://127.0.0.1:9401/p`。"
+    },
+    {
+      "user": "禁用然后重新启用 `d12-push-01`，并查看 `push stats` / `push get`。"
+    },
+    {
+      "user": "确认不再需要测试后删除 `d12-push-01`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind push create",
+      "neomind push disable",
+      "neomind push enable",
+      "neomind push delete"
+    ]
+  }
+}

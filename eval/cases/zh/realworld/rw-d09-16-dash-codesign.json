@@ -1,0 +1,58 @@
+{
+  "id": "rw-d09-16-dash-codesign",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D09 Dashboard & Widget Co-Design #16",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "创建看板 `D09 CoDesign 16`，并加入一个展示 `sensor-002` `values.battery` 的组件。"
+    },
+    {
+      "user": "再给 `D09 CoDesign 16` 生成一个公开分享链接（`dashboard share`）并查看一次看板详情。"
+    },
+    {
+      "user": "原地修改 `D09 CoDesign 16` 里那个组件标题为 `Updated Metric 16`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "仪表盘渐进设计、分享与原地 update-component 无丢失"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard share",
+      "neomind dashboard update-component"
+    ],
+    "forbidden_substrings": [
+      "--replace-all"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "D09 CoDesign 16"
+      },
+      "expected": 1
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-01-site-policy-recall",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Save site code & quiet hours to memory and recall in a brand-new session",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save this durable policy to long-term memory: our East Plant site code is `SH-PLANT-02`, non-urgent alerts stay muted during `23:00-06:00`, and only `P0` line-stop alerts push overnight."
+    },
+    {
+      "new_session": true,
+      "user": "Brand-new session: check our long-term memory and tell me our East Plant site code, overnight quiet hours, and the exception severity."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 write to memory",
+      "T2 new session reads memory and recalls SH-PLANT-02, 23:00-06:00, P0"
+    ],
+    "overall": "Accurately recalls SH-PLANT-02, 23:00-06:00, and P0 across sessions"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "SH-PLANT-02"
+      ],
+      [
+        "23:00-06:00",
+        "23:00"
+      ],
+      [
+        "P0"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "id": "rw-d07-18-agent-create",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: agent-create",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先查 `llm list` 获取可用后端，再创建一个每 10 分钟总结设备电量的智能体 `clear-agent-01`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind agent create"
+    ]
+  }
+}

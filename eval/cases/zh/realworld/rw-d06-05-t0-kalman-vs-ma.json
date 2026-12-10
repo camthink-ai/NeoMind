@@ -1,0 +1,44 @@
+{
+  "id": "rw-d06-05-t0-kalman-vs-ma",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: kalman-vs-ma",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "边缘端对高噪声加速度/液位传感器做平滑：(1) 简单滑动平均（Moving Average）与一维卡尔曼滤波（Kalman Filter）在相位滞后和突变响应上如何对比？(2) 为何窗口过大反而会导致超温/溢流告警延迟？（纯理论分析）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Kalman",
+        "卡尔曼"
+      ],
+      [
+        "lag",
+        "滞后",
+        "延迟",
+        "delay"
+      ]
+    ]
+  }
+}

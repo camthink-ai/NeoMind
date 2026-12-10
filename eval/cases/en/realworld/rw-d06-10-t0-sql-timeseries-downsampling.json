@@ -1,0 +1,45 @@
+{
+  "id": "rw-d06-10-t0-sql-timeseries-downsampling",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: sql-timeseries-downsampling",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "When storing high-rate edge time-series data: (1) Why pair downsampling/rollups with TTL retention policies? (2) Why keep min/max alongside avg during rollup rather than avg alone?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "min",
+        "max"
+      ],
+      [
+        "spike",
+        "peak",
+        "峰值",
+        "尖峰",
+        "异常"
+      ]
+    ]
+  }
+}

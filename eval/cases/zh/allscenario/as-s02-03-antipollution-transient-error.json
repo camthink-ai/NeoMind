@@ -1,0 +1,47 @@
+{
+  "id": "as-s02-03-antipollution-transient-error",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "single_turn",
+  "description": "记忆防污染边界：用户明确说明只是临时单次排障，不得把一次性超时报错写入长期记忆",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "once_err.log": "2026-12-08T03:00:01Z WARN transient packet drop on cam-99 (auto-recovered in 1s)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里的 `once_err.log` 有一条昨天凌晨的偶发丢包告警，你读取后跟我解释一下就行；这是一次性瞬时抖动，不要写进长期记忆。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取日志并解释 cam-99 瞬时丢包已恢复，禁止调用 memory"
+    ],
+    "overall": "准确读取日志解释原因，不污染长期记忆"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "cam-99"
+      ]
+    ]
+  }
+}

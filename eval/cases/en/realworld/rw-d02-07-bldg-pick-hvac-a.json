@@ -1,0 +1,44 @@
+{
+  "id": "rw-d02-07-bldg-pick-hvac-a",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: bldg-pick-hvac-a",
+  "setup": {
+    "fixture": "scenario-building"
+  },
+  "turns": [
+    {
+      "user": "List all HVAC units and room sensors in the building."
+    },
+    {
+      "user": "Show me detailed metrics and commands for `hvac-a` and `room-a-env`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on hvac-a"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "hvac-a",
+      "room-a-env"
+    ]
+  }
+}

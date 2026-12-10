@@ -394,6 +394,19 @@ class TestServer:
             raise RuntimeError(f"missing sessionId in response: {r.text}")
         return sid
 
+    def compact_session(self, session_id: str) -> dict:
+        """Trigger server-side conversation compaction (`POST /sessions/{id}/compact`)."""
+        r = requests.post(
+            f"{self.api_base}/sessions/{session_id}/compact",
+            json={},
+            headers=self._headers(),
+            timeout=120,
+        )
+        if not r.ok:
+            raise RuntimeError(f"compact session -> {r.status_code}: {r.text}")
+        body = r.json()
+        return body.get("data", body)
+
     def get_history(self, session_id: str) -> list:
         """Fetch full session message history.
 

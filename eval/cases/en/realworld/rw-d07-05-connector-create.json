@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-05-connector-create",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: connector-create",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create external MQTT connector `clear-conn-01` with host `127.0.0.1` port `1883`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create"
+    ]
+  }
+}

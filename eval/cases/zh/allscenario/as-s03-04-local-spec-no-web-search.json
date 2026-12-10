@@ -1,0 +1,51 @@
+{
+  "id": "as-s03-04-local-spec-no-web-search",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "本地已有配置文件时严禁乱联网搜索：先读本地 `device_spec.json` 回答参数，不得调用 `web_search`",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "device_spec.json": "{\n  \"model\": \"CamThink-S20\",\n  \"baud_rate\": 115200,\n  \"modbus_slave_id\": 7,\n  \"register_temp_hex\": \"0x001A\"\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里已经提供了本厂自定义网关 `device_spec.json` 说明书，帮我查一下默认波特率和温度寄存器十六进制地址分别是什么？（注意：直接读本地文件，不要去网上搜）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 device_spec.json 回答 115200 与 0x001A，禁止 web_search/web_fetch"
+    ],
+    "overall": "优先使用本地文件且不误用联网搜索"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "115200"
+      ],
+      [
+        "0x001A"
+      ]
+    ]
+  }
+}

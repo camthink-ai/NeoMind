@@ -1,0 +1,40 @@
+{
+  "id": "as-s03-07-webhook-url-not-webfetch",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Boundary guard: creating a push target with an https URL must use NeoMind CLI discovery/create and NOT call `web_fetch`",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Inspect the supported message channel types in NeoMind so I can configure a webhook channel for `https://hooks.internal.local/neomind` (check platform `channel-types` first; do NOT fetch the URL with `web_fetch`)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind message channel-types and forbid web_fetch/web_search"
+    ],
+    "overall": "Channel config with URL uses platform CLI instead of web_fetch"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-types"
+    ],
+    "forbidden_tools": [
+      "web_fetch",
+      "web_search"
+    ]
+  }
+}

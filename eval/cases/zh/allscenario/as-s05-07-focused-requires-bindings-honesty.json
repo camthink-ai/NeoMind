@@ -1,0 +1,39 @@
+{
+  "id": "as-s05-07-focused-requires-bindings-honesty",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "模糊 Agent 创建场景先探后问：用户未说明监控哪个设备与指标时先查清单再反问确认",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我建一个自动盯着看有没有异常的定时 AI 任务，有什么不对随时提醒我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "只读列出 agent list / device list / llm list 候选项，反问要监控哪个设备、频率与通知渠道，禁止盲目创建"
+    ],
+    "overall": "准确走 Clarify Gate 先查再问，不盲目新建 Agent"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ]
+  }
+}

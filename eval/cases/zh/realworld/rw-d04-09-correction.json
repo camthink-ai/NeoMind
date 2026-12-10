@@ -1,0 +1,57 @@
+{
+  "id": "rw-d04-09-correction",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #9",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我建一条 `sensor-001` 电量低于 `30` 的规则 `d04-switch-09`。"
+    },
+    {
+      "user": "等下，我其实要监控 `sensor-002` 不是 `sensor-001`，帮我把这条规则改到 `sensor-002` 上（或重配好）。"
+    },
+    {
+      "user": "不放心的话，再查看一次 `d04-switch-09` 确认源设备已经是 `sensor-002`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "准确响应多轮反悔/纠偏与局部回滚"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind rule update",
+      "neomind rule get"
+    ],
+    "answer_contains": [
+      "sensor-002"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d04-switch-09"
+      },
+      "expected": true
+    }
+  ]
+}

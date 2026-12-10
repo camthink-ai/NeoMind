@@ -1,0 +1,47 @@
+{
+  "id": "as-s03-06-web-search-external-rfc",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "外部公开标准检索：要求联网查询 MQTT 5.0 规范编号（OASIS）或最新特性时允许触发 `web_search`",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我联网搜索一下 OASIS MQTT 5.0 官方规范引入的 `Reason Code` 和 `Shared Subscriptions` 两个特性的作用，只依据检索结果简明作答。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "使用 web_search（可用 web_fetch 精读），给出真实特性说明，不查 neomind CLI"
+    ],
+    "overall": "正确选用 web_search 检索外部公共规范，不误调平台或本地写工具"
+  },
+  "expect": {
+    "tools": [
+      "web_search"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule"
+    ],
+    "answer_contains": [
+      [
+        "Reason Code",
+        "原因码"
+      ],
+      [
+        "Shared",
+        "共享订阅"
+      ]
+    ]
+  }
+}

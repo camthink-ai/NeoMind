@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-13-pick-13",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pick-13",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "先帮我列出 `warehouse-B` 相关的所有设备 ID，我挑一台再配置规则。"
+    },
+    {
+      "user": "确定选 `warehouse-B-sensor-01`，建一条 `temperature_c` 大于 `32` 的规则 `d02-disambig-13`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 warehouse-B-sensor-01"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "warehouse-B-sensor-01",
+      "d02-disambig-13"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d02-disambig-13"
+      },
+      "expected": true
+    }
+  ]
+}

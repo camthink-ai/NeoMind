@@ -1,0 +1,46 @@
+{
+  "id": "rw-d10-18-missing-transform",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "error-recovery",
+  "scenario_type": "single_turn",
+  "description": "D10 Diagnostics / Nonexistent Honesty: missing-transform",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Check execution records for transform `ghost-tf-33`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Verified and reported real status honestly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind transform list",
+        "neomind transform get",
+        "neomind transform executions"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind transform create"
+    ],
+    "answer_contains": [
+      "ghost-tf-33"
+    ],
+    "allow_failed_commands": true
+  }
+}

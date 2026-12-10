@@ -1,0 +1,40 @@
+{
+  "id": "as-s03-05-platform-state-no-web-search",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Querying local platform rules/extensions must use NeoMind CLI and forbid `web_search`",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check what automation rules are currently configured inside my local NeoMind instance and list their names/status (local platform only, do NOT search the web)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind rule list and forbid web_search"
+    ],
+    "overall": "Uses platform CLI cleanly and forbids web_search"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list"
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ]
+  }
+}

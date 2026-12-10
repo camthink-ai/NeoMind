@@ -1,0 +1,72 @@
+{
+  "id": "rw-d03-07-prog-07",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (5 turns): prog-07",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I want to build a monitoring pipeline for Workshop #7; what order should we set up devices and rules?"
+    },
+    {
+      "user": "Follow that order: create webhook device `sim-node-07` with sample `{\"val\": 10.0, \"vib\": 2.5}`."
+    },
+    {
+      "user": "Push a simulated reading `{\"val\": 88.5, \"vib\": 9.1}` to `sim-node-07` and inspect the device to verify."
+    },
+    {
+      "user": "Create webhook channel `hook-node-07` (`http://127.0.0.1:9107/alert`), then create rule `rule-node-07` on `sim-node-07` alerting when `val` > `80`."
+    },
+    {
+      "user": "Also create dashboard `Board Node 07`, then list rules and dashboards to summarize everything created."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately",
+      "T5: follow customer workflow accurately"
+    ],
+    "overall": "5-turn progressive setup completed"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind device get",
+      "neomind message channel-create",
+      "neomind rule create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sim-node-07"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "rule-node-07"
+      },
+      "expected": true
+    }
+  ]
+}

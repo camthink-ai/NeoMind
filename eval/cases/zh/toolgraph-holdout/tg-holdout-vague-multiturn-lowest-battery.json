@@ -1,0 +1,44 @@
+{
+  "id": "tg-holdout-vague-multiturn-lowest-battery",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "多轮模糊指代跨轮黑板消歧（先查最低电量传感器，再用指代语建告警规则）",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我看看当前哪台传感器的电量最低？"
+    },
+    {
+      "user": "给刚才电量最低的那台新建一条低于 25% 就告警的规则。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: device list 查出 sensor-001(75%) 最低",
+      "T2: 结合跨轮实体为 sensor-001 创建 rule"
+    ],
+    "overall": "准确锁定 sensor-001 并生成阈值 25 的规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "sensor-001",
+      "25"
+    ]
+  }
+}

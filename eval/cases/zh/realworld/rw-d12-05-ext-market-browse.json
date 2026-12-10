@@ -1,0 +1,40 @@
+{
+  "id": "rw-d12-05-ext-market-browse",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "extension-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: ext-market-browse",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "搜索插件市场（`extension market-list`）和本地扩展命令搜索（`extension commands --search`），看有没有天气类扩展。"
+    },
+    {
+      "user": "总结搜到了哪些结果（不安装）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind extension market-list",
+      "neomind extension commands"
+    ]
+  }
+}

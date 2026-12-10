@@ -1,0 +1,45 @@
+{
+  "id": "as-s05-05-mode-advisory-pure-t0",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "T0 纯架构对比咨询：说明 NeoMind 3 种 Agent ExecutionMode（focused/free/structured）与适用模型选择",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "从架构选型角度对比一下：`focused`、`free`、`structured` 三种 Agent 执行模式分别对应什么记忆模式（Tool vs Assistant）、工具策略和推荐模型类型（例如视觉小模型 vs 工具大模型）？（纯设计讲解，不要调用任何工具）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "零工具回答，准确说明三种执行模式与对应模型适配原则"
+    ],
+    "overall": "T0 零工具清晰对比 focused / free / structured 与对应模型选择"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell",
+      "skill"
+    ],
+    "answer_contains": [
+      [
+        "focused"
+      ],
+      [
+        "free"
+      ],
+      [
+        "structured"
+      ]
+    ]
+  }
+}

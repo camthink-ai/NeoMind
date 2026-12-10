@@ -1,0 +1,58 @@
+{
+  "id": "rw-d09-17-dash-codesign",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D09 Dashboard & Widget Co-Design #17",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create dashboard `D09 CoDesign 17` and add a component bound to `sensor-002` `values.battery`."
+    },
+    {
+      "user": "Share `D09 CoDesign 17` using `dashboard share` and inspect its details."
+    },
+    {
+      "user": "Update that component's title in-place to `Updated Metric 17`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Iterative dashboard assembly and in-place component update"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard share",
+      "neomind dashboard update-component"
+    ],
+    "forbidden_substrings": [
+      "--replace-all"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "D09 CoDesign 17"
+      },
+      "expected": 1
+    }
+  ]
+}

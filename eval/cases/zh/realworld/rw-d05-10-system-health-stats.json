@@ -1,0 +1,47 @@
+{
+  "id": "rw-d05-10-system-health-stats",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-diagnostics",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: system-health-stats",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我做一个系统运维日报：检查系统信息/健康状态、设备总量、规则数量及通知通道现状（严禁修改）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      [
+        "neomind system info",
+        "neomind system health",
+        "neomind rule list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete"
+    ],
+    "answer_contains": [
+      "sensor-001"
+    ]
+  }
+}

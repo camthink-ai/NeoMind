@@ -1,0 +1,43 @@
+{
+  "id": "rw-d05-06-agri-multi-probe-report",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: agri-multi-probe-report",
+  "setup": {
+    "fixture": "scenario-agriculture"
+  },
+  "turns": [
+    {
+      "user": "Inventory all farm probes, weather station, and irrigation valves and report by zone."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Multi-device and multi-datasource report accurate"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ],
+    "forbidden_commands": [
+      "neomind device control",
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "greenhouse",
+      "north-field"
+    ]
+  }
+}

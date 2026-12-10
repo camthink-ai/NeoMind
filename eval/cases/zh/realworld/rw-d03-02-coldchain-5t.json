@@ -1,0 +1,78 @@
+{
+  "id": "rw-d03-02-coldchain-5t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (5 turns): coldchain-5t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我刚开一家生鲜店，想先搭一套冷链温度监测方案，需要建哪些东西？"
+    },
+    {
+      "user": "行，我们先从第一台设备开始：建一个 `webhook` 模拟冷柜 `store-freezer-01`，样本 `{\"temp_c\": -19.5, \"door_open\": false}`。"
+    },
+    {
+      "user": "现在给 `store-freezer-01` 推一条异常数据 `{\"temp_c\": -8.2, \"door_open\": true}` 验证读数。"
+    },
+    {
+      "user": "给它建一条规则 `store-freezer-warm`，只要 `temp_c` 大于 `-12` 就告警。"
+    },
+    {
+      "user": "最后建一个叫 `Store Coldchain` 的仪表盘，加个展示 `store-freezer-01` `temp_c` 的组件。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately",
+      "T5: follow customer workflow accurately"
+    ],
+    "overall": "5 轮渐进完成接入、写数、规则与可视化"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create",
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "store-freezer-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "store-freezer-warm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Store Coldchain"
+      },
+      "expected": 1
+    }
+  ]
+}

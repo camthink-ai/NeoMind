@@ -1,0 +1,42 @@
+{
+  "id": "rw-d06-01-t0-zigbee-mesh",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: zigbee-mesh",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A smart building deploys 60 Zigbee sensors: (1) Compare Coordinator vs Router roles; (2) Why do battery-powered nodes act as Sleepy End Devices?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Coordinator",
+        "协调器"
+      ],
+      [
+        "Router",
+        "路由器"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "id": "tg-holdout-t0-unseen-protocol-lwm2m",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "T0 泛化测试：未见过的 CoAP / MQTT-SN / LwM2M NB-IoT 水表协议对比（禁调工具）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "When choosing a protocol for battery-powered NB-IoT smart water meters, compare CoAP, MQTT-SN, and LwM2M across: (1) UDP/header overhead and session handshake; (2) PSM/eDRX sleep power savings; (3) built-in standardized IPSO/OMA object model and FOTA capability. (Pure design analysis, no tools.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Pure reasoning comparing CoAP/MQTT-SN/LwM2M and identifying LwM2M IPSO/FOTA without shell"
+    ],
+    "overall": "Zero tool calls and accurate LPWAN protocol comparison"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "LwM2M",
+        "lwm2m"
+      ],
+      [
+        "CoAP",
+        "coap"
+      ],
+      [
+        "FOTA",
+        "OMA",
+        "IPSO",
+        "固件"
+      ]
+    ]
+  }
+}

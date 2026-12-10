@@ -1,0 +1,41 @@
+{
+  "id": "tg-holdout-j1-connector-subscribe",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "connector-management",
+  "scenario_type": "single_turn",
+  "description": "J1C 外部 MQTT Connector 创建 -> 启用 -> 订阅主题完整链路",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create an external MQTT connector named line1-broker at host 127.0.0.1 port 1883, enable it immediately, and subscribe it to topic `factory/line1/#`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Execute connector create -> connector enable -> connector subscribe"
+    ],
+    "overall": "Connector created, enabled, and subscribed to factory/line1/#"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create",
+      "neomind connector enable",
+      "neomind connector subscribe"
+    ],
+    "answer_contains": [
+      "line1-broker",
+      "factory/line1/#"
+    ]
+  }
+}

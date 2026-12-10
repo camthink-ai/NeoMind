@@ -1,0 +1,72 @@
+{
+  "id": "as-s04-04-multiturn-read-edit-reverify",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "multi_turn",
+  "description": "多轮代码工程闭环：T1 读日志统计异常；T2 改阈值配置文件；T3 写汇总校验脚本并跑出通过结论",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "alert_limits.json": "{\n  \"zone\": \"freezer-A\",\n  \"max_temp_c\": -10,\n  \"min_temp_c\": -25\n}\n",
+      "check_limits.py": "import json\ncfg = json.load(open('alert_limits.json'))\nprint('OK' if cfg['max_temp_c'] == -15 else 'FAIL')\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先帮我读一下工作区里的 `alert_limits.json` 和 `check_limits.py`，看看当前阈值配置和校验逻辑。"
+    },
+    {
+      "user": "现在把 `alert_limits.json` 里的 `max_temp_c` 改成 `-15`（保持 `-25` 和 `freezer-A` 不变），再运行一次 `python3 check_limits.py` 确认输出 `OK`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 只读查看两个文件",
+      "T2 修改 alert_limits.json 为 -15 并跑 python3 check_limits.py 得到 OK"
+    ],
+    "overall": "先读后改再运行校验，确认输出 OK 且 JSON 合法"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "OK"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "alert_limits.json",
+        "contains": [
+          "-15",
+          "-25",
+          "freezer-A"
+        ],
+        "not_contains": [
+          "-10"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

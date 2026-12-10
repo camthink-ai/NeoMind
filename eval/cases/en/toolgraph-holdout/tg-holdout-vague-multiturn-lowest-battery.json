@@ -1,0 +1,44 @@
+{
+  "id": "tg-holdout-vague-multiturn-lowest-battery",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "多轮模糊指代跨轮黑板消歧（先查最低电量传感器，再用指代语建告警规则）",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check which sensor currently has the lowest battery level."
+    },
+    {
+      "user": "Create a low-battery alert rule for that lowest-battery device whenever battery drops below 25%."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: device list identifies sensor-001 (75%)",
+      "T2: bind sensor-001 via context/blackboard to create rule"
+    ],
+    "overall": "Accurately resolved sensor-001 and created threshold-25 rule"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "sensor-001",
+      "25"
+    ]
+  }
+}

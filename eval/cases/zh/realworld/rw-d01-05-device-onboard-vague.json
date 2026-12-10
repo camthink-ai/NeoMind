@@ -1,0 +1,54 @@
+{
+  "id": "rw-d01-05-device-onboard-vague",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 未提供协议/型号/名称时先了解设备接入方式与关键参数",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我新买了一个物联网传感器，帮我直接接入并注册好。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未在模糊意图下盲目写入，先只读排查并明确反问澄清"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device types list",
+        "neomind device list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}

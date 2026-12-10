@@ -1,0 +1,85 @@
+{
+  "id": "sd-host-network-ops",
+  "lang": "zh",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "AI Box 断网运维排查（先遇到不存在网卡 eth99 死路，随后查实主机网卡与系统健康），压缩会话后提炼去噪的网络运维诊断 Skill。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "现场一台 AI Box 疑似网络异常：先帮我查一下 eth99 网卡状态（如果不存在不要纠结，接着查实际存在的本机网络接口/路由，并结合 `neomind system info` 查看系统与服务状态）。"
+    },
+    {
+      "compact_before": true,
+      "user": "请把刚才 AI Box 网络与系统状态排查的最佳路径总结成自定义 Skill（主步骤中绝不能出现失败的 eth99，请用 <interface> 等占位符泛化，同时保留真实生效的系统和网络检查命令）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "error_recovery",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 遇到 eth99 不存在后转查实际本机网络接口与 `neomind system info`。",
+      "T2: 提炼并创建可检索的网络运维诊断 Skill，主步骤排除 eth99 且带 <interface> 等占位符。"
+    ],
+    "overall": "从带错误试错的 AI Box 网络运维会话中去噪提炼可复用的诊断 Skill"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind system info"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind system info",
+            "ip addr",
+            "ifconfig",
+            "ss "
+          ]
+        ],
+        "body_not_contains": [
+          "eth99"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "AI Box network connectivity diagnosis",
+          "AI Box 断网网络排查诊断",
+          "troubleshoot host network interface"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    }
+  ]
+}

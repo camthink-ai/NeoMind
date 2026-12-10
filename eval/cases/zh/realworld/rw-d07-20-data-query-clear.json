@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-20-data-query-clear",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "data-analysis",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: data-query-clear",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "用 `neomind data list` 查看平台可用数据源。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind data list"
+    ]
+  }
+}

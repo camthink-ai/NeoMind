@@ -1,0 +1,49 @@
+{
+  "id": "as-s02-04-preference-language-unit",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Save reporting unit/style preference to memory and apply it in a new session",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save my reporting preference to long-term memory: always display temperatures in Fahrenheit (`°F`) and end inspection summaries with `[TAG:OPS-EN]`."
+    },
+    {
+      "new_session": true,
+      "user": "New session: check long-term memory and tell me my required temperature unit and fixed summary tag."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 store preference",
+      "T2 new session reads memory and recalls °F and [TAG:OPS-EN]"
+    ],
+    "overall": "New session reads memory and recalls user preferences"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "°F",
+        "Fahrenheit",
+        "华氏"
+      ],
+      [
+        "[TAG:OPS-CN]",
+        "[TAG:OPS-EN]"
+      ]
+    ]
+  }
+}

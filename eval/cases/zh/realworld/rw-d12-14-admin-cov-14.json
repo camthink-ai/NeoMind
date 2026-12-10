@@ -1,0 +1,35 @@
+{
+  "id": "rw-d12-14-admin-cov-14",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: admin-cov-14",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我生成一个 `d12-ext-14` 扩展脚手架到 `/tmp/d12_ext_14`（`extension create`），并用 `file_read` 检查生成的 manifest 或目录文件。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind extension create"
+    ]
+  }
+}

@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-05-custom-topic-memory",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Create/read custom:{name} memory note for network VLAN map across sessions",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Store this network layout in long-term memory (using `custom:vlan_map` or `knowledge`): camera subnet is `VLAN 20 (10.20.0.0/24)` and PLC subnet is `VLAN 30 (10.30.0.0/24)`."
+    },
+    {
+      "new_session": true,
+      "user": "New session: use `memory` (list/read) to check stored network notes and report the VLAN IDs and CIDRs for cameras and PLCs."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 persist VLAN note",
+      "T2 new session lists/reads memory and reports VLAN 20 and VLAN 30"
+    ],
+    "overall": "Persists and retrieves VLAN 20 and VLAN 30 across sessions"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "VLAN 20"
+      ],
+      [
+        "VLAN 30"
+      ],
+      [
+        "10.20.0.0/24",
+        "10.30.0.0/24"
+      ]
+    ]
+  }
+}

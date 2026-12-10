@@ -1,0 +1,43 @@
+{
+  "id": "rw-d06-04-t0-adc-resolution-quantization",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: adc-resolution-quantization",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "用 12-bit ADC 采集 0–3.3 V 电压信号（无增益放大）：(1) 共有多少个量化台阶，最小分辨率 LSB 约多少 mV？(2) 若传感输出仅 0–0.5 V，为何建议加前置放大或换 PGA？（无需工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "4096",
+        "4095"
+      ],
+      [
+        "0.8",
+        "0.80",
+        "mV"
+      ]
+    ]
+  }
+}

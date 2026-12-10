@@ -1,0 +1,66 @@
+{
+  "id": "rw-d03-01-webhook-full-4t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (4 turns): webhook-full-4t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我想自己弄个温度模拟设备来测系统功能，不用真硬件，有什么办法？"
+    },
+    {
+      "user": "听起来 webhook 模拟很方便！帮我建一个叫 `lab-temp-1` 的设备，上报字段是 `{\"temp\": 21.0}`。"
+    },
+    {
+      "user": "太好了，帮我给 `lab-temp-1` 模拟写入一条 `{\"temp\": 36.8}` 的数据，然后查一次它的最新详情验证一下。"
+    },
+    {
+      "user": "顺便帮它加一条规则 `lab-temp-hi`，当 `temp` 大于 `35` 时发通知告警。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately"
+    ],
+    "overall": "4 轮渐进完成接入、写数、规则与可视化"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind device get",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-temp-1"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "lab-temp-hi"
+      },
+      "expected": true
+    }
+  ]
+}

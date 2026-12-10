@@ -1,0 +1,39 @@
+{
+  "id": "as-s05-07-focused-requires-bindings-honesty",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Underspecified agent creation: discover devices & LLMs first, ask clarifying target & cadence without blind create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Set up a recurring AI monitoring job to watch for anomalies and alert me when something looks off."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Inspect candidates read-only and ask clarifying questions on target, schedule, and notify; forbid blind create"
+    ],
+    "overall": "Follows Clarify Gate read-only discovery before asking clarifying questions"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ]
+  }
+}

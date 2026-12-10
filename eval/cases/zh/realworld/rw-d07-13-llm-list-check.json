@@ -1,0 +1,36 @@
+{
+  "id": "rw-d07-13-llm-list-check",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "llm-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: llm-list-check",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "列出当前配置的全部 LLM 后端并查看系统信息。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind system info"
+    ]
+  }
+}

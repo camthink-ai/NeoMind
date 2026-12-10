@@ -1,0 +1,43 @@
+{
+  "id": "rw-d06-08-t0-fft-vibration-aliasing",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: fft-vibration-aliasing",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "对旋转机械振动做 FFT 频谱分析前，为何硬件侧必须在 ADC 采样前加抗混叠低通滤波器（Anti-aliasing LPF）？如果 400 Hz 信号用 500 Hz 采样会折叠成多少 Hz 的假频信号？（无需工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "100"
+      ],
+      [
+        "Nyquist",
+        "奈奎斯特",
+        "alias",
+        "混叠"
+      ]
+    ]
+  }
+}

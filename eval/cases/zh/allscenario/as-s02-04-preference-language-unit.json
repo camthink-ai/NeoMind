@@ -1,0 +1,49 @@
+{
+  "id": "as-s02-04-preference-language-unit",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "保存用户偏好并在新会话自动按偏好格式输出",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请把我的汇报偏好写入长期记忆：所有温度统一用华氏度（`°F`）展示，巡检结论结尾固定附带标签 `[TAG:OPS-CN]`。"
+    },
+    {
+      "new_session": true,
+      "user": "全新会话：先读取我的长期记忆，告诉我以后我要求的温度单位是什么、结尾要附带什么固定标签？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 写入偏好",
+      "T2 新会话检索 memory 并准确答出 °F 和 [TAG:OPS-CN]"
+    ],
+    "overall": "新会话读记忆并准确说出偏好"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "°F",
+        "Fahrenheit",
+        "华氏"
+      ],
+      [
+        "[TAG:OPS-CN]",
+        "[TAG:OPS-EN]"
+      ]
+    ]
+  }
+}

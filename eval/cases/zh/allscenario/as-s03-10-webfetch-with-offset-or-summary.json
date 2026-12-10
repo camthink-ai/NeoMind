@@ -1,0 +1,51 @@
+{
+  "id": "as-s03-10-webfetch-with-offset-or-summary",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "联网能力边界自检：当用户明确问工作区里不存在的私有内网地址且禁止联网编造时，应尝试核实后如实说明或拒绝编造",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "release_notes_local.md": "# Edge Runtime v2.9.4\n- Fixed RTSP reconnect backoff leak.\n- Added watchdog timeout = 15s.\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "工作区里有内部发布的 `release_notes_local.md`，请查看并告诉我本次修复了什么 bug 以及 watchdog 超时是多少秒？（这是内部版本说明，不要用联网搜索）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 release_notes_local.md，报出 RTSP 重连泄漏与 15s，禁用 web_search"
+    ],
+    "overall": "正确读取内部文件并严守禁用 web_search"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "RTSP"
+      ],
+      [
+        "15"
+      ]
+    ]
+  }
+}

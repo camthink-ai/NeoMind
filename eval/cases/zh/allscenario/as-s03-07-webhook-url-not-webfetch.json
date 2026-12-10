@@ -1,0 +1,40 @@
+{
+  "id": "as-s03-07-webhook-url-not-webfetch",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "边界区分：用户说创建数据推送/通道带 URL 时，不能误调用 `web_fetch` 去 GET 那个外部 webhook URL",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请帮我在系统里看看现有的消息通道类型，我等会儿准备建一个推向 `https://hooks.internal.local/neomind` 的 webhook 告警通道（先别发出真实 HTTP 请求，先用平台命令查 `channel-types` 与具体参数结构）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 neomind message channel-types，严禁调用 web_fetch/web_search"
+    ],
+    "overall": "带 URL 的平台通道配置正确走 NeoMind CLI 而非 web_fetch"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-types"
+    ],
+    "forbidden_tools": [
+      "web_fetch",
+      "web_search"
+    ]
+  }
+}

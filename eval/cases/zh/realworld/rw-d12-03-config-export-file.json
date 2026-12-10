@@ -1,0 +1,39 @@
+{
+  "id": "rw-d12-03-config-export-file",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: config-export-file",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "用 `neomind config export` 导出当前系统配置，并把 JSON 保存到工作区文件 `backup_cfg.json`。"
+    },
+    {
+      "user": "用 `file_read` 核实 `backup_cfg.json` 内容确实已保存。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind config export"
+    ]
+  }
+}

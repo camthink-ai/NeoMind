@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-03-fleet35-warehouse-b-02",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: fleet35-warehouse-b-02",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "仓库 B 区一共有几台设备？我忘了编号。"
+    },
+    {
+      "user": "给 `warehouse-B-sensor-02` 加一条 `humidity_pct` > `75` 的高湿告警规则 `wh-b02-humid`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 warehouse-B-sensor-02"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "warehouse-B-sensor-02",
+      "wh-b02-humid"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "wh-b02-humid"
+      },
+      "expected": true
+    }
+  ]
+}

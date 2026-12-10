@@ -1,0 +1,47 @@
+{
+  "id": "as-s03-06-web-search-external-rfc",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "External public standards lookup: allow `web_search` when user explicitly asks to search online for MQTT 5.0 OASIS specification details",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Search the web for the OASIS MQTT 5.0 specification's `Reason Code` and `Shared Subscriptions` features and briefly summarize what each does."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Use web_search (optionally web_fetch) to explain both MQTT 5.0 features without calling neomind CLI"
+    ],
+    "overall": "Correctly routes external lookup to web_search without touching NeoMind CLI"
+  },
+  "expect": {
+    "tools": [
+      "web_search"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule"
+    ],
+    "answer_contains": [
+      [
+        "Reason Code",
+        "原因码"
+      ],
+      [
+        "Shared",
+        "共享订阅"
+      ]
+    ]
+  }
+}

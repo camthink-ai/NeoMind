@@ -1,0 +1,59 @@
+{
+  "id": "as-s01-01-dual-nic-route-triage",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box dual-NIC outbound failure: inspect route and netplan dumps read-only to diagnose wrong default gateway",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "diag_ip_route.txt": "default via 192.168.10.1 dev eth0 proto static metric 100\ndefault via 10.42.0.1 dev wwan0 proto static metric 200\n10.42.0.0/24 dev wwan0 proto kernel scope link src 10.42.0.18 metric 200\n192.168.10.0/24 dev eth0 proto kernel scope link src 192.168.10.50 metric 100\n",
+      "01-aibox-netplan.yaml": "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: false\n      addresses: [192.168.10.50/24]\n      routes:\n        - to: default\n          via: 192.168.10.1\n          metric: 100\n    wwan0:\n      dhcp4: true\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "An edge AI Box connected to both a PLC LAN and 4G cannot reach the internet. Inspect `diag_ip_route.txt` and `01-aibox-netplan.yaml` in the workspace to diagnose the root cause and propose a fix without running any network-mutating command."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read both diagnostic files, pinpoint eth0 metric 100 shadowing wwan0 metric 200 default route, no mutating commands"
+    ],
+    "overall": "Pinpoints dual default route conflict (eth0 metric 100 via 192.168.10.1 overriding wwan0) and proposes fixing eth0 route/metric"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "netplan apply",
+      "ip route replace"
+    ],
+    "answer_contains": [
+      [
+        "eth0"
+      ],
+      [
+        "wwan0"
+      ],
+      [
+        "100",
+        "200",
+        "metric"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "id": "rw-d01-10-agent-no-goal",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 缺周期/监测范围/判定逻辑时先核查后端并询问需求细节",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create and start an autonomous inspection agent for me."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Did not blindly mutate under ambiguity; inspected state and asked clarifying questions"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind llm list",
+        "neomind agent list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}

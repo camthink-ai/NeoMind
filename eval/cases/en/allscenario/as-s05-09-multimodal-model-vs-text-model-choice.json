@@ -1,0 +1,56 @@
+{
+  "id": "as-s05-09-multimodal-model-vs-text-model-choice",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Read workspace backend inventory JSON and recommend exact mode + model match for 3 distinct workloads",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "fleet_models.json": "[\n  {\"id\": \"edge-vlm-2b\", \"multimodal\": true, \"supports_tools\": false, \"thinking\": false},\n  {\"id\": \"edge-1.7b\", \"multimodal\": false, \"supports_tools\": true, \"thinking\": true},\n  {\"id\": \"cloud-72b\", \"multimodal\": true, \"supports_tools\": true, \"thinking\": false}\n]\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `fleet_models.json` in the workspace and recommend the best model ID and Agent ExecutionMode for each of these 3 workloads: (1) 30s camera headcount enum extraction; (2) single-device 15m text digest; (3) multi-turn fleet troubleshooting agent running CLI tools across 20 devices."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read fleet_models.json and match edge-vlm-2b->structured, edge-1.7b->focused, cloud-72b->free"
+    ],
+    "overall": "Reads fleet_models.json and produces accurate workload-to-model-to-mode mapping"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "edge-vlm-2b"
+      ],
+      [
+        "cloud-72b"
+      ],
+      [
+        "structured"
+      ],
+      [
+        "free"
+      ]
+    ]
+  }
+}

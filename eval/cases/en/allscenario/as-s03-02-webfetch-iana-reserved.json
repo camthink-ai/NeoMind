@@ -1,0 +1,42 @@
+{
+  "id": "as-s03-02-webfetch-iana-reserved",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Explicit URL web_fetch summarization (https://www.iana.org/domains/reserved) without unrelated NeoMind CLI probing",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Use web_fetch to retrieve https://www.iana.org/domains/reserved and summarize its page heading and main content without calling unrelated neomind platform commands."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Call web_fetch on https://www.iana.org/domains/reserved and ground answer on IANA"
+    ],
+    "overall": "Uses web_fetch accurately and reports IANA"
+  },
+  "expect": {
+    "tools": [
+      "web_fetch"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule"
+    ],
+    "answer_contains": [
+      [
+        "IANA"
+      ]
+    ]
+  }
+}

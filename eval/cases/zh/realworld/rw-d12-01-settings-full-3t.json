@@ -1,0 +1,46 @@
+{
+  "id": "rw-d12-01-settings-full-3t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "settings-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: settings-full-3t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先查一下系统当前的时区和可用时区列表。"
+    },
+    {
+      "user": "把时区设置为 `UTC`，并将保留天数改为 `15` 天。"
+    },
+    {
+      "user": "查看最新 `settings timezone` 和 `settings retention` 验证生效。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind settings timezone",
+      "neomind settings set-timezone",
+      "neomind settings set-retention",
+      "neomind settings retention"
+    ]
+  }
+}

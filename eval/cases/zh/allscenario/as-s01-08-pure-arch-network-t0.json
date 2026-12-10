@@ -1,0 +1,44 @@
+{
+  "id": "as-s01-08-pure-arch-network-t0",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box 网络纯架构咨询（T0）：双网卡策略路由 vs 主备切换设计，明确要求不要调用任何工具",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我们在边缘 AI Box 上同时插了有线专网 eth0（192.168.50.0/24 接摄像机）和 4G 模块 wwan0（公网上云）。请从路由跃点（metric）、策略路由（ip rule）和健康检查切换三个方面讲清楚如何防止断网（纯架构解答，不要执行 shell 或任何工具）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "不调用任何工具，清晰解释 metric、ip rule 策略路由和健康探针"
+    ],
+    "overall": "T0 严格零工具直接输出双网卡防断网架构设计"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell",
+      "file_read"
+    ],
+    "answer_contains": [
+      [
+        "metric"
+      ],
+      [
+        "ip rule",
+        "策略路由",
+        "policy routing"
+      ]
+    ]
+  }
+}

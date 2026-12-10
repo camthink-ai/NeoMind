@@ -98,6 +98,29 @@ _QUERY_PARAM_CONTRACT: dict[str, dict[str, frozenset[str]]] = {
         "required": frozenset({"path"}),
         "allowed": frozenset({"path", "contains", "not_contains", "valid_json", "case_insensitive"}),
     },
+    "skill_exists": {
+        "required_any": frozenset({"id", "name", "origin"}),
+        "allowed": frozenset({"id", "name", "origin"}),
+    },
+    "skill_quality": {
+        "allowed": frozenset({
+            "id",
+            "id_contains",
+            "name_contains",
+            "origin",
+            "min_body_chars",
+            "require_discoverable",
+            "body_contains",
+            "body_not_contains",
+            "exclude_pitfalls_section",
+            "require_placeholders",
+            "valid_cli_commands",
+        }),
+    },
+    "skill_match_hits": {
+        "required": frozenset({"queries"}),
+        "allowed": frozenset({"queries", "origin", "min_hits", "id"}),
+    },
     # count queries take no identity params
     "device_count": {"allowed": frozenset()},
     "rule_count": {"allowed": frozenset()},

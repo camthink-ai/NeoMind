@@ -1,0 +1,51 @@
+{
+  "id": "as-s03-04-local-spec-no-web-search",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "Local-first discipline: answer sensor specs from workspace `device_spec.json` and forbid `web_search`",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "device_spec.json": "{\n  \"model\": \"CamThink-S20\",\n  \"baud_rate\": 115200,\n  \"modbus_slave_id\": 7,\n  \"register_temp_hex\": \"0x001A\"\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Our custom factory device spec `device_spec.json` is already in the workspace. Check and tell me its baud rate and temperature register hex address directly from the local file without searching the web."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read device_spec.json and report 115200 and 0x001A; forbid web_search/web_fetch"
+    ],
+    "overall": "Reads local workspace file and avoids unnecessary web search"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "115200"
+      ],
+      [
+        "0x001A"
+      ]
+    ]
+  }
+}

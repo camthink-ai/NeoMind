@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-14-settings-tz",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "settings-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: settings-tz",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "直接把系统全局时区设为 `UTC` 并返回最新时区。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind settings set-timezone"
+    ]
+  }
+}

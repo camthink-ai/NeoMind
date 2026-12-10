@@ -1,0 +1,43 @@
+{
+  "id": "rw-d06-03-t0-can-bus-termination",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: can-bus-termination",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "两条 CAN Bus 总线在现场长距离通讯时频繁出现 CRC 和 ACK 丢帧：(1) 总线两端 120 Ω 终端电阻的作用与未接/多接时的信号后果？(2) 波特率（如 500 kbps vs 125 kbps）与最大布线距离的关系？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "120"
+      ],
+      [
+        "reflection",
+        "反射",
+        "阻抗",
+        "impedance"
+      ]
+    ]
+  }
+}

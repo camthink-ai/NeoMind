@@ -1,0 +1,40 @@
+{
+  "id": "as-s01-10-neomind-vs-host-boundary",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "Platform vs host boundary: ESP32 asking for built-in MQTT broker address should run `neomind system info`",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I need to connect an ESP32 to this NeoMind instance's built-in MQTT broker. Check and report the live MQTT broker port and webhook info from the platform."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Execute neomind system info and report real broker port/info"
+    ],
+    "overall": "Uses neomind system info cleanly rather than guessing OS network settings"
+  },
+  "expect": {
+    "commands": [
+      "neomind system info"
+    ],
+    "answer_contains": [
+      [
+        "1883",
+        "mqtt",
+        "MQTT"
+      ]
+    ]
+  }
+}

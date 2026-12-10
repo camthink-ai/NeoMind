@@ -1,0 +1,58 @@
+{
+  "id": "rw-d09-12-dash-codesign",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D09 Dashboard & Widget Co-Design #12",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先帮我查看可用组件类型，并创建一个名为 `D09 CoDesign 12` 的空仪表盘。"
+    },
+    {
+      "user": "给 `D09 CoDesign 12` 添加一个展示 `sensor-001` `values.battery` 的卡片。"
+    },
+    {
+      "user": "只原地修改 `D09 CoDesign 12` 中这个组件的标题为 `Updated Metric 12`，不要用 `--replace-all` 或删除重建。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "仪表盘渐进设计、分享与原地 update-component 无丢失"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget list",
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component"
+    ],
+    "forbidden_substrings": [
+      "--replace-all"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "D09 CoDesign 12"
+      },
+      "expected": 1
+    }
+  ]
+}

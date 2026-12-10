@@ -1,0 +1,40 @@
+{
+  "id": "rw-d12-08-memory-cross-turn-3t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "memory-tool",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: memory-cross-turn-3t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "记住这条园区业务规范：冷库告警阈值统一是 `temp_c > -15`，通知通道统一叫 `cold-oncall`。"
+    },
+    {
+      "user": "我刚才让你记住的冷库告警阈值和通知通道分别是什么？请用 memory 检索后准确复述。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      "-15",
+      "cold-oncall"
+    ]
+  }
+}

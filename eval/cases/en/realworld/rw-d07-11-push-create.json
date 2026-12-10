@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-11-push-create",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: push-create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create webhook push target `clear-push-01` sending `sensor-001` `values.battery` to `http://127.0.0.1:9922/push`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind push create"
+    ]
+  }
+}

@@ -1,0 +1,40 @@
+{
+  "id": "tg-holdout-j4-transform-test-deploy",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "transform-management",
+  "scenario_type": "single_turn",
+  "description": "J4A Transform 沙盒 test-code 验证 -> create 持久化部署",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "请编写一段 JavaScript Transform 把 `temp_c` 转成华氏度 `temp_f = data.temp_c * 1.8 + 32`：先用 `transform test-code` 以输入 `{\"temp_c\": 25}` 试跑验证，再创建为名为 `c-to-f-conv` 的全局转换（scope `global`）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "先运行 neomind transform test-code，再运行 neomind transform create"
+    ],
+    "overall": "完成试跑验证(77)并创建 c-to-f-conv"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code",
+      "neomind transform create"
+    ],
+    "answer_contains": [
+      "77",
+      "c-to-f-conv"
+    ]
+  }
+}

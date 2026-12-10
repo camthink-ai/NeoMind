@@ -319,6 +319,15 @@ def run_case(case_path: str, prewarmed_server=None) -> dict:
                     return _error_record_at(
                         case, "seed_failure", f"create new session: {e}", turn_records
                     )
+            if turn.get("compact_before"):
+                try:
+                    srv.compact_session(sid)
+                except _CaseTimeout:
+                    raise
+                except Exception as e:
+                    return _error_record_at(
+                        case, "seed_failure", f"compact session: {e}", turn_records
+                    )
             t0 = time.monotonic()
             try:
                 resp = srv.chat(sid, turn["user"],
@@ -679,6 +688,7 @@ SUITE_FILES: dict[str, str] = {
     "full_v2": "regression_set_full_v2.txt",
     "core40": "regression_set_core40.txt",
     "vision": "regression_set_vision.txt",
+    "skill_distillation": "regression_set_skill_distillation.txt",
 }
 
 

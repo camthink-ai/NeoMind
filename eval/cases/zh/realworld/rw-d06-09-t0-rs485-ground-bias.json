@@ -1,0 +1,44 @@
+{
+  "id": "rw-d06-09-t0-rs485-ground-bias",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: rs485-ground-bias",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "跨车间 300 米 RS-485 差分总线偶发乱码：(1) 为何仍需要第三根公共参考地线或隔离收发器避免共模电压超限？(2) 偏置电阻（Fail-safe Bias）有什么作用？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "common",
+        "共模"
+      ],
+      [
+        "bias",
+        "偏置",
+        "idle",
+        "空闲"
+      ]
+    ]
+  }
+}

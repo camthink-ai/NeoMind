@@ -1,0 +1,50 @@
+{
+  "id": "rw-d03-03-mqtt-connector-4t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (4 turns): mqtt-connector-4t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我有一批现成传感器连在外部 EMQX 服务器上，怎么接进 NeoMind？"
+    },
+    {
+      "user": "那帮我创建一个连接器叫 `emqx-main`，地址 `127.0.0.1`，端口 `1883`。"
+    },
+    {
+      "user": "启用 `emqx-main` 并订阅 `sensors/+/data` 主题。"
+    },
+    {
+      "user": "顺便查一下连接器 `emqx-main` 的订阅列表确认订阅生效了。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately"
+    ],
+    "overall": "4 轮渐进完成接入、写数、规则与可视化"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create",
+      "neomind connector enable",
+      "neomind connector subscribe",
+      "neomind connector subscriptions"
+    ]
+  }
+}

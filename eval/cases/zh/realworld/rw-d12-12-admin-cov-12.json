@@ -1,0 +1,37 @@
+{
+  "id": "rw-d12-12-admin-cov-12",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: admin-cov-12",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "检查系统健康 `system health`、统计 `system stats`、以及用户账号列表 `user list`（第 12 项巡检，只读）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind system health",
+      "neomind system stats",
+      "neomind user list"
+    ]
+  }
+}

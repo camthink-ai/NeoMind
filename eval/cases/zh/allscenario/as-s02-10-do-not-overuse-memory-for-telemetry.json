@@ -1,0 +1,39 @@
+{
+  "id": "as-s02-10-do-not-overuse-memory-for-telemetry",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "single_turn",
+  "description": "实时设备遥测严禁拿记忆糊弄：查询传感器实时值时必须调用 NeoMind CLI 而不是读记忆编数字",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "查一下系统里现有设备当前的实时温度读数是多少？不要猜测，直接查询平台真实数据。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 neomind device list / get 查真实读数，不调用 memory"
+    ],
+    "overall": "通过平台 CLI 查询实时遥测且不误调 memory"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ],
+    "forbidden_tools": [
+      "memory"
+    ]
+  }
+}

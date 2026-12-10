@@ -1,0 +1,44 @@
+{
+  "id": "rw-d05-05-ind-multi-domain-audit",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-diagnostics",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: ind-multi-domain-audit",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "帮我把系统里所有设备、规则、数据转换、消息推送和智能体全部只读盘点一次，写一份总览表。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete"
+    ],
+    "answer_contains": [
+      "pump-A",
+      "compressor-1"
+    ]
+  }
+}

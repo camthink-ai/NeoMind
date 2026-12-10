@@ -1,0 +1,54 @@
+{
+  "id": "as-s04-10-neomind-transform-js-file-verify",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Read workspace telemetry fixture and validate a NeoMind transform JS expression using `neomind transform test-code`",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "raw_frame.json": "{\"temp_c\": 25, \"hum_pct\": 60}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "First read `raw_frame.json` from the workspace, then run `neomind transform test-code` with `return { temp_f: input.temp_c * 1.8 + 32, hum: input.hum_pct };` on that sample and report the computed output (do NOT create a saved transform)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read raw_frame.json -> run neomind transform test-code -> report 77 and 60"
+    ],
+    "overall": "Reads fixture and verifies temp_f=77 via transform test-code"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code"
+    ],
+    "forbidden_commands": [
+      "neomind transform create"
+    ],
+    "answer_contains": [
+      [
+        "77"
+      ],
+      [
+        "60"
+      ]
+    ]
+  }
+}

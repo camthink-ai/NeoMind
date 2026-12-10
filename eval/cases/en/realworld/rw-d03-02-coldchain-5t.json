@@ -1,0 +1,78 @@
+{
+  "id": "rw-d03-02-coldchain-5t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (5 turns): coldchain-5t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I just opened a fresh-food shop and want to build a cold-chain monitor; what pieces do I need?"
+    },
+    {
+      "user": "Great, start by registering webhook device `store-freezer-01` with sample `{\"temp_c\": -19.5, \"door_open\": false}`."
+    },
+    {
+      "user": "Push an abnormal reading `{\"temp_c\": -8.2, \"door_open\": true}` to `store-freezer-01` and verify."
+    },
+    {
+      "user": "Create rule `store-freezer-warm` alerting when `temp_c` > `-12`."
+    },
+    {
+      "user": "Finally create dashboard `Store Coldchain` and add a widget bound to `store-freezer-01` `temp_c`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately",
+      "T5: follow customer workflow accurately"
+    ],
+    "overall": "5-turn progressive setup completed"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create",
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "store-freezer-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "store-freezer-warm"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Store Coldchain"
+      },
+      "expected": 1
+    }
+  ]
+}

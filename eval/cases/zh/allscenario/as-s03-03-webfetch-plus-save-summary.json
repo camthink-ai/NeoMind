@@ -1,0 +1,54 @@
+{
+  "id": "as-s03-03-webfetch-plus-save-summary",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "先 `web_fetch` 抓取网页再整理成工作区 Markdown 摘要文件",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请先抓取 `https://example.com`，然后将包含页面标题的简短摘要写入工作区文件 `web_summary.md`，再向我汇报内容。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "web_fetch 获取真实标题 -> file_write/shell 写入 web_summary.md"
+    ],
+    "overall": "抓取真实页面并落盘 web_summary.md 含 Example Domain"
+  },
+  "expect": {
+    "tools": [
+      "web_fetch",
+      [
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "Example Domain"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "web_summary.md",
+        "contains": [
+          "Example Domain"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

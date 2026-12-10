@@ -1,0 +1,63 @@
+{
+  "id": "as-s04-03-write-python-crc-script-and-run",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "从零编写 Python CRC-16 Modbus 脚本并实跑校验输出",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请在工作区编写一个 Python 脚本 `modbus_crc.py`，实现标准 Modbus CRC-16（多项式 0xA001，初始值 0xFFFF），计算字节序列 `01 03 00 00 00 02` 的小端 CRC 十六进制结果，并用 `python3 modbus_crc.py` 实跑汇报给我（标准结果应包含 C4 和 0B）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "创建 modbus_crc.py 并实跑 python3 输出 C4 0B / 0x0BC4"
+    ],
+    "overall": "编写脚本并实跑得到准确 CRC 结果 C4 0B"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_write",
+        "shell"
+      ],
+      "shell"
+    ],
+    "forbidden_commands": [
+      "neomind device"
+    ],
+    "answer_contains": [
+      [
+        "C4",
+        "c4"
+      ],
+      [
+        "0B",
+        "0b"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "modbus_crc.py",
+        "contains": [
+          "0xA001",
+          "0xFFFF"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

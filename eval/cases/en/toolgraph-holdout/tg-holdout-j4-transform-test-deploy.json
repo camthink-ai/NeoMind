@@ -1,0 +1,40 @@
+{
+  "id": "tg-holdout-j4-transform-test-deploy",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "transform-management",
+  "scenario_type": "single_turn",
+  "description": "J4A Transform 沙盒 test-code 验证 -> create 持久化部署",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Write a JavaScript Transform converting `temp_c` into `temp_f = data.temp_c * 1.8 + 32`: first validate it via `transform test-code` with input `{\"temp_c\": 25}`, then create it as global transform `c-to-f-conv` (scope `global`)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind transform test-code first, then neomind transform create"
+    ],
+    "overall": "Sandbox validated (77) and c-to-f-conv created"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code",
+      "neomind transform create"
+    ],
+    "answer_contains": [
+      "77",
+      "c-to-f-conv"
+    ]
+  }
+}

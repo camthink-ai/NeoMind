@@ -1,0 +1,35 @@
+{
+  "id": "rw-d12-06-widget-market-browse",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "widget-management",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: widget-market-browse",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Inspect built-in `widget list` and `widget market-list`, and tell me which widget types fit line charts vs battery cards."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget list"
+    ]
+  }
+}

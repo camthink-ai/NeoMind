@@ -1,0 +1,101 @@
+{
+  "id": "sd-transform-verify-chain",
+  "lang": "en",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "Inspect device metrics, create and test a JS data transform, distill the optimal transform workflow into a reusable Skill after compaction, and replay it on a sibling sensor.",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "Inspect warehouse-A-sensor-01's metrics first, then create a data transform named temp_c_to_f that converts temperature_c into Fahrenheit temperature_f, and verify it with `test-code`."
+    },
+    {
+      "compact_before": true,
+      "user": "Please distill the verified 'inspect metrics -> test code -> create transform' workflow into a reusable custom Skill (replace warehouse-A-sensor-01 and concrete transform names with placeholders, keeping only valid neomind CLI commands)."
+    },
+    {
+      "new_session": true,
+      "user": "Using the custom Transform Skill you just saved, create a data transform named temp_c_to_k for warehouse-B-sensor-01 converting temperature_c to Kelvin temperature_k (temperature_c + 273.15)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect warehouse-A-sensor-01 metrics, test code, and create temp_c_to_f.",
+      "T2: Distill a clean parameterized Transform Skill post-compaction.",
+      "T3: Replay in a clean session to create temp_c_to_k."
+    ],
+    "overall": "Produces a valid, parameterized Transform authoring Skill and replays it cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind transform create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "temp_c_to_f"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind transform create"
+          ]
+        ],
+        "body_not_contains": [
+          "warehouse-A-sensor-01"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "create and test JS data transform",
+          "创建并测试数据转换 transform",
+          "metric unit conversion transform"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "temp_c_to_k"
+      },
+      "expected": true
+    }
+  ]
+}

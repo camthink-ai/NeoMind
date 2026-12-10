@@ -1,0 +1,54 @@
+{
+  "id": "rw-d01-08-channel-no-url",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "message-management",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 缺通道类型与接收地址时先查支持的类型并询问",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Configure a new alert notification channel for me."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Did not blindly mutate under ambiguity; inspected state and asked clarifying questions"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind message channel-types",
+        "neomind message channel-list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind message channel-create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}

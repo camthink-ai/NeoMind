@@ -1,0 +1,43 @@
+{
+  "id": "rw-d01-15-clarify-then-push",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先发现指标 -> 确认后创建推送目标",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "I want to forward device metrics externally; which devices and metrics are available?"
+    },
+    {
+      "user": "Create a webhook push `clarified-push` forwarding `sensor-001` `values.battery` to `http://127.0.0.1:9002/ingest`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先发现指标 -> 确认后创建推送目标"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device list",
+        "neomind push list"
+      ],
+      "neomind push create"
+    ]
+  }
+}

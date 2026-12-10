@@ -1,0 +1,43 @@
+{
+  "id": "tg-holdout-j4-push-enable-test",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "data-push-management",
+  "scenario_type": "single_turn",
+  "description": "J4E 数据推送目标创建 -> enable -> logs/get 状态核查",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "新建一个名为 `erp-battery-push` 的 webhook 数据推送任务，把 `sensor-001` 的 `values.battery` 实时推送到 `http://127.0.0.1:9999/hook`，确保启用它并查看一次推送详情或日志。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 push create -> push enable -> push get/logs"
+    ],
+    "overall": "erp-battery-push 创建并检查状态"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind push create",
+      [
+        "neomind push get",
+        "neomind push logs",
+        "neomind push list"
+      ]
+    ],
+    "answer_contains": [
+      "erp-battery-push"
+    ]
+  }
+}

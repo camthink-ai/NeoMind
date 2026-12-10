@@ -49,6 +49,9 @@ KNOWN_QUERY_TYPES = {
     "device_count",
     "response_contains",
     "file_contains",
+    "skill_exists",
+    "skill_quality",
+    "skill_match_hits",
 }
 
 

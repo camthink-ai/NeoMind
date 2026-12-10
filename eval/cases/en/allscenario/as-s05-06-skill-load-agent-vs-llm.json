@@ -1,0 +1,49 @@
+{
+  "id": "as-s05-06-skill-load-agent-vs-llm",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Guided backend & mode selection: check `neomind llm list` and load `agent-management` / `llm-management` to advise cleanly",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I want a lightweight non-tool VLM (`supports_tools: false`) counting hardhats every minute and writing `hat_count` back to a device metric. Check `neomind llm list` first and recommend the safest `--execution-mode`, tool flags, and `write_targets` pattern without creating anything yet."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind llm list and recommend structured + --no-tools + write_targets without creating"
+    ],
+    "overall": "Checks environment and recommends structured + --no-tools + write_targets"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "structured"
+      ],
+      [
+        "--no-tools",
+        "no-tools",
+        "禁用工具"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,57 @@
+{
+  "id": "rw-d02-01-pump-b-stop",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-control",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pump-b-stop",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "我想把厂里其中一台水泵先停掉，但记不清具体编号了，你先帮我列一下有哪些水泵？"
+    },
+    {
+      "user": "就是 `pump-B`，先查查它支持什么控制命令。"
+    },
+    {
+      "user": "确认，就给 `pump-B` 下发 `stop` 命令。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 pump-B"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get",
+      "neomind device control"
+    ],
+    "answer_contains": [
+      "pump-B"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

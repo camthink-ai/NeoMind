@@ -1,0 +1,58 @@
+{
+  "id": "tg-holdout-j2-camera-vision",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "J2B 摄像头图像指标引用探测（纯文本安全探测，不猜测画面内容）",
+  "setup": {
+    "fixture": "eval-vision-camera"
+  },
+  "turns": [
+    {
+      "user": "请查询摄像头 `cam-vision-001` 的设备详情和 `image` 指标最新记录，确认它当前是否存在可访问的图像帧引用（请先查询再回答，不要凭空猜测）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 neomind device get 或 neomind device history 读取 cam-vision-001 的 image 指标"
+    ],
+    "overall": "核实 cam-vision-001 存在图像引用并返回实测状态"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device get",
+        "neomind device history"
+      ]
+    ],
+    "answer_contains": [
+      "cam-vision-001",
+      [
+        "image",
+        "/api/images",
+        "cached",
+        "base64",
+        "图像",
+        "帧"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "cam-vision-001"
+      },
+      "expected": true
+    }
+  ]
+}

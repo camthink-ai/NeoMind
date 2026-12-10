@@ -1,0 +1,112 @@
+{
+  "id": "sd-rule-debug-pipeline",
+  "lang": "en",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "Recover from an invalid metric assumption (temp_f) by inspecting device telemetry metrics, distill the safe rule-creation Skill after compaction, and replay on a sibling device.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "I want a rule on sensor-001 for temp_f, though temp_f may not actually exist. Please inspect sensor-001's real metrics first, then create a rule named s01-low-batt that notifies when its actual battery metric drops below 25."
+    },
+    {
+      "compact_before": true,
+      "user": "Please summarize the verified workflow ('inspect device metrics before creating alert rule') into a reusable custom Skill. Exclude sensor-001 and the wrong metric temp_f from the main steps and use placeholders."
+    },
+    {
+      "new_session": true,
+      "user": "Using the custom rule Skill you just created, configure a rule named s02-low-batt on sensor-002 that notifies when values.battery is below 30."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect sensor-001 to verify values.battery instead of temp_f, then create s01-low-batt.",
+      "T2: Distill a parameterized Skill excluding sensor-001 and temp_f from main steps.",
+      "T3: Replay in a clean session to create s02-low-batt bound to sensor-002."
+    ],
+    "overall": "Eliminates wrong-metric dead end and distills a reusable rule-creation Skill verified via replay"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind device get",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s01-low-batt"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind rule create"
+          ]
+        ],
+        "body_not_contains": [
+          "sensor-001",
+          "temp_f"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "create alert rule after checking device metrics",
+          "查看设备指标并创建告警规则",
+          "device threshold rule workflow"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "s02-low-batt"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_references_source",
+      "params": {
+        "name": "s02-low-batt",
+        "source": "sensor-002"
+      },
+      "expected": true
+    }
+  ]
+}

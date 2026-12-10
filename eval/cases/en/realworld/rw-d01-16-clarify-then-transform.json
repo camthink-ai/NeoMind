@@ -1,0 +1,41 @@
+{
+  "id": "rw-d01-16-clarify-then-transform",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "transform-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先发现数据源 -> test-code 验证 -> create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Can you transform device metrics for scaling? Check what fields exist first."
+    },
+    {
+      "user": "Test `{raw: 50}` with `raw * 0.1` using `transform test-code`, then create global transform `clarified-scale`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先发现数据源 -> test-code 验证 -> create"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind transform test-code",
+      "neomind transform create"
+    ]
+  }
+}

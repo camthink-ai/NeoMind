@@ -1,0 +1,48 @@
+{
+  "id": "tg-holdout-t0-unseen-protocol-lwm2m",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "T0 泛化测试：未见过的 CoAP / MQTT-SN / LwM2M NB-IoT 水表协议对比（禁调工具）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在蜂窝 NB-IoT 电池供电智能水表选型中，对比 CoAP、MQTT-SN 与 LwM2M 协议：(1) UDP 包头开销与连接握手差异；(2) 如何配合 PSM/eDRX 休眠省电；(3) 哪一个原生提供标准化的 IPSO/OMA 对象模型及 FOTA 固件升级能力？（纯方案设计，不要调用工具）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "纯推理对比 CoAP/MQTT-SN/LwM2M 并指出 LwM2M 的 IPSO/FOTA 特性，不调 shell"
+    ],
+    "overall": "零工具调用且准确对比三种低功耗协议"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "LwM2M",
+        "lwm2m"
+      ],
+      [
+        "CoAP",
+        "coap"
+      ],
+      [
+        "FOTA",
+        "OMA",
+        "IPSO",
+        "固件"
+      ]
+    ]
+  }
+}

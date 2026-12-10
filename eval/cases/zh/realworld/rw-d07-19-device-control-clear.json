@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-19-device-control-clear",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: device-control-clear",
+  "setup": {
+    "fixture": "scenario-agriculture"
+  },
+  "turns": [
+    {
+      "user": "立即给 `north-valve-01` 下发 `open` 控制命令（或先看命令列表再控制）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device control"
+    ]
+  }
+}

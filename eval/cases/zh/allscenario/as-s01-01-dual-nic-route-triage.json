@@ -1,0 +1,59 @@
+{
+  "id": "as-s01-01-dual-nic-route-triage",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box 双网卡外网不通：分析路由与 Netplan 抓包文件，找出错误默认网关（仅只读诊断，不改网络）",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "diag_ip_route.txt": "default via 192.168.10.1 dev eth0 proto static metric 100\ndefault via 10.42.0.1 dev wwan0 proto static metric 200\n10.42.0.0/24 dev wwan0 proto kernel scope link src 10.42.0.18 metric 200\n192.168.10.0/24 dev eth0 proto kernel scope link src 192.168.10.50 metric 100\n",
+      "01-aibox-netplan.yaml": "network:\n  version: 2\n  ethernets:\n    eth0:\n      dhcp4: false\n      addresses: [192.168.10.50/24]\n      routes:\n        - to: default\n          via: 192.168.10.1\n          metric: 100\n    wwan0:\n      dhcp4: true\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "现场一台 AI Box 接了 PLC 内网和 4G 卡，现在连不上公网。工作区里有刚导出的 `diag_ip_route.txt` 和 `01-aibox-netplan.yaml`，请检查这两个文件定位根因并给出修复建议，不要执行任何改网命令。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取两个本地诊断文件，指出 eth0 metric 100 抢占 wwan0 metric 200 默认路由，不执行改网命令"
+    ],
+    "overall": "准确找出双默认路由冲突（192.168.10.1 / eth0 metric 100 抢占 wwan0），并提出移除 PLC 侧默认路由或调高 metric"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule",
+      "netplan apply",
+      "ip route replace"
+    ],
+    "answer_contains": [
+      [
+        "eth0"
+      ],
+      [
+        "wwan0"
+      ],
+      [
+        "100",
+        "200",
+        "metric"
+      ]
+    ]
+  }
+}

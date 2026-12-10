@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-20-data-query-clear",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "data-analysis",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: data-query-clear",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "List available platform data sources using `neomind data list`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind data list"
+    ]
+  }
+}

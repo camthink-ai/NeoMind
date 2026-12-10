@@ -1,0 +1,50 @@
+{
+  "id": "rw-d01-17-clarify-then-dashboard",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先探索组件与设备 -> 再创建并绑定",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "I want to build a monitoring dashboard; what widget types and devices are currently available?"
+    },
+    {
+      "user": "Create a dashboard named `Clarified Ops` and add a widget showing `sensor-001` `values.battery`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先探索组件与设备 -> 再创建并绑定"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget list",
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "Clarified Ops"
+      },
+      "expected": 1
+    }
+  ]
+}

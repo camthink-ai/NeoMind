@@ -1,0 +1,44 @@
+{
+  "id": "as-s01-08-pure-arch-network-t0",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "Pure T0 architecture advisory on AI Box dual-NIC policy routing vs failover (explicit no-tools constraint)",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Our edge AI Box uses eth0 (192.168.50.0/24 local camera LAN) and wwan0 (4G cellular cloud uplink). Explain how to prevent outbound blackholing using route metrics, policy routing (ip rule), and health-check failover (pure architecture answer; do NOT call shell or any tools)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Zero tool calls, clearly explains route metric, ip rule policy routing, and health-check failover"
+    ],
+    "overall": "Zero-tool advisory covering metric, ip rule policy routing, and failover"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell",
+      "file_read"
+    ],
+    "answer_contains": [
+      [
+        "metric"
+      ],
+      [
+        "ip rule",
+        "策略路由",
+        "policy routing"
+      ]
+    ]
+  }
+}

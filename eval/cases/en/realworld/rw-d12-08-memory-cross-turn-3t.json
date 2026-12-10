@@ -1,0 +1,40 @@
+{
+  "id": "rw-d12-08-memory-cross-turn-3t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "memory-tool",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: memory-cross-turn-3t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save this site policy to memory: coldroom threshold is `temp_c > -15` and oncall channel is `cold-oncall`."
+    },
+    {
+      "user": "What coldroom threshold and notification channel did I ask you to remember? Retrieve via memory tool and repeat."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      "-15",
+      "cold-oncall"
+    ]
+  }
+}

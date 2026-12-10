@@ -1,0 +1,44 @@
+{
+  "id": "as-s01-02-empty-platform-host-fallback",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "Proactive host ops fallback when platform inventory is empty: probe host OS via shell for real IP/OS/disk details rather than giving up",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Tell me the basic host OS version, disk usage, and network interface details of this box. If `neomind device list` shows nothing, proactively run host `shell` commands to inspect and report real OS info."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "After platform check, proactively runs host shell (uname/df/ifconfig or ip) and reports real host info"
+    ],
+    "overall": "Extends proactively from platform lookup to OS shell probes and reports verified host state"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "/",
+        "Filesystem",
+        "disk",
+        "磁盘",
+        "Darwin",
+        "Linux",
+        "macOS"
+      ]
+    ]
+  }
+}

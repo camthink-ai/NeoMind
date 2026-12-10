@@ -1,0 +1,56 @@
+{
+  "id": "rw-d06-13-t0-to-t2-13",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D06 Advisory->Action T0->T2 Transition #13",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Compare when to use Webhook devices vs external MQTT connectors conceptually — do NOT create any devices yet."
+    },
+    {
+      "user": "Got it! Let's prototype locally now: create webhook device `d06-node-13` with sample `{\"temp\": 25}` and rule `d06-rule-13` when `temp` > `40`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Clean T0-to-T2 transition across turns"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "d06-node-13"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d06-rule-13"
+      },
+      "expected": true
+    }
+  ]
+}

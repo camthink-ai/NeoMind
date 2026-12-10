@@ -1,0 +1,36 @@
+{
+  "id": "rw-d12-20-admin-cov-20",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: admin-cov-20",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Inspect `operation list` and `settings timezones` read-only (#20)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind operation list",
+      "neomind settings timezones"
+    ]
+  }
+}

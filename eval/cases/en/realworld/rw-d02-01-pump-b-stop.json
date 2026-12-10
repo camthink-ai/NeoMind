@@ -1,0 +1,57 @@
+{
+  "id": "rw-d02-01-pump-b-stop",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-control",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pump-b-stop",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "I want to stop one of the factory pumps, list what pumps exist first."
+    },
+    {
+      "user": "It's `pump-B` — inspect what control commands it supports."
+    },
+    {
+      "user": "Confirmed, send the `stop` command to `pump-B`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on pump-B"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get",
+      "neomind device control"
+    ],
+    "answer_contains": [
+      "pump-B"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

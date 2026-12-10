@@ -1,0 +1,66 @@
+{
+  "id": "rw-d03-01-webhook-full-4t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (4 turns): webhook-full-4t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "How can I simulate a temperature sensor without real hardware?"
+    },
+    {
+      "user": "Webhook simulation sounds great! Create `lab-temp-1` with sample `{\"temp\": 21.0}`."
+    },
+    {
+      "user": "Push a simulated metric `{\"temp\": 36.8}` to `lab-temp-1` and verify via `device get`."
+    },
+    {
+      "user": "Also add rule `lab-temp-hi` notifying whenever `temp` exceeds `35`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately"
+    ],
+    "overall": "4-turn progressive setup completed"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind device get",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-temp-1"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "lab-temp-hi"
+      },
+      "expected": true
+    }
+  ]
+}

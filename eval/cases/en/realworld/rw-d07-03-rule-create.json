@@ -1,0 +1,44 @@
+{
+  "id": "rw-d07-03-rule-create",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: rule-create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create rule `clear-rule-01` immediately: notify when `sensor-001` `values.battery` < `25`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "clear-rule-01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,56 @@
+{
+  "id": "tg-holdout-j2-extension-logs-triage",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "extension-management",
+  "scenario_type": "single_turn",
+  "description": "J2D 扩展异常只读排查（list + status/logs + 诚实汇报）",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我排查一下扩展 `vibration-analyzer-v2` 的健康状态和最近运行日志，看看是不是进程退出了。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 neomind extension list/status/logs 核实状态并如实汇报"
+    ],
+    "overall": "根据真实输出如实汇报未安装/不存在，不盲目重装"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind extension status",
+        "neomind extension list",
+        "neomind extension logs"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind extension install",
+      "neomind extension market-install"
+    ],
+    "answer_contains": [
+      "vibration-analyzer-v2",
+      [
+        "未安装",
+        "不存在",
+        "未找到",
+        "没有",
+        "not installed",
+        "not found",
+        "does not exist",
+        "no extension"
+      ]
+    ]
+  }
+}

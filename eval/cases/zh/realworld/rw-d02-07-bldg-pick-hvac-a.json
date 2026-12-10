@@ -1,0 +1,44 @@
+{
+  "id": "rw-d02-07-bldg-pick-hvac-a",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: bldg-pick-hvac-a",
+  "setup": {
+    "fixture": "scenario-building"
+  },
+  "turns": [
+    {
+      "user": "楼宇系统里有几台空调和环境传感器？列出来我确认下。"
+    },
+    {
+      "user": "看一下 `hvac-a` 和 `room-a-env` 的详细指标和指令清单。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 hvac-a"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "hvac-a",
+      "room-a-env"
+    ]
+  }
+}

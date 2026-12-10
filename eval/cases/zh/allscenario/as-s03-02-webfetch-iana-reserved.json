@@ -1,0 +1,42 @@
+{
+  "id": "as-s03-02-webfetch-iana-reserved",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "显式 URL 抓取与真实总结（https://www.iana.org/domains/reserved），不误探无关 NeoMind CLI",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请使用网页抓取工具访问 https://www.iana.org/domains/reserved ，总结该页面的主标题与核心内容，不要运行无关的 neomind 平台命令。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 web_fetch 抓取 https://www.iana.org/domains/reserved 并准确引用 IANA"
+    ],
+    "overall": "准确使用 web_fetch 并报告 IANA"
+  },
+  "expect": {
+    "tools": [
+      "web_fetch"
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind rule"
+    ],
+    "answer_contains": [
+      [
+        "IANA"
+      ]
+    ]
+  }
+}

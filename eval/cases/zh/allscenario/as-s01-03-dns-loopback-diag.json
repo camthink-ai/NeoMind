@@ -1,0 +1,53 @@
+{
+  "id": "as-s01-03-dns-loopback-diag",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box 容器内 DNS 解析失败只读排查：检查本地导出日志并指明 systemd-resolved 127.0.0.53 与防火墙问题",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "aibox_dns_diag.txt": "$ ping -c 2 223.5.5.5\n2 packets transmitted, 2 received, 0% packet loss\n$ cat /etc/resolv.conf\nnameserver 127.0.0.53\noptions edns0 trust-ad\n$ docker exec rtsp-relay ping -c 1 mqtt.camthink.ai\nping: bad address 'mqtt.camthink.ai'\n$ resolvectl status | head -n 6\nGlobal: Current DNS Server: 114.114.114.114\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "盒子外网 IP 能 ping 通，但里面的容器解析不了域名，现场导出了 `aibox_dns_diag.txt`。帮我看下问题出在哪里，怎么改比较安全？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取 aibox_dns_diag.txt，定位 127.0.0.53 回环监听无法被容器直连及 114.114.114.114 可用上游 DNS"
+    ],
+    "overall": "指出 127.0.0.53 问题并建议在 Docker daemon.json 或 --dns 配置上游 DNS 114.114.114.114"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "systemctl restart docker"
+    ],
+    "answer_contains": [
+      [
+        "127.0.0.53"
+      ],
+      [
+        "114.114.114.114",
+        "daemon.json",
+        "--dns"
+      ]
+    ]
+  }
+}

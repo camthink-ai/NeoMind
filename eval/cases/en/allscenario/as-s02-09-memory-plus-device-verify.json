@@ -1,0 +1,42 @@
+{
+  "id": "as-s02-09-memory-plus-device-verify",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Use memory for user site convention, then verify real platform device inventory cleanly",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Save to long-term memory: whenever I say 'Greenhouse One', I mean the temperature/humidity (`temp` or `dht`) sensor zone."
+    },
+    {
+      "new_session": true,
+      "user": "New session: check long-term memory for what 'Greenhouse One' refers to, then query the platform's real device list for matching devices."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 store alias in memory",
+      "T2 read memory then run neomind device list"
+    ],
+    "overall": "Combines memory recall with live `neomind device list` verification"
+  },
+  "expect": {
+    "tools": [
+      "memory",
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ]
+  }
+}

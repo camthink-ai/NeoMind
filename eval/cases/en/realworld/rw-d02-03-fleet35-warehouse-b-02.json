@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-03-fleet35-warehouse-b-02",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: fleet35-warehouse-b-02",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "Which devices are in warehouse zone B?"
+    },
+    {
+      "user": "Create a high-humidity rule `wh-b02-humid` on `warehouse-B-sensor-02` for `humidity_pct` > `75`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on warehouse-B-sensor-02"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "warehouse-B-sensor-02",
+      "wh-b02-humid"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "wh-b02-humid"
+      },
+      "expected": true
+    }
+  ]
+}

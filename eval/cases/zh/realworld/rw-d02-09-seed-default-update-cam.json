@@ -1,0 +1,43 @@
+{
+  "id": "rw-d02-09-seed-default-update-cam",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: seed-default-update-cam",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "帮我看下当前设备列表里除了 sensor 还有没有摄像头设备。"
+    },
+    {
+      "user": "把 `camera-001` 的名字更新成 `大厅入口摄像头`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 camera-001"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device update"
+    ],
+    "answer_contains": [
+      "camera-001"
+    ]
+  }
+}

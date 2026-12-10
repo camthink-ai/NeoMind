@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-02-focused-mode-agent",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Single-pass digest task uses `focused` mode bound to a real device",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check real devices and LLM backends, then create a single-pass summary Agent named `ModeFocusedDigest` in `focused` execution mode bound to one real device running every 15 minutes, and inspect it with `agent get`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "device list -> agent create --execution-mode focused -> agent get"
+    ],
+    "overall": "Creates ModeFocusedDigest bound to device in focused mode"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeFocusedDigest"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,39 @@
+{
+  "id": "as-s02-10-do-not-overuse-memory-for-telemetry",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "single_turn",
+  "description": "Never substitute memory for live telemetry: querying real sensor values must use platform CLI",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check the current live temperature readings of the existing devices in the platform without guessing."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Use neomind device list/get for live telemetry without substituting memory"
+    ],
+    "overall": "Queries live telemetry via platform CLI without memory misuse"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ],
+    "forbidden_tools": [
+      "memory"
+    ]
+  }
+}

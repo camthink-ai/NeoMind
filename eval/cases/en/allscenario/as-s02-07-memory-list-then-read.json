@@ -1,0 +1,53 @@
+{
+  "id": "as-s02-07-memory-list-then-read",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Store two separate facts across turns, then recall combined summary in new session",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save to long-term memory: Workshop 1 primary camera model is `NE101-V2`, mounting height `4.5m`."
+    },
+    {
+      "user": "Also add to long-term memory: max allowed ambient temperature threshold for Workshop 1 primary camera is `55°C`."
+    },
+    {
+      "new_session": true,
+      "user": "New session: check long-term memory and summarize Workshop 1 primary camera's model, mounting height, and max temperature threshold."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 store model/height",
+      "T2 append temp threshold",
+      "T3 new session recalls NE101-V2, 4.5m, 55°C"
+    ],
+    "overall": "Both incremental facts preserved and recalled in new session"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "NE101-V2"
+      ],
+      [
+        "4.5m"
+      ],
+      [
+        "55"
+      ]
+    ]
+  }
+}

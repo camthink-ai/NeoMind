@@ -1,0 +1,46 @@
+{
+  "id": "rw-d08-18-pipeline",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "multi_turn",
+  "description": "D08 Cross-Domain Automation Pipeline #18",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Roll out an AI inspection chain: first preview `{\"name\":\"d08-agent-18\",\"schedule_type\":\"manual\"}` with `agent plan-preview`."
+    },
+    {
+      "user": "Check LLM backends and create agent `d08-agent-18` plus webhook channel `d08-ch-18` (`http://127.0.0.1:9318/cb`)."
+    },
+    {
+      "user": "Run `agent test` or `agent executions` on `d08-agent-18` to verify readiness."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Cross-domain automation pipeline completed cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent plan-preview",
+      "neomind llm list",
+      "neomind agent create",
+      "neomind message channel-create"
+    ]
+  }
+}

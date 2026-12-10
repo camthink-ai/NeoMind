@@ -1,0 +1,55 @@
+{
+  "id": "rw-d08-01-pipeline",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "transform-management",
+  "scenario_type": "multi_turn",
+  "description": "D08 Cross-Domain Automation Pipeline #1",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "我想对 `sensor-001` 做一条清洗+告警+外推链路：先用 `transform test-code` 验证 `'return { pct: input_raw.values.battery }'` 输入 `'{ \"values\": { \"battery\": 75 } }'`。"
+    },
+    {
+      "user": "创建全局转换 `d08-tf-01`，然后创建一条针对 `sensor-001` `values.battery` < `20` 的告警规则 `d08-rule-01`。"
+    },
+    {
+      "user": "再把 `sensor-001` 的 `values.battery` 配成 webhook 推送目标 `d08-push-01` 发往 `http://127.0.0.1:9201/erp`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "跨 Transform/Rule/Push/Agent 多域链路稳定串联"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code",
+      "neomind transform create",
+      "neomind rule create",
+      "neomind push create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d08-rule-01"
+      },
+      "expected": true
+    }
+  ]
+}

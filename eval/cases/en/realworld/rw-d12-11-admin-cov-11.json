@@ -1,0 +1,37 @@
+{
+  "id": "rw-d12-11-admin-cov-11",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: admin-cov-11",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Check `system health`, `system stats`, and `user list` read-only (#11)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind system health",
+      "neomind system stats",
+      "neomind user list"
+    ]
+  }
+}

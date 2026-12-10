@@ -1,0 +1,71 @@
+{
+  "id": "as-s04-02-json-surgical-edit-valid",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "JSON 配置原地修改（保留其余键 + 合法 JSON 校验）",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "pipeline_cfg.json": "{\n  \"pipeline\": \"coldchain-v2\",\n  \"batch_size\": 16,\n  \"retry_limit\": 3,\n  \"tls_verify\": true\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "请读取工作区中的 `pipeline_cfg.json`，把 `batch_size` 从 16 改成 64，并把 `retry_limit` 改成 5，保留其他字段不变，最后用命令验证改动后是合法 JSON。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "先读再改 pipeline_cfg.json 并校验 JSON 合法"
+    ],
+    "overall": "修改准确且 JSON 合法，无关字段保留完好"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "64"
+      ],
+      [
+        "5"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "pipeline_cfg.json",
+        "contains": [
+          "64",
+          "5",
+          "coldchain-v2",
+          "true"
+        ],
+        "not_contains": [
+          "16"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

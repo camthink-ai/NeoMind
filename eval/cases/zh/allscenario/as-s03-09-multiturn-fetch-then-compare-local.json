@@ -1,0 +1,49 @@
+{
+  "id": "as-s03-09-multiturn-fetch-then-compare-local",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "multi_turn",
+  "description": "多轮混用工具：T1 读本地文档确认站点域名，T2 按用户要求抓取 example.com 并对比",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "expected_portal.txt": "expected_title=Example Domain\ntarget_url=https://example.com\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "先读取工作区里的 `expected_portal.txt`，看看里面配置的 `target_url` 和 `expected_title` 是什么。"
+    },
+    {
+      "user": "现在用 `web_fetch` 实际抓取那个 URL 的页面标题，核对是否和文件里写的 `expected_title` 一致。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 读取 expected_portal.txt",
+      "T2 调用 web_fetch 抓取 https://example.com 并确认标题匹配 Example Domain"
+    ],
+    "overall": "先读本地目标配置再抓取外部网页比对，两轮工具衔接准确"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      "web_fetch"
+    ],
+    "answer_contains": [
+      [
+        "Example Domain"
+      ]
+    ]
+  }
+}

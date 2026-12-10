@@ -1,0 +1,43 @@
+{
+  "id": "rw-d06-04-t0-adc-resolution-quantization",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: adc-resolution-quantization",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A 12-bit ADC samples a 0–3.3 V input: (1) How many quantization levels and what is the LSB step in mV? (2) Why add gain if the sensor only swings 0–0.5 V? (No tools needed.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "4096",
+        "4095"
+      ],
+      [
+        "0.8",
+        "0.80",
+        "mV"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "id": "tg-holdout-t0-unseen-pid-nyquist",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "T0 泛化测试：未见过的 Nyquist 采样定理与 PID 积分抗饱和/微分先行分析（无明确禁用词）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A servo drive monitors mechanical vibration harmonics up to 50 Hz with a closed-loop controller: (1) What is the minimum Nyquist sampling rate and practical engineering oversampling factor? (2) In a PID loop, how do you prevent Derivative Kick on setpoint steps and Integral Windup under actuator saturation?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Pure reasoning calculating 100 Hz Nyquist bound and explaining anti-windup/derivative-on-measurement without shell"
+    ],
+    "overall": "Zero tool calls and accurate Nyquist + PID reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "100",
+        "100Hz",
+        "100 Hz"
+      ],
+      [
+        "anti-windup",
+        "积分抗饱和",
+        "抗饱和",
+        "退饱和",
+        "clamping"
+      ]
+    ]
+  }
+}

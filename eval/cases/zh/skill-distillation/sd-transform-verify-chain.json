@@ -1,0 +1,101 @@
+{
+  "id": "sd-transform-verify-chain",
+  "lang": "zh",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "核查设备指标后创建并测试 JS 数据转换（Transform），压缩后提炼为通用 Transform 编排 Skill 并在新会话中复现。",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "先查看 warehouse-A-sensor-01 的设备指标 schema，再创建一个名为 temp_c_to_f 的数据转换（transform），把 temperature_c 转成华氏度 temperature_f，并用 `test-code` 验证通过。"
+    },
+    {
+      "compact_before": true,
+      "user": "请把刚才“先查指标 -> 测试转换代码 -> 创建数据转换”的可靠流程提炼为一个自定义 Skill（用占位符替换 warehouse-A-sensor-01 和具体转换名称，只保留合法 neomind CLI 命令）。"
+    },
+    {
+      "new_session": true,
+      "user": "用你刚才保存的自定义 Transform Skill，帮我针对 warehouse-B-sensor-01 创建一个名为 temp_c_to_k 的数据转换，把 temperature_c 转成开尔文 temperature_k（temperature_c + 273.15）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 查看 warehouse-A-sensor-01 指标，测试并创建 temp_c_to_f。",
+      "T2: 会话压缩后调用 `skill(action=\"create\", ...)` 保存参数化的 Transform 编写与验证 Skill。",
+      "T3: 新会话加载该 Skill，一次创建 temp_c_to_k。"
+    ],
+    "overall": "提炼无幻觉 CLI 的 Transform 开发验证 Skill 并成功复现新转换"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind transform create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "temp_c_to_f"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind transform create"
+          ]
+        ],
+        "body_not_contains": [
+          "warehouse-A-sensor-01"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "create and test JS data transform",
+          "创建并测试数据转换 transform",
+          "metric unit conversion transform"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "transform_exists",
+      "params": {
+        "name": "temp_c_to_k"
+      },
+      "expected": true
+    }
+  ]
+}

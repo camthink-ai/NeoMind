@@ -1,0 +1,42 @@
+{
+  "id": "rw-d06-01-t0-zigbee-mesh",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: zigbee-mesh",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某智能楼宇部署了 60 个 Zigbee 温湿度终端（End Device）：(1) 协调器（Coordinator）与路由器（Router）的角色差异是什么？(2) 为什么电池终端常开启休眠轮询（Sleepy End Device）？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "Coordinator",
+        "协调器"
+      ],
+      [
+        "Router",
+        "路由器"
+      ]
+    ]
+  }
+}

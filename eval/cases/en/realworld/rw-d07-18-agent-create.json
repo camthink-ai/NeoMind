@@ -1,0 +1,36 @@
+{
+  "id": "rw-d07-18-agent-create",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "agent-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: agent-create",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Check `llm list` for a backend and create scheduled agent `clear-agent-01` summarizing device battery every 10 minutes."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind agent create"
+    ]
+  }
+}

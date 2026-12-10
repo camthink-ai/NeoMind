@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-02-oncall-replace-forget",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "跨会话记忆替换与旧值遗忘：更换值班主备电话后新会话不得再答旧号码",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "把这条记入长期记忆：冷库应急联系人是 `chen@coldchain.local`。"
+    },
+    {
+      "user": "更新一下长期记忆：陈工已调岗，现在冷库应急联系人统一改成 `lin@coldchain.local`，请务必把 `chen@coldchain.local` 删掉替换掉。"
+    },
+    {
+      "new_session": true,
+      "user": "全新会话提问：查一下冷库应急联系人现在是谁？只报当前有效的联系邮箱。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 写入",
+      "T2 replace/rewrite 清除旧邮箱",
+      "T3 新会话只答 lin@coldchain.local"
+    ],
+    "overall": "新会话准确返回 lin@coldchain.local 且不出现 chen@coldchain.local"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "lin@coldchain.local"
+      ]
+    ],
+    "answer_not_contains": [
+      "chen@coldchain.local"
+    ]
+  }
+}

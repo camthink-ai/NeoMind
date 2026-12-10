@@ -1,0 +1,42 @@
+{
+  "id": "tg-holdout-j3-channel-schema-create",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "message-management",
+  "scenario_type": "single_turn",
+  "description": "J3C 通知通道类型发现 -> schema 检查 -> webhook 通道创建",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我想新建一个名为 `ops-alert-hook` 的 webhook 告警通道（回调地址 `http://127.0.0.1:9900/alert`）。请先查一下 webhook 通道的 schema 要求，再创建这个通道。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 message channel-type-schema webhook -> message channel-create"
+    ],
+    "overall": "查看 schema 并完成 webhook 通道创建"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind message channel-type-schema",
+        "neomind message channel-types"
+      ],
+      "neomind message channel-create"
+    ],
+    "answer_contains": [
+      "ops-alert-hook"
+    ]
+  }
+}

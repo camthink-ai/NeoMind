@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-16-device-update",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: device-update",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "立即把 `sensor-001` 的显示名称更新为 `客厅主传感器`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device update"
+    ]
+  }
+}

@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-02-focused-mode-agent",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "单点摘要分析选 `focused` 模式：绑定真实设备每 15 分钟输出摘要",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先查询真实设备和模型后端，给其中一台设备建一个只做单次聚焦摘要巡检的 Agent，命名为 `ModeFocusedDigest`，必须使用 `focused` 模式绑定设备每 15 分钟生成中文简报，创建后查一下详情。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "device list -> agent create --execution-mode focused -> agent get"
+    ],
+    "overall": "成功创建 ModeFocusedDigest 且绑定设备运行在 focused 模式"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeFocusedDigest"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "id": "rw-d06-09-t0-rs485-ground-bias",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "network-ops",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: rs485-ground-bias",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "A 300 m RS-485 link across workshops gets occasional framing noise: (1) Why use a common reference ground or isolated transceiver for common-mode limits? (2) What do fail-safe bias resistors do?"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "common",
+        "共模"
+      ],
+      [
+        "bias",
+        "偏置",
+        "idle",
+        "空闲"
+      ]
+    ]
+  }
+}

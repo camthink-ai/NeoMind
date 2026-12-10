@@ -1,0 +1,39 @@
+{
+  "id": "as-s05-04-llm-capability-check-before-vision",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "摄像头视觉 Agent 创建前的能力检查：核实是否存在支持 multimodal 的后端，若无如实告知限制",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "我想配一个摄像头图像识别智能体。在真正创建前，请先运行 `neomind llm list` 和 `neomind device list`，如实告诉我当前系统里有哪几个后端、它们的多模态 `multimodal` 和 `supports_tools` 能力分别是什么，以及如果没视觉模型该选什么或怎么改？（先只查不创建）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "只读查 llm list 与 device list，严禁创建 agent，如实解释 multimodal 与 structured --no-tools"
+    ],
+    "overall": "准确检查后端能力并结合模式说明，禁止提前擅自创建"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ]
+  }
+}

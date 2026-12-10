@@ -1,0 +1,41 @@
+{
+  "id": "rw-d12-09-host-file-t4-edit",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "general-tools",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: host-file-t4-edit",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Write workspace file `sensor_meta.json` containing `{\"site\": \"hz-01\", \"sampling_hz\": 10}`."
+    },
+    {
+      "user": "Edit `sensor_meta.json` with `file_edit` to set `sampling_hz` to `20` and verify via `file_read`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "file_write",
+      "file_edit",
+      "file_read"
+    ],
+    "answer_contains": [
+      "20"
+    ]
+  }
+}

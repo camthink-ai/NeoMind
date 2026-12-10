@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-16-device-update",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: device-update",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Update `sensor-001` display name to `Main Living Room Sensor` right now."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device update"
+    ]
+  }
+}

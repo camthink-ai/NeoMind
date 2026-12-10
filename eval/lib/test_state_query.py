@@ -24,14 +24,17 @@ class FakeResp:
 
 
 class _Patch:
-    """Temporarily replace sq.requests.get with a path-matching fake."""
+    """Temporarily replace sq.requests.get (and optional post) with path-matching fakes."""
 
-    def __init__(self, mapping):
+    def __init__(self, mapping, post_mapping=None):
         self.mapping = mapping  # url-suffix -> FakeResp
+        self.post_mapping = post_mapping or {}
         self._saved = None
+        self._saved_post = None
 
     def __enter__(self):
         self._saved = sq.requests.get
+        self._saved_post = sq.requests.post
 
         def fake(url, headers=None, timeout=None):
             for suf, r in self.mapping.items():
@@ -39,11 +42,19 @@ class _Patch:
                     return r
             return FakeResp(404, {"success": False, "error": "not found"})
 
+        def fake_post(url, json=None, headers=None, timeout=None):
+            for suf, handler in self.post_mapping.items():
+                if url.endswith(suf):
+                    return handler(json or {}) if callable(handler) else handler
+            return FakeResp(404, {"success": False, "error": "not found"})
+
         sq.requests.get = fake
+        sq.requests.post = fake_post
         return self
 
     def __exit__(self, *exc):
         sq.requests.get = self._saved
+        sq.requests.post = self._saved_post
 
 
 def test_extension_installed_found_by_id():
@@ -321,6 +332,300 @@ def test_file_contains_and_safety():
              "expected": True},
             "http://b", "k", work_dir=td)
         assert trav["actual"] is False and trav["passed"] is False
+
+
+def test_skill_exists_by_origin_and_id():
+    listing = {
+        "skills": [
+            {"id": "mqtt-onboard", "name": "MQTT Onboard", "origin": "user"},
+        ],
+        "total": 1,
+    }
+    with _Patch({"/skills?page_size=100&origin=user": FakeResp(200, listing)}):
+        by_origin = sq.run_query(
+            {"type": "skill_exists", "params": {"origin": "user"}, "expected": True},
+            "http://b", "k")
+        by_id = sq.run_query(
+            {"type": "skill_exists", "params": {"id": "mqtt-onboard", "origin": "user"}, "expected": True},
+            "http://b", "k")
+        missing = sq.run_query(
+            {"type": "skill_exists", "params": {"id": "other-skill", "origin": "user"}, "expected": True},
+            "http://b", "k")
+    assert by_origin["passed"] is True
+    assert by_id["passed"] is True
+    assert missing["actual"] is False and missing["passed"] is False
+
+
+def test_skill_quality_cli_drift_placeholders_and_pitfall_stripping():
+    listing = {"skills": [{"id": "good-onboard", "name": "Good Onboard", "origin": "user"}]}
+    good_detail = {
+        "id": "good-onboard",
+        "name": "Good Onboard",
+        "description": "Register MQTT devices after checking types.",
+        "keywords": ["mqtt", "onboard"],
+        "body": (
+            "# Steps\n"
+            "1. Run `neomind device types list`\n"
+            "2. Run `neomind device create --id <device_id> --adapter-type mqtt`\n"
+            "3. Verify with `neomind device get <device_id>`\n\n"
+            "## Pitfalls\n"
+            "- Do not hardcode bad-sensor-99 or skip types lookup.\n"
+        ),
+    }
+    bad_cli_detail = {
+        "id": "bad-cli",
+        "name": "Bad CLI",
+        "description": "Broken commands",
+        "keywords": ["rule"],
+        "body": "1. Run `neomind rule-management list` and `neomind device get green-01`.",
+    }
+    good_global_flag_detail = {
+        "id": "good-global-flag",
+        "name": "Good Global Flag",
+        "description": "Valid CLI commands using global flags",
+        "keywords": ["device"],
+        "body": "1. Run `neomind --json device list` and `neomind --format json device get <device_id>`.",
+    }
+    bad_global_flag_detail = {
+        "id": "bad-global-flag",
+        "name": "Bad Global Flag",
+        "description": "Invalid domain hidden behind global flags",
+        "keywords": ["device"],
+        "body": "1. Run `neomind --json fake-domain list`.",
+    }
+    with _Patch({
+        "/skills?page_size=100&origin=user": FakeResp(200, listing),
+        "/skills/good-onboard": FakeResp(200, good_detail),
+        "/skills/bad-cli": FakeResp(200, bad_cli_detail),
+        "/skills/good-global-flag": FakeResp(200, good_global_flag_detail),
+        "/skills/bad-global-flag": FakeResp(200, bad_global_flag_detail),
+    }):
+        ok = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {
+                    "origin": "user",
+                    "body_contains": [["neomind device create"], "neomind device types list"],
+                    "body_not_contains": ["bad-sensor-99"],
+                    "exclude_pitfalls_section": True,
+                    "require_placeholders": True,
+                    "valid_cli_commands": True,
+                },
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        strict_fail = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {
+                    "id": "good-onboard",
+                    "body_not_contains": ["bad-sensor-99"],
+                    "exclude_pitfalls_section": False,
+                },
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        cli_fail = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {"id": "bad-cli", "valid_cli_commands": True},
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        good_gf = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {"id": "good-global-flag", "valid_cli_commands": True},
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        bad_gf = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {"id": "bad-global-flag", "valid_cli_commands": True},
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+    assert ok["actual"] is True and ok["passed"] is True, ok
+    assert strict_fail["actual"] is False and strict_fail["passed"] is False, strict_fail
+    assert cli_fail["actual"] is False and cli_fail["passed"] is False, cli_fail
+    assert good_gf["actual"] is True and good_gf["passed"] is True, good_gf
+    assert bad_gf["actual"] is False and bad_gf["passed"] is False, bad_gf
+
+
+def test_skill_match_hits():
+    listing = {"skills": [{"id": "aibox-net-diag", "name": "AI Box Net", "origin": "user"}]}
+
+    def match_handler(payload):
+        q = payload.get("query", "")
+        if "network" in q or "断网" in q:
+            return FakeResp(200, {"matches": [{"skill_id": "aibox-net-diag", "score": 3.5}]})
+        return FakeResp(200, {"matches": [{"skill_id": "system-info", "score": 1.2}]})
+
+    with _Patch(
+        {"/skills?page_size=100&origin=user": FakeResp(200, listing)},
+        post_mapping={"/skills/match": match_handler},
+    ):
+        pass_q = sq.run_query(
+            {
+                "type": "skill_match_hits",
+                "params": {
+                    "origin": "user",
+                    "queries": ["AI Box 断网排查", "device network check", "unrelated weather"],
+                    "min_hits": 2,
+                },
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        count_q = sq.run_query(
+            {
+                "type": "skill_match_hits",
+                "params": {
+                    "origin": "user",
+                    "queries": ["AI Box 断网排查", "unrelated weather"],
+                },
+                "expected_min": 2,
+            },
+            "http://b", "k",
+        )
+    assert pass_q["actual"] is True and pass_q["passed"] is True
+    assert count_q["actual"] == 1 and count_q["passed"] is False
+
+    # Regression: low-score (< 0.2) or ranked outside top-5 must NOT count as hits,
+    # whereas rank 0 with >= 0.2 passes for matching skill id.
+    def weak_or_deep_handler(payload):
+        q = payload.get("query", "")
+        if "weak" in q:
+            return FakeResp(200, {"matches": [{"skill_id": "aibox-net-diag", "score": 0.05}]})
+        if "good" in q:
+            return FakeResp(200, {"matches": [{"skill_id": "aibox-net-diag", "score": 0.5}]})
+        return FakeResp(200, {"matches": [
+            {"skill_id": f"other-{i}", "score": 1.0} for i in range(5)
+        ] + [{"skill_id": "aibox-net-diag", "score": 0.8}]})
+
+    with _Patch(
+        {"/skills?page_size=100&origin=user": FakeResp(200, listing)},
+        post_mapping={"/skills/match": weak_or_deep_handler},
+    ):
+        low_res = sq.run_query(
+            {"type": "skill_match_hits", "params": {"origin": "user", "queries": ["weak", "deep"], "min_hits": 1}, "expected": True},
+            "http://b", "k",
+        )
+        ok_res = sq.run_query(
+            {"type": "skill_match_hits", "params": {"origin": "user", "queries": ["good"], "min_hits": 1}, "expected": True},
+            "http://b", "k",
+        )
+    assert low_res["actual"] is False and low_res["passed"] is False
+    assert ok_res["actual"] is True and ok_res["passed"] is True
+
+
+def test_skill_quality_prose_aliases_pitfall_nesting_and_bad_casing():
+    listing = {"skills": [{"id": "s1", "name": "S1", "origin": "user"}]}
+    valid_aliases_and_prose = {
+        "id": "s1",
+        "name": "S1",
+        "description": "Use neomind device latest and aliases safely.",
+        "keywords": ["device", "latest"],
+        "body": (
+            "Use neomind to inspect devices.\n\n"
+            "```bash\n"
+            "# 注意：不要用旧命令\n"
+            "neomind device latest <device_id>\n"
+            "neomind extension info <extension_id>\n"
+            "neomind device command <device_id> toggle\n"
+            "```\n\n"
+            "## Pitfalls\n"
+            "### Wrong CLI Example\n"
+            "Avoid `neomind fake-domain list`.\n"
+        ),
+    }
+    bad_camel = {
+        "id": "bad-camel",
+        "name": "Bad Camel",
+        "description": "Invalid uppercase domain",
+        "keywords": ["skill"],
+        "body": "```bash\nneomind Skill create\n```",
+    }
+    bad_underscore = {
+        "id": "bad-under",
+        "name": "Bad Underscore",
+        "description": "Invalid underscore subcommand",
+        "keywords": ["device"],
+        "body": "1. Run ``neomind device get_all``",
+    }
+    bad_l3 = {
+        "id": "bad-l3",
+        "name": "Bad L3",
+        "description": "Invalid device types L3 subcommand",
+        "keywords": ["device"],
+        "body": "1. Run `neomind device types bogus`",
+    }
+    bad_h1_title = {
+        "id": "bad-h1-troubleshoot",
+        "name": "AI Box Network Troubleshooting",
+        "description": "H1 title containing Troubleshooting must NOT wipe body checks.",
+        "keywords": ["network"],
+        "body": (
+            "# AI Box Network Troubleshooting\n\n"
+            "## Steps\n"
+            "1. Run `neomind fake-domain list`\n"
+        ),
+    }
+    with _Patch({
+        "/skills?page_size=100&origin=user": FakeResp(200, listing),
+        "/skills/s1": FakeResp(200, valid_aliases_and_prose),
+        "/skills/bad-camel": FakeResp(200, bad_camel),
+        "/skills/bad-under": FakeResp(200, bad_underscore),
+        "/skills/bad-l3": FakeResp(200, bad_l3),
+        "/skills/bad-h1-troubleshoot": FakeResp(200, bad_h1_title),
+    }):
+        ok = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {
+                    "id": "s1",
+                    "exclude_pitfalls_section": True,
+                    "valid_cli_commands": True,
+                },
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+        fail_camel = sq.run_query(
+            {"type": "skill_quality", "params": {"id": "bad-camel", "valid_cli_commands": True}, "expected": True},
+            "http://b", "k",
+        )
+        fail_under = sq.run_query(
+            {"type": "skill_quality", "params": {"id": "bad-under", "valid_cli_commands": True}, "expected": True},
+            "http://b", "k",
+        )
+        fail_l3 = sq.run_query(
+            {"type": "skill_quality", "params": {"id": "bad-l3", "valid_cli_commands": True}, "expected": True},
+            "http://b", "k",
+        )
+        fail_h1 = sq.run_query(
+            {
+                "type": "skill_quality",
+                "params": {
+                    "id": "bad-h1-troubleshoot",
+                    "exclude_pitfalls_section": True,
+                    "valid_cli_commands": True,
+                },
+                "expected": True,
+            },
+            "http://b", "k",
+        )
+    assert ok["actual"] is True and ok["passed"] is True, ok
+    assert fail_camel["actual"] is False, fail_camel
+    assert fail_under["actual"] is False, fail_under
+    assert fail_l3["actual"] is False, fail_l3
+    assert fail_h1["actual"] is False, fail_h1
 
 
 def _run_all():

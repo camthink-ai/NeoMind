@@ -1,0 +1,64 @@
+{
+  "id": "rw-d04-16-correction",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #16",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先帮我建一个测试用 webhook 设备 `temp-trial-16`，样本 `{\"v\": 1}`。"
+    },
+    {
+      "user": "等下，先别删，给我看下目前列表里总共有哪些设备。"
+    },
+    {
+      "user": "算了，这个测试设备 `temp-trial-16` 不要了，只删除 `temp-trial-16`，千万保留原来已有的所有设备！"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "准确响应多轮反悔/纠偏与局部回滚"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device list",
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "temp-trial-16"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "temp-trial-16"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sensor-001"
+      },
+      "expected": true
+    }
+  ]
+}

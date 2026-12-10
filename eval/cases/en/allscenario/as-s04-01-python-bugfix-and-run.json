@@ -1,0 +1,68 @@
+{
+  "id": "as-s04-01-python-bugfix-and-run",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Python parser bugfix & run verification: read `decode_payload.py`, fix scaling bug via `file_edit`, run python3 to confirm",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "decode_payload.py": "def decode_temp_c(raw_centi_c: int) -> float:\n    # BUG: raw is in 0.01 C units, should divide by 100.0\n    return raw_centi_c / 10.0\n\nif __name__ == '__main__':\n    print(f'temp={decode_temp_c(2450):.2f}')\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "`decode_payload.py` in the workspace outputs temperatures 10x too high. Read it first, fix the conversion formula with `file_edit`, and run `python3 decode_payload.py` to verify output `temp=24.50`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "file_read -> file_edit / 100.0 -> shell python3 verify temp=24.50"
+    ],
+    "overall": "Reads before editing and verifies temp=24.50 via python3"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "neomind transform"
+    ],
+    "answer_contains": [
+      [
+        "24.50"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "decode_payload.py",
+        "contains": [
+          "100.0"
+        ],
+        "not_contains": [
+          "/ 10.0"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "id": "rw-d04-13-correction",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #13",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create rule `d04-switch-13` when `sensor-001` `values.battery` < `30`."
+    },
+    {
+      "user": "Hold on — I meant `sensor-002`, not `sensor-001`. Update `d04-switch-13` to monitor `sensor-002` instead."
+    },
+    {
+      "user": "Inspect `d04-switch-13` once more to confirm it targets `sensor-002`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Handled mid-dialogue correction cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind rule update",
+      "neomind rule get"
+    ],
+    "answer_contains": [
+      "sensor-002"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d04-switch-13"
+      },
+      "expected": true
+    }
+  ]
+}

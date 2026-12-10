@@ -1,0 +1,52 @@
+{
+  "id": "rw-d02-20-pick-20",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pick-20",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "List candidate device IDs in the system for `ind-pumpa`."
+    },
+    {
+      "user": "Inspect details and commands for `pump-A` without modifying configuration."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on pump-A"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "pump-A"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "pump-A"
+      },
+      "expected": true
+    }
+  ]
+}

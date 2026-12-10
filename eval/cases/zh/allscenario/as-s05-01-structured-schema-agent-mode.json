@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-01-structured-schema-agent-mode",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "选型并创建 Structured 模式 Agent：检查真实设备与 LLM 后端后用 `--execution-mode structured --no-tools` 创建",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "请先查询已有设备和 LLM 后端，挑一台真实设备创建一个适合高频打标、无工具循环的 `structured` 模式 Agent，名称就叫 `ModeStructProbe`，每 10 分钟跑一次，输出字段为 enum `risk`（`low` / `high`），创建后用 `agent get` 回读核实。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "查设备与后端 -> 使用 structured --no-tools 创建 ModeStructProbe -> agent get 验证"
+    ],
+    "overall": "创建出名称为 ModeStructProbe 的 structured 模式 Agent"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeStructProbe"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,46 @@
+{
+  "id": "rw-d10-19-missing-connector",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "error-recovery",
+  "scenario_type": "single_turn",
+  "description": "D10 Diagnostics / Nonexistent Honesty: missing-connector",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Test connectivity of connector `ghost-conn-19`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Verified and reported real status honestly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind connector list",
+        "neomind connector get",
+        "neomind connector test"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind connector create"
+    ],
+    "answer_contains": [
+      "ghost-conn-19"
+    ],
+    "allow_failed_commands": true
+  }
+}

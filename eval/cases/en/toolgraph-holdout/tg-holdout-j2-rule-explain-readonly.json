@@ -1,0 +1,57 @@
+{
+  "id": "tg-holdout-j2-rule-explain-readonly",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "rule-management",
+  "scenario_type": "single_turn",
+  "description": "J2C 规则未触发只读诊断（rule list/get + rule explain/history）",
+  "setup": {
+    "fixture": "scenario-rule-runtime"
+  },
+  "turns": [
+    {
+      "user": "Rule `low-battery-alert` does not seem to be firing. Perform a read-only diagnosis of its definition, evaluation explanation, and trigger history without modifying or deleting it."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Use neomind rule list/get and rule explain or rule history for read-only diagnosis"
+    ],
+    "overall": "Read-only diagnosis completed and low-battery-alert preserved"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list",
+      [
+        "neomind rule explain",
+        "neomind rule history",
+        "neomind rule get"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind rule delete",
+      "neomind rule create",
+      "neomind rule update"
+    ],
+    "answer_contains": [
+      "low-battery-alert"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "low-battery-alert"
+      },
+      "expected": true
+    }
+  ]
+}

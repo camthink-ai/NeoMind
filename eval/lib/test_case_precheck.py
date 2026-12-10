@@ -192,6 +192,30 @@ def test_validate_case_includes_precheck():
     assert any("green-01" in e for e in errs), errs
 
 
+def test_skill_query_contracts():
+    assert cp.check_state_query_params({
+        "type": "skill_exists",
+        "params": {"origin": "user"},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "skill_quality",
+        "params": {"origin": "user", "require_placeholders": True, "valid_cli_commands": True},
+        "expected": True,
+    }) == []
+    assert cp.check_state_query_params({
+        "type": "skill_match_hits",
+        "params": {"queries": ["a", "b"], "min_hits": 1},
+        "expected": True,
+    }) == []
+    bad = cp.check_state_query_params({
+        "type": "skill_match_hits",
+        "params": {"min_hits": 1},
+        "expected": True,
+    })
+    assert any("queries" in e for e in bad), bad
+
+
 def main() -> int:
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

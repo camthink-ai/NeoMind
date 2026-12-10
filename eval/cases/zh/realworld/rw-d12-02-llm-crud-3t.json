@@ -1,0 +1,45 @@
+{
+  "id": "rw-d12-02-llm-crud-3t",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "llm-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: llm-crud-3t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "先看下有哪些已有 LLM 后端，再新增一个叫 `local-test` 的 `ollama` 后端（地址 `http://127.0.0.1:11434`，模型 `qwen3:1.7b`）。"
+    },
+    {
+      "user": "查一下 `local-test` 的详情（`llm get`）确认配置。"
+    },
+    {
+      "user": "不需要它了，删掉刚才建的后端并确认 `llm list`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind llm create",
+      "neomind llm delete"
+    ]
+  }
+}

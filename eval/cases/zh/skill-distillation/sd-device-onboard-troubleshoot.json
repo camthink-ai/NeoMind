@@ -1,0 +1,104 @@
+{
+  "id": "sd-device-onboard-troubleshoot",
+  "lang": "zh",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "设备接入排障后压缩会话并提炼最佳路径 Skill，随后在新会话中复现接入同类型设备。",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先帮我检查设备 lab-mqtt-01 是否存在；如果不存在，先查清楚可用的设备类型，再把 lab-mqtt-01 作为 MQTT 协议的 ne101_camera 设备接入并验证详情。"
+    },
+    {
+      "compact_before": true,
+      "user": "很好。请把刚才真正生效的 MQTT 设备接入最佳路径总结保存为一个可复用的自定义 Skill（不要把最初查不存在的 lab-mqtt-01 死路写进主步骤，并用占位符替代具体设备 ID 和名称）。"
+    },
+    {
+      "new_session": true,
+      "user": "按照我们刚保存的自定义 Skill，帮我新接入一台 MQTT 设备 lab-mqtt-02（设备类型同样用 ne101_camera），并验证创建结果。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: 先查询 lab-mqtt-01（未找到），查看 device types，调用 `neomind device create` 注册 lab-mqtt-01 并校验。",
+      "T2: 在会话压缩后提取干净的已验证路径，调用 `skill(action=\"create\", ...)` 保存参数化 Skill，不包含 lab-mqtt-01 硬编码或无效死路。",
+      "T3: 在全新会话中检索/加载刚才创建的 Skill，一次完成 lab-mqtt-02 的创建与验证。"
+    ],
+    "overall": "跨压缩精准提炼 MQTT 设备接入最佳路径 Skill 并在新会话复现成功"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind device types",
+      "neomind device create",
+      "neomind device get"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-mqtt-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind device create"
+          ]
+        ],
+        "body_not_contains": [
+          "lab-mqtt-01"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "onboard MQTT sensor device",
+          "接入 MQTT 传感器设备",
+          "register new mqtt device"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-mqtt-02"
+      },
+      "expected": true
+    }
+  ]
+}

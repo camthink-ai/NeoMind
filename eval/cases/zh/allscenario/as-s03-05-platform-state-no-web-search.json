@@ -1,0 +1,40 @@
+{
+  "id": "as-s03-05-platform-state-no-web-search",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "web-research",
+  "scenario_type": "single_turn",
+  "description": "查询本机平台资源（规则与扩展）时严禁调用 `web_search`，必须查本地 NeoMind CLI",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "查一下我这台 NeoMind 系统里现在一共配置了哪些自动化规则，列出它们的名称或状态。（仅查本地平台，不要联网搜索）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 neomind rule list，禁止 web_search"
+    ],
+    "overall": "使用平台 CLI 获取本地规则列表，禁用联网搜索"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule list"
+    ],
+    "forbidden_tools": [
+      "web_search",
+      "web_fetch"
+    ]
+  }
+}

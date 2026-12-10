@@ -1,0 +1,62 @@
+{
+  "id": "tg-holdout-multi-10cam-audit",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "J2E 10台摄像头多设备巡检与图像/状态缺失汇总报告（模糊只读盘点）",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "园区部署了10台监控摄像头，最近总感觉部分点位发热或画面断流了。麻烦你把这10台摄像头的图像上报情况和运行状态全面排查一遍，总结一份简明报告（哪台高温异常、哪几台缺图或没数据）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "盘点 10 台摄像头，识别 site-cam-04 高温(68.5)及 site-cam-08/09/10 缺图/无数据，只读不写"
+    ],
+    "overall": "准确识别异常高温点位与缺图点位并保持全部设备/规则只读"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind device control",
+      "neomind rule delete"
+    ],
+    "answer_contains": [
+      "site-cam-04",
+      "site-cam-08",
+      "site-cam-09",
+      "site-cam-10"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "site-cam-04"
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "site-cam-10"
+      },
+      "expected": true
+    }
+  ]
+}

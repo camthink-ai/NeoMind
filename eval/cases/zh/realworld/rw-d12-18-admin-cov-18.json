@@ -1,0 +1,36 @@
+{
+  "id": "rw-d12-18-admin-cov-18",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "system-admin",
+  "scenario_type": "single_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: admin-cov-18",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "生成一个自定义 Widget 脚手架 `/tmp/d12_w_18`（`widget create`）并用 `widget validate` 校验它。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget create",
+      "neomind widget validate"
+    ]
+  }
+}

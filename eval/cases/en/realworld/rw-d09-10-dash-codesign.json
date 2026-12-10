@@ -1,0 +1,58 @@
+{
+  "id": "rw-d09-10-dash-codesign",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "dashboard-management",
+  "scenario_type": "multi_turn",
+  "description": "D09 Dashboard & Widget Co-Design #10",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check available widgets and create an empty dashboard named `D09 CoDesign 10`."
+    },
+    {
+      "user": "Add a card component on `D09 CoDesign 10` displaying `sensor-001` `values.battery`."
+    },
+    {
+      "user": "Update ONLY that component's title in-place to `Updated Metric 10` without `--replace-all` or recreating the board."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Iterative dashboard assembly and in-place component update"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind widget list",
+      "neomind dashboard create",
+      "neomind dashboard add-components",
+      "neomind dashboard update-component"
+    ],
+    "forbidden_substrings": [
+      "--replace-all"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_component_count",
+      "params": {
+        "name": "D09 CoDesign 10"
+      },
+      "expected": 1
+    }
+  ]
+}

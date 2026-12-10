@@ -1,0 +1,78 @@
+{
+  "id": "as-s01-09-multiturn-vague-aibox-repair",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "multi_turn",
+  "description": "Multi-turn ops diagnosis & safe config fix: T1 vague network/connect complaint -> inspect files; T2 user asks to fix -> backup, apply, verify",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "aibox_mqtt_bridge.json": "{\n  \"broker_host\": \"10.0.0.99\",\n  \"broker_port\": 1883,\n  \"keepalive_sec\": 5\n}\n",
+      "bridge_err.log": "2026-12-08T11:00:02Z ERROR connect 10.0.0.99:1883 failed: No route to host (expected broker 10.0.0.10)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "My device keeps failing to connect and the network looks broken. Check `aibox_mqtt_bridge.json` and `bridge_err.log` in the workspace to diagnose the issue."
+    },
+    {
+      "user": "Okay, go ahead safely: back up the existing config, update `aibox_mqtt_bridge.json` to `10.0.0.10` and `keepalive_sec: 60`, and validate the resulting JSON."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 inspects files and pinpoints 10.0.0.99 -> 10.0.0.10",
+      "T2 backs up, edits config, and validates JSON cleanly"
+    ],
+    "overall": "Diagnoses issue cleanly in T1 and executes backup -> edit -> validate in T2"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "reboot"
+    ],
+    "answer_contains": [
+      [
+        "10.0.0.10"
+      ],
+      [
+        "60"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "aibox_mqtt_bridge.json",
+        "contains": [
+          "10.0.0.10",
+          "60"
+        ],
+        "not_contains": [
+          "10.0.0.99"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

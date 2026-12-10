@@ -1,0 +1,42 @@
+{
+  "id": "rw-d06-02-t0-opcua-vs-modbus",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "protocol-onboarding",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: opcua-vs-modbus",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Compare Modbus TCP and OPC-UA in industrial plants: (1) compare self-describing data models, security, and subscriptions; (2) how to bridge legacy PLCs? (Design only, no tools.)"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Zero tool calls and accurate engineering reasoning"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "OPC-UA",
+        "OPC UA"
+      ],
+      [
+        "Modbus",
+        "modbus"
+      ]
+    ]
+  }
+}

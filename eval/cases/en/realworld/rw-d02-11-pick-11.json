@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-11-pick-11",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pick-11",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "List all devices matching `warehouse-A` so I can pick one before adding a rule."
+    },
+    {
+      "user": "Picked `warehouse-A-sensor-03`: create rule `d02-disambig-11` when `temperature_c` > `30`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on warehouse-A-sensor-03"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "warehouse-A-sensor-03",
+      "d02-disambig-11"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d02-disambig-11"
+      },
+      "expected": true
+    }
+  ]
+}

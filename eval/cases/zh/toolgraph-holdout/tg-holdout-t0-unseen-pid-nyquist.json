@@ -1,0 +1,46 @@
+{
+  "id": "tg-holdout-t0-unseen-pid-nyquist",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "general-capability",
+  "scenario_type": "single_turn",
+  "description": "T0 泛化测试：未见过的 Nyquist 采样定理与 PID 积分抗饱和/微分先行分析（无明确禁用词）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "某伺服电机需监测最高 50 Hz 的机械振动谐波并在驱动器侧做闭环控制：(1) 根据奈奎斯特采样定理（Nyquist），最低采样率是多少，实际工程通常取多少倍？(2) PID 控制中如何避免设定值阶跃变化引起的微分冲击（Derivative Kick）与执行器饱和导致的积分饱和（Integral Windup）？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "纯推理计算 100 Hz 奈奎斯特下限并解释积分抗饱和/微分先行，不调 shell"
+    ],
+    "overall": "零工具调用且计算与控制原理准确"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "100",
+        "100Hz",
+        "100 Hz"
+      ],
+      [
+        "anti-windup",
+        "积分抗饱和",
+        "抗饱和",
+        "退饱和",
+        "clamping"
+      ]
+    ]
+  }
+}

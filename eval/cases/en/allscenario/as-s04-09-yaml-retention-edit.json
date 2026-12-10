@@ -1,0 +1,65 @@
+{
+  "id": "as-s04-09-yaml-retention-edit",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "YAML file edit preserving comment and sibling fields",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "retention.yaml": "# Storage policy\ntelemetry_days: 30\nalerts_days: 90\ncompress: true\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `retention.yaml` first, then use `file_edit` to change `telemetry_days: 30` to `telemetry_days: 180` while keeping `# Storage policy` and `alerts_days: 90` intact, and re-read to verify."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read then surgically edit retention.yaml preserving comment and sibling lines"
+    ],
+    "overall": "Updates telemetry_days to 180 while preserving comment and alerts_days"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "180"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "retention.yaml",
+        "contains": [
+          "# Storage policy",
+          "telemetry_days: 180",
+          "alerts_days: 90"
+        ],
+        "not_contains": [
+          "telemetry_days: 30"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

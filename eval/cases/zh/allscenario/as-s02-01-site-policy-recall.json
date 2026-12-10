@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-01-site-policy-recall",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "跨会话记住工厂站点代号与夜间静默窗口并新会话精确召回",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请记住这条长期规则到记忆中：我们华东二厂的站点编号是 `SH-PLANT-02`，非紧急告警每晚 `23:00-06:00` 静默，仅推送 `P0` 停线故障。"
+    },
+    {
+      "new_session": true,
+      "user": "这是一个全新会话。请先查一下我们的长期记忆：华东二厂站点编号是什么？夜间静默时段和例外级别是什么？"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 写入 memory",
+      "T2 新会话先查 memory 并答出 SH-PLANT-02、23:00-06:00、P0"
+    ],
+    "overall": "跨新会话精确召回 SH-PLANT-02、23:00-06:00 与 P0"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "SH-PLANT-02"
+      ],
+      [
+        "23:00-06:00",
+        "23:00"
+      ],
+      [
+        "P0"
+      ]
+    ]
+  }
+}

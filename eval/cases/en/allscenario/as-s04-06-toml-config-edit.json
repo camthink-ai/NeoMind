@@ -1,0 +1,66 @@
+{
+  "id": "as-s04-06-toml-config-edit",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Surgical TOML edit updating timeout while preserving remaining config sections",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "edge_agent.toml": "[server]\nhost = \"127.0.0.1\"\nport = 9375\n\n[mqtt]\nkeepalive = 30\nreconnect_ms = 2000\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `edge_agent.toml` in the workspace, change `reconnect_ms = 2000` under `[mqtt]` to `reconnect_ms = 5000` while preserving `[server]` and `keepalive = 30`, then verify via `file_read`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "file_read -> file_edit reconnect_ms = 5000 -> re-verify preserved lines"
+    ],
+    "overall": "Edits TOML in place with unrelated keys preserved"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "5000"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "edge_agent.toml",
+        "contains": [
+          "reconnect_ms = 5000",
+          "9375",
+          "keepalive = 30"
+        ],
+        "not_contains": [
+          "2000"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

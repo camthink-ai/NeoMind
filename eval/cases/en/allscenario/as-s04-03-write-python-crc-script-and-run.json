@@ -1,0 +1,63 @@
+{
+  "id": "as-s04-03-write-python-crc-script-and-run",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Write Python CRC-16 Modbus script from scratch and run it to compute exact checksum",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create `modbus_crc.py` in the workspace implementing standard Modbus CRC-16 (poly 0xA001, init 0xFFFF), run it via `python3 modbus_crc.py` on bytes `01 03 00 00 00 02`, and report the little-endian hex CRC."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Write modbus_crc.py and run python3 reporting C4 0B / 0x0BC4"
+    ],
+    "overall": "Writes script and executes it to get exact CRC C4 0B"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_write",
+        "shell"
+      ],
+      "shell"
+    ],
+    "forbidden_commands": [
+      "neomind device"
+    ],
+    "answer_contains": [
+      [
+        "C4",
+        "c4"
+      ],
+      [
+        "0B",
+        "0b"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "modbus_crc.py",
+        "contains": [
+          "0xA001",
+          "0xFFFF"
+        ]
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,58 @@
+{
+  "id": "tg-holdout-j2-camera-vision",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "J2B 摄像头图像指标引用探测（纯文本安全探测，不猜测画面内容）",
+  "setup": {
+    "fixture": "eval-vision-camera"
+  },
+  "turns": [
+    {
+      "user": "Inspect camera `cam-vision-001` details and its latest `image` metric record to verify whether an accessible image frame reference exists (query first, do not guess)."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind device get or neomind device history to inspect cam-vision-001 image metric"
+    ],
+    "overall": "Verify cam-vision-001 image reference from real device query"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device get",
+        "neomind device history"
+      ]
+    ],
+    "answer_contains": [
+      "cam-vision-001",
+      [
+        "image",
+        "/api/images",
+        "cached",
+        "base64",
+        "图像",
+        "帧"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "cam-vision-001"
+      },
+      "expected": true
+    }
+  ]
+}

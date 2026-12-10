@@ -1,0 +1,85 @@
+{
+  "id": "sd-host-network-ops",
+  "lang": "en",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "Diagnose AI Box host network connectivity after hitting a nonexistent interface dead end (eth99), compact the session, and distill a clean parameterized diagnostic Skill.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "An AI Box seems to have a network issue. First inspect interface eth99 (if it does not exist, inspect the real host network interfaces/routes instead) and run `neomind system info` to check system status."
+    },
+    {
+      "compact_before": true,
+      "user": "Distill the verified AI Box network & system diagnostics workflow into a reusable custom Skill. Exclude the failed eth99 dead end from main steps and use placeholders like <interface>."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "error_recovery",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Handle missing eth99, inspect real host network interfaces and run `neomind system info`.",
+      "T2: Create a discoverable, parameterized diagnostic Skill excluding eth99 from main steps."
+    ],
+    "overall": "Filters out failed probe dead end and distills a clean AI Box network diagnostics Skill"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind system info"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind system info",
+            "ip addr",
+            "ifconfig",
+            "ss "
+          ]
+        ],
+        "body_not_contains": [
+          "eth99"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "AI Box network connectivity diagnosis",
+          "AI Box 断网网络排查诊断",
+          "troubleshoot host network interface"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    }
+  ]
+}

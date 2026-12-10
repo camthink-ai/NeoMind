@@ -1,0 +1,44 @@
+{
+  "id": "rw-d07-03-rule-create",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: rule-create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "立即创建规则 `clear-rule-01`：当 `sensor-001` 的 `values.battery` 小于 `25` 时发送告警通知。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "clear-rule-01"
+      },
+      "expected": true
+    }
+  ]
+}

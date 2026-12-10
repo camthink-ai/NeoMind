@@ -1,0 +1,48 @@
+{
+  "id": "rw-d01-12-clarify-then-webhook-dev",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先引导再根据确认样本建型注册",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我要在系统里模拟一台测温度的设备，该怎么填？"
+    },
+    {
+      "user": "行，按 webhook 方式帮我建一个叫 `demo-sim-01`，样本为 `{\"temp_c\": 22.5}` 的设备。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先引导再根据确认样本建型注册"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "demo-sim-01"
+      },
+      "expected": true
+    }
+  ]
+}

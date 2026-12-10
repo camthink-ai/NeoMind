@@ -1,0 +1,52 @@
+{
+  "id": "rw-d02-17-pick-17",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pick-17",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "List candidate device IDs in the system for `fleet-gateways`."
+    },
+    {
+      "user": "Inspect details and commands for `gateway-01` without modifying configuration."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on gateway-01"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "gateway-01"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "gateway-01"
+      },
+      "expected": true
+    }
+  ]
+}

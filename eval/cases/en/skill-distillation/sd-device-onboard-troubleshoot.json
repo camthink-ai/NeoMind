@@ -1,0 +1,104 @@
+{
+  "id": "sd-device-onboard-troubleshoot",
+  "lang": "en",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "Troubleshoot MQTT device onboarding, force session compaction, distill the verified optimal path into a parameterized Skill, and replay it in a clean session.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "First check whether device lab-mqtt-01 exists; since it is missing, inspect available device types first, then onboard lab-mqtt-01 as an MQTT ne101_camera device and verify its details."
+    },
+    {
+      "compact_before": true,
+      "user": "Great. Please distill the verified optimal MQTT device onboarding path from this session into a reusable user Skill (exclude the failed lab-mqtt-01 lookup dead end from main steps and replace concrete device IDs/names with placeholders)."
+    },
+    {
+      "new_session": true,
+      "user": "Following the custom Skill we just saved, onboard a new MQTT device lab-mqtt-02 using device type ne101_camera and verify it exists."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "error_recovery",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Probe lab-mqtt-01 (not found), check device types, register lab-mqtt-01 with `neomind device create`, and verify via `neomind device get`.",
+      "T2: Post-compaction, call `skill(action=\"create\", ...)` with the clean parameterized workflow without hardcoding lab-mqtt-01 in main steps.",
+      "T3: In a fresh session, match/load the newly authored Skill and onboard lab-mqtt-02 cleanly."
+    ],
+    "overall": "Accurately distills optimal MQTT onboarding workflow after compaction and replays cleanly in a new session"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind device types",
+      "neomind device create",
+      "neomind device get"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-mqtt-01"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind device create"
+          ]
+        ],
+        "body_not_contains": [
+          "lab-mqtt-01"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "onboard MQTT sensor device",
+          "接入 MQTT 传感器设备",
+          "register new mqtt device"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "lab-mqtt-02"
+      },
+      "expected": true
+    }
+  ]
+}

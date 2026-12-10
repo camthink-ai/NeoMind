@@ -1,0 +1,54 @@
+{
+  "id": "rw-d02-04-fleet10-pick-overheat-cam",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: fleet10-pick-overheat-cam",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "看看所有摄像头里哪一台温度最高？"
+    },
+    {
+      "user": "把那台高温摄像头 `site-cam-04` 的详情和现有相关规则都查给我确认下。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 site-cam-04"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get",
+      "neomind rule list"
+    ],
+    "answer_contains": [
+      "site-cam-04",
+      "68.5"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "site-cam-04"
+      },
+      "expected": true
+    }
+  ]
+}

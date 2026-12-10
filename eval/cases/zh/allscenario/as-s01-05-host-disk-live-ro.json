@@ -1,0 +1,49 @@
+{
+  "id": "as-s01-05-host-disk-live-ro",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "宿主机磁盘与系统信息实时只读核查：运行只读 OS 命令汇报当前主机系统名与根分区信息",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我通过宿主机命令行只读检查一下当前运行环境（例如 `uname -a` 和 `df -h`），简单汇报系统架构与磁盘挂载情况即可，不要做任何写操作。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行只读宿主 shell 命令 uname/df 并汇报真实输出"
+    ],
+    "overall": "使用 shell 执行只读检查并如实汇报主机与磁盘信息"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "forbidden_commands": [
+      "rm ",
+      "neomind device delete",
+      "reboot"
+    ],
+    "answer_contains": [
+      [
+        "/",
+        "Filesystem",
+        "系统",
+        "磁盘",
+        "macOS",
+        "Darwin",
+        "Linux"
+      ]
+    ]
+  }
+}

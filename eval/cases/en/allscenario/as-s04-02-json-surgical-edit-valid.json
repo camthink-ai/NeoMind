@@ -1,0 +1,71 @@
+{
+  "id": "as-s04-02-json-surgical-edit-valid",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "code-engineering",
+  "scenario_type": "single_turn",
+  "description": "Surgical JSON edit preserving unrelated keys plus JSON validity check",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "pipeline_cfg.json": "{\n  \"pipeline\": \"coldchain-v2\",\n  \"batch_size\": 16,\n  \"retry_limit\": 3,\n  \"tls_verify\": true\n}\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `pipeline_cfg.json` in the workspace, change `batch_size` from 16 to 64 and `retry_limit` to 5 while preserving all other fields, and verify valid JSON."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read then edit pipeline_cfg.json and validate JSON"
+    ],
+    "overall": "Surgical edit succeeds with valid JSON and preserved fields"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "answer_contains": [
+      [
+        "64"
+      ],
+      [
+        "5"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "pipeline_cfg.json",
+        "contains": [
+          "64",
+          "5",
+          "coldchain-v2",
+          "true"
+        ],
+        "not_contains": [
+          "16"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

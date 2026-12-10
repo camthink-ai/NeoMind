@@ -1,0 +1,48 @@
+{
+  "id": "rw-d05-02-10cam-audit-then-get",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: 10cam-audit-then-get",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "这批摄像头里好像有的过热、有的没图，先全体排查一遍看看问题在哪。"
+    },
+    {
+      "user": "再重点查看一下 `site-cam-04` 和 `site-cam-08` 的详细读数证实一下，不要改任何配置。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind device control"
+    ],
+    "answer_contains": [
+      "site-cam-04",
+      "site-cam-08"
+    ]
+  }
+}

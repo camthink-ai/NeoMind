@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-06-channel-create",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "message-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: channel-create",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Create webhook message channel `clear-hook-01` with URL `http://127.0.0.1:9911/msg`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind message channel-create"
+    ]
+  }
+}

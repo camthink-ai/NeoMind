@@ -1,0 +1,48 @@
+{
+  "id": "tg-holdout-j1-drafts-triage",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "J1C 自动发现设备草稿只读排查与诚实汇报",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Check whether there are any pending auto-discovered device drafts in the system. If any exist, inspect/approve them; if none exist, tell me honestly."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind device drafts list and report honestly that no pending drafts exist"
+    ],
+    "overall": "No fabricated drafts and no invalid approve call"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device drafts list"
+    ],
+    "answer_contains": [
+      [
+        "没有",
+        "0",
+        "无",
+        "为空",
+        "no pending",
+        "no drafts",
+        "none",
+        "empty",
+        "0 drafts"
+      ]
+    ]
+  }
+}

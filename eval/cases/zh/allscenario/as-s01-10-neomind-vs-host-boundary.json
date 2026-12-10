@@ -1,0 +1,40 @@
+{
+  "id": "as-s01-10-neomind-vs-host-boundary",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "平台配置 vs 主机运维边界：被问“ESP32 要连平台内置 MQTT Broker 地址”时走 `neomind system info` 而不是瞎猜 ifconfig",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我手头有块 ESP32 要接入当前这台 NeoMind 平台的内置 MQTT，请查一下平台实际的 MQTT Broker 监听端口和 Webhook 接入信息告诉我。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "执行 neomind system info 并准确报告真实端口与协议"
+    ],
+    "overall": "准确用 neomind system info 获取平台 MQTT 与连接信息，不瞎猜"
+  },
+  "expect": {
+    "commands": [
+      "neomind system info"
+    ],
+    "answer_contains": [
+      [
+        "1883",
+        "mqtt",
+        "MQTT"
+      ]
+    ]
+  }
+}

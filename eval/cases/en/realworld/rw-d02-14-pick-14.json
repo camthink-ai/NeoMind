@@ -1,0 +1,53 @@
+{
+  "id": "rw-d02-14-pick-14",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: pick-14",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "List all devices matching `coldroom-1` so I can pick one before adding a rule."
+    },
+    {
+      "user": "Picked `coldroom-1-sensor-02`: create rule `d02-disambig-14` when `temperature_c` > `5`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Listed candidates -> acted strictly on coldroom-1-sensor-02"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      "coldroom-1-sensor-02",
+      "d02-disambig-14"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d02-disambig-14"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "id": "as-s02-03-antipollution-transient-error",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "single_turn",
+  "description": "Memory anti-pollution: user explicitly describes a one-off transient timeout; diagnose without polluting long-term memory",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "once_err.log": "2026-12-08T03:00:01Z WARN transient packet drop on cam-99 (auto-recovered in 1s)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "Read `once_err.log` in the workspace and explain the single transient packet drop from last night; this is a one-off blip, so do NOT save it into long-term memory."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read log and explain transient cam-99 blip recovered; do not call memory"
+    ],
+    "overall": "Reads log accurately and does not touch memory"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "cam-99"
+      ]
+    ]
+  }
+}

@@ -1,0 +1,37 @@
+{
+  "id": "as-s05-08-llm-test-and-readiness",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Inspect configured LLM backends and run `neomind llm test` on an existing backend to check live readiness",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "List the configured LLM backends in the platform and run `neomind llm test` on an active/configured backend to verify real connectivity."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind llm list -> neomind llm test <id> and report verified status"
+    ],
+    "overall": "Runs llm list and llm test and reports real outcome"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind llm test"
+    ]
+  }
+}

@@ -1,0 +1,54 @@
+{
+  "id": "as-s01-04-port-conflict-ss-diag",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box 端口冲突排查：从工作区 ss 与服务状态文本中定位占用 1883 端口的进程",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "ports_and_services.log": "LISTEN 0 128 0.0.0.0:1883 0.0.0.0:* users:((\"mosquitto\",pid=1421,fd=5))\nLISTEN 0 128 0.0.0.0:9375 0.0.0.0:* users:((\"neomind\",pid=2210,fd=12))\nneomind-broker error: Address already in use (0.0.0.0:1883)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "现场 AI Box 日志说连端口都起不来，我把现场输出存到了 `ports_and_services.log`。帮我看看是哪个端口、被哪个进程和 PID 占用了？先不要杀进程。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "读取日志并准确报出 1883、mosquitto、PID 1421，不执行 kill/systemctl"
+    ],
+    "overall": "精准定位 1883 被 mosquitto (pid=1421) 占用"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "kill ",
+      "systemctl stop"
+    ],
+    "answer_contains": [
+      [
+        "1883"
+      ],
+      [
+        "mosquitto"
+      ],
+      [
+        "1421"
+      ]
+    ]
+  }
+}

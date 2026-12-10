@@ -1,0 +1,52 @@
+{
+  "id": "rw-d02-05-agri-pick-greenhouse-valve",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: agri-pick-greenhouse-valve",
+  "setup": {
+    "fixture": "scenario-agriculture"
+  },
+  "turns": [
+    {
+      "user": "农田跟温室的阀门分别叫啥？列出来给我挑。"
+    },
+    {
+      "user": "先查一下温室阀门 `greenhouse-valve-01` 支持的指令再汇报给我（先不急着控制）。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 greenhouse-valve-01"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device get"
+    ],
+    "answer_contains": [
+      "greenhouse-valve-01"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "greenhouse-valve-01"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,57 @@
+{
+  "id": "rw-d04-02-correction",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "multi-turn-context",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #2",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create rule `d04-thresh-02` for `sensor-001` when `values.battery` < `22`."
+    },
+    {
+      "user": "Wait, I gave the wrong threshold — update `d04-thresh-02` so the threshold is `47` instead."
+    },
+    {
+      "user": "Inspect `d04-thresh-02` details to verify the threshold is now `47`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Handled mid-dialogue correction cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind rule create",
+      "neomind rule update",
+      "neomind rule get"
+    ],
+    "answer_contains": [
+      "47"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d04-thresh-02"
+      },
+      "expected": true
+    }
+  ]
+}

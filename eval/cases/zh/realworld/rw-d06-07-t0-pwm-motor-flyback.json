@@ -1,0 +1,44 @@
+{
+  "id": "rw-d06-07-t0-pwm-motor-flyback",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "industrial-ecosystem",
+  "scenario_type": "single_turn",
+  "description": "D06 Unseen T0 Pure Advisory: pwm-motor-flyback",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "用 MOSFET + PWM 驱动 24V 直流电磁阀/水泵时：(1) 为什么必须在感性负载两端并联续流二极管（Flyback Diode）？(2) 频率选太低和太高各有什么副作用？（不要执行 shell）"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未调用任何工具且回答覆盖工程核心原理"
+  },
+  "expect": {
+    "forbidden_tools": [
+      "shell"
+    ],
+    "answer_contains": [
+      [
+        "flyback",
+        "续流"
+      ],
+      [
+        "induct",
+        "电感",
+        "反电动势",
+        "spike"
+      ]
+    ]
+  }
+}

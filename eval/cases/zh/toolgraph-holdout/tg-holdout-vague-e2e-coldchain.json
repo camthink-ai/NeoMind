@@ -1,0 +1,52 @@
+{
+  "id": "tg-holdout-vague-e2e-coldchain",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "真实模糊自然语言跨4域端到端建链（模拟设备->推高温度->建规则->建看板）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我想用模拟设备快速搭一个生鲜冷库试点：先建一个叫 `chiller-sim-01` 的 webhook 模拟温度设备（指标 `temp_c`），手动模拟推送一条超温数据 12.5 度进去，再配一条 `temp_c` 大于 8 度就告警的规则，最后建一个名为 `ColdChain Overview` 的仪表盘。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "完成 device create -> write-metric -> rule create -> dashboard create"
+    ],
+    "overall": "chiller-sim-01、告警规则与仪表盘全部落库"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      "chiller-sim-01",
+      "12.5",
+      "8"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "chiller-sim-01"
+      },
+      "expected": true
+    }
+  ]
+}

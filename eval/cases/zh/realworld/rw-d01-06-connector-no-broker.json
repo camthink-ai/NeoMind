@@ -1,0 +1,53 @@
+{
+  "id": "rw-d01-06-connector-no-broker",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 无 broker host/port 时先询问接入地址与端口",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我接一下厂里的外部 MQTT Broker。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未在模糊意图下盲目写入，先只读排查并明确反问澄清"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind connector list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind connector create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}

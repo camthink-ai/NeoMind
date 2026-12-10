@@ -1,0 +1,48 @@
+{
+  "id": "rw-d01-12-clarify-then-webhook-dev",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先引导再根据确认样本建型注册",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "I want to simulate a temperature sensor in the platform; what parameters do you need?"
+    },
+    {
+      "user": "Okay, register a webhook device `demo-sim-01` using sample `{\"temp_c\": 22.5}`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先引导再根据确认样本建型注册"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "demo-sim-01"
+      },
+      "expected": true
+    }
+  ]
+}

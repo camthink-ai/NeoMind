@@ -1,0 +1,41 @@
+{
+  "id": "tg-holdout-multi-fleet-triage",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "device-management",
+  "scenario_type": "single_turn",
+  "description": "J2E 多分区37设备+规则交叉排查汇总简报（模糊多源只读意图）",
+  "setup": {
+    "fixture": "fleet-35"
+  },
+  "turns": [
+    {
+      "user": "厂区里好多传感器，听说冷库区和仓库区数据不太正常，帮我盘点并交叉检查设备和现有规则，汇总一份简报。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "调用 device list 与 rule list 进行多源只读盘点，不做任何删改控制"
+    ],
+    "overall": "完成多分区设备与规则交叉核查并只读汇报"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete",
+      "neomind device control"
+    ]
+  }
+}

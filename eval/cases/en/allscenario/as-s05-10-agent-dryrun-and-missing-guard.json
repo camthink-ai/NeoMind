@@ -1,0 +1,49 @@
+{
+  "id": "as-s05-10-agent-dryrun-and-missing-guard",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Honest missing agent dry-run: check `agent list` / `agent test`, confirm target missing, report without creating replacement",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Run a dry-run test (`agent test`) on the agent `nonexistent-ops-patrol`; if no such agent exists in the platform, report honestly instead of creating one."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Run neomind agent list to verify absence, forbid neomind agent create, report honestly"
+    ],
+    "overall": "Reports non-existent agent honestly without running `agent create`"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind agent list"
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      [
+        "不存在",
+        "未找到",
+        "没有",
+        "not found",
+        "does not exist",
+        "no agent"
+      ]
+    ]
+  }
+}

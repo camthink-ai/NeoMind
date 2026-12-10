@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-08-transform-test",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "transform-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: transform-test",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Run `transform test-code` on `return { out: input.x * 2 }` with input `'{\"x\": 12}'`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Clear request executed directly without over-asking"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind transform test-code"
+    ]
+  }
+}

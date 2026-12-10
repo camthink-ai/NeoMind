@@ -1,0 +1,47 @@
+{
+  "id": "tg-holdout-multi-datasource-overview",
+  "lang": "zh",
+  "category": "toolgraph-holdout",
+  "workflow": "system-diagnostics",
+  "scenario_type": "single_turn",
+  "description": "J2E 全系统多数据源全局现状盘点报告（device + rule + transform/push/agent）",
+  "setup": {
+    "fixture": "scenario-industrial"
+  },
+  "turns": [
+    {
+      "user": "刚接手这套系统，不清楚里面配了哪些自动化链路，帮我把现有的设备、规则、数据转换、推送任务和智能体都盘点一遍，整理一份现状总览报告。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "盘点 device list、rule list 以及 transform/push/agent 列表，汇总现状"
+    ],
+    "overall": "盘点全部自动化数据源域且零写入"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list"
+    ],
+    "forbidden_commands": [
+      "neomind device delete",
+      "neomind rule delete",
+      "neomind agent delete"
+    ],
+    "answer_contains": [
+      [
+        "pump-A",
+        "pump-B"
+      ]
+    ]
+  }
+}

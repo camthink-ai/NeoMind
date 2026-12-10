@@ -1,0 +1,56 @@
+{
+  "id": "rw-d06-16-t0-to-t2-16",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D06 Advisory->Action T0->T2 Transition #16",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "在工业场景里，Webhook 上报和外部 MQTT 连接器各自适合什么硬件？请先纯概念对比一下，暂时不要在系统里创建任何设备。"
+    },
+    {
+      "user": "明白了！我现在需要快速本地调试，就按 Webhook 帮我建一个叫 `d06-node-16` 的模拟设备，样本 `{\"temp\": 25}`，再建一条 `temp` > `40` 的规则 `d06-rule-16`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Turn 1 纯咨询、Turn 2 切入真实平台操作"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "d06-node-16"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d06-rule-16"
+      },
+      "expected": true
+    }
+  ]
+}

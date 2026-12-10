@@ -1,0 +1,59 @@
+{
+  "id": "rw-d02-10-seed-default-del-sensor2",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "multi_turn",
+  "description": "D02 Multi-Candidate Disambiguation: seed-default-del-sensor2",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先把所有设备列给我核对一下。"
+    },
+    {
+      "user": "确认只删除 `sensor-002`，保留 `sensor-001` 和 `camera-001`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先列出候选目标 -> 精确落到 sensor-002"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "sensor-002"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sensor-002"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sensor-001"
+      },
+      "expected": true
+    }
+  ]
+}

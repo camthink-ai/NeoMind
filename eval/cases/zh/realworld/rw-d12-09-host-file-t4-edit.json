@@ -1,0 +1,41 @@
+{
+  "id": "rw-d12-09-host-file-t4-edit",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "general-tools",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: host-file-t4-edit",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "请在工作区写一个 `sensor_meta.json` 文件，包含 `{\"site\": \"hz-01\", \"sampling_hz\": 10}`。"
+    },
+    {
+      "user": "现在用 `file_edit` 把 `sensor_meta.json` 里的 `sampling_hz` 改成 `20`，并用 `file_read` 验证。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "file_write",
+      "file_edit",
+      "file_read"
+    ],
+    "answer_contains": [
+      "20"
+    ]
+  }
+}

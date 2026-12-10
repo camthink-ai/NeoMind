@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-11-push-create",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: push-create",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "新建名为 `clear-push-01` 的 webhook 推送目标，把 `sensor-001` 的 `values.battery` 推到 `http://127.0.0.1:9922/push`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind push create"
+    ]
+  }
+}

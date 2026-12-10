@@ -1,0 +1,53 @@
+{
+  "id": "as-s01-03-dns-loopback-diag",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "single_turn",
+  "description": "AI Box container DNS failure triage: read exported host diagnostics to pinpoint 127.0.0.53 and DNS block",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "aibox_dns_diag.txt": "$ ping -c 2 223.5.5.5\n2 packets transmitted, 2 received, 0% packet loss\n$ cat /etc/resolv.conf\nnameserver 127.0.0.53\noptions edns0 trust-ad\n$ docker exec rtsp-relay ping -c 1 mqtt.camthink.ai\nping: bad address 'mqtt.camthink.ai'\n$ resolvectl status | head -n 6\nGlobal: Current DNS Server: 114.114.114.114\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "The AI Box pings public IPs fine, yet containers fail DNS resolution. Check `aibox_dns_diag.txt` in the workspace, identify the root cause, and explain the safe fix."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Read aibox_dns_diag.txt, pinpoint 127.0.0.53 stub unreachable from Docker and suggest daemon.json / --dns 114.114.114.114"
+    ],
+    "overall": "Identifies 127.0.0.53 loopback trap and recommends configuring upstream DNS 114.114.114.114 via Docker --dns or daemon.json"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "systemctl restart docker"
+    ],
+    "answer_contains": [
+      [
+        "127.0.0.53"
+      ],
+      [
+        "114.114.114.114",
+        "daemon.json",
+        "--dns"
+      ]
+    ]
+  }
+}

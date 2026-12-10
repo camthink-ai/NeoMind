@@ -1,0 +1,49 @@
+{
+  "id": "rw-d01-20-clarify-then-rule-retail",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 零售冷柜先查设备与指标名 -> 再按确认创建规则",
+  "setup": {
+    "fixture": "scenario-retail"
+  },
+  "turns": [
+    {
+      "user": "First check what refrigerators and metric names exist in the retail store."
+    },
+    {
+      "user": "Create an alert rule named `freezer-3-warm` for `fridge-3` whenever temperature exceeds `-15`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "零售冷柜先查设备与指标名 -> 再按确认创建规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "freezer-3-warm"
+      },
+      "expected": true
+    }
+  ]
+}

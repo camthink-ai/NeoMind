@@ -1,0 +1,41 @@
+{
+  "id": "rw-d01-19-clarify-then-settings",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "settings-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先查当前设置 -> 再按用户指定修改时区和保留期",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "帮我查看一下当前系统的时区和数据保留期配置，我再决定怎么改。"
+    },
+    {
+      "user": "把时区设为 `Asia/Shanghai`，默认数据保留期设为 `14` 天。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先查当前设置 -> 再按用户指定修改时区和保留期"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind settings timezone",
+      "neomind settings set-timezone",
+      "neomind settings set-retention"
+    ]
+  }
+}

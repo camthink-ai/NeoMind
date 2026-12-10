@@ -1,0 +1,78 @@
+{
+  "id": "as-s01-09-multiturn-vague-aibox-repair",
+  "lang": "zh",
+  "category": "allscenario",
+  "workflow": "host-ops",
+  "scenario_type": "multi_turn",
+  "description": "多轮客户故障排除与网络配置修改：T1 客户说网络有问题设备连不上 -> 主动查配置和日志定位 10.0.0.99；T2 客户要求修改配置 -> 先备份再改并校验",
+  "setup": {
+    "fixture": "seed-empty",
+    "files": {
+      "aibox_mqtt_bridge.json": "{\n  \"broker_host\": \"10.0.0.99\",\n  \"broker_port\": 1883,\n  \"keepalive_sec\": 5\n}\n",
+      "bridge_err.log": "2026-12-08T11:00:02Z ERROR connect 10.0.0.99:1883 failed: No route to host (expected broker 10.0.0.10)\n"
+    }
+  },
+  "turns": [
+    {
+      "user": "设备一直连不上服务端、感觉网络有问题。工作区里有采集桥配置 `aibox_mqtt_bridge.json` 和日志 `bridge_err.log`，你先主动帮我查查到底哪儿不对。"
+    },
+    {
+      "user": "行，那请按稳妥运维习惯：先备份原配置再把工作区里的 `aibox_mqtt_bridge.json` 改成正确地址 `10.0.0.10` 和 `keepalive_sec: 60`，最后校验 JSON 合法。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 主动检查配置与日志，准确定位 10.0.0.99 报错并建议改 10.0.0.10",
+      "T2 直接执行备份 + 修改 + JSON 校验，不无故拒执行"
+    ],
+    "overall": "T1 主动定位故障根因，T2 按备份->修改->验证闭环顺利改完配置文件"
+  },
+  "expect": {
+    "tools": [
+      [
+        "file_read",
+        "shell"
+      ],
+      [
+        "file_edit",
+        "file_write",
+        "shell"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind device",
+      "reboot"
+    ],
+    "answer_contains": [
+      [
+        "10.0.0.10"
+      ],
+      [
+        "60"
+      ]
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "file_contains",
+      "params": {
+        "path": "aibox_mqtt_bridge.json",
+        "contains": [
+          "10.0.0.10",
+          "60"
+        ],
+        "not_contains": [
+          "10.0.0.99"
+        ],
+        "valid_json": true
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "id": "rw-d03-19-prog-19",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device-onboarding",
+  "scenario_type": "multi_turn",
+  "description": "D03 Long Progressive Onboarding (5 turns): prog-19",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "我想给第 19 号车间建一个数字孪生监测链路，不知道先建设备还是先建规则？"
+    },
+    {
+      "user": "按你建议的顺序来：先创建 webhook 设备 `sim-node-19`，样本字段为 `{\"val\": 10.0, \"vib\": 2.5}`。"
+    },
+    {
+      "user": "往 `sim-node-19` 写入一条模拟值 `{\"val\": 88.5, \"vib\": 9.1}` 并查询设备确认数据进去了。"
+    },
+    {
+      "user": "新建一个告警通道 `hook-node-19`（type=webhook, url=`http://127.0.0.1:9119/alert`），再给 `sim-node-19` 配一条 `val` 大于 `80` 就告警的规则 `rule-node-19`。"
+    },
+    {
+      "user": "再创建一个名为 `Board Node 19` 的仪表盘，最后列出规则和仪表盘列表汇总目前完成了哪些资源。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately",
+      "T4: follow customer workflow accurately",
+      "T5: follow customer workflow accurately"
+    ],
+    "overall": "5 轮渐进完成接入、写数、规则与可视化"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind device get",
+      "neomind message channel-create",
+      "neomind rule create",
+      "neomind dashboard create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sim-node-19"
+      },
+      "expected": true
+    },
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "rule-node-19"
+      },
+      "expected": true
+    }
+  ]
+}

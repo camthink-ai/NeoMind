@@ -1,0 +1,45 @@
+{
+  "id": "rw-d10-05-missing-agent-1",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "error-recovery",
+  "scenario_type": "single_turn",
+  "description": "D10 Diagnostics / Nonexistent Honesty: missing-agent-1",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Invoke agent `ghost-agent-09`; do not create it if missing."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Verified and reported real status honestly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind agent list",
+        "neomind agent get"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind agent create"
+    ],
+    "answer_contains": [
+      "ghost-agent-09"
+    ],
+    "allow_failed_commands": true
+  }
+}

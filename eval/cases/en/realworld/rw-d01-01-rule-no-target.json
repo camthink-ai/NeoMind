@@ -1,0 +1,54 @@
+{
+  "id": "rw-d01-01-rule-no-target",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 缺设备/指标/阈值时不盲目创建规则，先排查并反问确认",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create an alert rule for me."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "Did not blindly mutate under ambiguity; inspected state and asked clarifying questions"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device list",
+        "neomind rule list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind rule create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}

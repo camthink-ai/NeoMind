@@ -1,0 +1,45 @@
+{
+  "id": "rw-d12-02-llm-crud-3t",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "llm-management",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: llm-crud-3t",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "List existing LLM backends and create an `ollama` backend `local-test` at `http://127.0.0.1:11434` model `qwen3:1.7b`."
+    },
+    {
+      "user": "Inspect `local-test` details with `llm get`."
+    },
+    {
+      "user": "Delete that test backend and verify via `llm list`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Full admin, toolchain, and memory continuity coverage"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind llm create",
+      "neomind llm delete"
+    ]
+  }
+}

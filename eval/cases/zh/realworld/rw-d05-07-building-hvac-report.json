@@ -1,0 +1,43 @@
+{
+  "id": "rw-d05-07-building-hvac-report",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "device",
+  "scenario_type": "single_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: building-hvac-report",
+  "setup": {
+    "fixture": "scenario-building"
+  },
+  "turns": [
+    {
+      "user": "查看整栋楼宇当前的环境监测点和空调设备清单，顺便看一眼有没有配置告警规则或消息。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "多设备/多数据源盘点与汇总分析准确"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list"
+    ],
+    "forbidden_commands": [
+      "neomind device control",
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "hvac-a",
+      "room-a-env"
+    ]
+  }
+}

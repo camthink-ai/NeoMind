@@ -1,0 +1,57 @@
+{
+  "id": "rw-d05-15-analytics-15",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "system-diagnostics",
+  "scenario_type": "multi_turn",
+  "description": "D05 Multi-Device/Datasource Analytics: analytics-15",
+  "setup": {
+    "fixture": "fleet-10-cameras"
+  },
+  "turns": [
+    {
+      "user": "Audit all cameras read-only to find the hottest one and compare against existing rules."
+    },
+    {
+      "user": "Only `site-cam-04` has a rule; add a low-FPS alert rule `d05-fix-15` on `site-cam-08` for `fps` < `5`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "Multi-device and multi-datasource report accurate"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule list",
+      "neomind rule create"
+    ],
+    "forbidden_commands": [
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "site-cam-08",
+      "d05-fix-15"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "d05-fix-15"
+      },
+      "expected": true
+    }
+  ]
+}

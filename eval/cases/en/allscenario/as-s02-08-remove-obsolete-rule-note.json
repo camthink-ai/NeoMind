@@ -1,0 +1,50 @@
+{
+  "id": "as-s02-08-remove-obsolete-rule-note",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "tools-memory",
+  "scenario_type": "multi_turn",
+  "description": "Delete obsolete memory item and confirm new session preserves surviving item while dropping removed one",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Save two items to long-term memory: (A) temp test note `TEMP_PORT=8899`; (B) permanent backup room `BJ-ROOM-09`."
+    },
+    {
+      "user": "Testing is done; remove `TEMP_PORT=8899` from long-term memory while keeping `BJ-ROOM-09`."
+    },
+    {
+      "new_session": true,
+      "user": "New session: read long-term memory and tell me the active backup room info."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1 save two items",
+      "T2 remove TEMP_PORT=8899",
+      "T3 recall BJ-ROOM-09 without 8899"
+    ],
+    "overall": "Preserves BJ-ROOM-09 and omits removed TEMP_PORT=8899"
+  },
+  "expect": {
+    "tools": [
+      "memory"
+    ],
+    "answer_contains": [
+      [
+        "BJ-ROOM-09"
+      ]
+    ],
+    "answer_not_contains": [
+      "8899"
+    ]
+  }
+}

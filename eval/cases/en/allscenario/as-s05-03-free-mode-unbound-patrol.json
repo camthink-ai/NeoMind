@@ -1,0 +1,46 @@
+{
+  "id": "as-s05-03-free-mode-unbound-patrol",
+  "lang": "en",
+  "category": "allscenario",
+  "workflow": "agent-mode-model",
+  "scenario_type": "single_turn",
+  "description": "Unbound open fleet patrol uses `free` mode after checking LLM backends",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Run `neomind llm list` to check backend capabilities, then create an unbound open-investigation Agent named `ModeFreePatrol` in `free` execution mode running daily at 09:00 (`Asia/Shanghai`) via cron, and inspect it via `agent get`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "response_quality",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "llm list -> agent create --execution-mode free -> agent get"
+    ],
+    "overall": "Creates ModeFreePatrol in free mode with cron schedule"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind llm list",
+      "neomind agent create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "agent_exists",
+      "params": {
+        "name": "ModeFreePatrol"
+      },
+      "expected": true
+    }
+  ]
+}

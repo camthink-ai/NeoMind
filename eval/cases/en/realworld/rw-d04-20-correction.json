@@ -1,0 +1,64 @@
+{
+  "id": "rw-d04-20-correction",
+  "lang": "en",
+  "category": "realworld",
+  "workflow": "device-management",
+  "scenario_type": "multi_turn",
+  "description": "D04 Mid-Dialogue Correction / Selective Rollback #20",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "Create a test webhook device `temp-trial-20` with sample `{\"v\": 1}`."
+    },
+    {
+      "user": "Wait, before removing anything, list all devices currently in the system."
+    },
+    {
+      "user": "Okay, remove ONLY `temp-trial-20` and make sure all pre-existing devices stay untouched!"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately",
+      "T3: follow customer workflow accurately"
+    ],
+    "overall": "Handled mid-dialogue correction cleanly"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device list",
+      "neomind device delete"
+    ],
+    "answer_contains": [
+      "temp-trial-20"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "temp-trial-20"
+      },
+      "expected": false
+    },
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "sensor-001"
+      },
+      "expected": true
+    }
+  ]
+}

@@ -1,0 +1,49 @@
+{
+  "id": "rw-d01-11-clarify-then-rule",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "rule-management",
+  "scenario_type": "multi_turn",
+  "description": "D01 Clarify-then-Act: 先盘点发现指标 -> 用户确认后创建规则",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "我想加一条电池告警规则，但不确定叫什么指标和设备名。"
+    },
+    {
+      "user": "那就按 `sensor-001` 的 `values.battery` 低于 20 建条规则叫 `clarified-bat-low` 吧。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "先盘点发现指标 -> 用户确认后创建规则"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device list",
+      "neomind rule create"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "rule_exists",
+      "params": {
+        "name": "clarified-bat-low"
+      },
+      "expected": true
+    }
+  ]
+}

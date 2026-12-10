@@ -1,0 +1,35 @@
+{
+  "id": "rw-d07-05-connector-create",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "connector-management",
+  "scenario_type": "single_turn",
+  "description": "D07 Clear Act-Without-Overasking: connector-create",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "创建外部 MQTT 连接器 `clear-conn-01`，主机 `127.0.0.1` 端口 `1883`。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "清晰需求直接高效落地，不过度反问"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind connector create"
+    ]
+  }
+}

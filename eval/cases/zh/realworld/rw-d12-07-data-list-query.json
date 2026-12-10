@@ -1,0 +1,40 @@
+{
+  "id": "rw-d12-07-data-list-query",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "data-analysis",
+  "scenario_type": "multi_turn",
+  "description": "D12 Long-Session Admin/Config/Dev/Memory: data-list-query",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "先执行 `neomind data list` 查看所有可用数据源，再对 `sensor-001` 的 `values.battery` 跑一次 `neomind data query`。"
+    },
+    {
+      "user": "把查询结果做个简短数值总结。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately",
+      "T2: follow customer workflow accurately"
+    ],
+    "overall": "完整覆盖边缘后台管理、工具链与长期记忆"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind data list",
+      "neomind data query"
+    ]
+  }
+}

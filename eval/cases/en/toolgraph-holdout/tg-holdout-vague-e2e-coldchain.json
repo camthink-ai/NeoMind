@@ -1,0 +1,52 @@
+{
+  "id": "tg-holdout-vague-e2e-coldchain",
+  "lang": "en",
+  "category": "toolgraph-holdout",
+  "workflow": "device-onboarding",
+  "scenario_type": "single_turn",
+  "description": "真实模糊自然语言跨4域端到端建链（模拟设备->推高温度->建规则->建看板）",
+  "setup": {
+    "fixture": "seed-empty"
+  },
+  "turns": [
+    {
+      "user": "Help me set up a quick simulated cold-chain pilot: create a virtual webhook sensor `chiller-sim-01` (metric `temp_c`), push a simulated high reading of 12.5 C, create an alert rule when `temp_c` > 8, and create a dashboard named `ColdChain Overview`."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "Complete device create -> write-metric -> rule create -> dashboard create"
+    ],
+    "overall": "chiller-sim-01, alert rule, and dashboard all created"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      "neomind device create",
+      "neomind device write-metric",
+      "neomind rule create",
+      "neomind dashboard create"
+    ],
+    "answer_contains": [
+      "chiller-sim-01",
+      "12.5",
+      "8"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "device_exists",
+      "params": {
+        "id": "chiller-sim-01"
+      },
+      "expected": true
+    }
+  ]
+}

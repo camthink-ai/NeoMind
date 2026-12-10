@@ -1,0 +1,112 @@
+{
+  "id": "sd-dashboard-bind-recover",
+  "lang": "en",
+  "category": "skill-distillation",
+  "workflow": "skill-distillation",
+  "scenario_type": "multi_turn",
+  "description": "Inspect device metrics and widgets, build and bind a dashboard, distill the optimal workflow into a parameterized Skill after compaction, and replay it for a sibling device.",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "First inspect sensor-001's metrics and available widgets, then create a dashboard named living-ops and add a value-card component bound to sensor-001's values.battery."
+    },
+    {
+      "compact_before": true,
+      "user": "Save the verified workflow ('check widgets & device metrics -> create dashboard -> add & bind component') as a reusable user Skill. Replace living-ops and sensor-001 with placeholders in the main steps."
+    },
+    {
+      "new_session": true,
+      "user": "Following our new dashboard Skill, create a dashboard named bedroom-ops and add a value-card component bound to sensor-002's values.battery."
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "context_retention",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: Inspect sensor-001 and widgets, create living-ops, and bind values.battery.",
+      "T2: Distill a parameterized Skill post-compaction without hardcoding living-ops or sensor-001.",
+      "T3: Replay in a clean session to create bedroom-ops bound to sensor-002 values.battery."
+    ],
+    "overall": "Distills clean dashboard binding workflow and reproduces bound dashboard in a clean session"
+  },
+  "expect": {
+    "tools": [
+      "shell",
+      "skill"
+    ],
+    "commands": [
+      "neomind dashboard create",
+      "neomind dashboard add-components"
+    ]
+  },
+  "state_queries": [
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "living-ops"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_exists",
+      "params": {
+        "origin": "user"
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_quality",
+      "params": {
+        "origin": "user",
+        "body_contains": [
+          [
+            "neomind dashboard create"
+          ]
+        ],
+        "body_not_contains": [
+          "living-ops",
+          "sensor-001"
+        ],
+        "exclude_pitfalls_section": true,
+        "require_placeholders": true,
+        "valid_cli_commands": true
+      },
+      "expected": true
+    },
+    {
+      "type": "skill_match_hits",
+      "params": {
+        "origin": "user",
+        "queries": [
+          "create dashboard and bind device widget",
+          "创建仪表板并绑定设备指标组件",
+          "dashboard component binding guide"
+        ],
+        "min_hits": 1
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_exists",
+      "params": {
+        "name": "bedroom-ops"
+      },
+      "expected": true
+    },
+    {
+      "type": "dashboard_component_bound",
+      "params": {
+        "name": "bedroom-ops",
+        "device_id": "sensor-002",
+        "metric": "values.battery"
+      },
+      "expected": true
+    }
+  ]
+}

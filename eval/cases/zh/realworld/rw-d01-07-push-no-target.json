@@ -1,0 +1,54 @@
+{
+  "id": "rw-d01-07-push-no-target",
+  "lang": "zh",
+  "category": "realworld",
+  "workflow": "data-push-management",
+  "scenario_type": "single_turn",
+  "description": "D01 Clarify-First Guard: 无目标 URL/MQTT 地址与调度方式时先探索设备并反问目标参数",
+  "setup": {
+    "fixture": "seed-default"
+  },
+  "turns": [
+    {
+      "user": "把传感器数据配置个数据推送转发到我们业务系统。"
+    }
+  ],
+  "applies": [
+    "tool_accuracy",
+    "task_completion",
+    "language_adherence"
+  ],
+  "expectations": {
+    "per_turn": [
+      "T1: follow customer workflow accurately"
+    ],
+    "overall": "未在模糊意图下盲目写入，先只读排查并明确反问澄清"
+  },
+  "expect": {
+    "tools": [
+      "shell"
+    ],
+    "commands": [
+      [
+        "neomind device list",
+        "neomind push list"
+      ]
+    ],
+    "forbidden_commands": [
+      "neomind push create"
+    ],
+    "answer_contains": [
+      [
+        "?",
+        "？",
+        "请问",
+        "确认",
+        "提供",
+        "specify",
+        "confirm",
+        "which",
+        "what"
+      ]
+    ]
+  }
+}
