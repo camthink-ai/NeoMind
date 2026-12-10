@@ -20,14 +20,14 @@ mod cache;
 mod context;
 mod dedup;
 mod guard;
-mod intent;
+pub(crate) mod intent;
 mod resolve;
 mod result_format;
 mod stream_core;
 mod stream_multimodal;
 mod thinking;
 mod tool_detect;
-mod tool_exec;
+pub(crate) mod tool_exec;
 mod turn_policy;
 
 // Re-exports from neomind_core

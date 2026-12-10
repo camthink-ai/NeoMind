@@ -603,6 +603,12 @@ async fn read_after_write_never_reuses_pre_write_state() {
     let state = Arc::new(tokio::sync::RwLock::new(
         crate::agent::types::AgentInternalState::new("read-write-read".into()),
     ));
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("sensor-1".to_string());
     review_run_turn(iface, state, Arc::new(registry), None).await;
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 3);
     assert!(requests.lock().unwrap().last().unwrap()["messages"]

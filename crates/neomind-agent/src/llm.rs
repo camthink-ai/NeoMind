@@ -689,6 +689,8 @@ pub struct LlmInterface {
     image_delegation_captions: Arc<RwLock<Option<Vec<String>>>>,
     /// Per-turn session image album block (relative `/api/images/…` only).
     session_album_prompt: Arc<RwLock<Option<String>>>,
+    /// Per-turn distilled session trajectory prompt block for skill authoring turns.
+    skill_distill_prompt: Arc<RwLock<Option<String>>>,
     /// Pinned skill IDs selected by the user for this session.
     /// These skills are injected as full guides (not just hints) into the system prompt.
     pinned_skills: Arc<RwLock<Vec<String>>>,
@@ -832,6 +834,7 @@ impl LlmInterface {
             image_delegation_prompt: Arc::new(RwLock::new(None)),
             image_delegation_captions: Arc::new(RwLock::new(None)),
             session_album_prompt: Arc::new(RwLock::new(None)),
+            skill_distill_prompt: Arc::new(RwLock::new(None)),
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
@@ -889,6 +892,7 @@ impl LlmInterface {
             image_delegation_prompt: Arc::new(RwLock::new(None)),
             image_delegation_captions: Arc::new(RwLock::new(None)),
             session_album_prompt: Arc::new(RwLock::new(None)),
+            skill_distill_prompt: Arc::new(RwLock::new(None)),
             pinned_skills: Arc::new(RwLock::new(Vec::new())),
             task_state_prompt: Arc::new(RwLock::new(None)),
             turn_timestamp: Arc::new(RwLock::new(None)),
@@ -1877,6 +1881,32 @@ impl LlmInterface {
         self.tool_definitions.read().await.clone()
     }
 
+    /// True when the `"vision"` tool would actually be exposed for this turn's active
+    /// model capability and tool profile (prevents advising hidden `"vision"` on text-only LLMs).
+    pub async fn is_vision_tool_exposed(
+        &self,
+        has_user_images: bool,
+        has_session_images: bool,
+    ) -> bool {
+        let has_vision_def = {
+            let tools = self.tool_definitions.read().await;
+            tools.iter().any(|t| t.name == "vision")
+        };
+        if !has_vision_def {
+            return false;
+        }
+        let max_context = self.max_context_length().await;
+        let vlm_available = self.any_vlm_available().await;
+        let profile = crate::agent::tool_profile::select_tool_profile(max_context);
+        crate::agent::tool_profile::tool_exposed_in_profile_with_session_images(
+            "vision",
+            profile,
+            has_user_images,
+            has_session_images,
+            vlm_available,
+        )
+    }
+
     /// Set the skill registry for scenario-driven prompt injection.
     pub async fn set_skill_registry(&self, registry: crate::skills::SharedSkillRegistry) {
         *self.skill_registry.write().await = Some(registry);
@@ -1908,6 +1938,12 @@ impl LlmInterface {
     /// Set/replace the per-turn session album prompt block (relative paths only).
     pub async fn set_session_album_prompt(&self, block: Option<String>) {
         *self.session_album_prompt.write().await = block;
+    }
+
+    /// Set/replace the per-turn optimal-path trajectory distillation prompt
+    /// block when the user explicitly requests creating/distilling a skill.
+    pub async fn set_skill_distill_prompt(&self, block: Option<String>) {
+        *self.skill_distill_prompt.write().await = block;
     }
 
     /// One-shot consume: returns the staged delegation prompt (if any) and
@@ -2425,6 +2461,14 @@ impl LlmInterface {
         // Session image album (durable /api/images/… handles + recent captions).
         if let Some(album) = self.session_album_prompt.read().await.clone() {
             let trimmed = album.trim();
+            if !trimmed.is_empty() {
+                sections.push(trimmed.to_string());
+            }
+        }
+
+        // Per-turn trajectory distillation guide for explicit skill-authoring turns.
+        if let Some(distill) = self.skill_distill_prompt.read().await.clone() {
+            let trimmed = distill.trim();
             if !trimmed.is_empty() {
                 sections.push(trimmed.to_string());
             }
@@ -3267,6 +3311,27 @@ impl LlmInterface {
             .await
     }
 
+    /// Stream an initial response with all tools withheld (used for `IntentTier::T0PureAdvisory`),
+    /// preserving the full session system prompt so KV prefix caching and style/language rules stay intact.
+    pub async fn chat_stream_without_tools(
+        &self,
+        user_message: impl Into<String>,
+        history: &[Message],
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.pin_turn_timestamp().await;
+        self.chat_stream_internal_with_opts(
+            user_message,
+            Some(history),
+            false,
+            None,
+            None,
+            false,
+            None,
+            true,
+        )
+        .await
+    }
+
     /// Same as `chat_stream_with_history` but with an explicit thinking override.
     ///
     /// Pass `Some(false)` to disable thinking (useful for post-tool-execution rounds
@@ -3322,6 +3387,7 @@ impl LlmInterface {
             Some(original_request),
             false,
             tool_choice,
+            false,
         )
         .await
     }
@@ -3376,7 +3442,19 @@ impl LlmInterface {
         history: &[Message],
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         self.pin_turn_timestamp().await;
-        self.chat_stream_internal_message(user_message, Some(history), true, false)
+        self.chat_stream_internal_message(user_message, Some(history), true, false, false)
+            .await
+    }
+
+    /// Multimodal turn without platform tools (used when Tool Graph T0 gate applies),
+    /// preserving the full session system prompt for KV-cache and language/policy consistency.
+    pub async fn chat_stream_multimodal_without_tools(
+        &self,
+        user_message: Message,
+        history: &[Message],
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.pin_turn_timestamp().await;
+        self.chat_stream_internal_message(user_message, Some(history), false, false, true)
             .await
     }
 
@@ -3387,6 +3465,7 @@ impl LlmInterface {
         history: Option<&[Message]>,
         include_tools: bool,
         _restore_thinking: bool,
+        keep_full_prompt: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         // Check early before user_message is moved into the messages vec.
         *self.last_finish_reason.lock().await = None;
@@ -3409,7 +3488,7 @@ impl LlmInterface {
                 custom
             };
             (Self::with_history_summary(base, history), None)
-        } else if include_tools {
+        } else if include_tools || keep_full_prompt {
             let user_text = user_message.content.as_text();
             let user_text_opt = if user_text.trim().is_empty() {
                 None
@@ -3558,9 +3637,12 @@ impl LlmInterface {
         // Outer context window (streaming layer) may have evicted the newest
         // complete tool group under hard budget — the inner survives-check
         // below inspects the already-trimmed window and would vacuously pass.
-        // Consume the flag only on tool-capable requests.
+        // Consume the flag on tool-capable or full-prompt T0 turns so it never leaks.
         let outer_window_dropped_latest_feedback = if include_tools {
             self.take_history_window_dropped_latest_feedback()
+        } else if keep_full_prompt {
+            let _ = self.take_history_window_dropped_latest_feedback();
+            false
         } else {
             false
         };
@@ -3701,6 +3783,7 @@ impl LlmInterface {
             task_message,
             exclude_skill,
             None,
+            false,
         )
         .await
     }
@@ -3715,6 +3798,7 @@ impl LlmInterface {
         task_message: Option<&str>,
         exclude_skill: bool,
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+        keep_full_prompt: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         *self.last_finish_reason.lock().await = None;
         self.last_stream_tool_calls.lock().await.clear();
@@ -3747,7 +3831,7 @@ impl LlmInterface {
         };
 
         // Build system prompt (static prefix) and per-turn dynamic context
-        let (system_prompt, turn_context) = if include_tools {
+        let (system_prompt, turn_context) = if include_tools || keep_full_prompt {
             if use_compact_prompt {
                 // Compact prompt for small context models (< 4096)
                 let compact = Self::with_history_summary(
@@ -3767,7 +3851,7 @@ impl LlmInterface {
                 .await
             }
         } else {
-            // Simple system prompt for non-tool calls
+            // Simple system prompt for non-tool summary calls
             let simple = Self::with_history_summary(
                 "You are NeoMind, a helpful IoT assistant. Answer questions concisely and accurately."
                     .to_string(),
@@ -3972,8 +4056,12 @@ impl LlmInterface {
         // producing incomplete output that gets silently discarded.
         // Backends (Ollama, OpenAI-compatible) have their own num_predict limits.
 
-        let round_reasoning_budget =
-            resolve_round_reasoning_budget(include_tools, task_message.is_some(), thinking_enabled);
+        let round_reasoning_budget = resolve_round_reasoning_budget_with_prompt_mode(
+            include_tools,
+            keep_full_prompt,
+            task_message.is_some(),
+            thinking_enabled,
+        );
 
         let params = neomind_core::llm::backend::GenerationParams {
             temperature: Some(eff_temp),
@@ -3995,9 +4083,12 @@ impl LlmInterface {
         // Outer context window (streaming layer) may have evicted the newest
         // complete tool group under hard budget — the inner survives-check
         // below inspects the already-trimmed window and would vacuously pass.
-        // Consume the flag only on tool-capable requests.
+        // Consume the flag on tool-capable or full-prompt T0 turns so it never leaks.
         let outer_window_dropped_latest_feedback = if include_tools {
             self.take_history_window_dropped_latest_feedback()
+        } else if keep_full_prompt {
+            let _ = self.take_history_window_dropped_latest_feedback();
+            false
         } else {
             false
         };
@@ -4231,6 +4322,18 @@ fn parse_reasoning_budget_value(raw: Option<&str>, default_value: i32) -> Option
 
 fn parse_reasoning_budget_env_override(var_name: &str, default_value: i32) -> Option<i32> {
     parse_reasoning_budget_value(std::env::var(var_name).ok().as_deref(), default_value)
+}
+
+pub(crate) fn resolve_round_reasoning_budget_with_prompt_mode(
+    include_tools: bool,
+    keep_full_prompt: bool,
+    is_followup_round: bool,
+    thinking_enabled: Option<bool>,
+) -> Option<i32> {
+    if !include_tools && !keep_full_prompt {
+        return parse_reasoning_budget_env_override("NEOMIND_REASONING_BUDGET_SUMMARY", 0);
+    }
+    resolve_round_reasoning_budget(true, is_followup_round, thinking_enabled)
 }
 
 /// Per-round dynamic reasoning budget (Step 2C):
@@ -5680,6 +5783,15 @@ mod tests {
         assert_eq!(parse_reasoning_budget_value(Some("off"), 1536), None);
         assert_eq!(parse_reasoning_budget_value(Some("512"), 1536), Some(512));
         assert_eq!(parse_reasoning_budget_value(None, 1536), Some(1536));
+        // T0 pure-advisory keeps full prompt & initial reasoning budget while summary uses 0
+        assert_eq!(
+            resolve_round_reasoning_budget_with_prompt_mode(false, true, false, Some(true)),
+            Some(1536)
+        );
+        assert_eq!(
+            resolve_round_reasoning_budget_with_prompt_mode(false, false, false, Some(true)),
+            Some(0)
+        );
     }
 
     #[tokio::test]

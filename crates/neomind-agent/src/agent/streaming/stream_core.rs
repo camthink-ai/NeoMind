@@ -36,6 +36,53 @@ use neomind_llm_loop::result_sanitizer::sanitize_tool_result_for_prompt;
 use crate::error::{NeoMindError, Result};
 use crate::llm::LlmInterface;
 
+fn extract_tool_graph_observation(
+    real_name: &str,
+    result: &std::result::Result<
+        crate::toolkit::tool::ToolOutput,
+        crate::toolkit::error::ToolError,
+    >,
+) -> (bool, String) {
+    let tg_ok = matches!(
+        result,
+        Ok(out) if crate::toolkit::tool::effective_success(real_name, out)
+    );
+    let tg_stdout = match result {
+        Ok(out) => {
+            let s_out = out
+                .data
+                .get("stdout")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty());
+            let s_err = out
+                .data
+                .get("stderr")
+                .and_then(|v| v.as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let err_msg = out
+                .error
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            if tg_ok {
+                s_out
+                    .map(str::to_string)
+                    .unwrap_or_else(|| out.data.to_string())
+            } else {
+                let parts: Vec<&str> = [s_out, s_err, err_msg].into_iter().flatten().collect();
+                if parts.is_empty() {
+                    out.data.to_string()
+                } else {
+                    parts.join("\n")
+                }
+            }
+        }
+        Err(e) => e.to_string(),
+    };
+    (tg_ok, tg_stdout)
+}
+
 /// Configuration for stream processing safeguards
 ///
 /// These safeguards prevent infinite loops and excessive resource usage
@@ -284,6 +331,22 @@ pub(super) async fn prepare_turn_history_and_budget(
     let mut history_messages = state_guard.memory.clone();
     // Album from full memory (incl. current turn) before depth drain / strip.
     let album = crate::agent::session_album::build_session_album(&history_messages);
+    // Distill verified optimal trajectory from full uncompacted history on
+    // explicit skill-authoring requests (always cleared on normal turns and when
+    // skills are disabled via env).
+    let distill_prompt = if !crate::skills::disabled_by_env()
+        && crate::skills::distill::is_skill_authoring_request(user_message)
+    {
+        let trajectory = crate::skills::distill::distill_session_trajectory(
+            &state_guard.memory,
+            &state_guard.task_state.operations,
+        );
+        Some(crate::skills::distill::format_skill_distill_prompt(
+            &trajectory,
+        ))
+    } else {
+        None
+    };
     drop(state_guard);
 
     // [dup-fix] The caller pushes the current user message into memory BEFORE
@@ -315,6 +378,7 @@ pub(super) async fn prepare_turn_history_and_budget(
             Some(max_context),
         ))
         .await;
+    llm_interface.set_skill_distill_prompt(distill_prompt).await;
 
     // [image budget] history images are re-sent every turn; keep only recent ones
     // (≤16K windows keep 1; larger keep 2). Annotates durable handles before hydrate.
@@ -513,9 +577,22 @@ pub async fn process_stream_events_with_safeguards(
 
     tracing::info!("Thinking control: respecting user/instance thinking_enabled setting directly");
 
-    let stream_result = llm_interface
-        .chat_stream_with_history(&user_message, &history_for_llm)
-        .await;
+    let tool_graph_on = crate::tool_graph::is_enabled();
+    let intent_tier = crate::tool_graph::classify_intent_tier(&user_message, false);
+    let stream_result =
+        if tool_graph_on && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory {
+            tracing::info!(
+                ?intent_tier,
+                "Tool Graph T0 gate: withholding tools per explicit user opt-out"
+            );
+            llm_interface
+                .chat_stream_without_tools(&user_message, &history_for_llm)
+                .await
+        } else {
+            llm_interface
+                .chat_stream_with_history(&user_message, &history_for_llm)
+                .await
+        };
 
     let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
@@ -534,6 +611,7 @@ pub async fn process_stream_events_with_safeguards(
             intent_event,
             plan_steps,
         },
+        intent_tier,
     ))
 }
 
@@ -559,6 +637,7 @@ pub(super) fn drive_react_stream(
     first_call_without_feedback: bool,
     call_site_turn: u64,
     mode: InitialStreamMode,
+    intent_tier: crate::tool_graph::IntentTier,
 ) -> AgentEventStream {
     Box::pin(async_stream::stream! {
         // Owner-scoped lease teardown: only THIS stream's Prepared/Running
@@ -704,6 +783,20 @@ pub(super) fn drive_react_stream(
         // whether any mutation merely happened (live round 7: widget
         // create succeeded, the requested add-to-dashboard never ran).
         let mut successful_mutations: Vec<String> = Vec::new();
+        let (mut tool_graph_bb, tg_prior_tools) = {
+            let st = internal_state.read().await;
+            let mut bb = crate::tool_graph::EntityBlackboard::begin_turn_from(&st.tool_graph_blackboard);
+            let prior_tools = st.memory.iter().any(|m| m.role == "tool");
+            let prior_assistant = st.memory.iter().any(|m| m.role == "assistant");
+            bb.ambiguous_write_turn = crate::tool_graph::is_enabled()
+                && crate::tool_graph::assess_intent_clarity_with_history(
+                    &user_message,
+                    intent_tier,
+                    prior_tools,
+                    prior_assistant,
+                ) == crate::tool_graph::IntentClarity::NeedsClarification;
+            (bb, prior_tools)
+        };
 
         // === SAFEGUARD: Track multi-round tool calling iterations ===
         let mut tool_iteration_count = 0usize;
@@ -865,7 +958,9 @@ pub(super) fn drive_react_stream(
         // 执行", "just tell me"): a promise-shaped reply IS the requested
         // output, so neither the nudge nor the progress-report label may
         // fire — forcing execution would contradict the instruction.
-        let no_execution_requested = crate::agent::user_requested_no_execution(&user_message);
+        let no_execution_requested = crate::agent::user_requested_no_execution(&user_message)
+            || (crate::tool_graph::is_enabled()
+                && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory);
         // Greeting inputs ("你好") request no action — suppress the
         // narration label for their promise-shaped replies.
         let greeting_input = crate::agent::is_simple_greeting(&user_message);
@@ -960,7 +1055,10 @@ pub(super) fn drive_react_stream(
         // the loop; without this the first round degraded silently and the
         // model just narrated tool calls (T4 follow-ups "没有发送 重试一下"
         // → "继续" answered with fake <tool_call> text).
-        if first_call_without_feedback {
+        if first_call_without_feedback
+            && !(crate::tool_graph::is_enabled()
+                && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory)
+        {
             hard_budget_degrade_note_sent = true;
             let note = hard_budget_degrade_note().to_string();
             turn_system_notes.push(note.clone());
@@ -1123,6 +1221,12 @@ pub(super) fn drive_react_stream(
                         Some(hint) => format!("\n\n{}", hint),
                         None => String::new(),
                     };
+                    let vision_available = llm_interface
+                        .is_vision_tool_exposed(
+                            has_user_images,
+                            tool_graph_bb.has_entity(crate::tool_graph::EntityKind::ImageUrl),
+                        )
+                        .await;
 
                     // Agent status → latest-execution redirect (default
                     // policy; independent of behavioral_guards). Prefer
@@ -1140,7 +1244,11 @@ pub(super) fn drive_react_stream(
                         )
                     };
 
+                    let tg_onboarding_suppressed = crate::tool_graph::is_enabled()
+                        && (tool_graph_bb.completed_nodes.contains("device:drafts:list")
+                            || tool_graph_bb.ambiguous_write_turn);
                     let onboarding_redirect_msg = if guards_disabled
+                        || tg_onboarding_suppressed
                         || device_onboarding_redirects >= DEVICE_ONBOARDING_REDIRECT_MAX
                         || forced_continues_used >= FORCED_CONTINUE_MAX
                     {
@@ -1223,6 +1331,18 @@ pub(super) fn drive_react_stream(
                         );
                         "You have now listed the relevant CLI surface more than once but the user's action is still not performed. Do NOT call any more list/help/query tools. Either execute the actual action command now with the concrete arguments, or — only if a required value is genuinely missing — ask the user for exactly that value and end your turn.".to_string()
                     } else {
+                        let tg_frontier_hint = if crate::tool_graph::is_enabled() {
+                            crate::tool_graph::build_frontier_hint_for_turn(
+                                &user_message,
+                                &mut tool_graph_bb,
+                                tg_prior_tools,
+                                vision_available,
+                            )
+                            .map(|h| format!("\n\n{h}"))
+                            .unwrap_or_default()
+                        } else {
+                            String::new()
+                        };
                         format!(
                             "Round {} of processing.\n\n\
                             Previously executed tools (results are in context above):\n{}\n\n\
@@ -1231,11 +1351,12 @@ pub(super) fn drive_react_stream(
                             - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
                             - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
                             - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
-                            - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}",
+                            - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}{}",
                             tool_iteration_count + 1,
                             executed_summary,
                             failure_guard,
-                            action_exit_guard
+                            action_exit_guard,
+                            tg_frontier_hint
                         )
                     }
                 };
@@ -1259,7 +1380,13 @@ pub(super) fn drive_react_stream(
                 };
 
                 let round_tool_choice = forced_tool_choice_pending.take();
-                let round_stream_result = if guide_recovery_this_round {
+                let round_stream_result = if crate::tool_graph::is_enabled()
+                    && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
+                {
+                    llm_interface
+                        .chat_stream_without_tools(&context_msg, &history_for_llm)
+                        .await
+                } else if guide_recovery_this_round {
                     // Result persistence may have reattached the last guide.
                     // Clear it immediately before constructing this request.
                     llm_interface.clear_skill_context().await;
@@ -2102,6 +2229,8 @@ pub(super) fn drive_react_stream(
                     std::collections::HashMap::new();
                 let mut confirmed_bulk_domains: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
+                if !(crate::tool_graph::is_enabled()
+                    && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory)
                 {
                     let latest_user = recent_user_messages.last().map(String::as_str).unwrap_or("");
                     let mut batch_by_domain: std::collections::HashMap<String, Vec<String>> =
@@ -2139,8 +2268,25 @@ pub(super) fn drive_react_stream(
                                 all_targets.push(t.clone());
                             }
                         }
+                        let narrowed = super::tool_exec::user_narrowed_to_single_delete(latest_user);
+                        let narrowed_single = all_targets.len() == 1
+                            && !all_targets[0].is_empty()
+                            && narrowed
+                            && super::tool_exec::message_names_target_token(
+                                latest_user,
+                                &all_targets[0],
+                            );
+                        let narrowed_wrong_target = all_targets.len() == 1
+                            && !all_targets[0].is_empty()
+                            && narrowed
+                            && !super::tool_exec::message_names_target_token(
+                                latest_user,
+                                &all_targets[0],
+                            );
                         let bulk_behavior = all_targets.len() >= 2
-                            || super::tool_exec::user_requests_bulk_delete(latest_user);
+                            || narrowed_wrong_target
+                            || (!narrowed_single
+                                && super::tool_exec::user_requests_bulk_delete(latest_user));
                         if !bulk_behavior {
                             continue;
                         }
@@ -2231,7 +2377,54 @@ pub(super) fn drive_react_stream(
                 let interrupt_signal_for_tools = safeguards.interrupt_signal.clone();
                 let blocked_bulk_domains_for_tools = std::sync::Arc::new(blocked_bulk_domains);
                 let confirmed_bulk_domains_for_tools = std::sync::Arc::new(confirmed_bulk_domains);
-                let tool_futures = futures::stream::iter(tool_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
+                let tg_user_msg_for_tools = std::sync::Arc::new(user_message.clone());
+
+                type ToolWaveItem = (
+                    usize,
+                    String,
+                    serde_json::Value,
+                    Option<crate::toolkit::tool::ToolOutput>,
+                );
+                // Split same-batch prerequisite reads before Gate-3-dependent writes when a batch
+                // contains both (e.g. `device get X --commands` alongside `device control X ...`)
+                // so Wave 2 evaluates Gate 3 against Wave 1's fresh blackboard facts.
+                let waves: Vec<Vec<ToolWaveItem>> =
+                    if crate::tool_graph::is_enabled() && tool_inputs.len() > 1 {
+                        let mut wave1 = Vec::new();
+                        let mut wave2 = Vec::new();
+                        for item in tool_inputs {
+                            if crate::tool_graph::check_precondition_gate(
+                                &item.1,
+                                &item.2,
+                                &tool_graph_bb,
+                                intent_tier,
+                                &user_message,
+                            )
+                            .is_some()
+                            {
+                                wave2.push(item);
+                            } else {
+                                wave1.push(item);
+                            }
+                        }
+                        if !wave1.is_empty() && !wave2.is_empty() {
+                            vec![wave1, wave2]
+                        } else {
+                            wave1.extend(wave2);
+                            vec![wave1]
+                        }
+                    } else {
+                        vec![tool_inputs]
+                    };
+
+                let total_waves = waves.len();
+                let mut tool_results_executed = Vec::new();
+                let mut pre_observed_indices: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
+
+                for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
+                    let tg_bb_for_tools = std::sync::Arc::new(tool_graph_bb.clone());
+                    let tool_futures = futures::stream::iter(wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
                     let tools_clone = tools.clone();
                     let cache_clone = cache.clone();
                     let reuse_map = reuse_map.clone();
@@ -2244,6 +2437,8 @@ pub(super) fn drive_react_stream(
                     let mut tool_interrupt_rx = interrupt_signal_for_tools.clone();
                     let blocked_bulk_domains = blocked_bulk_domains_for_tools.clone();
                     let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
+                    let tg_bb = tg_bb_for_tools.clone();
+                    let tg_user_msg = tg_user_msg_for_tools.clone();
 
                     async move {
                         // `$cached:` read-back: served from the cache in
@@ -2281,6 +2476,27 @@ pub(super) fn drive_react_stream(
                         // Shared shell deny-list gate (blocks catastrophic commands).
                         if let Some(blocked) = shell_policy_block(&name, &arguments) {
                             return (i, name.clone(), blocked);
+                        }
+                        // Gate 3: Tool Graph precondition & host-safety gate.
+                        if crate::tool_graph::is_enabled() {
+                            if let Some(msg) = crate::tool_graph::check_precondition_gate(
+                                &name,
+                                &arguments,
+                                &tg_bb,
+                                intent_tier,
+                                &tg_user_msg,
+                            ) {
+                                return (
+                                    i,
+                                    name.clone(),
+                                    ToolExecutionResult {
+                                        _name: name.clone(),
+                                        arguments: arguments.clone(),
+                                        result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                        operation_id: None,
+                                    },
+                                );
+                            }
                         }
                         // Pre-execution display_url source check: block target self-preview
                         // when recent user messages name a different source device.
@@ -2676,7 +2892,7 @@ pub(super) fn drive_react_stream(
                 // so the first heartbeat lands one interval in, not instantly.
                 tool_heartbeat.tick().await;
                 let mut batch_interrupt_rx = safeguards.interrupt_signal.clone();
-                let mut tool_results_executed: Vec<_> = loop {
+                let mut wave_results: Vec<_> = loop {
                     tokio::select! {
                         biased;
                         _ = async {
@@ -2720,6 +2936,22 @@ pub(super) fn drive_react_stream(
                         done = &mut collect_fut => break done,
                     }
                 };
+                if total_waves > 1 && wave_idx == 0 {
+                    wave_results.sort_by_key(|(i, _, _)| *i);
+                    for (idx, name, execution) in &wave_results {
+                        let real_name = crate::tools::resolve_tool_name(name);
+                        let mut obs_args = execution.arguments.clone();
+                        super::super::task_continuity::strip_host_prepared_from_arguments(
+                            &mut obs_args,
+                        );
+                        let (tg_ok, tg_stdout) =
+                            extract_tool_graph_observation(&real_name, &execution.result);
+                        tool_graph_bb.observe_tool_result(name, &obs_args, tg_ok, &tg_stdout);
+                        pre_observed_indices.insert(*idx);
+                    }
+                }
+                tool_results_executed.extend(wave_results);
+                }
                 // Restore LLM-emission order (buffer_unordered completes in arbitrary order).
                 tool_results_executed.sort_by_key(|(i, _, _)| *i);
 
@@ -2761,7 +2993,7 @@ pub(super) fn drive_react_stream(
                 let mut round_had_successful_mutation = false;
                 let mut this_round_success_sigs: std::collections::HashSet<String> =
                     std::collections::HashSet::new();
-                for (_, name, execution) in tool_results_executed {
+                for (idx, name, execution) in tool_results_executed {
                     // Use arguments from the execution result (preserves per-call arguments for same-name tools)
                     // NM-247: strip host PreparedInvoke carriage before
                     // model-visible tool-call persistence / history.
@@ -2777,6 +3009,11 @@ pub(super) fn drive_react_stream(
                         &exec_arguments,
                     );
                     let is_new_call = seen_tool_sigs.insert(canonical_sig.clone());
+                    if crate::tool_graph::is_enabled() && !pre_observed_indices.contains(&idx) {
+                        let (tg_ok, tg_stdout) =
+                            extract_tool_graph_observation(&real_name, &execution.result);
+                        tool_graph_bb.observe_tool_result(&name, &exec_arguments, tg_ok, &tg_stdout);
+                    }
                     yield AgentEvent::tool_call_start_round(&name, exec_arguments.clone(), tool_iteration_count + 1);
 
                     // Mutation-flavored SHELL commands that effectively
@@ -2831,6 +3068,9 @@ pub(super) fn drive_react_stream(
                     );
                     {
                         let mut state = internal_state.write().await;
+                        if crate::tool_graph::is_enabled() {
+                            tool_graph_bb.merge_persistent_into(&mut state.tool_graph_blackboard);
+                        }
                         if let Some(op_id) = execution.operation_id.as_deref() {
                             let in_progress = matches!(
                                 &execution.result,
@@ -2881,6 +3121,9 @@ pub(super) fn drive_react_stream(
                                 &result_fp,
                                 summary,
                             );
+                            if matches!(real_name.as_str(), "file_write" | "file_edit") {
+                                state.task_state.invalidate_failed_shell_operations();
+                            }
                             if let Ok(out) = &execution.result {
                                 let op_id = execution.operation_id.clone();
                                 state.task_state.observe_tool_result_for_goal(
@@ -3753,7 +3996,15 @@ pub(super) fn drive_react_stream(
                 };
                 let cmds_for_redirect: Vec<&str> =
                     recently_executed_commands.iter().map(|s| s.as_str()).collect();
+                let not_found_pause = crate::tool_graph::is_enabled()
+                    && tool_graph_bb.has_not_found()
+                    && successful_mutations.is_empty();
+                let ambiguous_pause = crate::tool_graph::is_enabled()
+                    && tool_graph_bb.ambiguous_write_turn
+                    && successful_mutations.is_empty();
+                let finalize_pause_allowed = ambiguous_pause || not_found_pause;
                 let redirect_prompt = if guards_disabled
+                    || finalize_pause_allowed
                     || turn_budget.turn_end_forced_used() >= FORCED_CONTINUE_MAX
                 {
                     None
@@ -3765,6 +4016,10 @@ pub(super) fn drive_react_stream(
                     )
                 };
                 let onboarding_prompt = if guards_disabled
+                    || finalize_pause_allowed
+                    || (crate::tool_graph::is_enabled()
+                        && (tool_graph_bb.completed_nodes.contains("device:drafts:list")
+                            || tool_graph_bb.ambiguous_write_turn))
                     || turn_budget.turn_end_forced_used() >= FORCED_CONTINUE_MAX
                 {
                     None
@@ -3806,10 +4061,13 @@ pub(super) fn drive_react_stream(
                 };
                 let trimmed_reply = raw_response.trim();
                 let is_clarifying_q = trimmed_reply.ends_with('?') || trimmed_reply.ends_with('？');
+                let clarify_pause_allowed =
+                    not_found_pause || (ambiguous_pause && is_clarifying_q);
                 let undelivered_action = !guards_disabled
                     && !no_execution_requested
                     && !greeting_input
                     && !is_clarifying_q
+                    && !clarify_pause_allowed
                     && trimmed_reply.chars().count() < 260
                     && super::intent::build_incomplete_action_note_with_results(
                         &user_message,
@@ -3822,6 +4080,7 @@ pub(super) fn drive_react_stream(
                     has_active_unfinished_op: !no_execution_requested
                         && !greeting_input
                         && !is_clarifying_q
+                        && !finalize_pause_allowed
                         && (ts_active_unfinished || undelivered_action),
                     has_successful_mutations: !successful_mutations.is_empty(),
                     any_failed_tool_call,
@@ -4071,7 +4330,10 @@ pub(super) fn drive_react_stream(
                     };
                     yield AgentEvent::system_note(note.clone());
                     turn_system_notes.push(note);
-                } else if !guards_disabled && (!label_allowed || recovered_foreshadow_via_summary) {
+                } else if !guards_disabled
+                    && (!label_allowed || recovered_foreshadow_via_summary)
+                    && !clarify_pause_allowed
+                {
                     // === TURN-END ACTION-COMPLETENESS NOTE ===
                     // Live incident: a 400s turn ended with the requested
                     // "add to dashboard" NEVER executed (files written,

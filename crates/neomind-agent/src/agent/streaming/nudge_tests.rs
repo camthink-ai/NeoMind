@@ -1641,6 +1641,15 @@ mod multimodal_shell_deny {
             MockResponse::text("device_a 已下发(adapter_accepted)，device_b 离线失败。"),
         ]);
         let (iface, state, _) = harness(&rt);
+        {
+            let mut st = state.write().await;
+            st.tool_graph_blackboard
+                .verified_device_commands
+                .insert("device_a".to_string());
+            st.tool_graph_blackboard
+                .verified_device_commands
+                .insert("device_b".to_string());
+        }
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(MultiDeviceShell));
 
@@ -2255,6 +2264,12 @@ async fn section6_replay_b_blocks_self_preview_and_allows_corrected_source_retry
         MockResponse::text("已将 200366 的画面下发到 20545d67（平台适配器已接收）。"),
     ]);
     let (iface, state, _) = harness(&rt);
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("20545d67".to_string());
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeliveryShell {
         commands: commands.clone(),
@@ -2324,6 +2339,12 @@ async fn section6_positive_control_allows_self_preview_when_no_other_source_name
         MockResponse::text("已下发自预览命令。"),
     ]);
     let (iface, state, _) = harness(&rt);
+    state
+        .write()
+        .await
+        .tool_graph_blackboard
+        .verified_device_commands
+        .insert("20545d67".to_string());
     let mut registry = ToolRegistry::new();
     registry.register(Arc::new(DeliveryShell {
         commands: commands.clone(),

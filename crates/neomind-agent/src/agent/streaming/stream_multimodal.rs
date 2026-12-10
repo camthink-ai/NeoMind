@@ -146,12 +146,24 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         None => multimodal_user_msg,
     };
 
-    let stream_result = llm_interface
-        .chat_stream_multimodal_with_history(llm_user_msg, &history_for_llm)
-        .await;
-    let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
-
     let has_images = !images.is_empty();
+    let intent_tier = crate::tool_graph::classify_intent_tier(&user_message, false);
+    let stream_result = if crate::tool_graph::is_enabled()
+        && intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory
+    {
+        tracing::info!(
+            ?intent_tier,
+            "Tool Graph T0 gate (multimodal): withholding tools per explicit user opt-out"
+        );
+        llm_interface
+            .chat_stream_multimodal_without_tools(llm_user_msg, &history_for_llm)
+            .await
+    } else {
+        llm_interface
+            .chat_stream_multimodal_with_history(llm_user_msg, &history_for_llm)
+            .await
+    };
+    let stream = stream_result.map_err(|e| NeoMindError::Llm(e.to_string()))?;
 
     Ok(drive_react_stream(
         llm_interface,
@@ -165,6 +177,7 @@ pub async fn process_multimodal_stream_events_with_safeguards(
         first_call_without_feedback,
         call_site_turn,
         InitialStreamMode::Multimodal { has_images },
+        intent_tier,
     ))
 }
 
