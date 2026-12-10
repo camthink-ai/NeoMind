@@ -170,7 +170,10 @@
   "image": {
     "view": "查看图片",
     "close": "关闭图片",
-    "alt": "图片 {{index}}"
+    "alt": "图片 {{index}}",
+    "onlyImagesSupported": "当前仅支持上传图片文件",
+    "tooLarge": "图片 {{name}} 过大，单张最大支持 {{max}}MB",
+    "maxCountReached": "单条消息最多附加 {{max}} 张图片"
   },
   "message": {
     "charsPerSecond": "字符/秒",

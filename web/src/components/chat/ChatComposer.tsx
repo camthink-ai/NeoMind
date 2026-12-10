@@ -61,7 +61,12 @@ import {
   type MentionOption,
   type MentionType,
 } from "@/lib/api/mentions"
-import { compressImage, MAX_ORIGINAL_IMAGE_MB, COMPRESSED_IMAGE_MB } from "@/lib/image"
+import {
+  compressImage,
+  MAX_ORIGINAL_IMAGE_MB,
+  COMPRESSED_IMAGE_MB,
+  MAX_ATTACHED_IMAGES,
+} from "@/lib/image"
 import {
   InlineMentionEditor,
   type MentionSuggestionApi,
@@ -905,15 +910,30 @@ export function ChatComposer({
     const files = e.target.files
     if (!files || files.length === 0) return
 
+    const remainingSlots = Math.max(0, MAX_ATTACHED_IMAGES - attachments.length)
+    let skippedNonImage = false
+    let reachedLimit = false
+
     setIsUploadingImage(true)
     try {
       const newImages: ChatImage[] = []
       for (let i = 0; i < files.length; i++) {
         const file = files[i]
-        if (!file.type.startsWith("image/")) continue
+        if (!file.type.startsWith("image/")) {
+          skippedNonImage = true
+          continue
+        }
+
+        if (newImages.length >= remainingSlots) {
+          reachedLimit = true
+          continue
+        }
 
         if (file.size > MAX_ORIGINAL_IMAGE_MB * 1024 * 1024) {
-          toast({ title: `Image ${file.name} is too large. Maximum size is ${MAX_ORIGINAL_IMAGE_MB}MB.`, variant: "destructive" })
+          toast({
+            title: t("chat:image.tooLarge", { name: file.name, max: MAX_ORIGINAL_IMAGE_MB }),
+            variant: "destructive",
+          })
           continue
         }
 
@@ -924,6 +944,15 @@ export function ChatComposer({
         })
       }
 
+      if (skippedNonImage) {
+        toast({ title: t("chat:image.onlyImagesSupported"), variant: "destructive" })
+      }
+      if (reachedLimit) {
+        toast({
+          title: t("chat:image.maxCountReached", { max: MAX_ATTACHED_IMAGES }),
+          variant: "destructive",
+        })
+      }
       if (newImages.length > 0) {
         onAttachmentsChange?.([...attachments, ...newImages])
       }
@@ -942,6 +971,15 @@ export function ChatComposer({
   }
 
   const hasAttachments = attachments.length > 0
+  const atImageLimit = attachments.length >= MAX_ATTACHED_IMAGES
+  const uploadDisabled = inputDisabled || !supportsMultimodal || isUploadingImage || atImageLimit
+  const uploadTooltip = !supportsMultimodal
+    ? t("chat:model.notSupportImage")
+    : atImageLimit
+      ? t("chat:image.maxCountReached", { max: MAX_ATTACHED_IMAGES })
+      : visionDelegate
+        ? t("chat:model.visionViaCompanion")
+        : t("chat:model.addImage")
   const canSend =
     (value.trim().length > 0 || hasAttachments || Boolean(selectedSkill)) &&
     !inputDisabled
@@ -1731,33 +1769,39 @@ export function ChatComposer({
                 multiple
                 className="hidden"
                 onChange={handleImageSelect}
-                disabled={inputDisabled || !supportsMultimodal}
+                disabled={uploadDisabled}
               />
-              <Button
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => fileInputRef.current?.click()}
-                disabled={inputDisabled || !supportsMultimodal}
-                className={cn(
-                  "rounded-lg flex-shrink-0 text-muted-foreground hover:text-foreground",
-                  isMobile && "order-[-1] h-10 w-10 rounded-full p-0",
-                  !supportsMultimodal && "opacity-50"
-                )}
-                title={supportsMultimodal ? (visionDelegate ? t("chat:model.visionViaCompanion") : t("chat:model.addImage")) : t("chat:model.notSupportImage", "sm:h-10 sm:w-10")}
+              <span
+                className={cn("inline-flex shrink-0", isMobile && "order-[-1]")}
+                title={uploadTooltip}
               >
-                {isUploadingImage ? (
-                  <Loader2 className="h-4 w-4 animate-spin" />
-                ) : hasAttachments ? (
-                  <div className="relative">
-                    <ImageIcon className="h-4 w-4" />
-                    <span className="absolute -top-1 -right-1 bg-primary text-primary-foreground text-nano rounded-full h-4 w-4 flex items-center justify-center font-semibold tabular-nums">
-                      {attachments.length}
-                    </span>
-                  </div>
-                ) : (
-                  <Plus className="h-5 w-5" />
-                )}
-              </Button>
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="icon-sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploadDisabled}
+                  className={cn(
+                    "rounded-lg flex-shrink-0 text-muted-foreground hover:text-foreground",
+                    isMobile && "h-10 w-10 rounded-full p-0",
+                    (!supportsMultimodal || atImageLimit) && "opacity-50"
+                  )}
+                  aria-label={uploadTooltip}
+                >
+                  {isUploadingImage ? (
+                    <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                  ) : hasAttachments ? (
+                    <div className="relative">
+                      <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                      <span className="absolute -top-1 -right-1 bg-primary text-primary-foreground text-nano rounded-full h-4 w-4 flex items-center justify-center font-semibold tabular-nums">
+                        {attachments.length}
+                      </span>
+                    </div>
+                  ) : (
+                    <ImageIcon className="h-4 w-4" aria-hidden="true" />
+                  )}
+                </Button>
+              </span>
             </>
           )}
 

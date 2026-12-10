@@ -4,6 +4,7 @@
 
 export const MAX_ORIGINAL_IMAGE_MB = 10
 export const COMPRESSED_IMAGE_MB = 2
+export const MAX_ATTACHED_IMAGES = 8
 
 /** Compress an image file to a base64 JPEG data URL within the target size. */
 export function compressImage(file: File, maxSizeMB: number = COMPRESSED_IMAGE_MB): Promise<string> {

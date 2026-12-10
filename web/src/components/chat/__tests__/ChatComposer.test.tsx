@@ -1,9 +1,27 @@
 /// Interaction tests for ChatComposer — controlled input, send gating, and
 /// the streaming cancel button.
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { ChatComposer } from '../ChatComposer'
 import { Confirmer } from '@/components/ui/confirmer'
+import { MAX_ORIGINAL_IMAGE_MB, MAX_ATTACHED_IMAGES } from '@/lib/image'
+
+const { toastMock } = vi.hoisted(() => ({
+  toastMock: vi.fn(),
+}))
+
+vi.mock('@/hooks/use-toast', () => ({
+  useToast: () => ({ toast: toastMock }),
+  toast: toastMock,
+}))
+
+vi.mock('@/lib/image', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/image')>()
+  return {
+    ...actual,
+    compressImage: vi.fn().mockResolvedValue('data:image/jpeg;base64,MOCK'),
+  }
+})
 
 function setup(overrides: Partial<React.ComponentProps<typeof ChatComposer>> = {}) {
   const onSend = vi.fn()
@@ -415,5 +433,167 @@ describe('ChatComposer context actions', () => {
         value: origWidth,
       })
     }
+  })
+})
+
+describe('ChatComposer image upload', () => {
+  beforeEach(() => {
+    toastMock.mockClear()
+  })
+
+  it('renders an image icon (not Plus) with type="button" and aria-label, plus badge when attached', () => {
+    const { container, rerender } = render(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={[]}
+        onAttachmentsChange={vi.fn()}
+        supportsMultimodal={true}
+      />,
+    )
+    const uploadBtn = screen.getByRole('button', { name: 'chat:model.addImage' })
+    expect(uploadBtn).toHaveAttribute('type', 'button')
+    expect(uploadBtn.querySelector('svg.lucide-image')).toBeTruthy()
+    expect(uploadBtn.querySelector('svg.lucide-plus')).toBeNull()
+    expect(container.querySelector('input[type="file"]')).toHaveAttribute('accept', 'image/*')
+
+    rerender(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={[{ data: 'data:image/jpeg;base64,A', mimeType: 'image/jpeg' }]}
+        onAttachmentsChange={vi.fn()}
+        supportsMultimodal={true}
+      />,
+    )
+    const updatedBtn = screen.getByRole('button', { name: 'chat:model.addImage' })
+    expect(updatedBtn.querySelector('svg.lucide-image')).toBeTruthy()
+    expect(updatedBtn.textContent?.trim()).toBe('1')
+  })
+
+  it('disables upload when supportsMultimodal is false and puts notSupportImage tooltip on wrapper', () => {
+    render(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={[]}
+        onAttachmentsChange={vi.fn()}
+        supportsMultimodal={false}
+      />,
+    )
+    const uploadBtn = screen.getByRole('button', { name: 'chat:model.notSupportImage' })
+    expect(uploadBtn).toBeDisabled()
+    const wrapper = screen.getByTitle('chat:model.notSupportImage')
+    expect(wrapper.tagName).toBe('SPAN')
+    expect(wrapper.contains(uploadBtn)).toBe(true)
+    expect(screen.queryByTitle('sm:h-10 sm:w-10')).toBeNull()
+  })
+
+  it('shows destructive toast instead of silently ignoring non-image files', async () => {
+    const onAttachmentsChange = vi.fn()
+    const { container } = render(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={[]}
+        onAttachmentsChange={onAttachmentsChange}
+        supportsMultimodal={true}
+      />,
+    )
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const pdfFile = new File(['%PDF-1.4'], 'manual.pdf', { type: 'application/pdf' })
+    fireEvent.change(input, { target: { files: [pdfFile] } })
+
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'chat:image.onlyImagesSupported',
+          variant: 'destructive',
+        }),
+      )
+    })
+    expect(onAttachmentsChange).not.toHaveBeenCalled()
+  })
+
+  it('shows localized destructive toast when an image exceeds MAX_ORIGINAL_IMAGE_MB', async () => {
+    const onAttachmentsChange = vi.fn()
+    const { container } = render(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={[]}
+        onAttachmentsChange={onAttachmentsChange}
+        supportsMultimodal={true}
+      />,
+    )
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const bigFile = new File(['x'], 'huge.png', { type: 'image/png' })
+    Object.defineProperty(bigFile, 'size', { value: MAX_ORIGINAL_IMAGE_MB * 1024 * 1024 + 1 })
+    fireEvent.change(input, { target: { files: [bigFile] } })
+
+    await waitFor(() => {
+      expect(toastMock).toHaveBeenCalledWith(
+        expect.objectContaining({
+          title: 'chat:image.tooLarge',
+          variant: 'destructive',
+        }),
+      )
+    })
+    expect(onAttachmentsChange).not.toHaveBeenCalled()
+  })
+
+  it('caps attachments at MAX_ATTACHED_IMAGES and disables upload at limit', async () => {
+    const existing = Array.from({ length: MAX_ATTACHED_IMAGES - 1 }, (_, idx) => ({
+      data: `data:image/jpeg;base64,${idx}`,
+      mimeType: 'image/jpeg' as const,
+    }))
+    const onAttachmentsChange = vi.fn()
+    const { container, rerender } = render(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={existing}
+        onAttachmentsChange={onAttachmentsChange}
+        supportsMultimodal={true}
+      />,
+    )
+    const input = container.querySelector('input[type="file"]') as HTMLInputElement
+    const files = [
+      new File(['a'], '1.png', { type: 'image/png' }),
+      new File(['b'], '2.png', { type: 'image/png' }),
+      new File(['c'], '3.png', { type: 'image/png' }),
+    ]
+    fireEvent.change(input, { target: { files } })
+
+    await waitFor(() => {
+      expect(onAttachmentsChange).toHaveBeenCalledTimes(1)
+    })
+    expect(onAttachmentsChange.mock.calls[0][0]).toHaveLength(MAX_ATTACHED_IMAGES)
+    expect(toastMock).toHaveBeenCalledWith(
+      expect.objectContaining({
+        title: 'chat:image.maxCountReached',
+        variant: 'destructive',
+      }),
+    )
+
+    rerender(
+      <ChatComposer
+        value=""
+        onChange={vi.fn()}
+        onSend={vi.fn()}
+        attachments={onAttachmentsChange.mock.calls[0][0]}
+        onAttachmentsChange={onAttachmentsChange}
+        supportsMultimodal={true}
+      />,
+    )
+    const uploadBtn = screen.getByRole('button', { name: 'chat:image.maxCountReached' })
+    expect(uploadBtn).toBeDisabled()
+    expect(screen.getByTitle('chat:image.maxCountReached')).toContainElement(uploadBtn)
   })
 })

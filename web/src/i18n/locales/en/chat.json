@@ -175,7 +175,10 @@
   "image": {
     "view": "View image",
     "close": "Close image",
-    "alt": "Image {{index}}"
+    "alt": "Image {{index}}",
+    "onlyImagesSupported": "Only image files are supported",
+    "tooLarge": "Image {{name}} is too large (max {{max}}MB)",
+    "maxCountReached": "You can attach up to {{max}} images per message"
   },
   "message": {
     "charsPerSecond": "chars/s",
