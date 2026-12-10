@@ -985,6 +985,7 @@ async fn process_stream_to_channel(
             Ok(None) => {
                 // Stream ended naturally
                 tracing::debug!("Stream ended naturally (total events: {})", event_count);
+                let _ = session_store.delete_pending_stream(&session_id);
                 // Send End event if not already sent
                 if !end_event_sent {
                     let end_json = json!({
@@ -1992,12 +1993,6 @@ pub async fn chat_handler(
     let stream_result = if has_images {
         // The multimodal stream variant has no selected_skills param; set pinned
         // skills on the agent directly first (same as the WS multimodal path).
-        // Some(empty) clears — None leaves the pins untouched.
-        if let Some(skills) = &req.selected_skills {
-            if let Ok(agent) = state.agents.session_manager.get_session(&id).await {
-                agent.set_pinned_skills(skills.clone()).await;
-            }
-        }
         let images: Vec<String> = req
             .images
             .as_ref()
@@ -2008,11 +2003,12 @@ pub async fn chat_handler(
         state
             .agents
             .session_manager
-            .process_message_multimodal_with_backend_stream_authorize(
+            .process_message_multimodal_with_backend_and_skills_stream_authorize(
                 &id,
                 &final_message,
                 images,
                 req.backend_id.as_deref(),
+                req.selected_skills.as_deref(),
                 authorize_submit,
                 content_nodes_arg,
             )
@@ -2053,7 +2049,9 @@ pub async fn chat_handler(
 
     let started = std::time::Instant::now();
     let mut response = String::new();
+    let mut response_committed_len: usize = 0;
     let mut thinking: Option<String> = None;
+    let mut thinking_committed_len: usize = 0;
     let mut tools_used: Vec<String> = Vec::new();
     let mut tools_seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     let mut error_msg: Option<String> = None;
@@ -2063,12 +2061,34 @@ pub async fn chat_handler(
         while let Some(event) = stream.next().await {
             match event {
                 AgentEvent::Content { content } => response.push_str(&content),
+                AgentEvent::IntermediateEnd => {
+                    response_committed_len = response.len();
+                    thinking_committed_len = thinking.as_ref().map_or(0, String::len);
+                }
+                AgentEvent::TransientIntermediateEnd => {
+                    let mut keep_resp = response_committed_len.min(response.len());
+                    while keep_resp > 0 && !response.is_char_boundary(keep_resp) {
+                        keep_resp -= 1;
+                    }
+                    response.truncate(keep_resp);
+                    if let Some(ref mut t) = thinking {
+                        let mut keep = thinking_committed_len.min(t.len());
+                        while keep > 0 && !t.is_char_boundary(keep) {
+                            keep -= 1;
+                        }
+                        t.truncate(keep);
+                        if t.is_empty() {
+                            thinking = None;
+                        }
+                    }
+                }
                 AgentEvent::Thinking { content } => {
                     thinking.get_or_insert_with(String::new).push_str(&content);
                 }
                 AgentEvent::ToolCallStart {
                     tool, arguments, ..
                 } => {
+                    thinking_committed_len = thinking.as_ref().map_or(0, String::len);
                     attachment_collector.record_tool_start(&tool, &arguments);
                     // Dedup by tool name, preserve first-seen order.
                     if tools_seen.insert(tool.clone()) {
@@ -2081,6 +2101,7 @@ pub async fn chat_handler(
                     success,
                     ..
                 } => {
+                    thinking_committed_len = thinking.as_ref().map_or(0, String::len);
                     attachment_collector.record_tool_end(&tool, &result, success);
                 }
                 AgentEvent::Error { message } => {
@@ -3066,13 +3087,14 @@ async fn handle_ws_socket(
                                         // Set session ID on memory tool for session-scoped operations
                                         // (now handled inside Agent::process to avoid cross-session races)
 
-                                        // Apply pinned skills for multimodal messages
-                                        // Some(empty) clears — None leaves pins untouched.
-                                        if let Some(selected_skills) = chat_req.selected_skills.clone() {
-                                            if let Ok(agent) = task_state.agents.session_manager.get_session(&task_session_id).await {
-                                                agent.set_pinned_skills(selected_skills).await;
-                                            }
-                                        }
+                                        tracing::info!(
+                                            session_id = %task_session_id,
+                                            message_len = chat_req.message.chars().count(),
+                                            backend_id = ?backend_id_str,
+                                            pinned_skills = chat_req.selected_skills.as_ref().map_or(0, |s| s.len()),
+                                            selected_skills = ?chat_req.selected_skills,
+                                            "ws chat: dispatch multimodal message"
+                                        );
 
                                         let final_message = prepared.model_message;
 
@@ -3089,11 +3111,12 @@ async fn handle_ws_socket(
                                         // Use streaming for multimodal messages.
                                         // On stream-setup failure we reject + Error+end —
                                         // no non-stream fallback (that bypassed refs/auth).
-                                        match task_state.agents.session_manager.process_message_multimodal_with_backend_stream_authorize(
+                                        match task_state.agents.session_manager.process_message_multimodal_with_backend_and_skills_stream_authorize(
                                             &task_session_id,
                                             &final_message,
                                             images,
                                             backend_id_str.as_deref(),
+                                            chat_req.selected_skills.as_deref(),
                                             authorize_submit,
                                             content_nodes_arg,
                                         ).await {
@@ -3167,6 +3190,14 @@ async fn handle_ws_socket(
                                     } else {
                                         // Regular text-only message - use streaming
                                         let selected_skills = chat_req.selected_skills.clone();
+                                        tracing::info!(
+                                            session_id = %session_id,
+                                            message_len = chat_req.message.chars().count(),
+                                            backend_id = ?backend_id,
+                                            pinned_skills = selected_skills.as_ref().map_or(0, |s| s.len()),
+                                            selected_skills = ?selected_skills,
+                                            "ws chat: dispatch message"
+                                        );
                                         let prepared = match super::chat_refs::prepare_chat_input(
                                             &state,
                                             &chat_req.message,

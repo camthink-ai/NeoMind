@@ -1090,6 +1090,9 @@ pub(crate) fn evidence_reject_reason_for_ctx_with_prior(
     if trimmed.chars().count() > summary_hard_reject_chars(max_ctx) {
         return Some("exceeds_max_chars");
     }
+    if neomind_agent::narration_guard::is_repetitive_output_loop(trimmed) {
+        return Some("repetitive_loop");
+    }
     if COMPRESSOR_META_LEAKS.iter().any(|p| trimmed.contains(p)) {
         return Some("compressor_meta_leak");
     }
@@ -2278,7 +2281,9 @@ mod tests {
         // wrappers must be accepted rather than dropped to mechanical fallback.
         let t4_sized = format!(
             "<think>internal plan</think>\n## 任务与目标\n把 200366 照片发到 20545d67\n{}",
-            "设备巡检正常。".repeat(165)
+            (1..=105)
+                .map(|i| format!("设备 d-{i} 巡检正常。"))
+                .collect::<String>()
         );
         assert!(t4_sized.chars().count() > 720);
         let (accepted_text, fallback_used) =
@@ -2744,7 +2749,9 @@ mod r1_three_layer_compaction_tests {
             );
             let llm_narrative_1 = format!(
                 "## 任务与目标\n处理 200366 照片并发送到 20545d67。{}",
-                "详情记录。".repeat(100)
+                (1..=60)
+                    .map(|i| format!("记录项 {i} 已核实。"))
+                    .collect::<String>()
             );
             assert!(llm_narrative_1.chars().count() <= summary_max_chars(32_768));
             let (summary1, fallback1) = finish_summary_with_verbatim(
@@ -3076,5 +3083,16 @@ mod r1_three_layer_compaction_tests {
         let pending = std::future::pending::<Result<String, &'static str>>();
         let out = summarize_with_timeout(pending, std::time::Duration::from_millis(20)).await;
         assert!(out.is_none());
+    }
+
+    #[test]
+    fn evidence_gate_rejects_repetitive_loop_summary() {
+        let m1 = AgentMessage::user("将 cold-room-27 调整后等待执行");
+        let mut looped = "## 任务与目标\n已检查 cold-room-27。\n".to_string();
+        for _ in 0..8 {
+            looped.push_str("\n---\n\n**（最终答复结束）**\n");
+        }
+        let reason = evidence_reject_reason(&looped, &[&m1]);
+        assert_eq!(reason, Some("repetitive_loop"));
     }
 }

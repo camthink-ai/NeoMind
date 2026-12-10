@@ -29,6 +29,8 @@ pub const ATTACHMENT_VERSION_V1: u32 = 1;
 const MAX_MEDIA_ATTACHMENTS: usize = 8;
 const MAX_CARD_ATTACHMENTS: usize = 12;
 const MAX_CHIP_ATTACHMENTS: usize = 16;
+const MAX_FILE_EDIT_SNIPPETS: usize = 8;
+const MAX_FILE_EDIT_SNIPPET_CHARS: usize = 1200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -40,6 +42,7 @@ pub enum ChatAttachmentKind {
     Agent,
     Dashboard,
     Skill,
+    File,
 }
 
 impl ChatAttachmentKind {
@@ -52,6 +55,7 @@ impl ChatAttachmentKind {
             Self::Agent => "agent",
             Self::Dashboard => "dashboard",
             Self::Skill => "skill",
+            Self::File => "file",
         }
     }
 }
@@ -148,13 +152,33 @@ struct ImageCandidate {
     order: usize,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FileEditSnippet {
+    pub old_string: String,
+    pub new_string: String,
+}
+
+#[derive(Debug, Clone)]
+struct FileCandidate {
+    raw_path: String,
+    action: ChatAttachmentAction,
+    bytes_written: Option<u64>,
+    edit_count: usize,
+    edits: Vec<FileEditSnippet>,
+    order: usize,
+}
+
 /// Accumulates tool starts/ends during a single assistant turn and extracts
-/// candidate entities & images without touching LLM prose.
+/// candidate entities, files & images without touching LLM prose.
 #[derive(Debug, Default)]
 pub struct TurnAttachmentCollector {
     in_flight: Vec<PendingToolCall>,
     entities: HashMap<String, EntityCandidate>,
     images: HashMap<String, ImageCandidate>,
+    edit_lineage: HashMap<String, String>,
+    edit_latest_by_root: HashMap<String, String>,
+    files: HashMap<String, FileCandidate>,
     seq: usize,
 }
 
@@ -185,20 +209,63 @@ impl TurnAttachmentCollector {
         // 1. Extract durable `/api/images/...` outputs from tool results,
         //    skipping bulk exploratory `list`/`types` CLI commands so finding an
         //    entity ID never dumps unrelated camera thumbnails under the reply.
-        let is_bulk_discovery = tool == "shell"
-            && args
-                .get("command")
-                .and_then(|v| v.as_str())
-                .is_some_and(is_bulk_discovery_shell_command);
-        if !is_bulk_discovery {
-            let source_label = derive_image_source_label(tool, &args);
-            for url in extract_image_urls(result) {
-                self.upsert_image(url, source_label.clone());
+        if tool == "image_edit" {
+            let parsed = serde_json::from_str::<Value>(result).ok();
+            let out_url = parsed
+                .as_ref()
+                .and_then(|v| {
+                    v.get("url")
+                        .or_else(|| v.get("data").and_then(|d| d.get("url")))
+                })
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|u| is_valid_image_url(u))
+                .map(str::to_string)
+                .or_else(|| extract_image_urls(result).into_iter().next());
+            if let Some(out_url) = out_url {
+                let src = parsed
+                    .as_ref()
+                    .and_then(|v| {
+                        v.get("source_image")
+                            .or_else(|| v.get("data").and_then(|d| d.get("source_image")))
+                    })
+                    .or_else(|| args.get("image"))
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty() && !s.starts_with("data:"));
+                let root_key = src
+                    .and_then(|s| self.edit_lineage.get(s).cloned())
+                    .or_else(|| src.map(str::to_string))
+                    .unwrap_or_else(|| "__default_image_edit__".to_string());
+                self.edit_lineage.insert(out_url.clone(), root_key.clone());
+                if let Some(prev_url) = self.edit_latest_by_root.insert(root_key, out_url.clone()) {
+                    if prev_url != out_url {
+                        self.images.remove(&prev_url);
+                    }
+                }
+                self.upsert_image(out_url, derive_image_source_label(tool, &args));
+            }
+        } else {
+            let is_bulk_discovery = tool == "shell"
+                && args
+                    .get("command")
+                    .and_then(|v| v.as_str())
+                    .is_some_and(is_bulk_discovery_shell_command);
+            if !is_bulk_discovery {
+                let source_label = derive_image_source_label(tool, &args);
+                for url in extract_image_urls(result) {
+                    self.upsert_image(url, source_label.clone());
+                }
             }
         }
 
-        // 2. Extract entity candidate from `shell` (neomind CLI) or direct domain tool.
-        if tool == "shell" {
+        // 2. Extract file candidate from `file_write` / `file_edit` (never `file_read`).
+        if tool == "file_write" {
+            self.record_file_write(&args, result);
+        } else if tool == "file_edit" {
+            self.record_file_edit(&args, result);
+        } else if tool == "shell" {
+            // 3. Extract entity candidate from `shell` (neomind CLI) or direct domain tool.
             if let Some(cmd) = args.get("command").and_then(|v| v.as_str()) {
                 if let Some((kind, action, entity_id, fallback_title, extra_subtitle)) =
                     extract_from_shell_command(cmd, result)
@@ -210,6 +277,101 @@ impl TurnAttachmentCollector {
             extract_from_domain_tool(tool, &args, result)
         {
             self.upsert_entity(kind, entity_id, action, fallback_title, None);
+        }
+    }
+
+    fn record_file_write(&mut self, args: &Value, result: &str) {
+        let parsed = serde_json::from_str::<Value>(result).ok();
+        if parsed
+            .as_ref()
+            .and_then(|v| v.get("identical"))
+            .and_then(Value::as_bool)
+            == Some(true)
+        {
+            return;
+        }
+        let Some(path) = extract_file_tool_path(args, parsed.as_ref()) else {
+            return;
+        };
+        let created = parsed
+            .as_ref()
+            .and_then(|v| v.get("created"))
+            .and_then(Value::as_bool)
+            == Some(true);
+        let action = if created {
+            ChatAttachmentAction::Created
+        } else {
+            ChatAttachmentAction::Updated
+        };
+        let bytes_written = parsed
+            .as_ref()
+            .and_then(|v| v.get("bytes_written"))
+            .and_then(Value::as_u64);
+        self.upsert_file(path, action, bytes_written, 0, Vec::new());
+    }
+
+    fn record_file_edit(&mut self, args: &Value, result: &str) {
+        let parsed = serde_json::from_str::<Value>(result).ok();
+        let Some(path) = extract_file_tool_path(args, parsed.as_ref()) else {
+            return;
+        };
+        let edits = extract_file_edit_snippets(args);
+        let edit_count = parsed
+            .as_ref()
+            .and_then(|v| v.get("edits_applied"))
+            .and_then(Value::as_u64)
+            .map(|n| n as usize)
+            .unwrap_or(edits.len());
+        self.upsert_file(path, ChatAttachmentAction::Updated, None, edit_count, edits);
+    }
+
+    fn upsert_file(
+        &mut self,
+        raw_path: String,
+        action: ChatAttachmentAction,
+        bytes_written: Option<u64>,
+        edit_count: usize,
+        edits: Vec<FileEditSnippet>,
+    ) {
+        let trimmed = raw_path.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        let key = trimmed
+            .replace('\\', "/")
+            .trim_start_matches("./")
+            .to_string();
+        if key.is_empty() {
+            return;
+        }
+        self.seq += 1;
+        let order = self.seq;
+        match self.files.get_mut(&key) {
+            Some(existing) => {
+                if action.priority() >= existing.action.priority() {
+                    existing.action = action;
+                }
+                if bytes_written.is_some() {
+                    existing.bytes_written = bytes_written;
+                }
+                existing.edit_count = existing.edit_count.saturating_add(edit_count);
+                append_capped_edits(&mut existing.edits, edits);
+            }
+            None => {
+                let mut capped_edits = Vec::new();
+                append_capped_edits(&mut capped_edits, edits);
+                self.files.insert(
+                    key,
+                    FileCandidate {
+                        raw_path: trimmed.to_string(),
+                        action,
+                        bytes_written,
+                        edit_count,
+                        edits: capped_edits,
+                        order,
+                    },
+                );
+            }
         }
     }
 
@@ -280,7 +442,7 @@ impl TurnAttachmentCollector {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entities.is_empty() && self.images.is_empty()
+        self.entities.is_empty() && self.images.is_empty() && self.files.is_empty()
     }
 }
 
@@ -328,21 +490,18 @@ pub async fn finalize_turn_attachments(
         })
         .collect();
 
-    // 2. Entity candidates — hydrate authoritatively against ServerState.
+    // 2. Entity & file candidates — hydrate authoritatively against ServerState.
     let mut entity_candidates: Vec<EntityCandidate> = collector.entities.into_values().collect();
     entity_candidates.sort_by_key(|c| c.order);
 
-    let mut cards: Vec<ChatAttachment> = Vec::new();
+    let mut ordered_cards: Vec<(usize, ChatAttachment)> = Vec::new();
     let mut chips: Vec<ChatAttachment> = Vec::new();
 
     for cand in entity_candidates {
+        let order = cand.order;
         if let Some(att) = hydrate_entity(state, cand).await {
             match att.display {
-                ChatAttachmentDisplay::Card => {
-                    if cards.len() < MAX_CARD_ATTACHMENTS {
-                        cards.push(att);
-                    }
-                }
+                ChatAttachmentDisplay::Card => ordered_cards.push((order, att)),
                 ChatAttachmentDisplay::Chip => {
                     if chips.len() < MAX_CHIP_ATTACHMENTS {
                         chips.push(att);
@@ -356,6 +515,109 @@ pub async fn finalize_turn_attachments(
             }
         }
     }
+
+    // 3. File candidates — validate against PathValidator + internal denylist,
+    //    merge canonical duplicates (e.g. relative vs absolute path), and build cards.
+    if !collector.files.is_empty() {
+        let mut file_candidates: Vec<FileCandidate> = collector.files.into_values().collect();
+        file_candidates.sort_by_key(|c| c.order);
+
+        struct MergedFile {
+            resolved: super::chat_files::ResolvedWorkspaceFile,
+            action: ChatAttachmentAction,
+            edit_count: usize,
+            edits: Vec<FileEditSnippet>,
+            order: usize,
+        }
+
+        let mut by_canonical: HashMap<String, MergedFile> = HashMap::new();
+        for cand in file_candidates {
+            let Ok(resolved) =
+                super::chat_files::resolve_safe_preview_path(&state.data_dir, &cand.raw_path)
+            else {
+                continue;
+            };
+            let canonical_key = resolved.display_path.clone();
+            match by_canonical.get_mut(&canonical_key) {
+                Some(existing) => {
+                    if cand.action.priority() >= existing.action.priority() {
+                        existing.action = cand.action;
+                    }
+                    existing.edit_count = existing.edit_count.saturating_add(cand.edit_count);
+                    append_capped_edits(&mut existing.edits, cand.edits);
+                }
+                None => {
+                    by_canonical.insert(
+                        canonical_key,
+                        MergedFile {
+                            resolved,
+                            action: cand.action,
+                            edit_count: cand.edit_count,
+                            edits: cand.edits,
+                            order: cand.order,
+                        },
+                    );
+                }
+            }
+        }
+
+        let mut merged_files: Vec<MergedFile> = by_canonical.into_values().collect();
+        merged_files.sort_by_key(|f| f.order);
+
+        for f in merged_files {
+            let Ok(meta) = std::fs::metadata(&f.resolved.absolute_path) else {
+                continue;
+            };
+            let size = meta.len();
+            let mtime_ms = super::chat_files::metadata_mtime_ms(&meta);
+            let size_label = format_file_size(size);
+            let subtitle = match f.resolved.display_path.rsplit_once('/') {
+                Some((dir, _)) if !dir.is_empty() => Some(format!("{dir} · {size_label}")),
+                _ => Some(size_label),
+            };
+            let language = super::chat_files::detect_language(
+                &f.resolved.file_name,
+                f.resolved.extension.as_deref(),
+            );
+            let mut snapshot = json!({
+                "path": f.resolved.display_path,
+                "fileName": f.resolved.file_name,
+                "extension": f.resolved.extension,
+                "language": language,
+                "size": size,
+                "mtimeMs": mtime_ms,
+                "editCount": f.edit_count,
+            });
+            if !f.edits.is_empty() {
+                snapshot["edits"] = json!(f.edits);
+            }
+
+            ordered_cards.push((
+                f.order,
+                ChatAttachment {
+                    id: format!("file:{}", f.resolved.display_path),
+                    version: ATTACHMENT_VERSION_V1,
+                    kind: ChatAttachmentKind::File,
+                    action: f.action,
+                    display: ChatAttachmentDisplay::Card,
+                    entity_id: Some(f.resolved.display_path),
+                    title: f.resolved.file_name,
+                    subtitle,
+                    status: None,
+                    image_url: None,
+                    deep_link: None,
+                    snapshot,
+                },
+            ));
+        }
+    }
+
+    ordered_cards.sort_by_key(|(order, _)| *order);
+    let mut cards: Vec<ChatAttachment> = ordered_cards
+        .into_iter()
+        .take(MAX_CARD_ATTACHMENTS)
+        .map(|(_, att)| att)
+        .collect();
 
     let mut out = Vec::with_capacity(media.len() + cards.len() + chips.len());
     out.append(&mut media);
@@ -764,7 +1026,7 @@ async fn hydrate_entity(state: &ServerState, cand: EntityCandidate) -> Option<Ch
                 None => None,
             }
         }
-        ChatAttachmentKind::Image => None,
+        ChatAttachmentKind::Image | ChatAttachmentKind::File => None,
     }
 }
 
@@ -1085,7 +1347,7 @@ fn extract_entity_id_from_json(kind: ChatAttachmentKind, val: &Value) -> Option<
         ChatAttachmentKind::Agent => &["agent_id", "agentId", "id"],
         ChatAttachmentKind::Dashboard => &["dashboard_id", "dashboardId", "id"],
         ChatAttachmentKind::Skill => &["skill_id", "skillId", "id"],
-        ChatAttachmentKind::Image => return None,
+        ChatAttachmentKind::Image | ChatAttachmentKind::File => return None,
     };
     for k in keys {
         if let Some(s) = target.get(*k).and_then(|v| v.as_str()) {
@@ -1146,7 +1408,7 @@ fn extract_entity_id_from_human(kind: ChatAttachmentKind, stdout: &str) -> Optio
         ChatAttachmentKind::Agent => &["agent_id:", "id:"],
         ChatAttachmentKind::Dashboard => &["dashboard_id:", "id:"],
         ChatAttachmentKind::Skill => &["skill_id:", "id:"],
-        ChatAttachmentKind::Image => return None,
+        ChatAttachmentKind::Image | ChatAttachmentKind::File => return None,
     };
     for line in stdout.lines().take(24) {
         let trimmed = line.trim();
@@ -1381,6 +1643,65 @@ pub fn extract_markdown_image_urls(markdown: &str) -> HashSet<String> {
         offset = start + mid + 2 + close + 1;
     }
     out
+}
+
+fn extract_file_tool_path(args: &Value, parsed_result: Option<&Value>) -> Option<String> {
+    let from_result = parsed_result.and_then(|v| {
+        v.get("path")
+            .or_else(|| v.get("data").and_then(|d| d.get("path")))
+            .and_then(Value::as_str)
+    });
+    let from_args = args.get("path").and_then(Value::as_str);
+    from_result
+        .or(from_args)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+fn extract_file_edit_snippets(args: &Value) -> Vec<FileEditSnippet> {
+    let mut out = Vec::new();
+    if let Some(list) = args.get("edits").and_then(Value::as_array) {
+        for item in list.iter().take(MAX_FILE_EDIT_SNIPPETS) {
+            let old = item.get("old_string").and_then(Value::as_str).unwrap_or("");
+            let Some(new) = item.get("new_string").and_then(Value::as_str) else {
+                continue;
+            };
+            out.push(FileEditSnippet {
+                old_string: truncate_chars(old, MAX_FILE_EDIT_SNIPPET_CHARS),
+                new_string: truncate_chars(new, MAX_FILE_EDIT_SNIPPET_CHARS),
+            });
+        }
+        return out;
+    }
+
+    if let Some(new) = args.get("new_string").and_then(Value::as_str) {
+        let old = args.get("old_string").and_then(Value::as_str).unwrap_or("");
+        out.push(FileEditSnippet {
+            old_string: truncate_chars(old, MAX_FILE_EDIT_SNIPPET_CHARS),
+            new_string: truncate_chars(new, MAX_FILE_EDIT_SNIPPET_CHARS),
+        });
+    }
+    out
+}
+
+fn append_capped_edits(target: &mut Vec<FileEditSnippet>, incoming: Vec<FileEditSnippet>) {
+    for snippet in incoming {
+        if target.len() >= MAX_FILE_EDIT_SNIPPETS {
+            break;
+        }
+        target.push(snippet);
+    }
+}
+
+fn format_file_size(bytes: u64) -> String {
+    if bytes < 1024 {
+        format!("{bytes} B")
+    } else if bytes < 1024 * 1024 {
+        format!("{:.1} KB", bytes as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", bytes as f64 / (1024.0 * 1024.0))
+    }
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -1706,5 +2027,262 @@ mod tests {
         ignored.record_tool_start("skill", &json!({"action": "create", "content": "bad"}));
         ignored.record_tool_end("skill", "Failed to create skill", false);
         assert!(ignored.is_empty());
+    }
+
+    #[test]
+    fn file_tools_collect_created_updated_edits_and_ignore_read_and_identical() {
+        let mut c = TurnAttachmentCollector::new();
+
+        // 1. file_read must never produce attachments
+        c.record_tool_start("file_read", &json!({"path": "notes.md"}));
+        c.record_tool_end(
+            "file_read",
+            &json!({"path": "notes.md", "content": "hello"}).to_string(),
+            true,
+        );
+        assert!(c.is_empty());
+
+        // 2. identical file_write rewrite is a no-op -> ignored
+        c.record_tool_start(
+            "file_write",
+            &json!({"path": "same.txt", "content": "hello"}),
+        );
+        c.record_tool_end(
+            "file_write",
+            &json!({"path": "same.txt", "bytes_written": 0, "created": false, "identical": true})
+                .to_string(),
+            true,
+        );
+        assert!(c.is_empty());
+
+        // 3. failed file_write / file_edit are ignored
+        c.record_tool_start("file_write", &json!({"path": "bad.json", "content": "{"}));
+        c.record_tool_end("file_write", "syntax error", false);
+        c.record_tool_start(
+            "file_edit",
+            &json!({"path": "bad.json", "edits": [{"old_string": "a", "new_string": "b"}]}),
+        );
+        c.record_tool_end(
+            "file_edit",
+            &json!({"error": "old_string not found"}).to_string(),
+            true,
+        );
+        assert!(c.is_empty());
+
+        // 4. file_write(created=true) + file_edit on same path merges & keeps Created
+        c.record_tool_start(
+            "file_write",
+            &json!({"path": "./widgets/clock.js", "content": "console.log(1)"}),
+        );
+        c.record_tool_end(
+            "file_write",
+            &json!({"path": "widgets/clock.js", "bytes_written": 14, "created": true}).to_string(),
+            true,
+        );
+        c.record_tool_start(
+            "file_edit",
+            &json!({
+                "path": "widgets/clock.js",
+                "edits": [{"old_string": "1", "new_string": "2"}]
+            }),
+        );
+        c.record_tool_end(
+            "file_edit",
+            &json!({"path": "widgets/clock.js", "edits_applied": 1}).to_string(),
+            true,
+        );
+
+        assert_eq!(c.files.len(), 1);
+        let merged = c.files.get("widgets/clock.js").unwrap();
+        assert_eq!(merged.action, ChatAttachmentAction::Created);
+        assert_eq!(merged.edit_count, 1);
+        assert_eq!(merged.edits.len(), 1);
+        assert_eq!(merged.edits[0].old_string, "1");
+        assert_eq!(merged.edits[0].new_string, "2");
+
+        // 5. legacy single-pair file_edit + update-only file_write
+        c.record_tool_start(
+            "file_edit",
+            &json!({"path": "legacy.txt", "old_string": "foo", "new_string": "bar"}),
+        );
+        c.record_tool_end(
+            "file_edit",
+            &json!({"path": "legacy.txt", "edits_applied": 1}).to_string(),
+            true,
+        );
+        let legacy = c.files.get("legacy.txt").unwrap();
+        assert_eq!(legacy.action, ChatAttachmentAction::Updated);
+        assert_eq!(legacy.edits.len(), 1);
+        assert_eq!(legacy.edits[0].old_string, "foo");
+        assert_eq!(legacy.edits[0].new_string, "bar");
+    }
+
+    #[test]
+    fn file_edit_snippets_are_capped_in_count_and_length() {
+        let mut c = TurnAttachmentCollector::new();
+        let big = "x".repeat(MAX_FILE_EDIT_SNIPPET_CHARS + 200);
+        let edits: Vec<Value> = (0..(MAX_FILE_EDIT_SNIPPETS + 4))
+            .map(|i| json!({"old_string": format!("{big}-{i}"), "new_string": format!("new-{i}")}))
+            .collect();
+        c.record_tool_start("file_edit", &json!({"path": "huge.txt", "edits": edits}));
+        c.record_tool_end(
+            "file_edit",
+            &json!({"path": "huge.txt", "edits_applied": MAX_FILE_EDIT_SNIPPETS + 4}).to_string(),
+            true,
+        );
+        let f = c.files.get("huge.txt").unwrap();
+        assert_eq!(f.edits.len(), MAX_FILE_EDIT_SNIPPETS);
+        assert_eq!(
+            f.edits[0].old_string.chars().count(),
+            MAX_FILE_EDIT_SNIPPET_CHARS
+        );
+    }
+
+    #[tokio::test]
+    async fn finalize_hydrates_files_dedupes_paths_and_drops_forbidden_or_missing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path().to_path_buf();
+        std::fs::create_dir_all(data_dir.join("widgets")).unwrap();
+        std::fs::write(
+            data_dir.join("widgets/manifest.json"),
+            "{\"id\": \"clock\"}\n",
+        )
+        .unwrap();
+        std::fs::write(data_dir.join("users.redb"), "secret-db").unwrap();
+
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = data_dir.clone();
+
+        let mut c = TurnAttachmentCollector::new();
+        // Relative write (created)
+        c.record_tool_start(
+            "file_write",
+            &json!({"path": "widgets/manifest.json", "content": "{}"}),
+        );
+        c.record_tool_end(
+            "file_write",
+            &json!({"path": "widgets/manifest.json", "bytes_written": 16, "created": true})
+                .to_string(),
+            true,
+        );
+        // Absolute path edit on the same file -> must merge to 1 canonical attachment
+        let abs_path = data_dir.join("widgets/manifest.json");
+        c.record_tool_start(
+            "file_edit",
+            &json!({
+                "path": abs_path.to_string_lossy(),
+                "edits": [{"old_string": "clock", "new_string": "timer"}]
+            }),
+        );
+        c.record_tool_end(
+            "file_edit",
+            &json!({"path": abs_path.to_string_lossy(), "edits_applied": 1}).to_string(),
+            true,
+        );
+
+        // Missing file -> dropped on finalize
+        c.record_tool_start(
+            "file_write",
+            &json!({"path": "deleted.txt", "content": "x"}),
+        );
+        c.record_tool_end(
+            "file_write",
+            &json!({"path": "deleted.txt", "bytes_written": 1, "created": true}).to_string(),
+            true,
+        );
+
+        // Forbidden internal DB -> dropped on finalize
+        c.record_tool_start("file_write", &json!({"path": "users.redb", "content": "x"}));
+        c.record_tool_end(
+            "file_write",
+            &json!({"path": "users.redb", "bytes_written": 1, "created": false}).to_string(),
+            true,
+        );
+
+        let attachments = finalize_turn_attachments(&state, c, "Done").await;
+        assert_eq!(attachments.len(), 1);
+        let att = &attachments[0];
+        assert_eq!(att.kind, ChatAttachmentKind::File);
+        assert_eq!(att.action, ChatAttachmentAction::Created);
+        assert_eq!(att.display, ChatAttachmentDisplay::Card);
+        assert_eq!(att.id, "file:widgets/manifest.json");
+        assert_eq!(att.entity_id.as_deref(), Some("widgets/manifest.json"));
+        assert_eq!(att.title, "manifest.json");
+        assert!(att.subtitle.as_deref().unwrap().starts_with("widgets · "));
+        assert_eq!(att.snapshot["language"], json!("json"));
+        assert_eq!(att.snapshot["editCount"], json!(1));
+        assert_eq!(att.snapshot["edits"].as_array().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn image_edit_collapses_same_source_and_chained_retries_but_keeps_distinct_sources() {
+        let state = ServerState::new_for_testing().await;
+        let orig_a = "/api/images/2222222/image_data/orig_a.jpg";
+        let orig_b = "/api/images/9999/image_data/orig_b.jpg";
+        let edit_a1 = "/api/images/11111111-1111-1111-1111-111111111111.jpg";
+        let edit_a2 = "/api/images/22222222-2222-2222-2222-222222222222.jpg";
+        let edit_a3 = "/api/images/33333333-3333-3333-3333-333333333333.jpg";
+        let edit_b1 = "/api/images/44444444-4444-4444-4444-444444444444.jpg";
+
+        let mut c = TurnAttachmentCollector::new();
+        // Edit 1 on orig_a
+        c.record_tool_start("image_edit", &json!({"image": orig_a}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a1, "source_image": orig_a, "status": "success"}).to_string(),
+            true,
+        );
+        // Edit 2 retry on same orig_a (replaces edit_a1)
+        c.record_tool_start("image_edit", &json!({"image": orig_a}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a2, "source_image": orig_a, "status": "success"}).to_string(),
+            true,
+        );
+        // Edit 3 chained from edit_a2 (replaces edit_a2 under same root lineage!)
+        c.record_tool_start("image_edit", &json!({"image": edit_a2}));
+        c.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a3, "source_image": edit_a2, "status": "success"}).to_string(),
+            true,
+        );
+
+        let single_src_attachments = finalize_turn_attachments(&state, c, "Done").await;
+        assert_eq!(
+            single_src_attachments.len(),
+            1,
+            "same-turn retries/chains must collapse to final edit only: {single_src_attachments:?}"
+        );
+        assert_eq!(
+            single_src_attachments[0].image_url.as_deref(),
+            Some(edit_a3)
+        );
+
+        // Two distinct sources in one turn keep both final outputs.
+        let mut c2 = TurnAttachmentCollector::new();
+        c2.record_tool_start("image_edit", &json!({"image": orig_a}));
+        c2.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a1, "source_image": orig_a, "status": "success"}).to_string(),
+            true,
+        );
+        c2.record_tool_start("image_edit", &json!({"image": orig_a}));
+        c2.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_a2, "source_image": orig_a, "status": "success"}).to_string(),
+            true,
+        );
+        c2.record_tool_start("image_edit", &json!({"image": orig_b}));
+        c2.record_tool_end(
+            "image_edit",
+            &json!({"url": edit_b1, "source_image": orig_b, "status": "success"}).to_string(),
+            true,
+        );
+        let multi_src = finalize_turn_attachments(&state, c2, "Done").await;
+        let urls: Vec<&str> = multi_src
+            .iter()
+            .filter_map(|a| a.image_url.as_deref())
+            .collect();
+        assert_eq!(urls, vec![edit_a2, edit_b1]);
     }
 }

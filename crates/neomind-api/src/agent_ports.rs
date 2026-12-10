@@ -376,7 +376,11 @@ impl HostLlmPort {
         messages.push(Message::system(system_text.clone()));
         for turn in &request.history_turns {
             messages.push(Message::user(turn.user.clone()));
-            messages.push(Message::assistant(turn.assistant.clone()));
+            messages.push(Message::assistant(
+                neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(
+                    &turn.assistant,
+                ),
+            ));
         }
         messages.push(initial_user_msg);
 
@@ -604,12 +608,13 @@ impl HostLlmPort {
                 if round_tools.is_none()
                     && !tool_defs.is_empty()
                     && (output.text.trim().is_empty()
-                        || looks_like_leaked_tool_invocation(&output.text, &tool_name_map))
+                        || looks_like_leaked_tool_invocation(&output.text, &tool_name_map)
+                        || neomind_agent::narration_guard::is_repetitive_output_loop(&output.text))
                 {
                     tracing::warn!(
                         round,
                         preview = %output.text.chars().take(160).collect::<String>(),
-                        "Final no-tools synthesis pass produced empty or leaked tool-call text; retrying once"
+                        "Final no-tools synthesis pass produced empty, leaked tool-call, or repetitive-loop text; retrying once"
                     );
                     let mut synth_messages = messages.clone();
                     synth_messages.push(Message::user(
@@ -650,6 +655,9 @@ impl HostLlmPort {
                                 && !looks_like_leaked_tool_invocation(
                                     &out.text,
                                     &tool_name_map,
+                                )
+                                && !neomind_agent::narration_guard::is_repetitive_output_loop(
+                                    &out.text,
                                 ) =>
                         {
                             final_text = out.text;
@@ -676,7 +684,11 @@ impl HostLlmPort {
                         round,
                         "Tool-enabled run ended with prose while expect_json=true; running JSON-mode formatting pass"
                     );
-                    messages.push(Message::assistant(output.text.clone()));
+                    messages.push(Message::assistant(
+                        neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(
+                            &output.text,
+                        ),
+                    ));
                     messages.push(Message::user(
                         "Now output ONLY the requested JSON object summarizing your findings above.",
                     ));
@@ -990,9 +1002,10 @@ impl HostLlmPort {
             final_text = output.text;
         }
 
+        let clean_final = neomind_agent::narration_guard::trim_repetitive_loop_tail(&final_text);
         Ok(LlmResponse {
-            text: final_text.clone(),
-            alert_criteria_met: alert_from_model_text(&final_text),
+            text: clean_final.clone(),
+            alert_criteria_met: alert_from_model_text(&clean_final),
             tool_calls: recorded_tool_calls,
         })
     }

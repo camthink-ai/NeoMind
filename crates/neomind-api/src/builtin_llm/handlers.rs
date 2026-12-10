@@ -4570,18 +4570,44 @@ pub async fn activate_handler(
     }))
 }
 
+/// Compute effective available memory in bytes.
+///
+/// Workaround for `sysinfo 0.32` on macOS: `sysinfo` computes
+/// `mem_available = (free + inactive + purgeable).saturating_sub(compressor)`,
+/// subtracting `compressor_page_count` even though compressed pages are
+/// already excluded from `free + inactive + purgeable`. On Macs with active
+/// memory compression (e.g. 48 GB host with 17 GB compressed), this drops
+/// `available_memory()` to 0–1.5 GB while `total - used` is 13+ GB, clamping
+/// `cap_ctx_by_ram` down to 8192. Using `raw_available.max(total - used)` on
+/// macOS recovers the true reclaimable headroom without affecting Linux
+/// (`MemAvailable` from `/proc/meminfo`).
+fn effective_available_memory_bytes(
+    total: u64,
+    used: u64,
+    raw_available: u64,
+    is_macos: bool,
+) -> u64 {
+    if is_macos {
+        raw_available.max(total.saturating_sub(used)).min(total)
+    } else if raw_available == 0 {
+        total
+    } else {
+        raw_available
+    }
+}
+
 /// One-shot system memory snapshot for the installability check (MB).
 fn memory_snapshot_mb() -> (u64, u64) {
     let mut sys = sysinfo::System::new();
     sys.refresh_memory();
-    let total = sys.total_memory() / (1024 * 1024);
-    let mut available = sys.available_memory() / (1024 * 1024);
-    if available == 0 {
-        // Some platforms (observed: macOS with System::new) report 0
-        // available — fall back to total instead of falsely blocking every
-        // model. Linux (the main deployment target) reports real numbers.
-        available = total;
-    }
+    let total_bytes = sys.total_memory();
+    let total = total_bytes / (1024 * 1024);
+    let available = effective_available_memory_bytes(
+        total_bytes,
+        sys.used_memory(),
+        sys.available_memory(),
+        cfg!(target_os = "macos"),
+    ) / (1024 * 1024);
     (total, available)
 }
 
@@ -6034,5 +6060,42 @@ mod quant_override_tests {
         ));
         assert!(!is_transient_startup_exit("did not become healthy in 120s"));
         assert!(!is_transient_startup_exit("no manifest"));
+    }
+
+    #[test]
+    fn macos_effective_available_memory_recovers_from_sysinfo_compressor_underflow() {
+        const GIB: u64 = 1024 * 1024 * 1024;
+        // Observed 48 GiB Mac with active compressor: sysinfo reported 34.45 GiB used
+        // and only 1.56 GiB available despite ~13.55 GiB reclaimable headroom.
+        let total = 48 * GIB;
+        let used = (34.45 * GIB as f64) as u64;
+        let raw_avail = (1.56 * GIB as f64) as u64;
+
+        let mac_avail = effective_available_memory_bytes(total, used, raw_avail, true);
+        assert!(mac_avail > 13 * GIB, "got {mac_avail} bytes");
+        let capped = super::super::server::cap_ctx_by_ram(
+            65_536,
+            total,
+            mac_avail,
+            1_300_000_000,
+            24_576,
+            0,
+        );
+        assert_eq!(capped, 65_536);
+
+        // Linux (is_macos=false) continues to trust raw MemAvailable directly.
+        let linux_avail = effective_available_memory_bytes(8 * GIB, 5 * GIB, 2 * GIB, false);
+        assert_eq!(linux_avail, 2 * GIB);
+
+        // Real macOS OOM (used >= total, raw_available == 0) must return 0, not total RAM.
+        assert_eq!(
+            effective_available_memory_bytes(48 * GIB, 48 * GIB, 0, true),
+            0
+        );
+        // Purgeable overlap on macOS must clamp at total RAM.
+        assert_eq!(
+            effective_available_memory_bytes(16 * GIB, 4 * GIB, 20 * GIB, true),
+            16 * GIB
+        );
     }
 }

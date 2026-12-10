@@ -8,6 +8,7 @@ pub mod automations;
 pub mod basic;
 pub mod capabilities;
 pub mod chat_attachments;
+pub mod chat_files;
 pub mod chat_refs;
 pub mod common;
 pub mod config;

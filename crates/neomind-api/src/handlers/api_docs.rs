@@ -470,6 +470,16 @@ pub static ROUTES: &[RouteDoc] = &[
         auth: "jwt-or-api-key",
     },
     RouteDoc {
+        method: "GET",
+        path: "/api/chat-files/preview",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "GET",
+        path: "/api/chat-files/download",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
         method: "DELETE",
         path: "/api/extensions/:id",
         auth: "jwt-or-api-key",

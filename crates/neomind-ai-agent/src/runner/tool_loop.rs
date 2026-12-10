@@ -123,9 +123,10 @@ impl AgentRunner for ToolLoopRunner {
                 .map(|raw| super::project_output_fields(&raw, &spec.output.fields))
         };
 
+        let clean_text = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&last_text);
         Ok(RunOutcome {
-            brief_text: Some(last_text.clone()),
-            conclusion: Some(last_text),
+            brief_text: Some(clean_text.clone()),
+            conclusion: Some(clean_text),
             structured_result,
             alert_criteria_met: alert,
             status_hint: None,

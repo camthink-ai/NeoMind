@@ -3979,6 +3979,7 @@ impl neomind_messages::im_bridge::AgentRunner for SessionManagerAgentRunner {
         while let Some(ev) = s.next().await {
             match ev {
                 neomind_agent::AgentEvent::Content { content } => out.push_str(&content),
+                neomind_agent::AgentEvent::TransientIntermediateEnd => out.clear(),
                 // gotcha #10: capture the error instead of dropping it — if the
                 // stream errors before any Content chunk, `out` would stay empty,
                 // the router would reply "" → Telegram 400 → reply() silently

@@ -342,7 +342,15 @@ impl HostSampler {
         let total_memory = self.sys.total_memory();
         let used_memory = self.sys.used_memory();
         let free_memory = self.sys.free_memory();
-        let available_memory = self.sys.available_memory();
+        let raw_available_memory = self.sys.available_memory();
+        // Workaround for `sysinfo 0.32` on macOS subtracting compressor_page_count
+        // from (free + inactive + purgeable), which under-reports available RAM.
+        #[cfg(target_os = "macos")]
+        let available_memory = raw_available_memory
+            .max(total_memory.saturating_sub(used_memory))
+            .min(total_memory);
+        #[cfg(not(target_os = "macos"))]
+        let available_memory = raw_available_memory;
         let cpu_usage = self.sys.global_cpu_usage();
         let cpu_temp_c = extract_cpu_temperature(&self.components);
 

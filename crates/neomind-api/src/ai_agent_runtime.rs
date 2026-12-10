@@ -669,7 +669,9 @@ impl HostedAiAgentRuntime {
                 ExecutionStatus::Skipped => "skipped",
                 ExecutionStatus::Failed => "failed",
             });
-        let outcome = truncate_chars(raw_outcome, 300);
+        let clean_outcome =
+            neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(raw_outcome);
+        let outcome = truncate_chars(&clean_outcome, 300);
         let actions: Vec<String> = exec
             .deliveries
             .iter()
@@ -977,7 +979,9 @@ fn turn_from_exec_record(
         {
             let trimmed = c.trim();
             if !trimmed.is_empty() {
-                asst_parts.push(format!("Result: {}", truncate_chars(trimmed, 260)));
+                let clean =
+                    neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
+                asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
             }
         }
     }
@@ -1085,7 +1089,9 @@ fn turn_from_storage_row(
         {
             let trimmed = c.trim();
             if !trimmed.is_empty() {
-                asst_parts.push(format!("Result: {}", truncate_chars(trimmed, 260)));
+                let clean =
+                    neomind_agent::narration_guard::sanitize_repetitive_loop_for_history(trimmed);
+                asst_parts.push(format!("Result: {}", truncate_chars(&clean, 260)));
             }
         }
     }

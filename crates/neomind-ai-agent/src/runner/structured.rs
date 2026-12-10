@@ -210,6 +210,11 @@ pub fn extract_json_object(text: &str) -> Option<Value> {
 /// standalone `Verdict: criteria met`) and, when the reply is purely a JSON
 /// payload, surfaces its readable summary/details fields instead of raw JSON.
 pub fn clean_model_response(text: &str, structured: Option<&Value>) -> String {
+    let cleaned = clean_model_response_inner(text, structured);
+    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(&cleaned)
+}
+
+fn clean_model_response_inner(text: &str, structured: Option<&Value>) -> String {
     let trimmed = text.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -504,5 +509,19 @@ mod tests {
         }];
         let addon_with_alert = structured_system_addon_with_alert(&fields_with_alert, true);
         assert!(!addon_with_alert.contains("- \"alert\" — boolean"));
+    }
+
+    #[test]
+    fn clean_model_response_trims_repetitive_loop_tail_without_breaking_clean_text() {
+        let mut looped = "设备巡检完成，当前 2 台设备在线，运行正常。\n".to_string();
+        for _ in 0..8 {
+            looped.push_str("\n---\n\n**（最终答复结束）**\n");
+        }
+        let cleaned = clean_model_response(&looped, None);
+        assert!(cleaned.contains("设备巡检完成，当前 2 台设备在线，运行正常。"));
+        assert!(!cleaned.contains("（最终答复结束）"));
+
+        let clean_normal = "Line 1: nominal\nLine 2: nominal";
+        assert_eq!(clean_model_response(clean_normal, None), clean_normal);
     }
 }

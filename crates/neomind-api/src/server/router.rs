@@ -95,8 +95,8 @@ pub async fn create_router() -> Router {
 /// Create the application router with a specific state.
 pub fn create_router_with_state(state: ServerState) -> Router {
     use crate::handlers::{
-        agents, auth as auth_handlers, auth_users, automations, basic, capabilities, config,
-        dashboards, data, data_push, devices, events, extension_stream, extensions,
+        agents, auth as auth_handlers, auth_users, automations, basic, capabilities, chat_files,
+        config, dashboards, data, data_push, devices, events, extension_stream, extensions,
         frontend_components, im_bridges, images, instances, llm_backends, logs, memory,
         message_channels, messages, mqtt, onboarding, operations, rules, sessions, settings, setup,
         skills, stats, suggestions, system, tools,
@@ -428,6 +428,15 @@ pub fn create_router_with_state(state: ServerState) -> Router {
         .route("/api/skills", get(skills::list_skills_handler))
         .route("/api/skills/match", post(skills::match_skills_handler))
         .route("/api/skills/:id", get(skills::get_skill_handler))
+        // === Chat Workspace Files (read-only preview & download) ===
+        .route(
+            "/api/chat-files/preview",
+            get(chat_files::preview_chat_file_handler),
+        )
+        .route(
+            "/api/chat-files/download",
+            get(chat_files::download_chat_file_handler),
+        )
         // === Extension runtime read & invocation operations ===
         .route(
             "/api/extensions/:id/descriptor",
@@ -1806,6 +1815,40 @@ mod rbac_tests {
             send_req(&app, Method::GET, "/api/memory/stats", Some(&user_tok)).await,
             StatusCode::OK
         );
+
+        // Chat workspace file endpoints require authentication and enforce internal denylist.
+        assert_eq!(
+            send_req(
+                &app,
+                Method::GET,
+                "/api/chat-files/preview?path=a.txt",
+                None
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            send_req(
+                &app,
+                Method::GET,
+                "/api/chat-files/download?path=a.txt",
+                None
+            )
+            .await,
+            StatusCode::UNAUTHORIZED
+        );
+        for blocked in [
+            "/api/chat-files/preview?path=encryption_key",
+            "/api/chat-files/preview?path=.jwt_secret",
+            "/api/chat-files/preview?path=users.redb",
+            "/api/chat-files/preview?path=../outside.txt",
+        ] {
+            assert_eq!(
+                send_req(&app, Method::GET, blocked, Some(&user_tok)).await,
+                StatusCode::FORBIDDEN,
+                "Authenticated user must be forbidden from {blocked}"
+            );
+        }
 
         // 4. Admin JWT & wildcard API key pass admin middleware.
         // (`GET /api/im-bridges` returns 503 in test state because IM router isn't started,
