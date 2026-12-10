@@ -414,6 +414,9 @@ pub(crate) async fn install_runtime(
         Err(e) => Err(e),
     };
     RUNTIME_DL_ACTIVE.store(false, Ordering::SeqCst);
+    if result.is_err() {
+        let _ = std::fs::remove_dir_all(&cache_dir);
+    }
     result
 }
 
@@ -434,6 +437,66 @@ impl Drop for TempFileGuard {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.0);
     }
+}
+
+struct TempDirGuard(Option<PathBuf>);
+
+impl TempDirGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        if let Some(ref p) = self.0 {
+            let _ = std::fs::remove_dir_all(p);
+        }
+    }
+}
+
+/// Extract an archive into a staging sibling directory and atomically rename into `cache_dir`.
+/// Any failure (archive traversal/symlink rejection, missing binary, chmod error) cleans up the
+/// staging directory automatically and never leaves a half-installed `cache_dir` on disk.
+pub(crate) fn extract_archive_atomically(
+    archive_path: &Path,
+    cache_dir: &Path,
+    is_zip: bool,
+    bin_name: &str,
+) -> Result<PathBuf, String> {
+    let stage_parent = cache_dir
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(std::env::temp_dir);
+    std::fs::create_dir_all(&stage_parent)
+        .map_err(|e| format!("create runtime staging parent: {e}"))?;
+    let stage_dir = stage_parent.join(format!(".llama-stage-{}", uuid::Uuid::new_v4().simple()));
+    std::fs::create_dir_all(&stage_dir).map_err(|e| format!("create runtime stage dir: {e}"))?;
+    let mut stage_guard = TempDirGuard(Some(stage_dir.clone()));
+
+    extract_archive_file(archive_path, &stage_dir, is_zip).map_err(|e| e.to_string())?;
+    let staged_bin = find_runtime_binary_by_name(&stage_dir, bin_name)
+        .ok_or_else(|| format!("{bin_name} not found after extract"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let perms = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&staged_bin, perms).map_err(|e| format!("chmod runtime: {e}"))?;
+    }
+    let rel_bin = staged_bin
+        .strip_prefix(&stage_dir)
+        .map_err(|e| format!("relativize runtime binary path: {e}"))?
+        .to_path_buf();
+
+    if cache_dir.exists() {
+        std::fs::remove_dir_all(cache_dir)
+            .map_err(|e| format!("remove stale runtime cache dir: {e}"))?;
+    }
+    std::fs::rename(&stage_dir, cache_dir)
+        .map_err(|e| format!("promote staged runtime cache: {e}"))?;
+    stage_guard.disarm();
+    Ok(cache_dir.join(rel_bin))
 }
 
 /// `wipe` clears the cache dir first — true for the primary archive, false
@@ -560,24 +623,31 @@ pub(crate) async fn download_runtime_for_bin(
     // Extract the WHOLE archive into the cache dir — the llama-server binary
     // is a thin wrapper that dlopens sibling libs (macOS libllama-server-impl
     // .dylib, Windows .dll), so a single-binary extract dies on exec.
-    if wipe {
-        let _ = std::fs::remove_dir_all(cache_dir);
-    }
-    std::fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
     let archive_path = tmp_path.clone();
     let out_dir = cache_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || extract_archive_file(&archive_path, &out_dir, is_zip))
+    let bin = if wipe {
+        let bin_owned = bin_name.to_string();
+        tokio::task::spawn_blocking(move || {
+            extract_archive_atomically(&archive_path, &out_dir, is_zip, &bin_owned)
+        })
         .await
-        .map_err(|e| format!("extract runtime task panicked: {e}"))?
-        .map_err(|e| e.to_string())?;
-    let bin = find_runtime_binary_by_name(cache_dir, bin_name)
-        .ok_or_else(|| format!("{bin_name} not found after extract"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let perms = std::fs::Permissions::from_mode(0o755);
-        std::fs::set_permissions(&bin, perms).map_err(|e| format!("chmod runtime: {e}"))?;
-    }
+        .map_err(|e| format!("extract runtime task panicked: {e}"))??
+    } else {
+        std::fs::create_dir_all(cache_dir).map_err(|e| format!("create cache dir: {e}"))?;
+        tokio::task::spawn_blocking(move || extract_archive_file(&archive_path, &out_dir, is_zip))
+            .await
+            .map_err(|e| format!("extract runtime task panicked: {e}"))?
+            .map_err(|e| e.to_string())?;
+        let bin = find_runtime_binary_by_name(cache_dir, bin_name)
+            .ok_or_else(|| format!("{bin_name} not found after extract"))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&bin, perms).map_err(|e| format!("chmod runtime: {e}"))?;
+        }
+        bin
+    };
 
     tracing::info!(dest = %bin.display(), "builtin llm: llama-server runtime ready");
     Ok(bin)
@@ -686,16 +756,47 @@ fn clean_relative_archive_path(path: &Path) -> anyhow::Result<PathBuf> {
     Ok(clean)
 }
 
-/// Verify a tar symlink/hardlink target does not escape `canonical_out`,
-/// rejecting both parent-dir escapes and nested symlinks chaining outside `canonical_out`.
+/// Symlink hops followed while resolving a tar link target. The kernel gives
+/// up after 40, so a deeper chain is a loop or unusable either way.
+const MAX_SYMLINK_HOPS: usize = 40;
+
+/// Verify a tar symlink target does not escape `canonical_out`, rejecting
+/// both parent-dir escapes and nested symlinks chaining outside `canonical_out`.
+///
+/// `links` is the archive's complete symlink table (entry path relative to
+/// `canonical_out` → link target), so a chain is judged on the FINAL layout
+/// instead of whatever is on disk mid-extraction: a link whose target is a
+/// later entry of the same archive (`.so.1 -> .so.1.2.0` ordered before the
+/// real file) is not mistaken for an unsafe chain, while a chain that escapes
+/// through not-yet-created links is still rejected.
 fn validate_tar_link_target(
     canonical_out: &Path,
     dest_parent: &Path,
     target: &Path,
+    links: &std::collections::HashMap<PathBuf, PathBuf>,
 ) -> anyhow::Result<()> {
+    resolve_tar_link_target(canonical_out, dest_parent, target, links, 0).map(|_| ())
+}
+
+/// Resolve `target` (relative to the real dir `dest_parent`) the way the
+/// kernel will once the archive is fully extracted, failing unless it lands
+/// strictly inside `canonical_out`.
+fn resolve_tar_link_target(
+    canonical_out: &Path,
+    dest_parent: &Path,
+    target: &Path,
+    links: &std::collections::HashMap<PathBuf, PathBuf>,
+    hops: usize,
+) -> anyhow::Result<PathBuf> {
     if target.is_absolute() {
         anyhow::bail!(
             "unsafe absolute link target in tar archive: {}",
+            target.display()
+        );
+    }
+    if hops > MAX_SYMLINK_HOPS {
+        anyhow::bail!(
+            "symlink chain too deep or looping in tar archive: {}",
             target.display()
         );
     }
@@ -705,11 +806,27 @@ fn validate_tar_link_target(
             std::path::Component::CurDir => {}
             std::path::Component::Normal(p) => {
                 resolved.push(p);
-                // If an existing component on disk is already a symlink, canonicalize it
-                // and verify it stays strictly within `canonical_out` (prevents 2-step
-                // symlink chain escapes where lexical resolution stays inside `canonical_out`).
-                if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
+                let rel = resolved.strip_prefix(canonical_out).map_err(|_| {
+                    anyhow::anyhow!(
+                        "unsafe link target escapes output directory: {}",
+                        target.display()
+                    )
+                })?;
+                if let Some(next) = links.get(rel) {
+                    // A symlink from this archive (created earlier in the link
+                    // pass or still pending): follow it from the link's own
+                    // directory BEFORE applying the remaining `..`/name
+                    // components, so a link pointing inside `canonical_out`
+                    // cannot be used as a stepping stone out of it.
+                    let dir = resolved
+                        .parent()
+                        .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?
+                        .to_path_buf();
+                    resolved = resolve_tar_link_target(canonical_out, &dir, next, links, hops + 1)?;
+                } else if let Ok(meta) = std::fs::symlink_metadata(&resolved) {
                     if meta.file_type().is_symlink() {
+                        // Left by an earlier extraction into this dir (not from
+                        // this archive): only its on-disk resolution is known.
                         let real = resolved.canonicalize().map_err(|_| {
                             anyhow::anyhow!(
                                 "unsafe symlink chain in tar archive: {}",
@@ -724,6 +841,157 @@ fn validate_tar_link_target(
                         }
                         resolved = real;
                     }
+                }
+            }
+            std::path::Component::ParentDir => {
+                if !resolved.pop() || !resolved.starts_with(canonical_out) {
+                    anyhow::bail!(
+                        "unsafe link target escapes output directory: {}",
+                        target.display()
+                    );
+                }
+            }
+            std::path::Component::RootDir | std::path::Component::Prefix(_) => {
+                anyhow::bail!("unsafe link target in tar archive: {}", target.display());
+            }
+        }
+    }
+    if !resolved.starts_with(canonical_out) {
+        anyhow::bail!(
+            "unsafe link target escapes output directory: {}",
+            target.display()
+        );
+    }
+    Ok(resolved)
+}
+
+/// Create the archive's symlinks once every regular entry is on disk, and
+/// refuse the archive unless the finished layout keeps every link inside
+/// `canonical_out`.
+///
+/// Links are created in archive order, so with duplicate entry paths the last
+/// one wins on disk — matching the table the targets are validated against.
+fn create_tar_symlinks(canonical_out: &Path, links: &[(PathBuf, PathBuf)]) -> anyhow::Result<()> {
+    let table: std::collections::HashMap<PathBuf, PathBuf> = links.iter().cloned().collect();
+    // `(link path, real parent dir)` of the links created below.
+    #[cfg(unix)]
+    let mut created: Vec<(PathBuf, PathBuf)> = Vec::new();
+    for (clean, target) in links {
+        let dest = canonical_out.join(clean);
+        let parent = dest
+            .parent()
+            .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?;
+        ensure_no_symlink_escape_ancestors(canonical_out, parent)?;
+        std::fs::create_dir_all(parent)?;
+        let canon_parent = parent.canonicalize()?;
+        if !canon_parent.starts_with(canonical_out) {
+            anyhow::bail!("tar symlink parent escapes output directory");
+        }
+        #[cfg(unix)]
+        if has_symlink_ancestor(canonical_out, parent) {
+            // The link table is keyed by archive path; a link planted under a
+            // symlinked directory would live at another real path, where the
+            // table cannot vouch for what it points at.
+            anyhow::bail!(
+                "symlink entry under a symlinked directory in tar archive: {}",
+                clean.display()
+            );
+        }
+        validate_tar_link_target(canonical_out, &canon_parent, target, &table)?;
+        #[cfg(unix)]
+        {
+            if std::fs::symlink_metadata(&dest).is_ok_and(|meta| meta.is_dir()) {
+                anyhow::bail!(
+                    "tar symlink entry replaces a directory: {}",
+                    clean.display()
+                );
+            }
+            let _ = std::fs::remove_file(&dest);
+            std::os::unix::fs::symlink(target, &dest)?;
+            created.push((dest, canon_parent));
+        }
+    }
+    // The table is keyed by archive path, which a case- or unicode-variant
+    // spelling of the same directory can sidestep on some filesystems: judge
+    // the finished layout from disk alone, and leave no link behind if that
+    // disagrees.
+    #[cfg(unix)]
+    if let Err(e) = verify_tar_links_on_disk(canonical_out, &created) {
+        for (dest, _) in &created {
+            let _ = std::fs::remove_file(dest);
+        }
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// Whether any directory between `canonical_out` (exclusive) and `dest`
+/// (inclusive) is a symlink.
+#[cfg(unix)]
+fn has_symlink_ancestor(canonical_out: &Path, dest: &Path) -> bool {
+    let Ok(rel) = dest.strip_prefix(canonical_out) else {
+        return false;
+    };
+    let mut cur = canonical_out.to_path_buf();
+    for comp in rel.components() {
+        if let std::path::Component::Normal(part) = comp {
+            cur.push(part);
+            match std::fs::symlink_metadata(&cur) {
+                Err(_) => break,
+                Ok(meta) if meta.file_type().is_symlink() => return true,
+                Ok(_) => {}
+            }
+        }
+    }
+    false
+}
+
+/// Re-check the links just created against the finished on-disk layout:
+/// follow each component the kernel would follow and fail as soon as the
+/// chain leaves `canonical_out`.
+#[cfg(unix)]
+fn verify_tar_links_on_disk(
+    canonical_out: &Path,
+    created: &[(PathBuf, PathBuf)],
+) -> anyhow::Result<()> {
+    for (dest, dir) in created {
+        let target = std::fs::read_link(dest)?;
+        resolve_tar_link_on_disk(canonical_out, dir, &target)?;
+    }
+    Ok(())
+}
+
+/// Walk `target` relative to the real dir `dir` through the links on disk.
+/// A component that is missing, or a link that dangles, resolves nowhere —
+/// the kernel stops there — so the rest of the path cannot escape.
+#[cfg(unix)]
+fn resolve_tar_link_on_disk(canonical_out: &Path, dir: &Path, target: &Path) -> anyhow::Result<()> {
+    if target.is_absolute() {
+        anyhow::bail!(
+            "unsafe absolute link target in tar archive: {}",
+            target.display()
+        );
+    }
+    let mut resolved = dir.to_path_buf();
+    for comp in target.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(p) => {
+                resolved.push(p);
+                let Ok(meta) = std::fs::symlink_metadata(&resolved) else {
+                    break;
+                };
+                if meta.file_type().is_symlink() {
+                    let Ok(real) = resolved.canonicalize() else {
+                        break;
+                    };
+                    if !real.starts_with(canonical_out) {
+                        anyhow::bail!(
+                            "unsafe symlink chain escapes output directory: {}",
+                            target.display()
+                        );
+                    }
+                    resolved = real;
                 }
             }
             std::path::Component::ParentDir => {
@@ -792,6 +1060,10 @@ fn extract_archive(bytes: &[u8], out_dir: &Path, is_zip: bool) -> anyhow::Result
 /// Extract every entry of the release archive into `out_dir` (paths
 /// preserved, so wrapper binaries find their sibling libs) with zip-slip,
 /// symlink, and total extracted byte-cap protections.
+///
+/// Tar symlinks are deferred to a second pass: a link's target is routinely
+/// a later entry of the same archive, so validating it against a
+/// half-populated dir would misread the not-yet-extracted link as unsafe.
 fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
     reader: R,
     out_dir: &Path,
@@ -866,6 +1138,8 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
         let gz = GzDecoder::new(reader);
         let mut ar = tar::Archive::new(gz);
         let mut entry_count = 0usize;
+        // `(entry path relative to out_dir, link target)` in archive order.
+        let mut deferred_links: Vec<(PathBuf, PathBuf)> = Vec::new();
         for entry_res in ar.entries()? {
             entry_count += 1;
             if entry_count > MAX_ARCHIVE_ENTRIES {
@@ -930,25 +1204,12 @@ fn extract_archive_reader<R: std::io::Read + std::io::Seek>(
                     .link_name()?
                     .ok_or_else(|| anyhow::anyhow!("tar symlink missing target"))?
                     .into_owned();
-                let parent = dest
-                    .parent()
-                    .ok_or_else(|| anyhow::anyhow!("tar symlink missing parent"))?;
-                ensure_no_symlink_escape_ancestors(&canonical_out, parent)?;
-                std::fs::create_dir_all(parent)?;
-                let canon_parent = parent.canonicalize()?;
-                if !canon_parent.starts_with(&canonical_out) {
-                    anyhow::bail!("tar symlink parent escapes output directory");
-                }
-                validate_tar_link_target(&canonical_out, &canon_parent, &target)?;
-                #[cfg(unix)]
-                {
-                    let _ = std::fs::remove_file(&dest);
-                    std::os::unix::fs::symlink(&target, &dest)?;
-                }
+                deferred_links.push((clean, target));
             } else if entry_type.is_hard_link() {
                 anyhow::bail!("unsafe hardlink entry in tar archive: {}", clean.display());
             }
         }
+        create_tar_symlinks(&canonical_out, &deferred_links)?;
         Ok(())
     }
 }
@@ -1078,6 +1339,319 @@ mod tests {
         assert!(
             err.to_string().contains("symlink"),
             "unexpected error: {err}"
+        );
+    }
+
+    /// One entry of a test tarball, in archive order.
+    #[derive(Clone, Copy)]
+    enum TarEntry {
+        File(&'static [u8]),
+        Symlink(&'static str),
+    }
+
+    /// In-memory tar.gz whose entries keep the given order — the order real
+    /// release archives are packed in is exactly what the symlink pass must
+    /// tolerate.
+    fn build_tar_gz(entries: &[(&str, TarEntry)]) -> Vec<u8> {
+        use std::io::Write;
+        let mut builder = tar::Builder::new(Vec::new());
+        for (path, entry) in entries {
+            let mut header = tar::Header::new_gnu();
+            match entry {
+                TarEntry::File(data) => {
+                    header.set_size(data.len() as u64);
+                    header.set_mode(0o755);
+                    header.set_cksum();
+                    builder
+                        .append_data(&mut header, path, std::io::Cursor::new(*data))
+                        .unwrap();
+                }
+                TarEntry::Symlink(target) => {
+                    header.set_entry_type(tar::EntryType::Symlink);
+                    header.set_size(0);
+                    header.set_mode(0o777);
+                    builder.append_link(&mut header, path, target).unwrap();
+                }
+            }
+        }
+        let uncompressed = builder.into_inner().unwrap();
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(&uncompressed).unwrap();
+        gz.finish().unwrap()
+    }
+
+    #[test]
+    fn extracts_tar_symlinks_ordered_before_their_real_files() {
+        // Entry order of llama-server-b12977-linux-x64-cuda.tar.gz: the
+        // `.so.1 -> .so.1.2.0` link precedes the real file, and `.so -> .so.1`
+        // lands while `.so.1` is still dangling.
+        let tar_gz = build_tar_gz(&[
+            (
+                "libggml-base.so.1",
+                TarEntry::Symlink("libggml-base.so.1.2.0"),
+            ),
+            (
+                "libllama-common.so",
+                TarEntry::Symlink("libllama-common.so.1"),
+            ),
+            ("libllama-common.so.1.1.1", TarEntry::File(b"common")),
+            (
+                "libggml-cpu.so.1",
+                TarEntry::Symlink("libggml-cpu.so.1.2.0"),
+            ),
+            ("libggml-cpu.so.1.2.0", TarEntry::File(b"cpu")),
+            ("libggml-cpu.so", TarEntry::Symlink("libggml-cpu.so.1")),
+            (
+                "libllama-common.so.1",
+                TarEntry::Symlink("libllama-common.so.1.1.1"),
+            ),
+            // Used to abort here: "unsafe symlink chain ... libggml-base.so.1"
+            ("libggml-base.so", TarEntry::Symlink("libggml-base.so.1")),
+            ("llama-server", TarEntry::File(b"server")),
+            ("libmtmd.so.1", TarEntry::Symlink("libmtmd.so.1.1.1")),
+            ("libggml-base.so.1.2.0", TarEntry::File(b"base")),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("extract");
+        extract_archive(&tar_gz, &out, false).expect("symlinks before their real files");
+        assert_eq!(find_runtime_binary(&out), Some(out.join("llama-server")));
+        #[cfg(unix)]
+        {
+            for (link, file) in [
+                ("libggml-base.so", "libggml-base.so.1.2.0"),
+                ("libggml-cpu.so", "libggml-cpu.so.1.2.0"),
+                ("libllama-common.so", "libllama-common.so.1.1.1"),
+            ] {
+                assert_eq!(
+                    std::fs::read(out.join(link)).unwrap(),
+                    std::fs::read(out.join(file)).unwrap(),
+                    "{link} must resolve to {file}"
+                );
+            }
+            // A link whose target is simply absent stays a dangling link.
+            assert_eq!(
+                std::fs::read_link(out.join("libmtmd.so.1")).unwrap(),
+                PathBuf::from("libmtmd.so.1.1.1")
+            );
+        }
+    }
+
+    #[test]
+    fn extracts_nested_tar_symlink_chain() {
+        // Upstream layout (llama-b12977-bin-ubuntu-x64.tar.gz): a top-level
+        // dir whose `.so -> .so.1 -> .so.1.2.0` chain is spread across it.
+        let tar_gz = build_tar_gz(&[
+            ("llama-b12977/llama-server", TarEntry::File(b"server")),
+            (
+                "llama-b12977/libggml-base.so",
+                TarEntry::Symlink("libggml-base.so.1"),
+            ),
+            ("llama-b12977/libmtmd.so", TarEntry::Symlink("libmtmd.so.1")),
+            (
+                "llama-b12977/libggml-base.so.1.2.0",
+                TarEntry::File(b"base"),
+            ),
+            (
+                "llama-b12977/libggml-base.so.1",
+                TarEntry::Symlink("libggml-base.so.1.2.0"),
+            ),
+            (
+                "llama-b12977/libmtmd.so.1",
+                TarEntry::Symlink("libmtmd.so.1.1.1"),
+            ),
+            ("llama-b12977/libmtmd.so.1.1.1", TarEntry::File(b"mtmd")),
+        ]);
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("extract");
+        extract_archive(&tar_gz, &out, false).expect("nested symlink chain");
+        assert_eq!(
+            find_runtime_binary(&out),
+            Some(out.join("llama-b12977/llama-server"))
+        );
+        #[cfg(unix)]
+        for (link, file) in [
+            ("libggml-base.so", "libggml-base.so.1.2.0"),
+            ("libmtmd.so", "libmtmd.so.1.1.1"),
+        ] {
+            assert_eq!(
+                std::fs::read(out.join("llama-b12977").join(link)).unwrap(),
+                std::fs::read(out.join("llama-b12977").join(file)).unwrap(),
+                "{link} must resolve to {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_tar_symlink_chain_escaping_through_a_later_entry() {
+        // `a -> b/../../../etc` reads as inside while `b` does not exist yet;
+        // once `b -> ../..` lands, `a` resolves outside the output directory.
+        // Both entry orders must be refused.
+        let entries: [(&str, TarEntry); 2] = [
+            ("sub/deep/a", TarEntry::Symlink("b/../../../etc")),
+            ("sub/deep/b", TarEntry::Symlink("../..")),
+        ];
+        for order in [[0usize, 1], [1, 0]] {
+            let tar_gz = build_tar_gz(&order.map(|i| entries[i]));
+            let dir = tempfile::tempdir().unwrap();
+            let err = extract_archive(&tar_gz, dir.path(), false)
+                .expect_err("chain escape through a later entry must be rejected");
+            assert!(
+                err.to_string().contains("escapes output directory"),
+                "order {order:?}: unexpected error: {err}"
+            );
+            #[cfg(unix)]
+            assert!(
+                !dir.path().join("sub/deep/a").symlink_metadata().is_ok(),
+                "the escaping link must never be created"
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_tar_symlink_loop() {
+        let tar_gz = build_tar_gz(&[("a", TarEntry::Symlink("b")), ("b", TarEntry::Symlink("a"))]);
+        let dir = tempfile::tempdir().unwrap();
+        let err = extract_archive(&tar_gz, dir.path(), false).expect_err("symlink loop");
+        assert!(
+            err.to_string().contains("too deep or looping"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn rejects_tar_symlink_targets_outside_the_output_directory() {
+        for (target, expected) in [
+            ("/etc/passwd", "unsafe absolute link target"),
+            ("../../etc/passwd", "escapes output directory"),
+            ("sub/../../etc/passwd", "escapes output directory"),
+        ] {
+            let tar_gz = build_tar_gz(&[("link", TarEntry::Symlink(target))]);
+            let dir = tempfile::tempdir().unwrap();
+            let err = extract_archive(&tar_gz, dir.path(), false)
+                .expect_err("escaping link target must be rejected");
+            assert!(
+                err.to_string().contains(expected),
+                "target {target}: unexpected error: {err}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_tar_symlink_through_a_pre_existing_escaping_link() {
+        // Links left in the dir by an earlier extraction are not in the
+        // archive's table: they are still judged by where they land on disk.
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"secret").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("esc")).unwrap();
+        let tar_gz = build_tar_gz(&[("link", TarEntry::Symlink("esc/secret"))]);
+        let err = extract_archive(&tar_gz, dir.path(), false)
+            .expect_err("chain through an escaping pre-existing link");
+        assert!(
+            err.to_string().contains("unsafe symlink chain escapes"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_tar_symlink_entry_under_a_symlinked_directory() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::os::unix::fs::symlink("real", dir.path().join("lib")).unwrap();
+        let tar_gz = build_tar_gz(&[("lib/libx.so", TarEntry::Symlink("libx.so.1"))]);
+        let err = extract_archive(&tar_gz, dir.path(), false)
+            .expect_err("link under a symlinked directory");
+        assert!(
+            err.to_string().contains("under a symlinked directory"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn on_disk_link_check_judges_the_finished_layout() {
+        // The backstop reads the links from disk, so it must accept chains
+        // that stay inside, accept links that resolve nowhere, and reject
+        // anything that leaves the output directory — directly or via
+        // another link.
+        use std::os::unix::fs::symlink;
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("secret"), b"secret").unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("real")).unwrap();
+        std::fs::write(dir.path().join("real/file"), b"f").unwrap();
+        let out = dir.path().canonicalize().unwrap();
+        for (name, target) in [
+            ("ok", "real/file".to_string()),
+            ("dangling", "missing".to_string()),
+            ("nowhere", "dangling/x/../../..".to_string()),
+            ("esc", outside.path().to_string_lossy().into_owned()),
+            ("via", "esc/secret".to_string()),
+        ] {
+            symlink(target, out.join(name)).unwrap();
+        }
+        let created = |names: &[&str]| -> Vec<(PathBuf, PathBuf)> {
+            names.iter().map(|n| (out.join(n), out.clone())).collect()
+        };
+        verify_tar_links_on_disk(&out, &created(&["ok", "dangling", "nowhere"]))
+            .expect("links that stay inside or resolve nowhere are fine");
+        let err = verify_tar_links_on_disk(&out, &created(&["esc"]))
+            .expect_err("a link leaving the output dir must be caught");
+        assert!(
+            err.to_string().contains("unsafe absolute link target"),
+            "unexpected error: {err}"
+        );
+        let err = verify_tar_links_on_disk(&out, &created(&["via"]))
+            .expect_err("a chain through an escaping link must be caught");
+        assert!(
+            err.to_string().contains("unsafe symlink chain escapes"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_tar_file_entry_under_a_symlink() {
+        // A symlink must never double as the directory of a file entry (the
+        // classic write-outside trick), whichever entry comes first.
+        let entries: [(&str, TarEntry); 2] = [
+            ("bin/link", TarEntry::Symlink("../outside.txt")),
+            ("bin/link/pwned", TarEntry::File(b"pwned")),
+        ];
+        for order in [[0usize, 1], [1, 0]] {
+            let tar_gz = build_tar_gz(&order.map(|i| entries[i]));
+            let dir = tempfile::tempdir().unwrap();
+            let err = extract_archive(&tar_gz, dir.path(), false)
+                .expect_err("file entry under a symlink must be rejected");
+            assert!(
+                err.to_string().contains("replaces a directory"),
+                "order {order:?}: unexpected error: {err}"
+            );
+            assert!(!dir.path().join("outside.txt").exists());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_extract_leaves_no_partial_cache_when_later_symlink_fails() {
+        let bin_name = llama_server_bin_name();
+        let tar_gz = build_tar_gz(&[
+            (bin_name, TarEntry::File(b"binary-bytes")),
+            ("esc", TarEntry::Symlink("../outside")),
+        ]);
+        let root = tempfile::tempdir().unwrap();
+        let archive = root.path().join("bad-runtime.tar.gz");
+        std::fs::write(&archive, &tar_gz).unwrap();
+        let cache_dir = root.path().join("runtime-cache");
+
+        let err = extract_archive_atomically(&archive, &cache_dir, false, bin_name)
+            .expect_err("escaping symlink after valid binary must fail atomic extract");
+        assert!(err.contains("escapes output directory"), "got: {err}");
+        assert!(
+            !cache_dir.exists() && find_runtime_binary(&cache_dir).is_none(),
+            "failed extract must not leave a half-installed cache dir"
         );
     }
 }

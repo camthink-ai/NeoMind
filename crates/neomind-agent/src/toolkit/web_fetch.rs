@@ -10,11 +10,39 @@ use super::error::{Result, ToolError};
 use super::timeouts;
 use super::tool::{object_schema, Tool, ToolOutput};
 
+/// Browser-like User-Agent so documentation sites do not serve 403/stub pages.
+const BROWSER_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
+                                  AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 /// Pre-compiled regexes (compiled once, reused across calls).
+static RE_COMMENT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?s)<!--.*?-->").unwrap());
 static RE_SCRIPT: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?is)<script[^>]*>.*?</script>").unwrap());
 static RE_STYLE: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?is)<style[^>]*>.*?</style>").unwrap());
+static RE_NOSCRIPT: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<noscript[^>]*>.*?</noscript>").unwrap());
+static RE_SVG: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<svg[^>]*>.*?</svg>").unwrap());
+static RE_NAV: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<nav\b[^>]*>.*?</nav>").unwrap());
+static RE_FOOTER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<footer\b[^>]*>.*?</footer>").unwrap());
+static RE_ASIDE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<aside\b[^>]*>.*?</aside>").unwrap());
+static RE_FORM: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<form\b[^>]*>.*?</form>").unwrap());
+static RE_HEADER: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<header\b[^>]*>.*?</header>").unwrap());
+static RE_ARTICLE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<article\b[^>]*>(.*?)</article>").unwrap());
+static RE_MAIN: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?is)<main\b[^>]*>(.*?)</main>").unwrap());
+static RE_DEC_ENTITY: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"&#(\d+);").unwrap());
+static RE_HEX_ENTITY: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"(?i)&#x([0-9a-f]+);").unwrap());
 static RE_TAG: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"<[^>]+>").unwrap());
 static RE_WS: LazyLock<regex::Regex> = LazyLock::new(|| regex::Regex::new(r"\s+").unwrap());
 /// Block-level tags become paragraph breaks instead of vanishing into one
@@ -104,7 +132,9 @@ impl WebFetchTool {
             let response = if host_unbracketed.parse::<std::net::IpAddr>().is_ok() {
                 self.client
                     .get(current_url.as_str())
-                    .header("User-Agent", "NeoMind-Agent/1.0")
+                    .header("User-Agent", BROWSER_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
                     .send()
                     .await
             } else {
@@ -117,7 +147,9 @@ impl WebFetchTool {
                     .map_err(|e| ToolError::Execution(format!("Failed to build HTTP client: {e}")))?;
                 hop_client
                     .get(current_url.as_str())
-                    .header("User-Agent", "NeoMind-Agent/1.0")
+                    .header("User-Agent", BROWSER_USER_AGENT)
+                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                    .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
                     .send()
                     .await
             }
@@ -211,22 +243,64 @@ impl WebFetchTool {
         })
     }
 
-    /// Strip HTML tags and extract body text, preserving paragraph breaks.
-    fn html_to_text(html: &str) -> String {
+    /// Strip HTML boilerplate & tags and extract clean readable text preserving paragraph breaks.
+    pub(crate) fn html_to_text(html: &str) -> String {
         let body_content = Self::isolate_body(html);
 
-        // Remove script and style blocks (using pre-compiled regexes)
-        let no_script = RE_SCRIPT.replace_all(body_content, "");
-        let no_style = RE_STYLE.replace_all(&no_script, "");
+        let cleaned = RE_COMMENT.replace_all(body_content, "");
+        let cleaned = RE_SCRIPT.replace_all(&cleaned, "");
+        let cleaned = RE_STYLE.replace_all(&cleaned, "");
+        let cleaned = RE_NOSCRIPT.replace_all(&cleaned, "");
+        let cleaned = RE_SVG.replace_all(&cleaned, "");
+        let cleaned = RE_NAV.replace_all(&cleaned, "");
+        let cleaned = RE_FOOTER.replace_all(&cleaned, "");
+        let cleaned = RE_ASIDE.replace_all(&cleaned, "");
 
+        let without_form = RE_FORM.replace_all(&cleaned, "");
+        let working = if Self::strip_html_region(&without_form).chars().count() >= 80 {
+            without_form.into_owned()
+        } else {
+            cleaned.into_owned()
+        };
+
+        // Readability heuristic: prefer <article> blocks (all articles, not just the first) or <main>.
+        let articles: Vec<String> = RE_ARTICLE
+            .captures_iter(&working)
+            .map(|cap| Self::strip_html_region(&cap[1]))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if !articles.is_empty() {
+            let joined = articles.join("\n\n");
+            if joined.chars().count() >= 120 {
+                return joined;
+            }
+        }
+        if let Some(cap) = RE_MAIN.captures(&working) {
+            let main_txt = Self::strip_html_region(&cap[1]);
+            if main_txt.chars().count() >= 120 {
+                return main_txt;
+            }
+        }
+
+        let without_header = {
+            let h = RE_HEADER.replace_all(&working, "");
+            Self::strip_html_region(&h)
+        };
+        if !without_header.is_empty() {
+            return without_header;
+        }
+        Self::strip_html_region(&working)
+    }
+
+    fn strip_html_region(region: &str) -> String {
         // Block boundaries and <br> become newlines
-        let with_breaks = RE_BLOCK_TAG.replace_all(&no_style, "\n");
+        let with_breaks = RE_BLOCK_TAG.replace_all(region, "\n");
         let with_breaks = RE_BR.replace_all(&with_breaks, "\n");
 
         // Remove remaining HTML tags
         let text = RE_TAG.replace_all(&with_breaks, "");
 
-        // Decode common HTML entities
+        // Decode HTML entities (named, decimal, hex)
         let text = decode_entities(&text);
 
         // Collapse horizontal whitespace runs, then 3+ newlines to a blank line
@@ -234,6 +308,114 @@ impl WebFetchTool {
         let collapsed = RE_MANY_NL.replace_all(&collapsed, "\n\n");
 
         collapsed.trim().to_string()
+    }
+
+    /// Best-effort single-page fetch & clean excerpt for `web_search` top-K enrichment.
+    pub(crate) async fn fetch_excerpt(
+        &self,
+        url: &str,
+        query: &str,
+        max_chars: usize,
+    ) -> Option<String> {
+        let parsed = Self::is_safe_url(url).ok()?;
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(6),
+            self.fetch_with_ssrf_guard(parsed),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_lowercase();
+        let media = ct.split(';').next().unwrap_or("").trim();
+        let ok_type = media.starts_with("text/")
+            || media.contains("html")
+            || media.contains("json")
+            || media.is_empty();
+        if !ok_type {
+            return None;
+        }
+        let (body, _) = read_body_capped(resp, 256 * 1024).await.ok()?;
+        let raw = String::from_utf8_lossy(&body);
+        let head_low = slice_chars(raw.trim_start(), 512).to_ascii_lowercase();
+        let looks_html = ct.contains("html")
+            || (ct.is_empty()
+                && (head_low.starts_with("<!doctype")
+                    || head_low.starts_with("<html")
+                    || head_low.starts_with("<body")));
+        let text = if looks_html {
+            Self::html_to_text(&raw)
+        } else {
+            raw.trim().to_string()
+        };
+        if text.is_empty() {
+            return None;
+        }
+        if !query.trim().is_empty() {
+            let (focused, matched) = extract_query_focused_chunks(&text, query, max_chars);
+            if matched && !focused.is_empty() {
+                return Some(focused);
+            }
+        }
+        Some(slice_chars(&text, max_chars).trim().to_string())
+    }
+
+    /// Build the Jina Reader fallback URL, rejecting embedded credentials and
+    /// query-string secrets/tokens so credentials are never forwarded to `r.jina.ai`.
+    fn build_jina_reader_url(parsed_original: &reqwest::Url) -> Option<reqwest::Url> {
+        if !parsed_original.username().is_empty() || parsed_original.password().is_some() {
+            return None;
+        }
+        for (k, _) in parsed_original.query_pairs() {
+            let kl = k.to_ascii_lowercase();
+            if kl.contains("token")
+                || kl.contains("secret")
+                || kl.contains("password")
+                || kl.contains("passwd")
+                || kl.contains("signature")
+                || kl.contains("credential")
+                || kl.contains("api_key")
+                || kl.contains("api-key")
+                || kl.contains("apikey")
+                || matches!(kl.as_str(), "key" | "sig" | "auth")
+            {
+                return None;
+            }
+        }
+        let mut clean = parsed_original.clone();
+        clean.set_fragment(None);
+        let jina_url = format!("https://r.jina.ai/{}", clean.as_str());
+        reqwest::Url::parse(&jina_url).ok()
+    }
+
+    /// Optional Jina Reader (`https://r.jina.ai/{url}`) fallback for 403 or empty SPA pages.
+    /// Returns `(markdown_text, bytes_kept, download_truncated)`.
+    async fn fetch_via_jina_reader(
+        &self,
+        parsed_original: &reqwest::Url,
+    ) -> Option<(String, usize, bool)> {
+        let parsed = Self::build_jina_reader_url(parsed_original)?;
+        let resp = tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            self.fetch_with_ssrf_guard(parsed),
+        )
+        .await
+        .ok()?
+        .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let (body, download_truncated) = read_body_capped(resp, 256 * 1024).await.ok()?;
+        let bytes_kept = body.len();
+        let text = String::from_utf8_lossy(&body).trim().to_string();
+        (!text.is_empty()).then_some((text, bytes_kept, download_truncated))
     }
 
     /// Slice of the HTML inside `<body>…</body>` (whole input when absent).
@@ -309,15 +491,249 @@ impl WebFetchTool {
     }
 }
 
-/// Decode the handful of entities that appear in titles, snippets and anchor
-/// text. Numeric entities are left as-is — pages lean on the named ones.
+/// Decode named, decimal (`&#NNN;`), and hex (`&#xHHH;`) HTML entities.
 fn decode_entities(text: &str) -> String {
-    text.replace("&amp;", "&")
+    let named = text
+        .replace("&amp;", "&")
         .replace("&lt;", "<")
         .replace("&gt;", ">")
         .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&#39;", "'")
         .replace("&nbsp;", " ")
+        .replace("&mdash;", "—")
+        .replace("&ndash;", "–");
+    let dec = RE_DEC_ENTITY.replace_all(&named, |caps: &regex::Captures| {
+        caps[1]
+            .parse::<u32>()
+            .ok()
+            .and_then(char::from_u32)
+            .map(|c| c.to_string())
+            .unwrap_or_else(|| caps[0].to_string())
+    });
+    RE_HEX_ENTITY
+        .replace_all(&dec, |caps: &regex::Captures| {
+            u32::from_str_radix(&caps[1], 16)
+                .ok()
+                .and_then(char::from_u32)
+                .map(|c| c.to_string())
+                .unwrap_or_else(|| caps[0].to_string())
+        })
+        .into_owned()
+}
+
+/// Third-party Jina Reader fallback is opt-in so private/on-prem URLs are never
+/// forwarded externally unless explicitly enabled.
+fn parse_jina_fallback_env(raw: Option<&str>) -> bool {
+    raw.is_some_and(|v| {
+        matches!(
+            v.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "on" | "yes"
+        )
+    })
+}
+
+fn jina_fallback_enabled() -> bool {
+    parse_jina_fallback_env(std::env::var("NEOMIND_WEB_JINA_FALLBACK").ok().as_deref())
+}
+
+/// Extract the highest-relevance paragraphs for `query` within `max_length` bytes/chars.
+/// Returns `(chunk_text, true)` on match, or `("", false)` if no terms match.
+pub(crate) fn extract_query_focused_chunks(
+    content: &str,
+    query: &str,
+    max_length: usize,
+) -> (String, bool) {
+    let mut terms: Vec<String> = Vec::new();
+    let stop: &[&str] = &[
+        "the", "and", "for", "with", "from", "that", "this", "what", "how", "why", "are", "was",
+    ];
+    for tok in query
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|s| !s.is_empty())
+    {
+        let low = tok.to_lowercase();
+        if low.is_ascii() {
+            if low.len() >= 2 && !stop.contains(&low.as_str()) && !terms.contains(&low) {
+                terms.push(low);
+            }
+        } else if !contains_cjk_char(&low) {
+            if low.chars().count() >= 2 && !terms.contains(&low) {
+                terms.push(low);
+            }
+        } else {
+            let chars: Vec<char> = low.chars().collect();
+            if chars.len() == 1 {
+                if !terms.contains(&low) {
+                    terms.push(low);
+                }
+            } else {
+                for w in chars.windows(2) {
+                    let bg: String = w.iter().collect();
+                    if !terms.contains(&bg) {
+                        terms.push(bg);
+                    }
+                }
+            }
+        }
+    }
+    if terms.is_empty() {
+        return (String::new(), false);
+    }
+
+    // Split double-newline paragraphs; for single-newline blocks (logs, YAML, JSON, RFCs)
+    // exceeding max_length chars, split lines into ~400-char sub-chunks so matches near the tail
+    // are never clipped behind an unrelated prefix.
+    let mut paras: Vec<String> = Vec::new();
+    for block in content
+        .split("\n\n")
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+    {
+        if block.chars().count() <= max_length {
+            paras.push(block.to_string());
+        } else {
+            let mut cur = String::new();
+            for line in block.lines() {
+                let l_chars = line.chars().count();
+                let cur_chars = cur.chars().count();
+                if !cur.is_empty() && cur_chars + l_chars + 1 > 400.min(max_length) {
+                    paras.push(std::mem::take(&mut cur));
+                }
+                if !cur.is_empty() {
+                    cur.push('\n');
+                }
+                cur.push_str(line);
+            }
+            if !cur.trim().is_empty() {
+                paras.push(cur);
+            }
+        }
+    }
+    if paras.is_empty() {
+        return (String::new(), false);
+    }
+
+    let mut scored: Vec<(usize, usize)> = Vec::with_capacity(paras.len());
+    for (idx, p) in paras.iter().enumerate() {
+        let p_low = p.to_lowercase();
+        let mut uniq = 0usize;
+        let mut total = 0usize;
+        for t in &terms {
+            let hits = p_low.matches(t.as_str()).count();
+            if hits > 0 {
+                uniq += 1;
+                total += hits;
+            }
+        }
+        if uniq > 0 {
+            let heading_bonus = usize::from(p.chars().count() <= 120);
+            scored.push((idx, uniq * 3 + total + heading_bonus));
+        }
+    }
+    if scored.is_empty() {
+        return (String::new(), false);
+    }
+
+    scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+    let mut chosen = std::collections::BTreeSet::new();
+    let mut approx_chars = 0usize;
+    let mut matched_indices: Vec<usize> = Vec::new();
+    // Pass 1: pack highest-scoring matched chunks first so adjacent neighbors cannot starve them.
+    for (idx, _) in &scored {
+        let plen = paras[*idx].chars().count();
+        if !chosen.is_empty() && approx_chars + plen + 2 > max_length {
+            continue;
+        }
+        if chosen.insert(*idx) {
+            approx_chars += plen + 2;
+            matched_indices.push(*idx);
+        }
+        if approx_chars >= max_length {
+            break;
+        }
+    }
+    // Pass 2: fill remaining budget with immediately following context paragraphs.
+    for idx in matched_indices {
+        if approx_chars >= max_length {
+            break;
+        }
+        if let Some(next_p) = paras.get(idx + 1) {
+            let nlen = next_p.chars().count();
+            if approx_chars + nlen + 2 <= max_length && chosen.insert(idx + 1) {
+                approx_chars += nlen + 2;
+            }
+        }
+    }
+
+    let mut out = String::new();
+    let mut out_chars = 0usize;
+    for idx in chosen {
+        let p = &paras[idx];
+        let plen = p.chars().count();
+        if !out.is_empty() {
+            if out_chars + plen + 2 > max_length {
+                break;
+            }
+            out.push_str("\n\n");
+            out_chars += 2;
+        }
+        if out_chars + plen > max_length {
+            let rem = max_length.saturating_sub(out_chars);
+            out.push_str(&slice_chars_around_match(p, &terms, rem));
+            break;
+        }
+        out.push_str(p);
+        out_chars += plen;
+    }
+    if !out.is_empty() {
+        (out, true)
+    } else {
+        (String::new(), false)
+    }
+}
+
+fn contains_cjk_char(s: &str) -> bool {
+    s.chars().any(|c| {
+        matches!(
+            c,
+            '\u{3400}'..='\u{4DBF}'
+                | '\u{4E00}'..='\u{9FFF}'
+                | '\u{F900}'..='\u{FAFF}'
+                | '\u{3040}'..='\u{30FF}'
+                | '\u{AC00}'..='\u{D7AF}'
+        )
+    })
+}
+
+fn slice_chars_around_match(p: &str, terms: &[String], max_chars: usize) -> String {
+    if max_chars == 0 || p.chars().count() <= max_chars {
+        return slice_chars(p, max_chars).to_string();
+    }
+    let p_low = p.to_lowercase();
+    let hit_byte = terms.iter().filter_map(|t| p_low.find(t.as_str())).min();
+    let Some(byte_pos) = hit_byte else {
+        return slice_chars(p, max_chars).to_string();
+    };
+    let hit_char = p_low[..byte_pos].chars().count();
+    let total_chars = p.chars().count();
+    let start_char = hit_char
+        .saturating_sub(max_chars / 3)
+        .min(total_chars.saturating_sub(max_chars));
+    let start_byte = p
+        .char_indices()
+        .nth(start_char)
+        .map(|(i, _)| i)
+        .unwrap_or(0);
+    slice_chars(&p[start_byte..], max_chars).to_string()
+}
+
+fn slice_chars(s: &str, max_chars: usize) -> &str {
+    match s.char_indices().nth(max_chars) {
+        Some((idx, _)) => &s[..idx],
+        None => s,
+    }
 }
 
 /// Strip tags + decode entities + collapse whitespace, for short fragments.
@@ -329,35 +745,41 @@ fn text_of(fragment: &str) -> String {
         .to_string()
 }
 
-/// Read window over the content starting at `offset`. Returns
-/// `(text, truncated, next_offset)`; `None` when the offset is past the end.
+/// Read char-indexed window over `content` starting at char `offset`.
+/// Returns `(text, truncated, next_offset)`; `None` when `offset` is past the end
+/// (except `offset == 0` on empty content, which returns empty non-truncated output).
 fn window(
     content: &str,
     offset: usize,
     max_length: usize,
 ) -> Option<(String, bool, Option<usize>)> {
-    let mut start = offset.min(content.len());
-    while start > 0 && !content.is_char_boundary(start) {
-        start -= 1;
+    let total_chars = content.chars().count();
+    if total_chars == 0 && offset == 0 {
+        return Some((String::new(), false, None));
     }
-    if start >= content.len() {
+    if offset >= total_chars {
         return None;
     }
-    let slice = &content[start..];
-    if slice.len() > max_length {
-        let mut end = max_length;
-        while end > 0 && !slice.is_char_boundary(end) {
-            end -= 1;
-        }
-        if end == 0 {
-            end = slice.chars().next().map(char::len_utf8).unwrap_or(0);
-        }
-        let next = start + end;
+    let start_byte = content
+        .char_indices()
+        .nth(offset)
+        .map(|(i, _)| i)
+        .unwrap_or(content.len());
+    let slice = &content[start_byte..];
+    let remaining_total = total_chars - offset;
+    if remaining_total > max_length {
+        let end_byte = slice
+            .char_indices()
+            .nth(max_length)
+            .map(|(i, _)| i)
+            .unwrap_or(slice.len());
+        let next = offset + max_length;
+        let rem_chars = total_chars - next;
         Some((
             format!(
                 "{}...\n[truncated, {} chars remaining — pass offset={} to continue]",
-                &slice[..end],
-                slice.len() - end,
+                &slice[..end_byte],
+                rem_chars,
                 next
             ),
             true,
@@ -386,7 +808,7 @@ impl Tool for WebFetchTool {
     }
 
     fn description(&self) -> &str {
-        "Fetch EXTERNAL public http(s) web pages (private/local IPs blocked; 15s timeout). Never use for NeoMind platform data — use `shell` (`neomind ...`). Downloads are capped at 1MB (`download_truncated` flags prefix cut); paginate large text with `offset`/`next_offset`."
+        "Fetch EXTERNAL public http(s) web pages (private/local IPs blocked; Readability strips nav/chrome). Pass optional `query` to extract relevant paragraphs instead of paginating from offset 0. Downloads are capped at 1MB (`download_truncated` flags prefix cut); paginate large text with `offset`/`next_offset`."
     }
 
     fn parameters(&self) -> Value {
@@ -396,10 +818,14 @@ impl Tool for WebFetchTool {
                     "type": "string",
                     "description": "Public http:// or https:// URL."
                 },
+                "query": {
+                    "type": "string",
+                    "description": "Optional keywords to return the highest-relevance paragraphs instead of raw top-down pagination."
+                },
                 "format": {
                     "type": "string",
                     "enum": ["text", "raw"],
-                    "description": "'text' (default, stripped HTML) or 'raw'."
+                    "description": "'text' (default, Readability-cleaned text) or 'raw'."
                 },
                 "max_length": {
                     "type": "number",
@@ -437,13 +863,99 @@ impl Tool for WebFetchTool {
         }
         let max_length = max_length.clamp(4, MAX_ALLOWED_LENGTH);
         let offset = args["offset"].as_u64().unwrap_or(0) as usize;
+        let query = args["query"]
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
 
         tracing::info!(url = %url, format = %format, "Fetching URL");
 
-        let response = self.fetch_with_ssrf_guard(parsed_url).await?;
+        let response = self.fetch_with_ssrf_guard(parsed_url.clone()).await?;
+        let response_url = response.url().clone();
 
         let status = response.status();
         if !status.is_success() {
+            if format == "text"
+                && matches!(status.as_u16(), 403 | 429 | 503)
+                && jina_fallback_enabled()
+            {
+                if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
+                    self.fetch_via_jina_reader(&response_url).await
+                {
+                    let mut jina_query_matched = false;
+                    let (final_content, truncated, next_offset) = if offset == 0 {
+                        match query {
+                            Some(q) => {
+                                let (focused, matched) =
+                                    extract_query_focused_chunks(&jina_md, q, max_length);
+                                if matched {
+                                    jina_query_matched = true;
+                                    (
+                                        focused.clone(),
+                                        focused.chars().count() < jina_md.chars().count(),
+                                        None,
+                                    )
+                                } else {
+                                    let Some(res) = window(&jina_md, offset, max_length) else {
+                                        return Ok(ToolOutput::error(format!(
+                                            "offset {} is beyond the end of the content ({} chars)",
+                                            offset,
+                                            jina_md.chars().count()
+                                        )));
+                                    };
+                                    res
+                                }
+                            }
+                            None => {
+                                let Some(res) = window(&jina_md, offset, max_length) else {
+                                    return Ok(ToolOutput::error(format!(
+                                        "offset {} is beyond the end of the content ({} chars)",
+                                        offset,
+                                        jina_md.chars().count()
+                                    )));
+                                };
+                                res
+                            }
+                        }
+                    } else {
+                        let Some(res) = window(&jina_md, offset, max_length) else {
+                            return Ok(ToolOutput::error(format!(
+                                "offset {} is beyond the end of the content ({} chars)",
+                                offset,
+                                jina_md.chars().count()
+                            )));
+                        };
+                        res
+                    };
+                    let mut out = serde_json::json!({
+                        "url": response_url.as_str(),
+                        "status": status.as_u16(),
+                        "jina_status": 200,
+                        "content_type": "text/markdown",
+                        "extractor": "jina_reader",
+                        "content": final_content,
+                        "truncated": truncated,
+                        "download_truncated": jina_dl_trunc,
+                        "offset": offset,
+                        "length": jina_md.chars().count(),
+                        "bytes_kept": jina_bytes,
+                    });
+                    if jina_dl_trunc {
+                        out["download_note"] = serde_json::Value::String(format!(
+                            "Wire body exceeded {} bytes; kept the first {} bytes for extraction. Text `offset`/`next_offset` still apply within the extracted prefix.",
+                            256 * 1024,
+                            jina_bytes
+                        ));
+                    }
+                    if jina_query_matched {
+                        out["query_matched"] = serde_json::json!(true);
+                    }
+                    if let Some(next) = next_offset {
+                        out["next_offset"] = serde_json::json!(next);
+                    }
+                    return Ok(ToolOutput::success(out));
+                }
+            }
             return Ok(ToolOutput::error(format!(
                 "HTTP {}: {}",
                 status.as_u16(),
@@ -459,7 +971,7 @@ impl Tool for WebFetchTool {
             .and_then(|s| s.parse::<u64>().ok());
 
         // Check content type — parse media type (type/subtype) before parameters
-        let content_type = response
+        let mut content_type = response
             .headers()
             .get("content-type")
             .and_then(|v| v.to_str().ok())
@@ -485,7 +997,8 @@ impl Tool for WebFetchTool {
 
         // Cap the download at MAX_RESPONSE_BODY — keep the prefix, do not fail.
         let final_url = response.url().to_string();
-        let (body, download_truncated) = read_body_capped(response, MAX_RESPONSE_BODY).await?;
+        let (body, mut download_truncated) = read_body_capped(response, MAX_RESPONSE_BODY).await?;
+        let mut bytes_kept = body.len();
         let body_text = String::from_utf8_lossy(&body);
 
         // Format output
@@ -497,14 +1010,16 @@ impl Tool for WebFetchTool {
             None
         };
         let links = if is_html && format != "raw" {
-            Self::extract_links(
-                &body_text,
-                &reqwest::Url::parse(&final_url).expect("response URL is valid"),
-            )
+            if let Ok(parsed_url) = reqwest::Url::parse(&final_url) {
+                Self::extract_links(&body_text, &parsed_url)
+            } else {
+                Vec::new()
+            }
         } else {
             Vec::new()
         };
-        let content = if format == "raw" {
+        let mut extractor: Option<&str> = None;
+        let mut content = if format == "raw" {
             body_text.into_owned()
         } else if is_html {
             Self::html_to_text(&body_text)
@@ -518,14 +1033,68 @@ impl Tool for WebFetchTool {
             body_text.into_owned()
         };
 
-        // Read window at the requested offset
-        let Some((final_content, truncated, next_offset)) = window(&content, offset, max_length)
-        else {
-            return Ok(ToolOutput::error(format!(
-                "offset {} is beyond the end of the content ({} chars)",
-                offset,
-                content.len()
-            )));
+        // SPA empty-shell fallback via free Jina Reader when raw HTML is > 1.5KB but text < 200 chars.
+        if format == "text"
+            && is_html
+            && body.len() > 1500
+            && content.chars().count() < 200
+            && jina_fallback_enabled()
+        {
+            if let Ok(parsed_final) = reqwest::Url::parse(&final_url) {
+                if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
+                    self.fetch_via_jina_reader(&parsed_final).await
+                {
+                    if jina_md.chars().count() > content.chars().count() + 50 {
+                        content = jina_md;
+                        extractor = Some("jina_reader");
+                        content_type = "text/markdown".to_string();
+                        bytes_kept = jina_bytes;
+                        download_truncated = jina_dl_trunc;
+                    }
+                }
+            }
+        }
+
+        let mut query_matched = false;
+        let (final_content, truncated, next_offset) = if offset == 0 {
+            if let Some(q) = query {
+                let (focused, matched) = extract_query_focused_chunks(&content, q, max_length);
+                if matched {
+                    query_matched = true;
+                    (
+                        focused.clone(),
+                        focused.chars().count() < content.chars().count(),
+                        None,
+                    )
+                } else {
+                    let Some(res) = window(&content, offset, max_length) else {
+                        return Ok(ToolOutput::error(format!(
+                            "offset {} is beyond the end of the content ({} chars)",
+                            offset,
+                            content.chars().count()
+                        )));
+                    };
+                    res
+                }
+            } else {
+                let Some(res) = window(&content, offset, max_length) else {
+                    return Ok(ToolOutput::error(format!(
+                        "offset {} is beyond the end of the content ({} chars)",
+                        offset,
+                        content.chars().count()
+                    )));
+                };
+                res
+            }
+        } else {
+            let Some(res) = window(&content, offset, max_length) else {
+                return Ok(ToolOutput::error(format!(
+                    "offset {} is beyond the end of the content ({} chars)",
+                    offset,
+                    content.chars().count()
+                )));
+            };
+            res
         };
 
         let mut out = serde_json::json!({
@@ -536,9 +1105,15 @@ impl Tool for WebFetchTool {
             "truncated": truncated,
             "download_truncated": download_truncated,
             "offset": offset,
-            "length": content.len(),
-            "bytes_kept": body.len(),
+            "length": content.chars().count(),
+            "bytes_kept": bytes_kept,
         });
+        if query_matched {
+            out["query_matched"] = serde_json::json!(true);
+        }
+        if let Some(ext) = extractor {
+            out["extractor"] = serde_json::json!(ext);
+        }
         if final_url != url {
             out["requested_url"] = serde_json::Value::String(url.to_string());
         }
@@ -546,9 +1121,13 @@ impl Tool for WebFetchTool {
             out["content_length"] = serde_json::json!(len);
         }
         if download_truncated {
+            let cap_bytes = if extractor == Some("jina_reader") {
+                256 * 1024
+            } else {
+                MAX_RESPONSE_BODY
+            };
             out["download_note"] = serde_json::Value::String(format!(
-                "Wire body exceeded {MAX_RESPONSE_BODY} bytes; kept the first {kept} bytes for extraction. Text `offset`/`next_offset` still apply within the extracted prefix.",
-                kept = body.len()
+                "Wire body exceeded {cap_bytes} bytes; kept the first {bytes_kept} bytes for extraction. Text `offset`/`next_offset` still apply within the extracted prefix."
             ));
         }
         if let Some(next) = next_offset {
@@ -570,7 +1149,7 @@ impl Tool for WebFetchTool {
 }
 
 /// Read at most `max_bytes` from the response body. Returns `(bytes, truncated)`.
-async fn read_body_capped(
+pub(crate) async fn read_body_capped(
     response: reqwest::Response,
     max_bytes: usize,
 ) -> Result<(Vec<u8>, bool)> {
@@ -589,10 +1168,27 @@ async fn read_body_capped(
         }
     }
 
-    // Do not drain the remainder — dropping the stream aborts the download.
-    // Trim a partial UTF-8 sequence at the cut so lossy decode stays clean.
-    while !buf.is_empty() && std::str::from_utf8(&buf).is_err() {
-        buf.pop();
+    // Drop only an incomplete UTF-8 character sequence split at `max_bytes` in O(1),
+    // never scanning the whole buffer or destroying non-UTF-8 (e.g. GBK) pages.
+    if truncated && !buf.is_empty() {
+        let floor = buf.len().saturating_sub(4);
+        if let Some(start) = (floor..buf.len()).rev().find(|&i| (buf[i] & 0xC0) != 0x80) {
+            let b = buf[start];
+            let expected_len = if b < 0x80 {
+                1
+            } else if (b & 0xE0) == 0xC0 {
+                2
+            } else if (b & 0xF0) == 0xE0 {
+                3
+            } else if (b & 0xF8) == 0xF0 {
+                4
+            } else {
+                1
+            };
+            if buf.len() - start < expected_len {
+                buf.truncate(start);
+            }
+        }
     }
 
     Ok((buf, truncated))
@@ -771,7 +1367,7 @@ mod tests {
         let (content, truncated, next) = window("中文", 0, 1).unwrap();
         assert!(truncated);
         assert!(content.starts_with('中'));
-        assert_eq!(next, Some(3));
+        assert_eq!(next, Some(1));
     }
 
     #[test]
@@ -812,14 +1408,18 @@ mod tests {
         let content = "中文内容".repeat(10); // 40 chars, 120 bytes
         let (first, truncated, next) = window(&content, 0, 11).unwrap();
         assert!(truncated);
-        // 11 would split a 3-byte char — the window must back off to a boundary.
         let next = next.unwrap();
-        assert_eq!(next, 9);
-        assert!(content.is_char_boundary(next));
-        assert!(first.contains("pass offset=9 to continue"));
-        // The visible text must contain no broken characters.
+        assert_eq!(next, 11);
+        assert!(first.contains("pass offset=11 to continue"));
+        assert!(first.contains("29 chars remaining"));
         let visible = &first[..first.find("...\n[truncated").unwrap()];
+        assert_eq!(visible.chars().count(), 11);
         assert!(!visible.contains('\u{FFFD}'));
+        // Pagination continuation stays consistent with char count.
+        let (rest, trunc2, next2) = window(&content, next, 100).unwrap();
+        assert!(!trunc2);
+        assert_eq!(next2, None);
+        assert_eq!(rest.chars().count(), 29);
     }
 
     #[test]
@@ -840,5 +1440,122 @@ mod tests {
         let d = tool.description();
         assert!(d.contains("download_truncated") || d.contains("capped"));
         assert!(!d.contains("Max response: 1MB."));
+    }
+
+    #[test]
+    fn test_html_to_text_strips_nav_footer_and_prefers_article() {
+        let html = r#"
+        <html><body>
+          <nav><a href="/home">Home</a><a href="/pricing">Pricing</a></nav>
+          <aside>Sidebar ads buy now</aside>
+          <article>
+            <h1>MQTT 5.0 Shared Subscriptions</h1>
+            <p>Shared subscriptions distribute messages across a group of MQTT clients to enable horizontal load balancing and scalable edge ingestion pipelines.</p>
+          </article>
+          <footer>Copyright 2026 Footer Noise</footer>
+        </body></html>"#;
+        let text = WebFetchTool::html_to_text(html);
+        assert!(text.contains("MQTT 5.0 Shared Subscriptions"));
+        assert!(text.contains("horizontal load balancing"));
+        assert!(!text.contains("Pricing"));
+        assert!(!text.contains("Sidebar ads"));
+        assert!(!text.contains("Footer Noise"));
+    }
+
+    #[test]
+    fn test_decode_numeric_and_hex_entities() {
+        let decoded = decode_entities("&#20013;&#x6587; &mdash; It&apos;s &#x27;ok&#x27;");
+        assert_eq!(decoded, "中文 — It's 'ok'");
+    }
+
+    #[test]
+    fn test_extract_query_focused_chunks_ranks_relevant_paragraphs() {
+        let doc = "Intro welcome paragraph without specifics.\n\n\
+                   Navigation help and cookie banner info.\n\n\
+                   Mosquitto 2.0.20 fixes heap overflow in MQTT packet parser.\n\n\
+                   Upgrade details for Ubuntu apt repositories follow here.\n\n\
+                   Unrelated closing appendix.";
+        let (focused, matched) = extract_query_focused_chunks(doc, "Mosquitto 2.0.20 heap", 180);
+        assert!(matched);
+        assert!(focused.contains("Mosquitto 2.0.20"));
+        assert!(!focused.contains("cookie banner"));
+    }
+
+    #[test]
+    fn test_build_jina_reader_url_blocks_embedded_credentials() {
+        let with_creds = reqwest::Url::parse("https://user:secret@example.com/private").unwrap();
+        assert!(WebFetchTool::build_jina_reader_url(&with_creds).is_none());
+
+        let clean = reqwest::Url::parse("https://example.com/docs?q=1").unwrap();
+        assert_eq!(
+            WebFetchTool::build_jina_reader_url(&clean).map(|u| u.to_string()),
+            Some("https://r.jina.ai/https://example.com/docs?q=1".to_string())
+        );
+
+        let with_token = reqwest::Url::parse("https://example.com/docs?token=secret123").unwrap();
+        assert!(WebFetchTool::build_jina_reader_url(&with_token).is_none());
+
+        let with_fragment =
+            reqwest::Url::parse("https://example.com/docs#access_token=abc").unwrap();
+        assert_eq!(
+            WebFetchTool::build_jina_reader_url(&with_fragment).map(|u| u.to_string()),
+            Some("https://r.jina.ai/https://example.com/docs".to_string())
+        );
+
+        assert!(parse_jina_fallback_env(Some("True")));
+        assert!(parse_jina_fallback_env(Some("yes")));
+        assert!(parse_jina_fallback_env(Some(" YES ")));
+        assert!(!parse_jina_fallback_env(Some("false")));
+    }
+
+    #[test]
+    fn html_to_text_keeps_multiple_articles_and_single_newline_chunks() {
+        let html = "<html><body>\
+            <article><h2>Entry 1</h2><p>First advisory release note with enough text to pass threshold cleanly.</p></article>\
+            <article><h2>Entry 2</h2><p>Second advisory release note containing Mosquitto 2.0.20 fix details.</p></article>\
+        </body></html>";
+        let text = WebFetchTool::html_to_text(html);
+        assert!(text.contains("Entry 1") && text.contains("Entry 2"));
+
+        let single_nl_lines: String = (0..30)
+            .map(|i| {
+                if i == 25 {
+                    "line 25: critical MQTT 5.0 shared subscription keepalive fix"
+                } else {
+                    "line filler entry padding log text here"
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n");
+        let (focused, matched) =
+            extract_query_focused_chunks(&single_nl_lines, "MQTT shared subscription", 250);
+        assert!(matched);
+        assert!(
+            focused.contains("line 25"),
+            "single-newline match lost: {focused}"
+        );
+    }
+
+    #[test]
+    fn cjk_pagination_empty_offset0_and_form_whitespace_regressions() {
+        let cjk = "中文内容".repeat(500); // 2000 chars
+        let total_chars = cjk.chars().count();
+        let (_chunk, truncated, next_off) = window(&cjk, 0, 1200).unwrap();
+        assert!(truncated);
+        assert_eq!(next_off, Some(1200));
+        assert!(next_off.unwrap() < total_chars);
+
+        assert_eq!(window("", 0, 100), Some((String::new(), false, None)));
+        assert!(window("", 1, 100).is_none());
+
+        let form_html = format!(
+            "<html><body><form id=\"f\"><h1>Real Content</h1><p>Main article inside ASP.NET form wrapper with lots of documentation text.</p></form><div><span>A</span>{}<span>B</span></div></body></html>",
+            " ".repeat(120)
+        );
+        let extracted = WebFetchTool::html_to_text(&form_html);
+        assert!(
+            extracted.contains("Real Content"),
+            "form guard stripped real page: {extracted}"
+        );
     }
 }

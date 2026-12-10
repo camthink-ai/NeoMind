@@ -2020,10 +2020,22 @@ pub fn normalize_agent_draft(mut draft: serde_json::Value) -> serde_json::Value 
     let Some(obj) = draft.as_object_mut() else {
         return draft;
     };
-    // Alias: "prompt" -> "user_prompt"
+    // Alias: "prompt" -> "user_prompt", falling back to description when present
     if !obj.contains_key("user_prompt") {
         if let Some(p) = obj.remove("prompt") {
             obj.insert("user_prompt".into(), p);
+        } else if let Some(desc) = obj
+            .get("description")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.trim().is_empty())
+        {
+            obj.insert("user_prompt".into(), json!(desc.trim()));
+        }
+    }
+    // Lift shorthand "schedule_type" into "trigger" when "trigger" is absent
+    if !obj.contains_key("trigger") {
+        if let Some(st) = obj.remove("schedule_type") {
+            obj.insert("trigger".into(), st);
         }
     }
     // Normalize string trigger shorthand (e.g. "manual", "event", "interval", or descriptive text)
@@ -2124,6 +2136,26 @@ mod draft_normalize_tests {
             out["input"]["requirements"][0]["source"]["device_id"],
             "sensor-001"
         );
+    }
+
+    #[test]
+    fn normalize_agent_draft_handles_schedule_type_and_missing_prompt() {
+        let out = normalize_agent_draft(json!({
+            "name": "d08-agent-11",
+            "schedule_type": "manual"
+        }));
+        assert_eq!(out["name"], "d08-agent-11");
+        assert!(out.get("user_prompt").is_none());
+        assert_eq!(out["trigger"]["kind"], "manual");
+        assert_eq!(out["tool_policy"], "disabled");
+        assert_eq!(out["input"]["requirements"], json!([]));
+
+        let with_desc = normalize_agent_draft(json!({
+            "name": "d08-agent-12",
+            "description": "Check offline devices",
+            "schedule_type": "manual"
+        }));
+        assert_eq!(with_desc["user_prompt"], "Check offline devices");
     }
 
     #[test]
