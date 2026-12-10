@@ -42,12 +42,8 @@ pub fn deny_reason(command: &str) -> Option<String> {
     if pipes_to_shell {
         return Some("pipe-to-shell remote execution".into());
     }
-    // 5. Destructive neomind CLI (bulk delete / system reset).
-    if lower.contains("neomind agent delete --all")
-        || lower.contains("neomind device delete --all")
-        || lower.contains("neomind rule delete --all")
-        || lower.contains("neomind system reset")
-    {
+    // 5. Destructive neomind CLI (bulk delete / system reset), token-aware.
+    if destructive_neomind_cli(&lower) {
         return Some("destructive neomind CLI command".into());
     }
     // 6. `neomind dashboard snapshot --out <path>`: an arbitrary-path file write that
@@ -59,13 +55,12 @@ pub fn deny_reason(command: &str) -> Option<String> {
     None
 }
 
-/// Detect `neomind dashboard snapshot … --out <path>` (also `-o` / `--out=<path>`),
-/// checking each `;` / `&&` / `||` / `|` segment of the command separately.
-fn snapshot_out_write(lower: &str) -> Option<String> {
-    // Global flags that take a separate value, so their value is not mistaken for the verb.
+fn neomind_tokens_after_global_flags<'a>(tokens: &'a [&'a str], start: usize) -> Vec<&'a str> {
     const GLOBAL_VALUE_FLAGS: &[&str] = &[
         "--format",
         "-f",
+        "--model",
+        "-m",
         "--api-base",
         "--api-url",
         "--api-key",
@@ -73,32 +68,77 @@ fn snapshot_out_write(lower: &str) -> Option<String> {
         "--data-dir",
         "--timeout",
     ];
-    // `&&` yields an empty middle segment, which simply never matches.
-    for segment in lower.split([';', '&', '|', '\n']) {
-        let tokens: Vec<&str> = segment.split_whitespace().collect();
-        let Some(start) = tokens
-            .iter()
-            .position(|t| t.trim_matches(|c| c == '"' || c == '\'') == "neomind")
-        else {
-            continue;
-        };
-        // Skip global flags, then require the verb `dashboard snapshot` — so a
-        // dashboard *named* "snapshot" later in another verb never matches.
-        let mut i = start + 1;
-        while i < tokens.len() && tokens[i].starts_with('-') {
-            let flag = tokens[i].split('=').next().unwrap_or(tokens[i]);
+    let mut i = start + 1;
+    let mut positionals = Vec::new();
+    while i < tokens.len() {
+        let tok = tokens[i].trim_matches(|c| c == '"' || c == '\'');
+        if tok == "--" {
+            positionals.extend(
+                tokens[i + 1..]
+                    .iter()
+                    .map(|t| t.trim_matches(|c| c == '"' || c == '\'')),
+            );
+            break;
+        }
+        if tok.starts_with('-') && positionals.len() < 2 {
+            let flag = tok.split('=').next().unwrap_or(tok);
             i += 1;
-            if !tokens[i - 1].contains('=') && GLOBAL_VALUE_FLAGS.contains(&flag) {
+            if !tok.contains('=') && GLOBAL_VALUE_FLAGS.contains(&flag) && i < tokens.len() {
                 i += 1;
             }
-        }
-        if !(tokens.get(i) == Some(&"dashboard") && tokens.get(i + 1) == Some(&"snapshot")) {
             continue;
         }
-        if tokens[i + 2..]
-            .iter()
-            .any(|t| *t == "--out" || *t == "-o" || t.starts_with("--out="))
+        positionals.push(tok);
+        i += 1;
+    }
+    positionals
+}
+
+fn destructive_neomind_cli(lower: &str) -> bool {
+    for segment in lower.split([';', '&', '|', '\n']) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(start) = tokens.iter().position(|t| {
+            let unquoted = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
+            unquoted.rsplit('/').next().unwrap_or(unquoted) == "neomind"
+        }) else {
+            continue;
+        };
+        let pos = neomind_tokens_after_global_flags(&tokens, start);
+        if pos.len() >= 2 && pos[0] == "system" && pos[1] == "reset" {
+            return true;
+        }
+        if pos.len() >= 2
+            && matches!(pos[0], "agent" | "device" | "rule")
+            && pos[1] == "delete"
+            && pos.iter().skip(2).any(|t| *t == "--all")
         {
+            return true;
+        }
+    }
+    false
+}
+
+/// Detect `neomind dashboard snapshot … --out <path>` (also `-o` / `-o/path` / `--out=<path>`),
+/// checking each `;` / `&&` / `||` / `|` segment of the command separately.
+fn snapshot_out_write(lower: &str) -> Option<String> {
+    for segment in lower.split([';', '&', '|', '\n']) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(start) = tokens.iter().position(|t| {
+            let unquoted = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
+            unquoted.rsplit('/').next().unwrap_or(unquoted) == "neomind"
+        }) else {
+            continue;
+        };
+        let pos = neomind_tokens_after_global_flags(&tokens, start);
+        if !(pos.first() == Some(&"dashboard") && pos.get(1) == Some(&"snapshot")) {
+            continue;
+        }
+        if pos[2..].iter().any(|t| {
+            *t == "--out"
+                || *t == "-o"
+                || (t.starts_with("-o") && t.len() > 2 && !t.starts_with("--"))
+                || t.starts_with("--out=")
+        }) {
             return Some(
                 "dashboard snapshot --out is not available to the agent — omit --out (the image is saved under the data images directory and returned as `path` / `image_url`); `cp` that path instead".into(),
             );
@@ -107,47 +147,11 @@ fn snapshot_out_write(lower: &str) -> Option<String> {
     None
 }
 
-/// Detect `rm -rf`-style commands targeting a catastrophic path. Precise so
-/// that legitimate targeted cleanup (`rm -rf data/old`, `rm -rf /tmp/x`) is
-/// allowed: only root `/`, `/*`, home, and system directories are blocked.
+/// Detect `rm -rf`-style commands targeting a catastrophic path per shell segment.
 fn catastrophic_rm(lower: &str) -> Option<String> {
-    let tokens: Vec<&str> = lower.split_whitespace().collect();
-    // Locate `rm` (possibly preceded by sudo / a path like /bin/rm).
-    let rm_idx = tokens
-        .iter()
-        .position(|t| *t == "rm" || t.ends_with("/rm"))?;
-    let args = &tokens[rm_idx + 1..];
-
-    let mut recursive = false;
-    let mut force = false;
-    let mut targets: Vec<&str> = Vec::new();
-    for &a in args {
-        if a == "--recursive" {
-            recursive = true;
-        } else if a == "--force" {
-            force = true;
-        } else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
-            for c in a[1..].chars() {
-                match c {
-                    'r' | 'R' => recursive = true,
-                    'f' | 'F' => force = true,
-                    _ => {}
-                }
-            }
-        } else {
-            targets.push(a);
-        }
-    }
-    if !(recursive && force) {
-        return None;
-    }
-
-    // Note: /var, /opt, /srv are intentionally EXCLUDED — agents legitimately
-    // clean app data/logs there (e.g. `rm -rf /var/log/neomind/old`). Only
-    // unambiguously system-critical roots are blocked.
     const SYS_ROOTS: &[&str] = &[
-        "/", "/*", "~", "$home", "/home", "/usr", "/etc", "/boot", "/sys", "/proc", "/lib", "/bin",
-        "/sbin", "/root",
+        "/", "/*", "~", "$home", "${home}", "/home", "/users", "/usr", "/etc", "/boot", "/sys",
+        "/proc", "/lib", "/bin", "/sbin", "/root",
     ];
     let dangerous = |t: &str| -> bool {
         let t = t.trim_matches(|c| c == '"' || c == '\'');
@@ -160,11 +164,40 @@ fn catastrophic_rm(lower: &str) -> Option<String> {
             t.starts_with(prefix.as_str())
         })
     };
-    if targets.iter().any(|&t| dangerous(t)) {
-        Some("rm -rf of a system-critical path".into())
-    } else {
-        None
+
+    for segment in lower.split([';', '&', '|', '\n']) {
+        let tokens: Vec<&str> = segment.split_whitespace().collect();
+        let Some(rm_idx) = tokens.iter().position(|t| {
+            let u = t.trim_matches(|c| c == '"' || c == '\'' || c == '(');
+            u == "rm" || u.ends_with("/rm")
+        }) else {
+            continue;
+        };
+        let mut recursive = false;
+        let mut force = false;
+        let mut targets: Vec<&str> = Vec::new();
+        for &a in &tokens[rm_idx + 1..] {
+            if a == "--recursive" {
+                recursive = true;
+            } else if a == "--force" {
+                force = true;
+            } else if a.starts_with('-') && a.len() > 1 && !a.starts_with("--") {
+                for c in a[1..].chars() {
+                    match c {
+                        'r' | 'R' => recursive = true,
+                        'f' | 'F' => force = true,
+                        _ => {}
+                    }
+                }
+            } else {
+                targets.push(a);
+            }
+        }
+        if recursive && force && targets.iter().any(|&t| dangerous(t)) {
+            return Some("rm -rf of a system-critical path".into());
+        }
     }
+    None
 }
 
 #[cfg(test)]
@@ -182,14 +215,18 @@ mod tests {
     fn denies_rm_rf_home_and_system_dirs() {
         assert!(deny_reason("rm -rf ~").is_some());
         assert!(deny_reason("rm -rf $HOME").is_some());
+        assert!(deny_reason("rm -rf ${HOME}").is_some());
         assert!(deny_reason("rm -rf /home").is_some());
+        assert!(deny_reason("rm -rf /Users").is_some());
         assert!(deny_reason("rm -rf /usr/local").is_some());
+        assert!(deny_reason("echo ok;rm -rf /").is_some());
     }
 
     #[test]
     fn allows_targeted_rm_rf() {
         // Specific subpaths are legitimate agent cleanup, NOT catastrophic.
         assert!(deny_reason("rm -rf /tmp/old-cache").is_none());
+        assert!(deny_reason("rm -rf /tmp/old; ls /etc/hosts").is_none());
         assert!(deny_reason("rm -rf data/old/sessions").is_none());
         assert!(deny_reason("rm /tmp/file.bin").is_none()); // no -rf anyway
     }
@@ -222,6 +259,8 @@ mod tests {
     fn denies_destructive_neomind_cli() {
         assert!(deny_reason("neomind agent delete --all").is_some());
         assert!(deny_reason("neomind device delete --all").is_some());
+        assert!(deny_reason("neomind --json device delete --all").is_some());
+        assert!(deny_reason("/usr/local/bin/neomind -m qwen system reset").is_some());
         assert!(deny_reason("neomind system reset").is_some());
     }
 
@@ -230,6 +269,10 @@ mod tests {
         assert!(deny_reason("neomind dashboard snapshot dash-1 --out /tmp/board.png").is_some());
         assert!(deny_reason("neomind dashboard snapshot dash-1 --out=/etc/cron.d/x").is_some());
         assert!(deny_reason("neomind dashboard snapshot \"My Board\" -o board.png").is_some());
+        assert!(deny_reason("neomind dashboard snapshot d1 -o/tmp/board.png").is_some());
+        assert!(
+            deny_reason("/usr/local/bin/neomind -m x dashboard snapshot d1 --out a.png").is_some()
+        );
         assert!(deny_reason("neomind --format json dashboard snapshot d1 --out a.png").is_some());
         assert!(
             deny_reason("neomind dashboard list && neomind dashboard snapshot d1 --out a.png")

@@ -314,7 +314,10 @@ impl VisionTool {
     /// vision's resize-on-input behavior via `process_image_bytes`. The free
     /// function returns raw bytes; vision base64-encodes (after optional
     /// Lanczos3 downscale per `config.max_image_dim`) for VLM dispatch.
-    async fn resolve_image(&self, image: &str) -> Result<(String, String, Option<(u32, u32)>)> {
+    async fn resolve_image(
+        &self,
+        image: &str,
+    ) -> Result<(String, String, Option<(u32, u32)>, Option<(u32, u32)>)> {
         let (bytes, mime): (Vec<u8>, String) =
             resolve_image(image, &self.http_client, MAX_IMAGE_SIZE)
                 .await
@@ -323,12 +326,12 @@ impl VisionTool {
     }
 
     /// Process raw image bytes: optionally resize to `max_image_dim`, extract
-    /// pixel dimensions from raw bytes, then base64-encode. Runs on `spawn_blocking`.
+    /// original and dispatched pixel dimensions, then base64-encode. Runs on `spawn_blocking`.
     async fn process_image_bytes(
         &self,
         bytes: Vec<u8>,
         detected_mime: &str,
-    ) -> (String, String, Option<(u32, u32)>) {
+    ) -> (String, String, Option<(u32, u32)>, Option<(u32, u32)>) {
         let max_dim = self.config.max_image_dim;
         let mime_owned = detected_mime.to_string();
         match tokio::task::spawn_blocking(move || {
@@ -337,15 +340,15 @@ impl VisionTool {
                 .ok()
                 .and_then(|r| r.into_dimensions().ok());
             let (final_bytes, mime) = resize_image_if_needed(bytes, &mime_owned, max_dim);
-            let dims = orig_dims.or_else(|| {
-                image::ImageReader::new(std::io::Cursor::new(&final_bytes))
-                    .with_guessed_format()
-                    .ok()
-                    .and_then(|r| r.into_dimensions().ok())
-            });
+            let sent_dims = image::ImageReader::new(std::io::Cursor::new(&final_bytes))
+                .with_guessed_format()
+                .ok()
+                .and_then(|r| r.into_dimensions().ok())
+                .or(orig_dims);
+            let dims = orig_dims.or(sent_dims);
             let b64 =
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &final_bytes);
-            (b64, mime, dims)
+            (b64, mime, dims, sent_dims)
         })
         .await
         {
@@ -355,7 +358,7 @@ impl VisionTool {
                 // Bytes were moved into the closure and are unrecoverable on panic.
                 // Return an explicit empty result so the caller surfaces a VLM error
                 // rather than silently sending corrupt data.
-                (String::new(), detected_mime.to_string(), None)
+                (String::new(), detected_mime.to_string(), None, None)
             }
         }
     }
@@ -499,7 +502,7 @@ impl Tool for VisionTool {
 
         tracing::info!(image_len = image.len(), "Vision tool: resolving image");
 
-        let (data, mime, dims) = self.resolve_image(image).await?;
+        let (data, mime, dims, sent_dims) = self.resolve_image(image).await?;
         let localize = wants_localization(prompt, locate);
         let vlm_prompt = if localize {
             if let Some((w, h)) = dims {
@@ -528,7 +531,8 @@ impl Tool for VisionTool {
             payload["height"] = serde_json::json!(h);
             if localize {
                 payload["coordinate_space"] = serde_json::json!(format!("0..{w} x 0..{h} pixels"));
-                let boxes = extract_detected_boxes(&analysis, w, h);
+                let (sw, sh) = sent_dims.unwrap_or((w, h));
+                let boxes = extract_detected_boxes_scaled(&analysis, w, h, sw, sh);
                 if !boxes.is_empty() {
                     payload["boxes"] = Value::Array(boxes);
                 }
@@ -594,6 +598,17 @@ fn norm1000_to_pixel_box(
     } else {
         (xmax, xmin)
     };
+    if img_w == 0
+        || img_h == 0
+        || x2 <= x1
+        || y2 <= y1
+        || x1 >= 1000.0
+        || y1 >= 1000.0
+        || x2 <= 0.0
+        || y2 <= 0.0
+    {
+        return None;
+    }
     let x1 = x1.clamp(0.0, 1000.0);
     let x2 = x2.clamp(0.0, 1000.0);
     let y1 = y1.clamp(0.0, 1000.0);
@@ -602,13 +617,13 @@ fn norm1000_to_pixel_box(
     let py = ((y1 * img_h as f64) / 1000.0).round() as u32;
     let px2 = ((x2 * img_w as f64) / 1000.0).round() as u32;
     let py2 = ((y2 * img_h as f64) / 1000.0).round() as u32;
-    let px = px.min(img_w.saturating_sub(1));
-    let py = py.min(img_h.saturating_sub(1));
-    let pw = px2.saturating_sub(px).min(img_w - px);
-    let ph = py2.saturating_sub(py).min(img_h - py);
-    if pw == 0 || ph == 0 {
+    let px2 = px2.min(img_w);
+    let py2 = py2.min(img_h);
+    if px >= img_w || py >= img_h || px2 <= px || py2 <= py {
         return None;
     }
+    let pw = px2 - px;
+    let ph = py2 - py;
     Some(serde_json::json!({
         "label": label,
         "x": px,
@@ -633,16 +648,27 @@ fn clamp_pixel_box(
         || !y.is_finite()
         || !w.is_finite()
         || !h.is_finite()
+        || w <= 0.0
+        || h <= 0.0
     {
         return None;
     }
-    let px = (x.max(0.0).round() as u32).min(img_w.saturating_sub(1));
-    let py = (y.max(0.0).round() as u32).min(img_h.saturating_sub(1));
-    let pw = (w.max(0.0).round() as u32).min(img_w - px);
-    let ph = (h.max(0.0).round() as u32).min(img_h - py);
-    if pw == 0 || ph == 0 {
+    let x1 = x.max(0.0);
+    let y1 = y.max(0.0);
+    let x2 = (x + w).min(img_w as f64);
+    let y2 = (y + h).min(img_h as f64);
+    if x1 >= img_w as f64 || y1 >= img_h as f64 || x2 <= x1 || y2 <= y1 {
         return None;
     }
+    let px = (x1.round() as u32).min(img_w);
+    let py = (y1.round() as u32).min(img_h);
+    let px2 = (x2.round() as u32).min(img_w);
+    let py2 = (y2.round() as u32).min(img_h);
+    if px >= img_w || py >= img_h || px2 <= px || py2 <= py {
+        return None;
+    }
+    let pw = px2 - px;
+    let ph = py2 - py;
     Some(serde_json::json!({
         "label": label,
         "x": px,
@@ -699,7 +725,18 @@ fn find_json_boxes_array(text: &str) -> Option<Vec<Value>> {
 
 /// Extract normalized `0..1000` or pixel bounding boxes from a VLM response and
 /// convert them into pixel `{label, x, y, width, height}` entries ready for `image_edit`.
+#[allow(dead_code)]
 pub(crate) fn extract_detected_boxes(analysis: &str, img_w: u32, img_h: u32) -> Vec<Value> {
+    extract_detected_boxes_scaled(analysis, img_w, img_h, img_w, img_h)
+}
+
+pub(crate) fn extract_detected_boxes_scaled(
+    analysis: &str,
+    img_w: u32,
+    img_h: u32,
+    sent_w: u32,
+    sent_h: u32,
+) -> Vec<Value> {
     if img_w == 0 || img_h == 0 || analysis.trim().is_empty() {
         return Vec::new();
     }
@@ -707,7 +744,8 @@ pub(crate) fn extract_detected_boxes(analysis: &str, img_w: u32, img_h: u32) -> 
 
     // 1. Structured JSON `{"boxes": [...]}` (box_1000 / box_2d or pixel x/y/width/height).
     if let Some(arr) = find_json_boxes_array(analysis) {
-        for item in arr {
+        let mut raw_pixel_boxes: Vec<(&str, f64, f64, f64, f64)> = Vec::new();
+        for item in &arr {
             let Some(obj) = item.as_object() else {
                 continue;
             };
@@ -742,7 +780,27 @@ pub(crate) fn extract_detected_boxes(analysis: &str, img_w: u32, img_h: u32) -> 
                 obj.get("width").and_then(Value::as_f64),
                 obj.get("height").and_then(Value::as_f64),
             ) {
-                if let Some(b) = clamp_pixel_box(label, x, y, w, h, img_w, img_h) {
+                raw_pixel_boxes.push((label, x, y, w, h));
+            }
+        }
+        if !raw_pixel_boxes.is_empty() {
+            let was_downscaled = sent_w > 0 && sent_h > 0 && (sent_w < img_w || sent_h < img_h);
+            let all_within_sent = was_downscaled
+                && raw_pixel_boxes.iter().all(|&(_, x, y, w, h)| {
+                    x >= 0.0
+                        && y >= 0.0
+                        && x + w <= sent_w as f64 + 1.0
+                        && y + h <= sent_h as f64 + 1.0
+                });
+            let (sx, sy) = if all_within_sent {
+                (img_w as f64 / sent_w as f64, img_h as f64 / sent_h as f64)
+            } else {
+                (1.0, 1.0)
+            };
+            for (label, x, y, w, h) in raw_pixel_boxes {
+                if let Some(b) =
+                    clamp_pixel_box(label, x * sx, y * sy, w * sx, h * sy, img_w, img_h)
+                {
                     out.push(b);
                 }
             }
@@ -1385,5 +1443,35 @@ mod candidate_tests {
         assert_eq!(out.data["boxes"][0]["y"], serde_json::json!(0));
         assert_eq!(out.data["boxes"][0]["width"], serde_json::json!(50));
         assert_eq!(out.data["boxes"][0]["height"], serde_json::json!(30));
+
+        // Out-of-bounds, zero-area, and negative-offset clamping regressions.
+        assert!(
+            extract_detected_boxes(
+                r#"{"boxes":[{"box_1000":[1000,1000,1000,1000]},{"box_1000":[1200,1200,1500,1500]},{"x":600,"y":600,"width":20,"height":20}]}"#,
+                534,
+                536,
+            )
+            .is_empty(),
+            "out-of-bounds / zero-area boxes must never fabricate phantom 1x1 boxes"
+        );
+        let neg_clip = extract_detected_boxes(
+            r#"{"boxes":[{"label":"left","x":-50,"y":10,"width":100,"height":40}]}"#,
+            200,
+            200,
+        );
+        assert_eq!(neg_clip.len(), 1);
+        assert_eq!(neg_clip[0]["x"], serde_json::json!(0));
+        assert_eq!(neg_clip[0]["width"], serde_json::json!(50));
+
+        // Downscaled pixel coordinates are rescaled back to original image dimensions.
+        let scaled = extract_detected_boxes_scaled(
+            r#"{"boxes":[{"label":"crane","x":100,"y":50,"width":200,"height":100}]}"#,
+            3000,
+            2000,
+            1280,
+            853,
+        );
+        assert_eq!(scaled.len(), 1);
+        assert!(scaled[0]["width"].as_u64().unwrap() > 400);
     }
 }

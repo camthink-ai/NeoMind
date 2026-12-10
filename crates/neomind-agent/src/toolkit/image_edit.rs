@@ -73,13 +73,14 @@ fn parse_color(s: &str) -> Option<image::Rgba<u8>> {
     if let Some(hex) = s.strip_prefix('#') {
         return as_hex(hex);
     }
-    if !(s.starts_with("rgb(") || s.starts_with("rgba(")) {
+    let lower = s.to_ascii_lowercase();
+    if !(lower.starts_with("rgb(") || lower.starts_with("rgba(")) {
         return as_hex(s);
     }
-    let inner = s
+    let inner = lower
         .strip_prefix("rgba(")
         .and_then(|x| x.strip_suffix(')'))
-        .or_else(|| s.strip_prefix("rgb(").and_then(|x| x.strip_suffix(')')))?;
+        .or_else(|| lower.strip_prefix("rgb(").and_then(|x| x.strip_suffix(')')))?;
     let parts: Vec<&str> = inner.split(',').map(str::trim).collect();
     if parts.len() != 3 && parts.len() != 4 {
         return None;
@@ -448,6 +449,7 @@ impl ImageEditTool {
         // env vars apply (corporate proxy support, matches vision.rs behavior).
         let http_client = reqwest::Client::builder()
             .timeout(timeouts::DEFAULT)
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .expect("reqwest client for image_edit");
         Self {
@@ -632,8 +634,26 @@ impl Tool for ImageEditTool {
             "status": "success",
         });
         let source_trimmed = params.image.trim();
-        if !source_trimmed.starts_with("data:") && source_trimmed.len() <= 256 {
-            resp["source_image"] = serde_json::Value::String(source_trimmed.to_string());
+        let src_low = source_trimmed.to_ascii_lowercase();
+        let is_inline_data = src_low.starts_with("data:")
+            || src_low.starts_with("image/")
+            || crate::image_utils::looks_like_raw_base64(source_trimmed);
+        if !source_trimmed.is_empty() && !is_inline_data && source_trimmed.len() <= 256 {
+            let safe_source = if src_low.starts_with("http://") || src_low.starts_with("https://") {
+                reqwest::Url::parse(source_trimmed)
+                    .ok()
+                    .map(|mut parsed| {
+                        let _ = parsed.set_username("");
+                        let _ = parsed.set_password(None);
+                        parsed.set_query(None);
+                        parsed.set_fragment(None);
+                        parsed.to_string()
+                    })
+                    .unwrap_or_else(|| source_trimmed.to_string())
+            } else {
+                source_trimmed.to_string()
+            };
+            resp["source_image"] = serde_json::Value::String(safe_source);
         }
         if !warnings.is_empty() {
             resp["warnings"] = Value::Array(warnings.into_iter().map(Value::String).collect());
@@ -3299,6 +3319,11 @@ mod color_tests {
                 .unwrap_or(0)
                 > 0
         );
+
+        // Case-insensitive RGB/RGBA parses cleanly.
+        assert!(parse_color("RGB(10, 20, 30)").is_some());
+        assert!(parse_color("RGBA(10, 20, 30, 0.5)").is_some());
+
         let _ = std::fs::remove_dir_all(&test_root);
     }
 }

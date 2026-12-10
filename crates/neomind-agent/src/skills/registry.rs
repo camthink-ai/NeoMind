@@ -241,7 +241,11 @@ impl SkillRegistry {
             return Err(invalid_skill_id_message(&skill.metadata.id));
         }
 
-        if let Some(existing) = self.skills.get(&skill.metadata.id) {
+        if let Some((_, existing)) = self
+            .skills
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(&skill.metadata.id))
+        {
             let kind = if existing.metadata.origin == SkillOrigin::Builtin {
                 "a builtin skill (read-only)"
             } else {

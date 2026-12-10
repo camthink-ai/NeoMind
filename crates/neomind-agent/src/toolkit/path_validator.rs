@@ -99,14 +99,27 @@ impl PathValidator {
         dirs
     }
 
-    /// Resolve and validate a file path — must resolve under one of the allowed directories.
-    ///
-    /// Security checks:
-    /// 1. No `..` path components (prevents traversal)
-    /// 2. No binary file extensions (.so, .dll, .exe, .sys)
-    /// 3. No forbidden filenames (.env, .env.*)
-    /// 4. Path must be under an allowed directory (canonicalized or string prefix for new files)
+    /// Resolve and validate a workspace write/edit path — must resolve under
+    /// one of the allowed directories and rejects binary image extensions.
     pub fn resolve_path(&self, path_str: &str) -> Result<PathBuf> {
+        self.resolve_workspace_path_inner(path_str, true)
+    }
+
+    /// Resolve and validate a workspace file path for read-only preview/download
+    /// under allowed directories (`data_dir` + `NEOMIND_ALLOWED_WRITE_DIRS`).
+    ///
+    /// Unlike [`Self::resolve_path`], permits reading existing workspace image files
+    /// while still enforcing traversal, symlink escape, memory-dir, binary, and
+    /// sensitive filename checks on both lexical and canonical paths.
+    pub fn resolve_workspace_read_path(&self, path_str: &str) -> Result<PathBuf> {
+        self.resolve_workspace_path_inner(path_str, false)
+    }
+
+    fn resolve_workspace_path_inner(
+        &self,
+        path_str: &str,
+        reject_image_writes: bool,
+    ) -> Result<PathBuf> {
         let trimmed = path_str.trim();
         if trimmed.is_empty() {
             return Err(ToolError::InvalidArguments("Path cannot be empty".into()));
@@ -135,36 +148,7 @@ impl PathValidator {
             path
         };
 
-        // Check forbidden binary and image extensions (case-insensitive)
-        if let Some(ext) = resolved.extension().and_then(|e| e.to_str()) {
-            let ext_lower = ext.to_lowercase();
-            if FORBIDDEN_BINARY_EXTENSIONS.contains(&ext_lower.as_str()) {
-                return Err(ToolError::PermissionDenied(format!(
-                    "Writing binary .{} files is not allowed",
-                    ext
-                )));
-            }
-            if FORBIDDEN_WRITE_IMAGE_EXTENSIONS.contains(&ext_lower.as_str()) {
-                return Err(ToolError::InvalidArguments(format!(
-                    "file_write is for text files only and cannot write binary image '.{}' files. Use `image_edit` to create or modify images.",
-                    ext
-                )));
-            }
-        }
-
-        // Check forbidden names (.env, .env.* variants, and internal secrets)
-        if let Some(name) = resolved.file_name().and_then(|n| n.to_str()) {
-            let name_lower = name.to_ascii_lowercase();
-            if FORBIDDEN_NAMES.contains(&name_lower.as_str())
-                || name_lower.starts_with(".env.")
-                || FORBIDDEN_INTERNAL_SECRET_NAMES.contains(&name_lower.as_str())
-            {
-                return Err(ToolError::PermissionDenied(format!(
-                    "Writing '{}' is not allowed",
-                    name
-                )));
-            }
-        }
+        Self::check_workspace_path_rules(&resolved, reject_image_writes)?;
 
         // Verify path is under one of the allowed directories
         if !self.is_path_allowed(&resolved) {
@@ -180,9 +164,52 @@ impl PathValidator {
             )));
         }
 
+        // Re-check forbidden extensions and sensitive filenames on the canonical
+        // target so an in-sandbox symlink (`note.txt -> .jwt_secret`) cannot
+        // leak or overwrite restricted files.
+        if let Some(canon) = Self::canonicalize_with_nonexistent_tail(&resolved) {
+            if canon != resolved {
+                Self::check_workspace_path_rules(&canon, reject_image_writes)?;
+            }
+        }
+
         self.reject_if_in_memory_dir(&resolved, path_str)?;
 
         Ok(resolved)
+    }
+
+    fn check_workspace_path_rules(candidate: &Path, reject_image_writes: bool) -> Result<()> {
+        if let Some(ext) = candidate.extension().and_then(|e| e.to_str()) {
+            let ext_lower = ext.to_lowercase();
+            if FORBIDDEN_BINARY_EXTENSIONS.contains(&ext_lower.as_str()) {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Writing binary .{} files is not allowed",
+                    ext
+                )));
+            }
+            if reject_image_writes && FORBIDDEN_WRITE_IMAGE_EXTENSIONS.contains(&ext_lower.as_str())
+            {
+                return Err(ToolError::InvalidArguments(format!(
+                    "file_write is for text files only and cannot write binary image '.{}' files. Use `image_edit` to create or modify images.",
+                    ext
+                )));
+            }
+        }
+
+        if let Some(name) = candidate.file_name().and_then(|n| n.to_str()) {
+            let name_lower = name.to_ascii_lowercase();
+            if FORBIDDEN_NAMES.contains(&name_lower.as_str())
+                || name_lower.starts_with(".env.")
+                || FORBIDDEN_INTERNAL_SECRET_NAMES.contains(&name_lower.as_str())
+            {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Writing '{}' is not allowed",
+                    name
+                )));
+            }
+        }
+
+        Ok(())
     }
 
     /// Resolve and validate a path for `file_read` under open host-read policy
@@ -420,7 +447,10 @@ impl PathValidator {
         if comps.windows(2).any(|w| {
             matches!(
                 (w[0].as_str(), w[1].as_str()),
-                (".aws", "credentials") | (".kube", "config") | (".docker", "config.json")
+                (".aws", "credentials")
+                    | (".kube", "config")
+                    | (".docker", "config.json")
+                    | ("neomind", "api_key")
             )
         }) {
             return Err(ToolError::PermissionDenied(format!(
@@ -434,6 +464,19 @@ impl PathValidator {
                 [first, second, ..] if first == "private" && second == "etc" => &comps[1..],
                 other => other,
             };
+            if matches!(
+                norm_comps,
+                [etc, ssh, target]
+                    if etc == "etc"
+                        && ssh == "ssh"
+                        && target.starts_with("ssh_host_")
+                        && target.ends_with("_key")
+            ) {
+                return Err(ToolError::PermissionDenied(format!(
+                    "Reading SSH host key '{}' is not allowed",
+                    display_path
+                )));
+            }
             if matches!(
                 norm_comps,
                 [etc, target]
@@ -958,6 +1001,45 @@ mod tests {
             assert!(
                 err.to_string().contains("image_edit"),
                 "error for {name} must point to image_edit: {err}"
+            );
+        }
+    }
+
+    #[test]
+    fn blocks_api_key_host_ssh_keys_and_in_sandbox_secret_symlinks() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path().to_path_buf();
+        let v = PathValidator::new(data.clone());
+
+        assert!(v
+            .resolve_read_path("/home/u/.config/neomind/api_key")
+            .is_err());
+        assert!(v
+            .resolve_read_path("/Users/u/Library/Application Support/neomind/api_key")
+            .is_err());
+        assert!(v
+            .resolve_read_path("/etc/ssh/ssh_host_ed25519_key")
+            .is_err());
+        assert!(v
+            .resolve_read_path("/etc/ssh/ssh_host_ed25519_key.pub")
+            .is_ok());
+
+        // Workspace preview allows existing images while rejecting writes to them.
+        assert!(v.resolve_workspace_read_path("preview.png").is_ok());
+        assert!(v.resolve_path("preview.png").is_err());
+
+        #[cfg(unix)]
+        {
+            std::fs::write(data.join(".jwt_secret"), "secret").unwrap();
+            let link = data.join("note.txt");
+            std::os::unix::fs::symlink(data.join(".jwt_secret"), &link).unwrap();
+            assert!(
+                v.resolve_path("note.txt").is_err(),
+                "in-sandbox symlink to .jwt_secret must be blocked on write/edit"
+            );
+            assert!(
+                v.resolve_workspace_read_path("note.txt").is_err(),
+                "in-sandbox symlink to .jwt_secret must be blocked on workspace preview"
             );
         }
     }

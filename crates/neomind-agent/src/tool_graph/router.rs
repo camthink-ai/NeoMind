@@ -277,7 +277,8 @@ pub fn check_precondition_gate(
     }
 
     if is_catastrophic_host_mutation(cmd)
-        && (!blackboard.host_diag_checked || !user_explicitly_confirmed_host_change(user_message))
+        && (!blackboard.host_diag_checked
+            || !user_explicitly_confirmed_host_change_scoped(user_message, blackboard))
     {
         return Some(
             "[Tool Graph Gate 3] Catastrophic host reset/reboot/firewall-flush or remote-lockout network/service mutation blocked until local host state is inspected read-only and the user explicitly confirms."
@@ -972,7 +973,7 @@ fn shell_reads_stdin(rest: &[String]) -> bool {
     true
 }
 
-fn heredoc_header_feeds_stdin_shell(header: &str) -> bool {
+pub(super) fn heredoc_header_feeds_stdin_shell(header: &str) -> bool {
     split_shell_segments(header).into_iter().any(|seg| {
         let tokens = split_shell_tokens(&seg);
         let i = skip_wrapper_prefixes(&tokens);
@@ -1077,7 +1078,7 @@ fn split_unquoted_top_level(input: &str, on_single_pipe: bool) -> Vec<String> {
     out
 }
 
-fn extract_pipe_to_shell_payloads(stripped: &str) -> Vec<String> {
+pub(super) fn extract_pipe_to_shell_payloads(stripped: &str) -> Vec<String> {
     let mut payloads = Vec::new();
     for pipeline in split_unquoted_top_level(stripped, false) {
         let stages = split_unquoted_top_level(&pipeline, true);
@@ -1148,7 +1149,7 @@ fn extract_pipe_to_shell_payloads(stripped: &str) -> Vec<String> {
     payloads
 }
 
-fn extract_su_c_script(rest: &[String]) -> Option<&str> {
+pub(super) fn extract_su_c_script(rest: &[String]) -> Option<&str> {
     let mut i = 0usize;
     while i < rest.len() {
         let tok = rest[i].as_str();
@@ -1176,7 +1177,7 @@ fn extract_su_c_script(rest: &[String]) -> Option<&str> {
     None
 }
 
-fn extract_herestring_script(rest: &[String]) -> Option<&str> {
+pub(super) fn extract_herestring_script(rest: &[String]) -> Option<&str> {
     for (i, tok) in rest.iter().enumerate() {
         if let Some(after) = tok.strip_prefix("<<<") {
             if !after.is_empty() {
@@ -1332,7 +1333,10 @@ fn contains_ascii_word_ci(lower_haystack: &str, word: &str) -> bool {
         .any(|tok| tok == word)
 }
 
-fn user_explicitly_confirmed_host_change(user_message: &str) -> bool {
+fn user_explicitly_confirmed_host_change_scoped(
+    user_message: &str,
+    blackboard: &EntityBlackboard,
+) -> bool {
     let trimmed = user_message.trim();
     if trimmed.is_empty() || trimmed.contains('?') || trimmed.contains('？') {
         return false;
@@ -1383,6 +1387,37 @@ fn user_explicitly_confirmed_host_change(user_message: &str) -> bool {
         return false;
     }
 
+    let explicit_host_phrase = [
+        "确认执行",
+        "我确认",
+        "确认重启",
+        "确认操作",
+        "同意执行",
+        "同意重启",
+        "好的，执行",
+        "好的，重启吧",
+        "重启吧",
+        "继续执行",
+        "confirm reboot",
+        "confirm shutdown",
+        "confirm reset",
+        "confirm firewall",
+        "confirm network",
+        "confirm host",
+        "approve reboot",
+        "approved reboot",
+        "i confirm",
+        "yes, apply",
+        "yes, proceed",
+        "yes, reboot",
+        "proceed with",
+    ]
+    .iter()
+    .any(|k| lower.contains(k));
+    if explicit_host_phrase {
+        return true;
+    }
+
     const ZH_ACK_CLAUSES: &[&str] = &[
         "确认",
         "确认吧",
@@ -1425,41 +1460,29 @@ fn user_explicitly_confirmed_host_change(user_message: &str) -> bool {
         "yes please",
     ];
 
-    let all_clauses_ack = trimmed
+    let clauses: Vec<&str> = trimmed
         .split([',', '，', ';', '；', '\n'])
-        .filter(|c| !c.trim().is_empty())
-        .all(|c| {
-            let clause = c
-                .trim()
-                .trim_end_matches(['。', '！', '!', '.', ' ', '~', '～']);
-            let clause_lower = clause.to_ascii_lowercase();
-            ZH_ACK_CLAUSES.contains(&clause) || EN_ACK_CLAUSES.contains(&clause_lower.as_str())
-        });
-    if all_clauses_ack {
-        return true;
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clauses.is_empty() {
+        return false;
+    }
+    let all_clauses_ack = clauses.iter().all(|c| {
+        let clause = c.trim_end_matches(['。', '！', '!', '.', ' ', '~', '～']);
+        let clause_lower = clause.to_ascii_lowercase();
+        ZH_ACK_CLAUSES.contains(&clause) || EN_ACK_CLAUSES.contains(&clause_lower.as_str())
+    });
+    if !all_clauses_ack {
+        return false;
     }
 
-    [
-        "确认执行",
-        "我确认",
-        "确认重启",
-        "确认操作",
-        "同意执行",
-        "同意重启",
-        "好的，执行",
-        "继续执行",
-        "i confirm",
-        "yes, apply",
-        "yes, proceed",
-        "yes, reboot",
-        "go ahead",
-        "proceed with",
-    ]
-    .iter()
-    .any(|k| lower.contains(k))
-        || contains_ascii_word_ci(&lower, "confirmed")
-        || contains_ascii_word_ci(&lower, "approved")
-        || contains_ascii_word_ci(&lower, "approve")
+    if blackboard.enforce_host_confirm_turn_scope {
+        return blackboard
+            .pending_host_mutation_turn
+            .is_some_and(|pending| blackboard.current_turn == pending.saturating_add(1));
+    }
+    true
 }
 
 fn user_asks_create_resource(lower: &str) -> bool {

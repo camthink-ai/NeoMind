@@ -316,8 +316,24 @@ impl ShellTool {
         }
     }
 
+    fn resolve_raw_images_dir() -> std::path::PathBuf {
+        std::env::var_os("NEOMIND_IMAGES_DIR")
+            .filter(|s| !s.is_empty())
+            .map(std::path::PathBuf::from)
+            .map(|p| {
+                if p.is_absolute() {
+                    p
+                } else {
+                    std::env::current_dir()
+                        .unwrap_or_else(|_| std::path::PathBuf::from("."))
+                        .join(p)
+                }
+            })
+            .unwrap_or_else(|| Self::resolve_abs_data_dir().join("images"))
+    }
+
     fn resolve_images_dir() -> std::path::PathBuf {
-        let dir = Self::resolve_abs_data_dir().join("images");
+        let dir = Self::resolve_raw_images_dir();
         let _ = std::fs::create_dir_all(&dir);
         Self::space_free_dir_symlink(&dir, "neomind-images")
     }
@@ -350,7 +366,7 @@ impl ShellTool {
             .or_else(|| trimmed.strip_prefix("$NEOMIND_IMAGES_DIR"))
         {
             if rest.is_empty() || rest.starts_with('/') || rest.starts_with('\\') {
-                let base = Self::resolve_abs_data_dir().join("images");
+                let base = Self::resolve_raw_images_dir();
                 let sub = strip_sep(rest);
                 return if sub.is_empty() { base } else { base.join(sub) };
             }
@@ -373,16 +389,44 @@ impl ShellTool {
     #[cfg(unix)]
     fn space_free_dir_symlink(real_dir: &std::path::Path, prefix: &str) -> std::path::PathBuf {
         let s = real_dir.to_string_lossy();
-        if !s.contains(' ') {
+        if !s.chars().any(char::is_whitespace) {
             return real_dir.to_path_buf();
         }
         use std::hash::{Hash, Hasher};
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         use std::sync::atomic::{AtomicU64, Ordering};
         static SYMLINK_SEQ: AtomicU64 = AtomicU64::new(0);
         let mut hasher = std::collections::hash_map::DefaultHasher::new();
         s.hash(&mut hasher);
         let hash = hasher.finish();
-        let link = std::path::PathBuf::from(format!("/tmp/{prefix}-{:08x}", hash as u32));
+
+        // Use XDG_RUNTIME_DIR when available and space-free; otherwise create a
+        // 0700 per-process/per-user private subdir under temp_dir() (falling
+        // back cleanly if an attacker pre-planted it in /tmp).
+        let base_dir = std::env::var_os("XDG_RUNTIME_DIR")
+            .filter(|v| !v.is_empty())
+            .map(std::path::PathBuf::from)
+            .filter(|p| !p.to_string_lossy().chars().any(char::is_whitespace) && p.is_dir())
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp"));
+        let private_dir = base_dir.join(format!("neomind-rt-{}", std::process::id()));
+        if std::fs::symlink_metadata(&private_dir).is_err() {
+            let mut db = std::fs::DirBuilder::new();
+            db.mode(0o700);
+            if db.create(&private_dir).is_err() {
+                return real_dir.to_path_buf();
+            }
+        }
+        let Ok(meta) = std::fs::symlink_metadata(&private_dir) else {
+            return real_dir.to_path_buf();
+        };
+        if meta.file_type().is_symlink()
+            || !meta.is_dir()
+            || (meta.permissions().mode() & 0o077) != 0
+        {
+            return real_dir.to_path_buf();
+        }
+
+        let link = private_dir.join(format!("{prefix}-{:08x}", hash as u32));
         let already_ok = std::fs::read_link(&link)
             .map(|target| target == real_dir)
             .unwrap_or(false);
@@ -390,11 +434,7 @@ impl ShellTool {
             return link;
         }
         let seq = SYMLINK_SEQ.fetch_add(1, Ordering::Relaxed);
-        let tmp_link = std::path::PathBuf::from(format!(
-            "/tmp/.{prefix}-{:08x}-{}-{seq}.tmp",
-            hash as u32,
-            std::process::id()
-        ));
+        let tmp_link = private_dir.join(format!(".{prefix}-{:08x}-{seq}.tmp", hash as u32));
         let _ = std::fs::remove_file(&tmp_link);
         if std::os::unix::fs::symlink(real_dir, &tmp_link).is_ok() {
             if std::fs::rename(&tmp_link, &link).is_ok() {
@@ -3532,16 +3572,26 @@ fn subprocess_split_path_hint(command: &str, stderr: &str) -> Option<&'static st
         if !next.text.contains('/') && !preceded_by_path_cmd {
             continue;
         }
-        let prev_last = prev.text.rsplit('/').next().unwrap_or("");
-        let next_first = next.text.split('/').next().unwrap_or("");
-        let prev_evidence =
-            stderr.contains(&prev.text) || (!prev_last.is_empty() && stderr.contains(prev_last));
-        let next_evidence = stderr.contains(&next.text)
-            || (!next_first.is_empty() && stderr.contains(&format!("{next_first}/")));
         let cd_too_many_args = idx > 0
             && !tokens[idx - 1].is_op
             && tokens[idx - 1].text == "cd"
             && lower_err.contains("too many arguments");
+        // Avoid flagging `python3 /app/script.py status` or `cat /tmp/missing.txt other.txt`:
+        // when `prev` already ends in a filename extension and isn't `cd`, only fire if
+        // joining `"<prev> <next>"` actually exists on disk.
+        let prev_last = prev.text.rsplit('/').next().unwrap_or("");
+        let looks_like_file_with_ext = prev_last.contains('.');
+        if looks_like_file_with_ext
+            && !cd_too_many_args
+            && !std::path::Path::new(&format!("{} {}", prev.text, next.text)).exists()
+        {
+            continue;
+        }
+        let next_first = next.text.split('/').next().unwrap_or("");
+        let prev_evidence =
+            stderr.contains(&prev.text) || (prev_last.len() >= 2 && stderr.contains(prev_last));
+        let next_evidence = stderr.contains(&next.text)
+            || (!next_first.is_empty() && stderr.contains(&format!("{next_first}/")));
         if prev_evidence || next_evidence || cd_too_many_args {
             return Some(
                 "\n[Hint: Your command contains an unquoted path with SPACES (e.g. \"Application Support\"). Wrap the full path in double quotes (e.g. bash \"/path/with spaces/script.sh\" or bash \"$NEOMIND_DATA_DIR/script.sh\").]",
@@ -7688,5 +7738,15 @@ mod p0_2_envelope_help_session_tests {
         );
         assert_eq!(std::fs::read_link(&linked).unwrap(), spaced);
         let _ = std::fs::remove_file(&linked);
+        if let Some(parent) = linked.parent() {
+            let _ = std::fs::remove_dir(parent);
+        }
+
+        // Non-space argument after existing-extension file path must not trigger split-path false positive.
+        assert!(subprocess_split_path_hint(
+            "python3 /app/script.py status",
+            "python3: can't open file '/app/script.py': [Errno 2] No such file or directory"
+        )
+        .is_none());
     }
 }

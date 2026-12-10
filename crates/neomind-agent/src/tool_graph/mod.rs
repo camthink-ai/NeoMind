@@ -1363,4 +1363,103 @@ mod tests {
             "already-analyzed image URL must not re-emit vision_next"
         );
     }
+
+    #[test]
+    fn p0_heredoc_utf8_sudo_long_flags_command_alias_wrappers_and_scoped_confirm() {
+        // 1. Escaped multi-byte UTF-8 heredoc delimiter must never panic.
+        assert!(check_precondition_gate(
+            "shell",
+            &serde_json::json!({"command": "cat <<\\结束\nhello\n结束"}),
+            &EntityBlackboard::default(),
+            IntentTier::T2ScopedJourneyWrite,
+            "Save note",
+        )
+        .is_none());
+        assert!(check_precondition_gate(
+            "shell",
+            &serde_json::json!({"command": "cat <<\"\\结束\"\nhello\n结束"}),
+            &EntityBlackboard::default(),
+            IntentTier::T2ScopedJourneyWrite,
+            "Save note",
+        )
+        .is_none());
+
+        // 2. Vacuous punctuation & unrelated "Approve ..." phrases must NOT unlock Gate 3 reboot.
+        let mut t_diag = EntityBlackboard {
+            host_diag_checked: true,
+            enforce_host_confirm_turn_scope: true,
+            current_turn: 4,
+            pending_host_mutation_turn: Some(1), // stale pending (turn 1 -> turn 4)
+            ..Default::default()
+        };
+
+        for bogus_confirm in [
+            ",",
+            ";",
+            ",,",
+            "Approve device draft-42",
+            "Confirmed draft-42 is offline",
+            "好的",
+            "yes",
+        ] {
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": "reboot"}),
+                    &t_diag,
+                    IntentTier::T2ScopedJourneyWrite,
+                    bogus_confirm,
+                )
+                .is_some(),
+                "expected Gate 3 block for non-scoped / bogus confirm `{bogus_confirm}`"
+            );
+        }
+
+        // Immediate follow-up turn after a Gate 3 prompt unlocks cleanly.
+        t_diag.pending_host_mutation_turn = Some(3);
+        assert!(check_precondition_gate(
+            "shell",
+            &serde_json::json!({"command": "reboot"}),
+            &t_diag,
+            IntentTier::T2ScopedJourneyWrite,
+            "好的",
+        )
+        .is_none());
+
+        // 3. `sudo --user root` / `-U root` cannot hide catastrophic commands.
+        for sudo_cmd in ["sudo --user root reboot", "sudo -U root iptables -F"] {
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": sudo_cmd}),
+                    &EntityBlackboard::default(),
+                    IntentTier::T2ScopedJourneyWrite,
+                    "reboot host",
+                )
+                .is_some(),
+                "sudo wrapper bypassed Gate 3: {sudo_cmd}"
+            );
+        }
+
+        // 4. Clap alias `device command` and wrappers (`eval`, `su -c`, herestring, pipe-to-shell) enforce Gate 3 preconditions.
+        for gated_control in [
+            "neomind device command sensor-999 reboot",
+            r#"eval "neomind device control sensor-999 reboot""#,
+            r#"su -c "neomind device control sensor-999 reboot""#,
+            r#"sh <<< "neomind device control sensor-999 reboot""#,
+            r#"echo "neomind device control sensor-999 reboot" | sh"#,
+        ] {
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": gated_control}),
+                    &EntityBlackboard::default(),
+                    IntentTier::T2ScopedJourneyWrite,
+                    "control sensor-999",
+                )
+                .is_some(),
+                "wrapped/aliased device control bypassed Gate 3: {gated_control}"
+            );
+        }
+    }
 }

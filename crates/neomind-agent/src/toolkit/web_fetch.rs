@@ -102,60 +102,46 @@ impl WebFetchTool {
 
     /// Perform a GET with DNS-resolving SSRF protection and IP pinning across
     /// up to 5 redirect hops so DNS rebinding or 302-to-metadata cannot bypass
-    /// SSRF rules.
+    /// SSRF rules, optionally bounded by an overall wall-clock `deadline`.
     async fn fetch_with_ssrf_guard(&self, initial_url: reqwest::Url) -> Result<reqwest::Response> {
+        self.fetch_with_ssrf_guard_with_deadline(initial_url, None)
+            .await
+    }
+
+    async fn fetch_with_ssrf_guard_with_deadline(
+        &self,
+        initial_url: reqwest::Url,
+        deadline: Option<tokio::time::Instant>,
+    ) -> Result<reqwest::Response> {
         const MAX_REDIRECTS: usize = 5;
         let mut current_url = initial_url;
 
         for hop in 0..=MAX_REDIRECTS {
             Self::validate_url(&current_url)?;
 
-            let addrs = neomind_core::net::resolve_and_validate_public_url(current_url.as_str())
-                .await
-                .map_err(|e| {
-                    if e.contains("not allowed") || e.contains("Only http://") {
-                        tracing::warn!(url = %current_url, error = %e, "SSRF: blocked resolved target");
-                        ToolError::PermissionDenied(e)
-                    } else {
-                        ToolError::Execution(format!(
-                            "Request failed: {}. NOTE: if this host was your guess for a NeoMind platform API, that is the wrong interface. Right tool per task: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; memory facts → memory. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains.",
-                            e
-                        ))
+            let remaining = || -> Result<std::time::Duration> {
+                if let Some(dl) = deadline {
+                    let rem = dl.saturating_duration_since(tokio::time::Instant::now());
+                    if rem < std::time::Duration::from_millis(200) {
+                        return Err(ToolError::Timeout);
                     }
-                })?;
+                    Ok(rem.min(timeouts::web_fetch()))
+                } else {
+                    Ok(timeouts::web_fetch())
+                }
+            };
 
-            let host = current_url.host_str().unwrap_or_default();
-            let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-
-            // Pin the validated public IP(s) on a per-hop client when connecting
-            // by hostname so DNS rebinding between lookup and connect is impossible.
-            let response = if host_unbracketed.parse::<std::net::IpAddr>().is_ok() {
-                self.client
-                    .get(current_url.as_str())
-                    .header("User-Agent", BROWSER_USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                    .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-                    .send()
-                    .await
-            } else {
-                let hop_client = reqwest::Client::builder()
-                    .timeout(timeouts::web_fetch())
-                    .redirect(reqwest::redirect::Policy::none())
-                    .no_proxy()
-                    .resolve_to_addrs(host, &addrs)
-                    .build()
-                    .map_err(|e| ToolError::Execution(format!("Failed to build HTTP client: {e}")))?;
-                hop_client
-                    .get(current_url.as_str())
-                    .header("User-Agent", BROWSER_USER_AGENT)
-                    .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
-                    .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
-                    .send()
-                    .await
-            }
+            let dns_budget = remaining()?;
+            let addrs = tokio::time::timeout(
+                dns_budget,
+                neomind_core::net::resolve_and_validate_public_url(current_url.as_str()),
+            )
+            .await
+            .map_err(|_| ToolError::Timeout)?
             .map_err(|e| {
-                if e.is_timeout() {
-                    ToolError::Timeout
+                if e.contains("not allowed") || e.contains("Only http://") {
+                    tracing::warn!(url = %current_url, error = %e, "SSRF: blocked resolved target");
+                    ToolError::PermissionDenied(e)
                 } else {
                     ToolError::Execution(format!(
                         "Request failed: {}. NOTE: if this host was your guess for a NeoMind platform API, that is the wrong interface. Right tool per task: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; memory facts → memory. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains.",
@@ -163,6 +149,51 @@ impl WebFetchTool {
                     ))
                 }
             })?;
+
+            let req_budget = remaining()?;
+            let host = current_url.host_str().unwrap_or_default();
+            let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+
+            // Pin the validated public IP(s) on a per-hop client when connecting
+            // by hostname so DNS rebinding between lookup and connect is impossible.
+            let response = tokio::time::timeout(req_budget, async {
+                if host_unbracketed.parse::<std::net::IpAddr>().is_ok() {
+                    self.client
+                        .get(current_url.as_str())
+                        .header("User-Agent", BROWSER_USER_AGENT)
+                        .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                        .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+                        .send()
+                        .await
+                } else {
+                    let hop_client = reqwest::Client::builder()
+                        .timeout(req_budget)
+                        .redirect(reqwest::redirect::Policy::none())
+                        .no_proxy()
+                        .resolve_to_addrs(host, &addrs)
+                        .build()
+                        .map_err(|e| ToolError::Execution(format!("Failed to build HTTP client: {e}")))?;
+                    hop_client
+                        .get(current_url.as_str())
+                        .header("User-Agent", BROWSER_USER_AGENT)
+                        .header("Accept", "text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.8")
+                        .header("Accept-Language", "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7")
+                        .send()
+                        .await
+                }
+                .map_err(|e| {
+                    if e.is_timeout() {
+                        ToolError::Timeout
+                    } else {
+                        ToolError::Execution(format!(
+                            "Request failed: {}. NOTE: if this host was your guess for a NeoMind platform API, that is the wrong interface. Right tool per task: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; memory facts → memory. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains.",
+                            e
+                        ))
+                    }
+                })
+            })
+            .await
+            .map_err(|_| ToolError::Timeout)??;
 
             if response.status().is_redirection() {
                 if hop >= MAX_REDIRECTS {
@@ -400,11 +431,18 @@ impl WebFetchTool {
     async fn fetch_via_jina_reader(
         &self,
         parsed_original: &reqwest::Url,
+        deadline: tokio::time::Instant,
     ) -> Option<(String, usize, bool)> {
+        let rem = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let budget = rem.min(std::time::Duration::from_secs(10));
+        if budget < std::time::Duration::from_millis(300) {
+            return None;
+        }
+        let jina_deadline = tokio::time::Instant::now() + budget;
         let parsed = Self::build_jina_reader_url(parsed_original)?;
-        let resp = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            self.fetch_with_ssrf_guard(parsed),
+        let resp = tokio::time::timeout_at(
+            jina_deadline,
+            self.fetch_with_ssrf_guard_with_deadline(parsed, Some(jina_deadline)),
         )
         .await
         .ok()?
@@ -412,7 +450,11 @@ impl WebFetchTool {
         if !resp.status().is_success() {
             return None;
         }
-        let (body, download_truncated) = read_body_capped(resp, 256 * 1024).await.ok()?;
+        let (body, download_truncated) =
+            tokio::time::timeout_at(jina_deadline, read_body_capped(resp, 256 * 1024))
+                .await
+                .ok()?
+                .ok()?;
         let bytes_kept = body.len();
         let text = String::from_utf8_lossy(&body).trim().to_string();
         (!text.is_empty()).then_some((text, bytes_kept, download_truncated))
@@ -870,7 +912,10 @@ impl Tool for WebFetchTool {
 
         tracing::info!(url = %url, format = %format, "Fetching URL");
 
-        let response = self.fetch_with_ssrf_guard(parsed_url.clone()).await?;
+        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(24);
+        let response = self
+            .fetch_with_ssrf_guard_with_deadline(parsed_url.clone(), Some(deadline))
+            .await?;
         let response_url = response.url().clone();
 
         let status = response.status();
@@ -880,7 +925,7 @@ impl Tool for WebFetchTool {
                 && jina_fallback_enabled()
             {
                 if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
-                    self.fetch_via_jina_reader(&response_url).await
+                    self.fetch_via_jina_reader(&response_url, deadline).await
                 {
                     let mut jina_query_matched = false;
                     let (final_content, truncated, next_offset) = if offset == 0 {
@@ -997,7 +1042,10 @@ impl Tool for WebFetchTool {
 
         // Cap the download at MAX_RESPONSE_BODY — keep the prefix, do not fail.
         let final_url = response.url().to_string();
-        let (body, mut download_truncated) = read_body_capped(response, MAX_RESPONSE_BODY).await?;
+        let (body, mut download_truncated) =
+            tokio::time::timeout_at(deadline, read_body_capped(response, MAX_RESPONSE_BODY))
+                .await
+                .map_err(|_| ToolError::Timeout)??;
         let mut bytes_kept = body.len();
         let body_text = String::from_utf8_lossy(&body);
 
@@ -1042,7 +1090,7 @@ impl Tool for WebFetchTool {
         {
             if let Ok(parsed_final) = reqwest::Url::parse(&final_url) {
                 if let Some((jina_md, jina_bytes, jina_dl_trunc)) =
-                    self.fetch_via_jina_reader(&parsed_final).await
+                    self.fetch_via_jina_reader(&parsed_final, deadline).await
                 {
                     if jina_md.chars().count() > content.chars().count() + 50 {
                         content = jina_md;

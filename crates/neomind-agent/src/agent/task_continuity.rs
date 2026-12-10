@@ -1143,11 +1143,14 @@ impl PendingBulkDelete {
         // Every clause is a standalone acknowledgement: "好的，删除吧", "行，清空吧",
         // "Yes, please", "Ok, do it". One clause that is anything else
         // ("好的，帮我查一下设备状态", "是的，但只删除 a 和 b") keeps it locked.
-        let all_clauses_ack = trimmed
+        let clauses: Vec<&str> = trimmed
             .split([',', '，', ';', '；', '\n'])
+            .map(str::trim)
             .filter(|c| !c.is_empty())
-            .all(|c| {
-                let clause = c.trim().trim_end_matches(['。', '！', '!', '.', ' ']);
+            .collect();
+        let all_clauses_ack = !clauses.is_empty()
+            && clauses.iter().all(|c| {
+                let clause = c.trim_end_matches(['。', '！', '!', '.', ' ']);
                 let clause_lower = clause.to_ascii_lowercase();
                 ZH_EXACT.contains(&clause) || EN_EXACT.contains(&clause_lower.as_str())
             });

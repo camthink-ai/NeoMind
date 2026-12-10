@@ -179,27 +179,42 @@ fn check_cli_drift(body: &str) -> Vec<String> {
 
     let mut warnings = Vec::new();
     let mut seen_warnings = HashSet::new();
-    let mut fenced_shell: Option<bool> = None;
+    let mut fenced_shell: Option<(char, usize, bool)> = None;
 
     for line in body.lines() {
         let trimmed_line = line.trim();
-        if let Some(after_ticks) = trimmed_line.strip_prefix("```") {
-            if fenced_shell.is_some() {
-                fenced_shell = None;
+        let fence_marker = trimmed_line
+            .chars()
+            .next()
+            .filter(|c| *c == '`' || *c == '~')
+            .and_then(|fc| {
+                let count = trimmed_line.chars().take_while(|c| *c == fc).count();
+                (count >= 3).then_some((fc, count, &trimmed_line[count..]))
+            });
+        if let Some((fc, count, info)) = fence_marker {
+            if let Some((open_fc, open_len, _)) = fenced_shell {
+                if fc == open_fc && count >= open_len && info.trim().is_empty() {
+                    fenced_shell = None;
+                    continue;
+                }
             } else {
-                let lang = after_ticks.trim().to_ascii_lowercase();
+                let lang = info
+                    .split_whitespace()
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
                 let is_shell = lang.is_empty()
                     || matches!(
                         lang.as_str(),
                         "sh" | "bash" | "zsh" | "shell" | "console" | "cli"
                     );
-                fenced_shell = Some(is_shell);
+                fenced_shell = Some((fc, count, is_shell));
+                continue;
             }
-            continue;
         }
 
         let mut fragments: Vec<String> = Vec::new();
-        match fenced_shell {
+        match fenced_shell.map(|(_, _, is_shell)| is_shell) {
             Some(true) => {
                 let code = strip_unquoted_shell_comment(trimmed_line).trim();
                 let code = code.strip_prefix("$ ").unwrap_or(code);
@@ -342,9 +357,7 @@ fn trim_cli_punctuation(tok: &str) -> &str {
 }
 
 fn is_placeholder(tok: &str) -> bool {
-    (tok.starts_with('<') && tok.ends_with('>'))
-        || (tok.starts_with('{') && tok.ends_with('}'))
-        || tok.starts_with('$')
+    crate::skills::distill::is_placeholder_token(tok)
 }
 
 pub fn has_raw_secret_leak(body: &str) -> bool {
@@ -376,7 +389,18 @@ pub fn has_raw_secret_leak(body: &str) -> bool {
 
     // Check --password/--token/--api-key/--secret/--passwd followed by non-placeholder literal
     let tokens: Vec<&str> = body.split_whitespace().collect();
-    let secret_flags = ["--password", "--token", "--api-key", "--secret", "--passwd"];
+    let secret_flags = [
+        "--password",
+        "--token",
+        "--api-key",
+        "--secret",
+        "--passwd",
+        "--client-secret",
+        "--access-token",
+        "--refresh-token",
+        "--auth-token",
+        "--private-key",
+    ];
     const PROSE_STOP_WORDS: &[&str] = &[
         "or", "and", "flag", "from", "with", "to", "for", "in", "is", "are", "the", "a", "an",
         "via", "of", "on", "as", "by", "not", "if", "when", "instead", "option", "argument",
@@ -765,5 +789,22 @@ neomind rule create --name "check neomind status" --metric temp --operator great
                 .any(|w| w.contains("private IPv4")),
             "CIDR range should not trigger private IPv4 warning"
         );
+
+        // Info-string attributes & tilde fences still get CLI drift checked.
+        let fenced_attr = parse_skill("---\nid: fa\nname: FA\ndescription: Checks fenced bash attributes.\n---\n```bash title=\"example\"\nneomind fake cmd\n```").unwrap();
+        assert!(lint_user_skill(&fenced_attr)
+            .iter()
+            .any(|w| w.contains("unknown domain `fake`")));
+        let tilde_fence = parse_skill("---\nid: tf\nname: TF\ndescription: Checks tilde fence.\n---\n~~~sh\nneomind fake cmd\n~~~").unwrap();
+        assert!(lint_user_skill(&tilde_fence)
+            .iter()
+            .any(|w| w.contains("unknown domain `fake`")));
+
+        // Raw NeoMind key / PEM / backtick secret must fail leak check even when delimited.
+        assert!(has_raw_secret_leak(
+            "Use `nmk_0123456789abcdef0123456789abcdef`"
+        ));
+        assert!(has_raw_secret_leak("Run `sshpass -p MySecret123 ssh host`"));
+        assert!(!has_raw_secret_leak("pass --token , then check"));
     }
 }

@@ -153,6 +153,11 @@ pub struct EntityBlackboard {
     pub channel_failed_not_found: bool,
     pub platform_device_list_empty: bool,
     pub host_diag_checked: bool,
+    /// Turn number when Gate 3 last blocked a catastrophic host mutation (`pending_host_mutation_turn + 1` allows follow-up ack).
+    pub pending_host_mutation_turn: Option<u32>,
+    /// Current runtime turn index (`call_site_turn`) & scope switch set by streaming runtime.
+    pub current_turn: u32,
+    pub enforce_host_confirm_turn_scope: bool,
     pub files_read: HashSet<String>,
     pub files_written: HashSet<String>,
     pub last_edited_file: Option<String>,
@@ -180,6 +185,7 @@ impl EntityBlackboard {
             verified_device_type_commands: persisted.verified_device_type_commands.clone(),
             device_types_by_id: persisted.device_types_by_id.clone(),
             host_diag_checked: persisted.host_diag_checked,
+            pending_host_mutation_turn: persisted.pending_host_mutation_turn,
             analyzed_image_urls: persisted.analyzed_image_urls.clone(),
             ..Default::default()
         }
@@ -193,6 +199,7 @@ impl EntityBlackboard {
         persisted.verified_device_type_commands = self.verified_device_type_commands.clone();
         persisted.device_types_by_id = self.device_types_by_id.clone();
         persisted.host_diag_checked |= self.host_diag_checked;
+        persisted.pending_host_mutation_turn = self.pending_host_mutation_turn;
         persisted
             .analyzed_image_urls
             .extend(self.analyzed_image_urls.iter().cloned());

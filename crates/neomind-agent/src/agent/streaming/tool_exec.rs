@@ -282,6 +282,8 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
     const GLOBAL_VALUE_FLAGS: &[&str] = &[
         "--format",
         "-f",
+        "--model",
+        "-m",
         "--api-base",
         "--api-url",
         "--api-key",
@@ -296,8 +298,13 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
     let mut out = Vec::new();
     'segment: for segment in cmd.split([';', '&', '|', '\n']) {
         let raw_tokens: Vec<&str> = segment.split_whitespace().collect();
+        fn strip_token_wrappers(t: &str) -> &str {
+            let trimmed = t.trim_matches(|c| c == '"' || c == '\'' || c == '`');
+            let trimmed = trimmed.strip_prefix("$(").unwrap_or(trimmed);
+            trimmed.trim_start_matches('(').trim_end_matches([')', '`'])
+        }
         let Some(neomind_pos) = raw_tokens.iter().position(|t| {
-            let unquoted = t.trim_matches(|c| c == '"' || c == '\'');
+            let unquoted = strip_token_wrappers(t);
             let base = unquoted.rsplit('/').next().unwrap_or(unquoted);
             base.eq_ignore_ascii_case("neomind")
         }) else {
@@ -313,7 +320,7 @@ pub(crate) fn extract_all_neomind_delete_targets(cmd: &str) -> Vec<(String, Stri
         let mut target_flag_next = false;
         let mut after_double_dash = false;
         for &tok in &raw_tokens[neomind_pos + 1..] {
-            let unquoted = tok.trim_matches(|c| c == '"' || c == '\'');
+            let unquoted = strip_token_wrappers(tok);
             if skip_next {
                 skip_next = false;
                 continue;
@@ -822,6 +829,51 @@ pub(crate) fn bulk_delete_block_result(
     }
 }
 
+pub(crate) fn bulk_delete_message_matches_domain(msg: &str, domain: &str) -> bool {
+    let lower = msg.to_ascii_lowercase();
+    let domain_tokens: &[&str] = match domain {
+        "device" => &["device", "devices", "设备"],
+        "rule" => &["rule", "rules", "规则"],
+        "agent" => &["agent", "agents", "智能体"],
+        "dashboard" => &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
+        "transform" => &["transform", "transforms", "转换"],
+        "connector" => &["connector", "connectors", "连接器"],
+        "push" => &["push", "pushes", "推送"],
+        "message" => &[
+            "message", "messages", "channel", "channels", "消息", "通道", "通知",
+        ],
+        "llm" => &["llm", "backend", "backends", "model", "models", "模型"],
+        "api-key" => &["api-key", "api key", "apikey", "密钥"],
+        _ => &[],
+    };
+    if domain_tokens.iter().any(|k| lower.contains(k)) {
+        return true;
+    }
+    const ALL_DOMAIN_HINTS: &[(&str, &[&str])] = &[
+        ("device", &["device", "devices", "设备"]),
+        ("rule", &["rule", "rules", "规则"]),
+        ("agent", &["agent", "agents", "智能体"]),
+        (
+            "dashboard",
+            &["dashboard", "dashboards", "仪表板", "仪表盘", "看板"],
+        ),
+        ("transform", &["transform", "transforms", "转换"]),
+        ("connector", &["connector", "connectors", "连接器"]),
+        ("push", &["push", "pushes", "推送"]),
+        (
+            "message",
+            &[
+                "message", "messages", "channel", "channels", "消息", "通道", "通知",
+            ],
+        ),
+        ("llm", &["llm", "backend", "backends", "模型"]),
+        ("api-key", &["api-key", "api key", "apikey", "密钥"]),
+    ];
+    !ALL_DOMAIN_HINTS
+        .iter()
+        .any(|(d, kws)| *d != domain && kws.iter().any(|k| lower.contains(k)))
+}
+
 /// Pre-execution bulk-delete confirmation guardrail.
 ///
 /// Blocks `neomind <domain> delete` when the latest user message requests
@@ -858,12 +910,18 @@ pub(crate) fn bulk_delete_confirmation_block(
     if !is_bulk_action {
         return None;
     }
-    // Allow if a prior turn already requested bulk delete and this follow-up turn confirms it.
+    // Allow only when the immediately preceding user turn requested bulk delete
+    // for the SAME domain(s) and this follow-up turn confirms it.
+    let prev_user = recent_user_messages.get(recent_user_messages.len().saturating_sub(2));
     if recent_user_messages.len() >= 2
         && user_confirms_follow_up(latest)
-        && recent_user_messages[..recent_user_messages.len() - 1]
-            .iter()
-            .any(|m| user_requests_bulk_delete(m))
+        && prev_user.is_some_and(|prev| {
+            user_requests_bulk_delete(prev)
+                && (targets.is_empty()
+                    || targets
+                        .iter()
+                        .all(|(dom, _)| bulk_delete_message_matches_domain(prev, dom)))
+        })
     {
         return None;
     }
@@ -1520,5 +1578,27 @@ mod cache_regressions {
             ],
             "--id=<val> and --name=<val> must extract concrete delete targets"
         );
+        // Subshell wrappers & -m/--model flags must still extract targets cleanly.
+        assert_eq!(
+            extract_all_neomind_delete_targets(
+                "(neomind device delete d1); (neomind -m qwen device delete d2)"
+            ),
+            vec![
+                ("device".to_string(), "d1".to_string()),
+                ("device".to_string(), "d2".to_string()),
+            ]
+        );
+        // Vacuous punctuation never confirms bulk delete; cross-domain block works.
+        assert!(!user_confirms_follow_up(","));
+        assert!(!user_confirms_follow_up(";"));
+        assert!(bulk_delete_confirmation_block(
+            "shell",
+            &serde_json::json!({"command": "neomind rule delete r1 && neomind rule delete r2"}),
+            &[
+                "Delete all devices".to_string(),
+                "Yes, confirmed".to_string()
+            ],
+        )
+        .is_some());
     }
 }

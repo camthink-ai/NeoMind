@@ -744,20 +744,30 @@ fn canonicalize_cli_triple<'a>(
     subcmd_l2: Option<&'a str>,
 ) -> (&'a str, &'a str, Option<&'a str>) {
     let tables = cli_alias_tables();
+    let dom_low = domain.to_ascii_lowercase();
+    let sub_low = subcmd.to_ascii_lowercase();
     let canon_dom = tables
         .domains
-        .get(domain)
+        .get(&dom_low)
         .map(String::as_str)
         .unwrap_or(domain);
+    let canon_dom_low = canon_dom.to_ascii_lowercase();
     let canon_sub = tables
         .subcmds
-        .get(&(canon_dom.to_string(), subcmd.to_string()))
+        .get(&(canon_dom_low.clone(), sub_low.clone()))
         .map(String::as_str)
-        .unwrap_or(subcmd);
+        .unwrap_or_else(|| {
+            if canon_dom_low == "device" && sub_low == "command" {
+                "control"
+            } else {
+                subcmd
+            }
+        });
+    let canon_sub_low = canon_sub.to_ascii_lowercase();
     let canon_l2 = subcmd_l2.map(|l2| {
         tables
             .l2s
-            .get(&(canon_dom.to_string(), canon_sub.to_string(), l2.to_string()))
+            .get(&(canon_dom_low, canon_sub_low, l2.to_ascii_lowercase()))
             .map(String::as_str)
             .unwrap_or(l2)
     });
@@ -876,7 +886,12 @@ fn parse_heredoc_opener(line: &str) -> Option<(String, bool)> {
     while i < bytes.len() {
         let b = bytes[i];
         if b == b'\\' && !in_single {
-            i = i.saturating_add(2);
+            if let Some(after) = line.get(i + 1..) {
+                let ch_len = after.chars().next().map(char::len_utf8).unwrap_or(0);
+                i = i.saturating_add(1 + ch_len);
+            } else {
+                i = bytes.len();
+            }
             continue;
         }
         if b == b'\'' && !in_double {
@@ -916,8 +931,13 @@ fn parse_heredoc_opener(line: &str) -> Option<(String, bool)> {
                         continue;
                     }
                     if db == b'\\' && q != b'\'' && i + 1 < bytes.len() {
-                        delim.push(bytes[i + 1] as char);
-                        i += 2;
+                        if let Some(after) = line.get(i + 1..) {
+                            let ch_len = after.chars().next().map(char::len_utf8).unwrap_or(1);
+                            delim.push_str(&after[..ch_len]);
+                            i += 1 + ch_len;
+                        } else {
+                            i += 1;
+                        }
                         continue;
                     }
                     let ch_len = line[i..].chars().next().map(char::len_utf8).unwrap_or(1);
@@ -931,8 +951,13 @@ fn parse_heredoc_opener(line: &str) -> Option<(String, bool)> {
                     continue;
                 }
                 if db == b'\\' && i + 1 < bytes.len() {
-                    delim.push(bytes[i + 1] as char);
-                    i += 2;
+                    if let Some(after) = line.get(i + 1..) {
+                        let ch_len = after.chars().next().map(char::len_utf8).unwrap_or(1);
+                        delim.push_str(&after[..ch_len]);
+                        i += 1 + ch_len;
+                    } else {
+                        i += 1;
+                    }
                     continue;
                 }
                 if db.is_ascii_whitespace()
@@ -1241,14 +1266,35 @@ pub(crate) fn skip_wrapper_prefixes(tokens: &[String]) -> usize {
                         break;
                     }
                     let take_arg = match bin {
-                        "sudo" => {
-                            matches!(flag, "-u" | "-g" | "-p" | "-C" | "-c" | "-h" | "-r" | "-t")
-                        }
+                        "sudo" => matches!(
+                            flag,
+                            "-u" | "--user"
+                                | "-g"
+                                | "--group"
+                                | "-U"
+                                | "--other-user"
+                                | "-D"
+                                | "--chdir"
+                                | "-p"
+                                | "--prompt"
+                                | "-C"
+                                | "--close-from"
+                                | "-c"
+                                | "--login-class"
+                                | "-h"
+                                | "--host"
+                                | "-r"
+                                | "--role"
+                                | "-t"
+                                | "--type"
+                                | "-R"
+                                | "--chroot"
+                        ),
                         "env" => matches!(flag, "-u" | "-C" | "-c" | "--chdir" | "--unset"),
                         "exec" => flag == "-a",
                         _ => false,
                     };
-                    i += if take_arg && i + 1 < tokens.len() {
+                    i += if take_arg && !flag.contains('=') && i + 1 < tokens.len() {
                         2
                     } else {
                         1
@@ -1314,17 +1360,45 @@ fn parse_segment_neomind_actions(segment: &str, depth: usize) -> Vec<ParsedNeomi
     let Some(head) = tokens.get(start) else {
         return Vec::new();
     };
-    let bin = head.rsplit('/').next().unwrap_or(head.as_str());
+    let bin = head
+        .rsplit('/')
+        .next()
+        .unwrap_or(head.as_str())
+        .to_ascii_lowercase();
+    let rest = &tokens[start + 1..];
 
-    if bin.eq_ignore_ascii_case("env") {
+    if bin == "env" {
         if let Some(script) = extract_env_s_script(&tokens, start) {
             return parse_all_neomind_actions_depth(script, depth + 1);
         }
     }
 
-    if matches!(bin, "sh" | "bash" | "zsh" | "dash") {
-        if let Some(inner) = extract_shell_c_script(&tokens[start + 1..]) {
+    if bin == "eval" {
+        let inner_tokens = if rest.first().is_some_and(|t| t == "--") {
+            &rest[1..]
+        } else {
+            rest
+        };
+        let joined = inner_tokens.join(" ");
+        if !joined.trim().is_empty() {
+            return parse_all_neomind_actions_depth(&joined, depth + 1);
+        }
+        return Vec::new();
+    }
+
+    if matches!(bin.as_str(), "su" | "runuser") {
+        if let Some(inner) = super::router::extract_su_c_script(rest) {
             return parse_all_neomind_actions_depth(inner, depth + 1);
+        }
+        return Vec::new();
+    }
+
+    if matches!(bin.as_str(), "sh" | "bash" | "zsh" | "dash" | "ash") {
+        if let Some(inner) = extract_shell_c_script(rest) {
+            return parse_all_neomind_actions_depth(inner, depth + 1);
+        }
+        if let Some(hs) = super::router::extract_herestring_script(rest) {
+            return parse_all_neomind_actions_depth(hs, depth + 1);
         }
         return Vec::new();
     }
@@ -1416,10 +1490,20 @@ fn parse_all_neomind_actions_depth(cmd: &str, depth: usize) -> Vec<ParsedNeomind
     if depth > 4 {
         return Vec::new();
     }
-    split_shell_segments(cmd)
+    let (stripped, heredocs) = strip_heredoc_bodies(cmd);
+    let mut actions: Vec<ParsedNeomindAction> = split_shell_segments(&stripped)
         .into_iter()
         .flat_map(|seg| parse_segment_neomind_actions(&seg, depth))
-        .collect()
+        .collect();
+    for (header, body) in heredocs {
+        if super::router::heredoc_header_feeds_stdin_shell(&header) {
+            actions.extend(parse_all_neomind_actions_depth(&body, depth + 1));
+        }
+    }
+    for payload in super::router::extract_pipe_to_shell_payloads(&stripped) {
+        actions.extend(parse_all_neomind_actions_depth(&payload, depth + 1));
+    }
+    actions
 }
 
 /// Parse every `neomind [global flags] <domain> <subcmd> [l2] [rest...]` invocation

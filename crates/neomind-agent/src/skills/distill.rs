@@ -669,27 +669,29 @@ pub fn redact_secrets(input: &str) -> String {
     out = redact_bearer_tokens(&out);
     out = redact_basic_tokens(&out);
 
-    // OpenAI-like sk-... tokens
-    out = redact_prefixed_keys(&out, "sk-");
+    // OpenAI / GitHub / AWS / Google / Slack / NeoMind keys & PEM private key blocks
+    out = redact_pem_private_keys(&out);
+    for (prefix, min_len) in [
+        ("sk-", 12),
+        ("nmk_", 16),
+        ("ghp_", 20),
+        ("github_pat_", 20),
+        ("AKIA", 16),
+        ("AIza", 20),
+        ("xoxb-", 10),
+        ("xoxp-", 10),
+        ("xoxa-", 10),
+        ("xoxr-", 10),
+        ("xoxs-", 10),
+    ] {
+        out = redact_prefixed_keys(&out, prefix, min_len);
+    }
 
     // URL embedded credentials (`https://user:pass@host`, `https://<token>@host`, `mqtt://user:pass@host`)
     out = redact_url_credentials(&out);
 
-    // JSON secret fields: "password": "...", "token": "...", "api_key": "...", ...
-    for key in [
-        "password",
-        "passwd",
-        "token",
-        "access_token",
-        "refresh_token",
-        "api_key",
-        "apikey",
-        "client_secret",
-        "private_key",
-        "secret",
-    ] {
-        out = redact_json_secret_field(&out, key);
-    }
+    // JSON secret fields: exact and suffixed secret keys ("password", "mqtt_password", "openai_api_key", ...)
+    out = redact_json_secret_fields(&out);
 
     out
 }
@@ -762,7 +764,7 @@ fn redact_cli_flag_value(input: &str, flag: &str) -> String {
             || input[..idx]
                 .chars()
                 .next_back()
-                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\''));
+                .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`'));
         let after_flag = idx + flag.len();
         if !boundary_ok || after_flag >= input.len() {
             result.push_str(&input[cursor..after_flag]);
@@ -799,7 +801,8 @@ fn redact_cli_flag_value(input: &str, flag: &str) -> String {
         let is_prose_word = !quoted
             && !saw_eq
             && CLI_PROSE_STOP_WORDS.contains(&raw_val.to_ascii_lowercase().as_str());
-        if (!quoted && !saw_eq && raw_val.starts_with('-'))
+        if raw_val.is_empty()
+            || (!quoted && !saw_eq && raw_val.starts_with('-'))
             || is_placeholder_token(raw_val)
             || is_prose_word
         {
@@ -833,10 +836,9 @@ fn redact_user_pass_flags(input: &str) -> String {
         while let Some(rel) = lower[cursor..].find(flag) {
             let idx = cursor + rel;
             let boundary_ok = idx == 0
-                || out[..idx]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|c| c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\''));
+                || out[..idx].chars().next_back().is_some_and(|c| {
+                    c.is_whitespace() || matches!(c, '(' | '[' | '"' | '\'' | '`')
+                });
             let after_flag = idx + flag.len();
             if !boundary_ok || after_flag >= out.len() {
                 res.push_str(&out[cursor..after_flag]);
@@ -938,7 +940,7 @@ fn redact_short_password_flags(input: &str) -> String {
             let idx = cursor + rel;
             let before_ok = idx == 0
                 || out[..idx].chars().next_back().is_some_and(|c| {
-                    c.is_whitespace() || matches!(c, '/' | ';' | '&' | '|' | '"' | '\'' | '(')
+                    c.is_whitespace() || matches!(c, '/' | ';' | '&' | '|' | '"' | '\'' | '(' | '`')
                 });
             let after_cmd = idx + cmd_name.len();
             let after_ok = out[after_cmd..]
@@ -954,7 +956,7 @@ fn redact_short_password_flags(input: &str) -> String {
             let mut pos = after_cmd;
             while pos < out.len() {
                 let ch = out[pos..].chars().next().unwrap();
-                if matches!(ch, ';' | '\n' | '|') || out[pos..].starts_with("&&") {
+                if matches!(ch, ';' | '\n' | '\r' | '|') || out[pos..].starts_with("&&") {
                     break;
                 }
                 if ch == ' ' || ch == '\t' {
@@ -963,6 +965,11 @@ fn redact_short_password_flags(input: &str) -> String {
                     continue;
                 }
                 let (tok_end, quoted) = scan_token_end(&out, pos);
+                if tok_end == pos {
+                    res.push(ch);
+                    pos += ch.len_utf8();
+                    continue;
+                }
                 let tok = &out[pos..tok_end];
                 if tok == short_flag && allow_space_arg {
                     res.push_str(tok);
@@ -978,7 +985,9 @@ fn redact_short_password_flags(input: &str) -> String {
                     if pos < out.len() {
                         let (v_end, v_quoted) = scan_token_end(&out, pos);
                         let raw_v = &out[pos..v_end];
-                        if !v_quoted && raw_v.starts_with('-') {
+                        if raw_v.is_empty() {
+                            continue;
+                        } else if !v_quoted && raw_v.starts_with('-') {
                             res.push_str(raw_v);
                         } else {
                             push_quoted_or_raw_secret(&mut res, raw_v, v_quoted);
@@ -1028,8 +1037,19 @@ fn is_secret_kv_name(key_lower: &str) -> bool {
         "apikey",
         "api-key",
         "private_key",
+        "private-key",
         "access_key",
+        "access-key",
         "auth_key",
+        "auth-key",
+        "client_secret",
+        "client-secret",
+        "auth_token",
+        "auth-token",
+        "access_token",
+        "access-token",
+        "refresh_token",
+        "refresh-token",
     ]
     .iter()
     .any(|suf| {
@@ -1114,7 +1134,8 @@ fn redact_env_and_kv_secrets(input: &str) -> String {
         let key = &input[key_start..eq_pos];
         let boundary_ok = key_start == 0
             || input[..key_start].chars().next_back().is_some_and(|c| {
-                c.is_whitespace() || matches!(c, '?' | '&' | ';' | ',' | '(' | '[' | '"' | '\'')
+                c.is_whitespace()
+                    || matches!(c, '?' | '&' | ';' | ',' | '(' | '[' | '"' | '\'' | '`')
             });
         let val_start = eq_pos + 1;
         if !key.is_empty()
@@ -1291,7 +1312,7 @@ fn redact_auth_scheme(input: &str, scheme_lower: &str, require_auth_header: bool
         if rest_after.is_empty()
             || matches!(
                 rest_after.chars().next(),
-                Some('"' | '\'' | ',' | ')' | ']' | ';')
+                Some('"' | '\'' | '`' | ',' | ')' | ']' | ';' | '\r' | '\n')
             )
         {
             cursor = after;
@@ -1310,7 +1331,60 @@ fn redact_auth_scheme(input: &str, scheme_lower: &str, require_auth_header: bool
     result
 }
 
-fn redact_prefixed_keys(input: &str, prefix: &str) -> String {
+fn redact_pem_private_keys(input: &str) -> String {
+    let mut result = String::with_capacity(input.len());
+    let mut cursor = 0usize;
+    while let Some(rel) = input[cursor..].find("-----BEGIN ") {
+        let start = cursor + rel;
+        let header_rest = &input[start + "-----BEGIN ".len()..];
+        let Some(hdr_end_rel) = header_rest.find("-----") else {
+            break;
+        };
+        let label = &header_rest[..hdr_end_rel];
+        if !label.to_ascii_uppercase().contains("PRIVATE KEY")
+            || label.contains('\n')
+            || label.len() > 64
+        {
+            result.push_str(&input[cursor..start + "-----BEGIN ".len()]);
+            cursor = start + "-----BEGIN ".len();
+            continue;
+        }
+        let body_start = start + "-----BEGIN ".len() + hdr_end_rel + 5;
+        let end_marker = format!("-----END {label}-----");
+        result.push_str(&input[cursor..start]);
+        result.push_str("<SECRET>");
+        if let Some(end_rel) = input[body_start..].find(&end_marker) {
+            cursor = body_start + end_rel + end_marker.len();
+        } else {
+            // Unclosed PEM private key: redact through the base64 body lines.
+            let mut pos = body_start;
+            while pos < input.len() {
+                let line_end = input[pos..]
+                    .find('\n')
+                    .map(|r| pos + r + 1)
+                    .unwrap_or(input.len());
+                let line_trim = input[pos..line_end].trim();
+                let is_b64 = !line_trim.is_empty()
+                    && line_trim.bytes().all(|b| {
+                        b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-')
+                    });
+                if pos == body_start && line_trim.is_empty() {
+                    pos = line_end;
+                    continue;
+                }
+                if !is_b64 {
+                    break;
+                }
+                pos = line_end;
+            }
+            cursor = pos;
+        }
+    }
+    result.push_str(&input[cursor..]);
+    result
+}
+
+fn redact_prefixed_keys(input: &str, prefix: &str, min_suffix_len: usize) -> String {
     let mut result = String::with_capacity(input.len());
     let mut cursor = 0usize;
     while let Some(rel) = input[cursor..].find(prefix) {
@@ -1328,7 +1402,8 @@ fn redact_prefixed_keys(input: &str, prefix: &str) -> String {
                 break;
             }
         }
-        if boundary_ok && end - (idx + prefix.len()) >= 12 {
+        let suffix = &input[idx + prefix.len()..end];
+        if boundary_ok && suffix.len() >= min_suffix_len && !is_placeholder_token(suffix) {
             result.push_str(&input[cursor..idx]);
             result.push_str("<SECRET>");
         } else {
@@ -1340,26 +1415,45 @@ fn redact_prefixed_keys(input: &str, prefix: &str) -> String {
     result
 }
 
-fn redact_json_secret_field(input: &str, key: &str) -> String {
-    let key_needle = format!("\"{key}");
-    let lower = input.to_ascii_lowercase();
+fn redact_json_secret_fields(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut result = String::with_capacity(input.len());
     let mut cursor = 0usize;
 
-    while let Some(rel) = lower[cursor..].find(&key_needle) {
-        let idx = cursor + rel;
-        let after_name = idx + key_needle.len();
-        let (key_end, escaped_mode) =
-            if input[after_name..].starts_with("\\\"") && idx > 0 && bytes[idx - 1] == b'\\' {
-                (after_name + 2, true)
-            } else if input[after_name..].starts_with('"') {
-                (after_name + 1, false)
+    while cursor < bytes.len() {
+        let Some(rel) = input[cursor..].find('"') else {
+            break;
+        };
+        let quote_idx = cursor + rel;
+        let escaped_mode = quote_idx > 0 && bytes[quote_idx - 1] == b'\\';
+        let key_start = quote_idx + 1;
+        let Some(close_rel) = input[key_start..].find('"') else {
+            break;
+        };
+        let close_quote_idx = key_start + close_rel;
+        let (key_slice_end, key_end) =
+            if escaped_mode && close_quote_idx > key_start && bytes[close_quote_idx - 1] == b'\\' {
+                (close_quote_idx - 1, close_quote_idx + 1)
+            } else if !escaped_mode {
+                (close_quote_idx, close_quote_idx + 1)
             } else {
-                result.push_str(&input[cursor..after_name]);
-                cursor = after_name;
+                result.push_str(&input[cursor..key_start]);
+                cursor = key_start;
                 continue;
             };
+
+        let key = &input[key_start..key_slice_end];
+        let valid_key = !key.is_empty()
+            && key.len() <= 64
+            && key
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+            && is_secret_kv_name(&key.to_ascii_lowercase());
+        if !valid_key {
+            result.push_str(&input[cursor..key_start]);
+            cursor = key_start;
+            continue;
+        }
 
         let rest = &input[key_end..];
         let ws1 = rest.len() - rest.trim_start().len();
@@ -1392,7 +1486,7 @@ fn redact_json_secret_field(input: &str, key: &str) -> String {
         if let Some(val_end) = find_json_string_close(input, val_start, escaped_mode) {
             let raw_val = &input[val_start..val_end];
             result.push_str(&input[cursor..val_start]);
-            if is_placeholder_token(raw_val) {
+            if raw_val.is_empty() || is_placeholder_token(raw_val) {
                 result.push_str(raw_val);
             } else {
                 result.push_str("<SECRET>");
@@ -1493,11 +1587,26 @@ fn scan_token_end(input: &str, start: usize) -> (usize, bool) {
     (end, false)
 }
 
-fn is_placeholder_token(tok: &str) -> bool {
+pub(crate) fn is_placeholder_token(tok: &str) -> bool {
     let t = tok.trim().trim_matches(|c| matches!(c, '"' | '\'' | '\\'));
-    (t.starts_with('<') && t.ends_with('>'))
-        || (t.starts_with('{') && t.ends_with('}'))
-        || t.starts_with('$')
+    if let Some(inner) = t.strip_prefix('<').and_then(|s| s.strip_suffix('>')) {
+        return !inner.is_empty() && !inner.contains('<') && !inner.contains('>');
+    }
+    if let Some(inner) = t.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        return !inner.is_empty() && !inner.contains('{') && !inner.contains('}');
+    }
+    if let Some(var_part) = t.strip_prefix('$') {
+        let name = var_part
+            .strip_prefix('{')
+            .and_then(|s| s.strip_suffix('}'))
+            .unwrap_or(var_part);
+        let mut chars = name.chars();
+        return chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+            && chars.all(|c| c.is_ascii_alphanumeric() || c == '_');
+    }
+    false
 }
 
 fn value_to_text(v: &Value) -> String {
@@ -3188,5 +3297,61 @@ mod tests {
             traj.verified_steps.iter().any(|s| s.tool == "file_read"),
             "file_read mentioning 'permission denied' / 'not found' was falsely marked failed"
         );
+    }
+
+    #[test]
+    fn redact_secrets_handles_backticks_short_flag_termination_and_modern_secrets() {
+        // P0 DoS regression: delimiters after short-password commands must terminate immediately.
+        for trap in [
+            "Run `sudo mosquitto_sub -h broker -t '#'`",
+            "Run (mysql -u root -p<password>)",
+            "mysql -u root -e \"SELECT 1\"\r\n",
+            "First run mysql -u root, then check",
+        ] {
+            let red = redact_secrets(trap);
+            assert!(!red.is_empty(), "redaction failed on `{trap}`");
+        }
+
+        // P3 false positive: trailing flag before punctuation in prose must not be rewritten.
+        let prose_flag = "pass --token , then check (--password )";
+        assert_eq!(redact_secrets(prose_flag), prose_flag);
+
+        // P1 backticks, suffixed JSON keys, NeoMind keys, provider keys, PEM private keys, and strict placeholders.
+        let cases = [
+            ("Run `MYSQL_PASSWORD=SuperSecret123`", "SuperSecret123"),
+            ("Run `sshpass -p SuperSecret123 ssh host`", "SuperSecret123"),
+            ("Run `mysql -u root -pSuperSecret123`", "SuperSecret123"),
+            ("Run `mosquitto_pub -P SuperSecret123 -t a -m b`", "SuperSecret123"),
+            ("Run `--client-secret LiveSecret123`", "LiveSecret123"),
+            (r#"{"mqtt_password": "real_pass_1"}"#, "real_pass_1"),
+            (r#"{"openai_api_key": "live_key_123"}"#, "live_key_123"),
+            (r#"{"webhook_secret": "whsec_xyz_99"}"#, "whsec_xyz_99"),
+            ("Key nmk_0123456789abcdef0123456789abcdef", "nmk_0123456789abcdef"),
+            ("ghp_1234567890abcdefghij1234567890ab", "ghp_1234567890"),
+            (
+                "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAAb3NzaC1rZXktdjE=\n-----END OPENSSH PRIVATE KEY-----",
+                "AAAAb3NzaC1rZXktdjE=",
+            ),
+            ("--password $ecretPass123!", "$ecretPass123!"),
+            ("--password <a>REAL_SECRET<b>", "REAL_SECRET"),
+            ("--password $2b$12$abcdefghijklmnopqrstuv", "$2b$12$"),
+        ];
+        for (raw, leak) in cases {
+            let red = redact_secrets(raw);
+            assert!(
+                !red.contains(leak) && red.contains("<SECRET>"),
+                "expected `{leak}` to be redacted in `{raw}`, got `{red}`"
+            );
+        }
+
+        // Genuine placeholders remain intact.
+        for safe in [
+            "mysql -u root -p<db_password>",
+            "sshpass -p $SSH_PASS ssh host",
+            "export API_KEY=${MY_API_KEY}",
+            r#"{"password": "<password>"}"#,
+        ] {
+            assert_eq!(redact_secrets(safe), safe, "placeholder `{safe}` mutated");
+        }
     }
 }

@@ -456,21 +456,47 @@ pub fn read_local_image(path_str: &str, max_size: usize) -> Result<Vec<u8>, Imag
         ))
     })?;
     let canonical_str = canonical.to_string_lossy();
-
-    // Block sensitive system paths (checked against canonical path)
     let canonical_lower = canonical_str.to_lowercase();
-    let blocked_prefixes = [
-        "/etc/", "/proc/", "/sys/", "/dev/", "/run/", "/boot/", "/root/", "/var/", "/tmp/",
-        "/opt/", "/srv/",
-    ];
-    if blocked_prefixes
-        .iter()
-        .any(|prefix| canonical_lower.starts_with(prefix))
-    {
-        return Err(ImageIoError::PermissionDenied(format!(
-            "Access to system path is not allowed. {}",
-            INTERNAL_IMAGE_INPUT_HINT
-        )));
+
+    // Allow canonical paths residing inside configured NeoMind data_dir / images_dir
+    // (e.g. `/var/lib/neomind/data/images/...` or `/opt/neomind/data/...` on Linux),
+    // excluding `<data_dir>/memory`.
+    let data_dir_canon = std::fs::canonicalize(neomind_core::paths::data_dir()).ok();
+    let images_dir_canon = std::env::var_os("NEOMIND_IMAGES_DIR")
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .and_then(|p| std::fs::canonicalize(p).ok());
+    let in_neomind_memory = data_dir_canon
+        .as_deref()
+        .is_some_and(|dd| canonical.starts_with(dd.join("memory")));
+    let in_neomind_managed_dir = !in_neomind_memory
+        && (data_dir_canon
+            .as_deref()
+            .is_some_and(|dd| canonical.starts_with(dd))
+            || images_dir_canon
+                .as_deref()
+                .is_some_and(|id| canonical.starts_with(id)));
+
+    // Block sensitive system paths (checked against canonical path; normalize
+    // macOS `/private/...` symlinks such as `/private/etc/`, `/private/var/`).
+    if !in_neomind_managed_dir {
+        let normalized_sys_path = canonical_lower
+            .strip_prefix("/private")
+            .filter(|s| s.starts_with('/'))
+            .unwrap_or(&canonical_lower);
+        let blocked_prefixes = [
+            "/etc/", "/proc/", "/sys/", "/dev/", "/run/", "/boot/", "/root/", "/var/", "/tmp/",
+            "/opt/", "/srv/",
+        ];
+        if blocked_prefixes
+            .iter()
+            .any(|prefix| normalized_sys_path.starts_with(prefix))
+        {
+            return Err(ImageIoError::PermissionDenied(format!(
+                "Access to system path is not allowed. {}",
+                INTERNAL_IMAGE_INPUT_HINT
+            )));
+        }
     }
 
     // Block hidden files (dotfiles) in home directories
@@ -538,45 +564,91 @@ pub fn read_local_image(path_str: &str, max_size: usize) -> Result<Vec<u8>, Imag
 /// Returns the raw image bytes on success.
 pub async fn fetch_http_image(
     url: &str,
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     max_size: usize,
 ) -> Result<Vec<u8>, ImageIoError> {
-    // SSRF: validate URL before fetching
-    let parsed = reqwest::Url::parse(url)
+    const MAX_REDIRECTS: usize = 5;
+    let mut current_url = reqwest::Url::parse(url)
         .map_err(|e| ImageIoError::InvalidArguments(format!("Invalid URL: {}", e)))?;
 
-    match parsed.scheme() {
-        "http" | "https" => {}
-        _ => {
-            return Err(ImageIoError::PermissionDenied(
-                "Only http:// and https:// URLs are allowed".into(),
-            ))
-        }
-    }
-
-    let host = parsed
-        .host_str()
-        .ok_or_else(|| ImageIoError::InvalidArguments("URL has no host".into()))?;
-
-    if is_private_host(host) {
-        return Err(ImageIoError::PermissionDenied(format!(
-            "Access to private address '{}' is not allowed. {}",
-            host, INTERNAL_IMAGE_INPUT_HINT
-        )));
-    }
-
-    let response = client
-        .get(url)
-        .header("User-Agent", "NeoMind-ImageUtils/1.0")
-        .send()
-        .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                ImageIoError::Timeout
-            } else {
-                ImageIoError::Execution(format!("HTTP fetch failed: {}", e))
+    let mut response_opt = None;
+    for hop in 0..=MAX_REDIRECTS {
+        match current_url.scheme() {
+            "http" | "https" => {}
+            _ => {
+                return Err(ImageIoError::PermissionDenied(
+                    "Only http:// and https:// URLs are allowed".into(),
+                ))
             }
-        })?;
+        }
+
+        let host = current_url
+            .host_str()
+            .ok_or_else(|| ImageIoError::InvalidArguments("URL has no host".into()))?;
+
+        if is_private_host(host) {
+            return Err(ImageIoError::PermissionDenied(format!(
+                "Access to private address '{}' is not allowed. {}",
+                host, INTERNAL_IMAGE_INPUT_HINT
+            )));
+        }
+
+        let addrs = neomind_core::net::resolve_and_validate_public_url(current_url.as_str())
+            .await
+            .map_err(|e| {
+                if e.contains("not allowed") || e.contains("Only http://") {
+                    ImageIoError::PermissionDenied(e)
+                } else {
+                    ImageIoError::Execution(format!("HTTP fetch failed: {}", e))
+                }
+            })?;
+
+        let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+        let mut builder = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .no_proxy();
+        if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
+            builder = builder.resolve_to_addrs(host, &addrs);
+        }
+        let hop_client = builder
+            .build()
+            .map_err(|e| ImageIoError::Execution(format!("Failed to build HTTP client: {}", e)))?;
+
+        let response = hop_client
+            .get(current_url.as_str())
+            .header("User-Agent", "NeoMind-ImageUtils/1.0")
+            .send()
+            .await
+            .map_err(|e| {
+                if e.is_timeout() {
+                    ImageIoError::Timeout
+                } else {
+                    ImageIoError::Execution(format!("HTTP fetch failed: {}", e))
+                }
+            })?;
+
+        if response.status().is_redirection() {
+            if hop >= MAX_REDIRECTS {
+                return Err(ImageIoError::Execution("Too many redirects".into()));
+            }
+            if let Some(location) = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
+                current_url = current_url.join(location).map_err(|e| {
+                    ImageIoError::InvalidArguments(format!("Invalid redirect URL: {}", e))
+                })?;
+                continue;
+            }
+        }
+        response_opt = Some(response);
+        break;
+    }
+
+    let response =
+        response_opt.ok_or_else(|| ImageIoError::Execution("Too many redirects".into()))?;
 
     let status = response.status();
     if !status.is_success() {
@@ -703,66 +775,12 @@ pub fn looks_like_raw_base64(s: &str) -> bool {
 
 /// Check if a hostname points to a private/local address (SSRF protection).
 pub fn is_private_host(host: &str) -> bool {
-    match host {
-        "localhost" | "127.0.0.1" | "0.0.0.0" | "::1" => return true,
-        _ => {}
-    }
-
-    let host_trimmed = host.trim_start_matches('[').trim_end_matches(']');
-    if let Ok(ip) = host_trimmed.parse::<std::net::IpAddr>() {
-        return is_private_ip(&ip);
-    }
-
-    host.ends_with(".local") || host.ends_with(".localhost") || host == "localhost.localdomain"
+    neomind_core::net::is_private_host(host)
 }
 
 /// Check if an IP address is private/local.
 pub fn is_private_ip(ip: &std::net::IpAddr) -> bool {
-    match ip {
-        std::net::IpAddr::V4(v4) => {
-            let octets = v4.octets();
-            if octets[0] == 10 {
-                return true;
-            }
-            if octets[0] == 172 && (16..=31).contains(&octets[1]) {
-                return true;
-            }
-            if octets[0] == 192 && octets[1] == 168 {
-                return true;
-            }
-            if octets[0] == 127 {
-                return true;
-            }
-            if octets[0] == 169 && octets[1] == 254 {
-                return true;
-            }
-            if octets[0] == 0 {
-                return true;
-            }
-            if octets[0] == 100 && (64..=127).contains(&octets[1]) {
-                return true;
-            }
-            if v4.is_broadcast() || v4.is_multicast() || v4.is_unspecified() {
-                return true;
-            }
-        }
-        std::net::IpAddr::V6(v6) => {
-            if v6.is_loopback() || v6.is_multicast() || v6.is_unspecified() {
-                return true;
-            }
-            let segments = v6.segments();
-            if (segments[0] & 0xfe00) == 0xfc00 {
-                return true;
-            }
-            if (segments[0] & 0xffc0) == 0xfe80 {
-                return true;
-            }
-            if let Some(v4) = v6.to_ipv4() {
-                return is_private_ip(&std::net::IpAddr::V4(v4));
-            }
-        }
-    }
-    false
+    neomind_core::net::is_private_ip(ip)
 }
 
 #[cfg(test)]

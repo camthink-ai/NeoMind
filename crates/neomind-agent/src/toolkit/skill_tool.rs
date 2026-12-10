@@ -823,6 +823,12 @@ impl Tool for SkillTool {
                         "content is required for create (YAML frontmatter + Markdown body)".into(),
                     )
                 })?;
+                if content.len() > crate::skills::registry::MAX_SKILL_CONTENT_BYTES {
+                    return Ok(ToolOutput::error(format!(
+                        "Skill content exceeds maximum allowed size of {} bytes",
+                        crate::skills::registry::MAX_SKILL_CONTENT_BYTES
+                    )));
+                }
                 if crate::skills::validate::has_raw_secret_leak(content) {
                     return Ok(ToolOutput::error(
                         "Refused to create skill: plaintext password, token, API key, or secret detected. Replace literal credentials with <placeholders> (e.g. <password>, <api_key>, <token>) and retry.",
@@ -891,6 +897,12 @@ impl Tool for SkillTool {
                         "content is required for update (YAML frontmatter + Markdown body)".into(),
                     )
                 })?;
+                if content.len() > crate::skills::registry::MAX_SKILL_CONTENT_BYTES {
+                    return Ok(ToolOutput::error(format!(
+                        "Skill content exceeds maximum allowed size of {} bytes",
+                        crate::skills::registry::MAX_SKILL_CONTENT_BYTES
+                    )));
+                }
                 if crate::skills::validate::has_raw_secret_leak(content) {
                     return Ok(ToolOutput::error(
                         "Refused to update skill: plaintext password, token, API key, or secret detected. Replace literal credentials with <placeholders> (e.g. <password>, <api_key>, <token>) and retry.",

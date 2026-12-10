@@ -185,7 +185,10 @@ impl WebSearchTool {
 
     /// Serialize engine requests with a flat spacing floor, aborting early if `deadline` is near.
     async fn throttle(&self, deadline: Instant) -> bool {
-        let mut last = THROTTLE.lock().await;
+        let tokio_deadline = tokio::time::Instant::from_std(deadline);
+        let Ok(mut last) = tokio::time::timeout_at(tokio_deadline, THROTTLE.lock()).await else {
+            return false;
+        };
         if let Some(prev) = *last {
             let elapsed = prev.elapsed();
             if elapsed < MIN_REQUEST_INTERVAL {
@@ -225,34 +228,35 @@ impl WebSearchTool {
             "en-US,en;q=0.9"
         };
 
-        let response = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let response = self
+                .client
                 .get(&url)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept-Language", accept_language)
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| {
+                    if e.is_timeout() {
+                        ToolError::Timeout
+                    } else {
+                        ToolError::Execution(format!("Search request failed: {}", e))
+                    }
+                })?;
+
+            let status = response.status();
+            if !status.is_success() {
+                return Err(ToolError::Execution(format!(
+                    "Search engine returned HTTP {} — the channel may be rate-limited; wait or try fewer searches",
+                    status.as_u16()
+                )));
+            }
+
+            let body = Self::read_text_capped(response).await?;
+            Ok(parse_rss_items(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| {
-            if e.is_timeout() {
-                ToolError::Timeout
-            } else {
-                ToolError::Execution(format!("Search request failed: {}", e))
-            }
-        })?;
-
-        let status = response.status();
-        if !status.is_success() {
-            return Err(ToolError::Execution(format!(
-                "Search engine returned HTTP {} — the channel may be rate-limited; wait or try fewer searches",
-                status.as_u16()
-            )));
-        }
-
-        let body = Self::read_text_capped(response).await?;
-        Ok(parse_rss_items(&body))
     }
 
     async fn read_text_capped(response: reqwest::Response) -> Result<String> {
@@ -277,21 +281,22 @@ impl WebSearchTool {
             "https://{host}/w/api.php?action=query&list=search&srsearch={}&srlimit=5&format=json&utf8=1",
             urlencode(query)
         );
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = self
+                .client
                 .get(&url)
                 .header("User-Agent", USER_AGENT)
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("Wikipedia search failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_wikipedia_json(&body, is_zh))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("Wikipedia search failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_wikipedia_json(&body, is_zh))
     }
 
     /// Last-resort keyless fallback via DuckDuckGo HTML lite endpoint.
@@ -301,22 +306,23 @@ impl WebSearchTool {
         req_timeout: std::time::Duration,
     ) -> Result<Vec<SearchResult>> {
         let url = format!("{}?q={}", DDG_HTML_SEARCH, urlencode(query));
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = self
+                .client
                 .get(&url)
                 .header("User-Agent", USER_AGENT)
                 .header("Accept-Language", "en-US,en;q=0.9,zh-CN;q=0.7")
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("DDG search failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_ddg_html(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("DDG search failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_ddg_html(&body))
     }
 
     /// Optional self-hosted SearXNG JSON API (`NEOMIND_SEARXNG_URL`, supports LAN/localhost).
@@ -333,6 +339,39 @@ impl WebSearchTool {
                 "NEOMIND_SEARXNG_URL must use http or https".into(),
             ));
         }
+        let configured_host = parsed_base
+            .host_str()
+            .unwrap_or_default()
+            .trim_end_matches('.')
+            .to_ascii_lowercase();
+        let searx_client = reqwest::Client::builder()
+            .timeout(req_timeout)
+            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
+                let url = attempt.url().clone();
+                let target_host = url
+                    .host_str()
+                    .unwrap_or_default()
+                    .trim_end_matches('.')
+                    .to_ascii_lowercase();
+                if neomind_core::net::is_private_host(&target_host)
+                    && target_host != configured_host
+                {
+                    return attempt.error(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        format!("Redirect to private address '{}' blocked", url),
+                    ));
+                }
+                if attempt.previous().len() >= 5 {
+                    return attempt.error(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "Too many redirects",
+                    ));
+                }
+                attempt.follow()
+            }))
+            .build()
+            .map_err(|e| ToolError::Execution(format!("Failed to build SearXNG client: {e}")))?;
+
         let lang = if contains_cjk(query) {
             "zh-CN"
         } else {
@@ -346,21 +385,21 @@ impl WebSearchTool {
             "{base}/search?q={}&format=json&language={lang}",
             urlencode(query)
         );
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = searx_client
                 .get(&url)
                 .header("User-Agent", USER_AGENT)
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("SearXNG request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_searxng_json(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("SearXNG request failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_searxng_json(&body))
     }
 
     /// Optional Bocha Web Search API (`BOCHA_API_KEY`, optimized for Chinese queries).
@@ -376,22 +415,23 @@ impl WebSearchTool {
             "summary": true,
             "count": count.clamp(1, MAX_COUNT),
         });
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = self
+                .client
                 .post("https://api.bochaai.com/v1/web-search")
                 .header("Authorization", format!("Bearer {}", api_key.trim()))
                 .json(&payload)
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("Bocha request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_bocha_json(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("Bocha request failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_bocha_json(&body))
     }
 
     /// Optional Tavily Search API (`TAVILY_API_KEY`, free tier ~1000 credits/mo).
@@ -408,21 +448,22 @@ impl WebSearchTool {
             "max_results": count.clamp(1, MAX_COUNT),
             "search_depth": "basic",
         });
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = self
+                .client
                 .post("https://api.tavily.com/search")
                 .json(&payload)
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("Tavily request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_tavily_json(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("Tavily request failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_tavily_json(&body))
     }
 
     /// Optional Brave Search API (`BRAVE_API_KEY`).
@@ -438,22 +479,23 @@ impl WebSearchTool {
             urlencode(query),
             count.clamp(1, MAX_COUNT)
         );
-        let resp = tokio::time::timeout(
-            req_timeout,
-            self.client
+        tokio::time::timeout(req_timeout, async {
+            let resp = self
+                .client
                 .get(&url)
                 .header("X-Subscription-Token", api_key.trim())
                 .header("Accept", "application/json")
-                .send(),
-        )
+                .send()
+                .await
+                .map_err(|e| ToolError::Execution(format!("Brave request failed: {e}")))?;
+            if !resp.status().is_success() {
+                return Ok(Vec::new());
+            }
+            let body = Self::read_text_capped(resp).await?;
+            Ok(parse_brave_json(&body))
+        })
         .await
         .map_err(|_| ToolError::Timeout)?
-        .map_err(|e| ToolError::Execution(format!("Brave request failed: {e}")))?;
-        if !resp.status().is_success() {
-            return Ok(Vec::new());
-        }
-        let body = Self::read_text_capped(resp).await.unwrap_or_default();
-        Ok(parse_brave_json(&body))
     }
 
     /// Orchestrate configured provider or keyless multi-engine fallback chain within `deadline`.
@@ -1321,32 +1363,32 @@ impl Tool for WebSearchTool {
                         Self::remaining_budget(deadline, std::time::Duration::from_secs(5))
                     {
                         if excerpt_budget >= std::time::Duration::from_secs(1) {
-                            let futs =
-                                need_fetch_indices.iter().map(|&idx| {
-                                    let u = items[idx].url.clone();
-                                    let q = query.clone();
-                                    let f = &self.fetcher;
-                                    async move {
-                                        (idx, f.fetch_excerpt(&u, &q, EXCERPT_MAX_CHARS).await)
-                                    }
-                                });
-                            if let Ok(fetched) = tokio::time::timeout(
-                                excerpt_budget,
-                                futures::future::join_all(futs),
-                            )
-                            .await
-                            {
-                                for (idx, excerpt) in fetched {
-                                    if let Some(ex) = excerpt {
-                                        items[idx].excerpt = Some(ex);
-                                    }
+                            let futs = need_fetch_indices.iter().map(|&idx| {
+                                let u = items[idx].url.clone();
+                                let q = query.clone();
+                                let f = &self.fetcher;
+                                async move {
+                                    let res = tokio::time::timeout(
+                                        excerpt_budget,
+                                        f.fetch_excerpt(&u, &q, EXCERPT_MAX_CHARS),
+                                    )
+                                    .await
+                                    .ok()
+                                    .flatten();
+                                    (idx, res)
+                                }
+                            });
+                            for (idx, excerpt) in futures::future::join_all(futs).await {
+                                if let Some(ex) = excerpt {
+                                    items[idx].excerpt = Some(ex);
                                 }
                             }
                         }
                     }
                 }
             }
-            if !items.is_empty() {
+            let allow_cache = read_top == 0 || items.iter().any(|r| r.excerpt.is_some());
+            if !items.is_empty() && allow_cache {
                 let mut cache = SEARCH_CACHE.lock().await;
                 if let Some(pos) = cache.iter().position(|(k, _, _, _)| k == &cache_key) {
                     cache.remove(pos);
