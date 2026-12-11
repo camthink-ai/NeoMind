@@ -33,6 +33,10 @@ const EVENT_THROTTLE_MS: u64 = 250;
 /// milliseconds and the apply ends by restarting this very process.
 const APPLY_HANDOFF_WAIT: Duration = Duration::from_secs(5);
 
+/// How long the server monitors the standalone apply worker before declaring a
+/// failure. Normally the worker sends SIGTERM to this process well within 60s.
+const STANDALONE_APPLY_WAIT: Duration = Duration::from_secs(60);
+
 /// Leave the WS a moment to flush the `restarting` event before the helper
 /// unit tears the process down.
 const RESTART_GRACE: Duration = Duration::from_secs(1);
@@ -71,7 +75,8 @@ pub struct CheckInfo {
     /// `latest_version` is strictly newer than `current_version`.
     pub available: bool,
     /// Operator-facing hint when upgrade cannot proceed (docker/unsupported/
-    /// helper missing). Already localized in both languages, newline-separated.
+    /// helper missing). Single-language English fallback; frontend localizes by
+    /// `deployment` + `helper_available`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notes: Option<String>,
 }
@@ -177,13 +182,19 @@ impl UpgradeState {
         }
 
         let deployment = env::detect();
+        let apply_ok = env::apply_available(deployment);
         let mut notes = deployment.upgrade_hint().map(str::to_string);
-        if deployment == DeploymentEnv::Systemd && !env::helper_available() {
+        if deployment == DeploymentEnv::Systemd && !apply_ok {
             notes = Some(
-                "此部署缺少在线升级辅助组件，请在服务器上重新运行一次安装脚本以启用\n\
-                 This install predates the upgrade helper; re-run scripts/install.sh once to enable web upgrade"
+                "This install predates the upgrade helper; re-run scripts/install.sh once to enable web upgrade"
                     .to_string(),
             );
+        } else if deployment == DeploymentEnv::Standalone && !apply_ok {
+            let dir = common::install_dir_from_exe();
+            notes = Some(format!(
+                "Current process cannot write to install directory ({}); run with write permission or upgrade manually",
+                dir.display(),
+            ));
         }
 
         let client = http_client();
@@ -197,11 +208,15 @@ impl UpgradeState {
             .unwrap_or(false);
 
         let info = CheckInfo {
-            // Docker/unsupported environments can never web-upgrade; on
-            // systemd the helper is required to actually apply.
-            supported: deployment == DeploymentEnv::Systemd && env::helper_available(),
+            // Docker/unsupported environments can never web-upgrade; systemd
+            // requires the helper units and standalone requires a writable
+            // install directory.
+            supported: matches!(
+                deployment,
+                DeploymentEnv::Systemd | DeploymentEnv::Standalone
+            ) && apply_ok,
             deployment: deployment.as_str(),
-            helper_available: env::helper_available(),
+            helper_available: apply_ok,
             current_version: APP_VERSION.to_string(),
             latest_version: latest,
             release_notes,
@@ -234,20 +249,30 @@ impl UpgradeState {
 
         // Environment gate before spawning (fail fast with an actionable reason).
         let deployment = env::detect();
-        if deployment != DeploymentEnv::Systemd {
-            return (
-                false,
-                format!(
-                    "upgrade not supported in deployment '{}'",
-                    deployment.as_str()
-                ),
-            );
+        match deployment {
+            DeploymentEnv::Systemd | DeploymentEnv::Standalone => {}
+            _ => {
+                return (
+                    false,
+                    format!(
+                        "upgrade not supported in deployment '{}'",
+                        deployment.as_str()
+                    ),
+                );
+            }
         }
-        if !env::helper_available() {
-            return (
-                false,
-                "upgrade helper not installed — re-run scripts/install.sh".to_string(),
-            );
+        if !env::apply_available(deployment) {
+            let msg = match deployment {
+                DeploymentEnv::Systemd => {
+                    "upgrade helper not installed — re-run scripts/install.sh".to_string()
+                }
+                DeploymentEnv::Standalone => format!(
+                    "install directory '{}' is not writable by current user",
+                    common::install_dir_from_exe().display()
+                ),
+                _ => "upgrade apply helper unavailable".to_string(),
+            };
+            return (false, msg);
         }
 
         let shared = self.shared.clone();
@@ -262,7 +287,7 @@ impl UpgradeState {
         let bus_for_err = event_bus.clone();
         tokio::spawn(async move {
             let _guard = guard;
-            match run_staged_upgrade(&data_dir, event_bus, version, &shared).await {
+            match run_staged_upgrade(&data_dir, deployment, event_bus, version, &shared).await {
                 Ok(()) => {}
                 Err(e) => {
                     tracing::warn!(error = %e, "web-triggered upgrade failed");
@@ -312,6 +337,7 @@ impl Default for UpgradeState {
 /// The background task body: resolve → download → verify → stage → trigger.
 async fn run_staged_upgrade(
     data_dir: &std::path::Path,
+    deployment: DeploymentEnv,
     event_bus: Option<Arc<EventBus>>,
     version: Option<String>,
     shared: &UpgradeStatusShared,
@@ -338,6 +364,8 @@ async fn run_staged_upgrade(
         None,
         None,
     );
+
+    common::cleanup_stale_staging_dirs(data_dir, &target);
 
     let staging = common::staging_dir(data_dir, &target)?;
     if staging.exists() {
@@ -468,8 +496,19 @@ async fn run_staged_upgrade(
     .context("verify task panicked")??;
     tracing::info!(version = %vstr, "web upgrade: staged binary verified");
 
+    // On standalone embedded hosts (small rootfs/eMMC), drop the server tarball
+    // now that its SHA-256 and extracted binary have been verified; systemd keeps
+    // it so the root helper can re-verify across the privilege boundary.
+    let kept_server_tarball = if deployment == DeploymentEnv::Standalone {
+        let _ = tokio::fs::remove_file(&tarball).await;
+        None
+    } else {
+        Some("neomind.tar.gz".to_string())
+    };
+
     // 4. Stage the web tarball too when the server actually serves one.
-    let web_tarball = if common::web_dir().is_dir() {
+    let resolved_web_dir = common::web_dir();
+    let web_tarball = if resolved_web_dir.is_dir() {
         let web_url = common::web_tarball_url(&target)?;
         let dest = staging.join("neomind-web.tar.gz");
         let bus = event_bus.clone();
@@ -536,19 +575,36 @@ async fn run_staged_upgrade(
         None
     };
 
-    // 5. Write the manifest the root helper reads.
+    // 5. Write the manifest the apply step reads.
+    let is_standalone = deployment == DeploymentEnv::Standalone;
     let manifest = common::StagingManifest {
         version: target.clone(),
         arch: arch.to_string(),
         staged_at: chrono_now_millis(),
         server_binary: "neomind".to_string(),
-        server_tarball: Some("neomind.tar.gz".to_string()),
+        server_tarball: kept_server_tarball,
         extension_runner: new_runner
             .as_ref()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string()),
         web_tarball: web_tarball
             .as_ref()
             .map(|p| p.file_name().unwrap().to_string_lossy().to_string()),
+        server_pid: is_standalone.then(std::process::id),
+        server_args: is_standalone.then(|| std::env::args().skip(1).collect()),
+        server_cwd: if is_standalone {
+            std::env::current_dir()
+                .ok()
+                .map(|p| p.to_string_lossy().to_string())
+        } else {
+            None
+        },
+        install_dir: is_standalone
+            .then(|| common::install_dir_from_exe().to_string_lossy().to_string()),
+        web_dir: if is_standalone && resolved_web_dir.is_dir() {
+            Some(resolved_web_dir.to_string_lossy().to_string())
+        } else {
+            None
+        },
     };
     let manifest_path = staging.join("manifest.json");
     tokio::fs::write(&manifest_path, serde_json::to_string_pretty(&manifest)?)
@@ -566,13 +622,10 @@ async fn run_staged_upgrade(
         None,
     );
 
-    // 6. Hand off to the root helper by writing the trigger file the
-    //    `neomind-upgrade-apply.path` unit watches. No sudo involved — the
-    //    API's own unit sets NoNewPrivileges=true, so sudo could never gain
-    //    root from here; the path unit is inotify-based and needs nothing
-    //    beyond write access to the staging root. Emit `restarting` FIRST:
-    //    once the helper swaps binaries it restarts this process, and events
-    //    published after that would never reach the WS.
+    // 6. Hand off to the apply step:
+    //    - Systemd: write the trigger file watched by `neomind-upgrade-apply.path`.
+    //    - Standalone: write the trigger file AND spawn a detached
+    //      `neomind upgrade --apply-staged --yes` worker in its own process group.
     shared.set_phase(phase::APPLYING);
     publish_progress(
         &event_bus,
@@ -601,6 +654,124 @@ async fn run_staged_upgrade(
     tokio::fs::write(&trigger, format!("{} {}", target, chrono_now_millis()))
         .await
         .with_context(|| format!("cannot write apply trigger {}", trigger.display()))?;
+
+    if deployment == DeploymentEnv::Standalone {
+        let exe = std::env::current_exe()
+            .context("cannot locate current neomind executable for standalone apply")?;
+        let logs_dir = data_dir.join("logs");
+        tokio::fs::create_dir_all(&logs_dir).await?;
+        let apply_log_path = logs_dir.join("upgrade-apply.log");
+        let log_offset = std::fs::metadata(&apply_log_path)
+            .map(|m| m.len())
+            .unwrap_or(0);
+        let log_stdout = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&apply_log_path)
+            .with_context(|| format!("cannot open {}", apply_log_path.display()))?;
+        let log_stderr = log_stdout.try_clone()?;
+
+        let abs_data_dir = data_dir
+            .canonicalize()
+            .unwrap_or_else(|_| data_dir.to_path_buf());
+        let mut cmd = std::process::Command::new(&exe);
+        cmd.args(["upgrade", "--apply-staged", "--yes"])
+            .env("NEOMIND_DATA_DIR", &abs_data_dir)
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::from(log_stdout))
+            .stderr(std::process::Stdio::from(log_stderr));
+        if resolved_web_dir.is_dir() {
+            cmd.env("NEOMIND_WEB_DIR", &resolved_web_dir);
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            // Isolate into a new process group so SIGTERM sent to the server's
+            // process group cannot terminate the apply worker mid-restart.
+            cmd.process_group(0);
+        }
+        let mut child = cmd.spawn().with_context(|| {
+            format!("failed to spawn standalone apply helper {}", exe.display())
+        })?;
+        tracing::info!(
+            pid = child.id(),
+            log = %apply_log_path.display(),
+            "web upgrade: spawned standalone apply worker"
+        );
+
+        // Monitor the standalone apply worker instead of returning as soon as
+        // `apply.trigger` disappears: if binary/web apply fails (e.g. ENOSPC),
+        // the worker exits non-zero and never kills this server, so we surface
+        // the real error immediately rather than leaving the UI stuck in
+        // `restarting`. On success, this process is terminated by SIGTERM.
+        let trigger_deadline = std::time::Instant::now() + APPLY_HANDOFF_WAIT;
+        let apply_deadline = std::time::Instant::now() + STANDALONE_APPLY_WAIT;
+        while std::time::Instant::now() < apply_deadline {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    if !status.success() {
+                        let _ = tokio::fs::remove_file(&trigger).await;
+                        let tail = read_log_tail_from(&apply_log_path, log_offset, 10);
+                        return Err(anyhow!(
+                            "standalone upgrade helper exited with {status}{}",
+                            if tail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {tail}")
+                            }
+                        ));
+                    }
+                    // Helper exited 0 (e.g. custom restart command ran async
+                    // shutdown); give SIGTERM a brief grace window before
+                    // reporting an unexpected non-restart.
+                    tokio::time::sleep(Duration::from_secs(2)).await;
+                    let _ = tokio::fs::remove_file(&trigger).await;
+                    let tail = read_log_tail_from(&apply_log_path, log_offset, 10);
+                    return Err(anyhow!(
+                        "standalone upgrade helper exited without restarting this server (check {}){}",
+                        apply_log_path.display(),
+                        if tail.is_empty() {
+                            String::new()
+                        } else {
+                            format!(": {tail}")
+                        }
+                    ));
+                }
+                Ok(None) => {
+                    if trigger.exists() && std::time::Instant::now() >= trigger_deadline {
+                        let _ = tokio::fs::remove_file(&trigger).await;
+                        let tail = read_log_tail_from(&apply_log_path, log_offset, 10);
+                        return Err(anyhow!(
+                            "standalone upgrade helper did not consume apply trigger (check {}){}",
+                            apply_log_path.display(),
+                            if tail.is_empty() {
+                                String::new()
+                            } else {
+                                format!(": {tail}")
+                            }
+                        ));
+                    }
+                }
+                Err(e) => {
+                    tracing::warn!(error = %e, "standalone upgrade helper wait check failed");
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        let _ = tokio::fs::remove_file(&trigger).await;
+        let tail = read_log_tail_from(&apply_log_path, log_offset, 10);
+        return Err(anyhow!(
+            "standalone upgrade helper timed out after {}s without restarting server (check {}){}",
+            STANDALONE_APPLY_WAIT.as_secs(),
+            apply_log_path.display(),
+            if tail.is_empty() {
+                String::new()
+            } else {
+                format!(": {tail}")
+            }
+        ));
+    }
+
     tracing::info!(
         trigger = %trigger.display(),
         "web upgrade: apply trigger written — waiting for the root helper"
@@ -622,6 +793,31 @@ async fn run_staged_upgrade(
         ));
     }
     Ok(())
+}
+
+fn read_log_tail_from(path: &std::path::Path, offset: u64, max_lines: usize) -> String {
+    use std::io::{Read, Seek, SeekFrom};
+
+    let Ok(mut file) = std::fs::File::open(path) else {
+        return String::new();
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    let seek_pos = if offset <= len { offset } else { 0 };
+    if file.seek(SeekFrom::Start(seek_pos)).is_err() {
+        return String::new();
+    }
+    let mut buf = Vec::new();
+    if file.read_to_end(&mut buf).is_err() {
+        return String::new();
+    }
+    let content = String::from_utf8_lossy(&buf);
+    let lines: Vec<&str> = content
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .collect();
+    let start = lines.len().saturating_sub(max_lines);
+    lines[start..].join(" | ")
 }
 
 /// Best-effort `chmod +x`.
@@ -716,7 +912,7 @@ mod tests {
         assert_eq!(info.current_version, APP_VERSION);
         assert!(matches!(
             info.deployment,
-            "docker" | "systemd" | "unsupported"
+            "docker" | "systemd" | "standalone" | "unsupported"
         ));
     }
 }

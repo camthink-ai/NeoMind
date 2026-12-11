@@ -69,6 +69,21 @@ pub struct StagingManifest {
     pub extension_runner: Option<String>,
     /// Relative path of the web tarball, if one was staged.
     pub web_tarball: Option<String>,
+    /// PID of the running server (standalone non-systemd mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_pid: Option<u32>,
+    /// CLI arguments (excluding argv[0]) to respawn the server (standalone mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_args: Option<Vec<String>>,
+    /// Working directory of the running server (standalone mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server_cwd: Option<String>,
+    /// Install directory of the running server (standalone mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub install_dir: Option<String>,
+    /// Web directory served by the running server (standalone mode only).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub web_dir: Option<String>,
 }
 
 // ---------------------------------------------------------------------------
@@ -463,15 +478,37 @@ pub async fn github_latest_version(client: &reqwest::Client) -> Result<String> {
 // ---------------------------------------------------------------------------
 
 /// Web-frontend dir the server serves static files from: `NEOMIND_WEB_DIR`
-/// when set (the installer unit exports it), else `/var/www/neomind`.
-///
-/// Note: the pre-web-upgrade CLI hardcoded the default and ignored the env
-/// var; both callers now go through here.
+/// when set (the installer unit exports it), else `/var/www/neomind` if it
+/// exists, else `<exe_dir>/../web` or `<exe_dir>/web` (e.g. `/opt/neomind/web`
+/// on standalone/Buildroot installs), falling back to `/var/www/neomind`.
 pub fn web_dir() -> PathBuf {
-    match std::env::var_os("NEOMIND_WEB_DIR") {
-        Some(v) if !v.is_empty() => PathBuf::from(v),
-        _ => PathBuf::from(DEFAULT_WEB_DIR),
+    let env_val = std::env::var_os("NEOMIND_WEB_DIR");
+    let exe_path = std::env::current_exe().ok();
+    web_dir_with(env_val, exe_path.as_deref(), Path::new(DEFAULT_WEB_DIR))
+}
+
+fn web_dir_with(
+    env_val: Option<std::ffi::OsString>,
+    exe_path: Option<&Path>,
+    default_dir: &Path,
+) -> PathBuf {
+    if let Some(v) = env_val {
+        if !v.is_empty() {
+            return PathBuf::from(v);
+        }
     }
+    if default_dir.is_dir() {
+        return default_dir.to_path_buf();
+    }
+    if let Some(exe_dir) = exe_path.and_then(|p| p.parent()) {
+        for rel in ["../web", "web"] {
+            let candidate = exe_dir.join(rel);
+            if candidate.join("index.html").is_file() {
+                return candidate.canonicalize().unwrap_or(candidate);
+            }
+        }
+    }
+    default_dir.to_path_buf()
 }
 
 /// Root of the writable staging area (inside the data dir the API can write).
@@ -483,6 +520,31 @@ pub fn staging_root(data_dir: &Path) -> PathBuf {
 pub fn staging_dir(data_dir: &Path, version: &str) -> Result<PathBuf> {
     let clean = validate_semver_version(version).map_err(|e| anyhow!(e))?;
     Ok(staging_root(data_dir).join(format!("v{clean}")))
+}
+
+/// Remove stale `upgrade/v*` staging directories other than `keep_version`,
+/// reclaiming space on small embedded partitions before downloading a new release.
+pub fn cleanup_stale_staging_dirs(data_dir: &Path, keep_version: &str) {
+    let root = staging_root(data_dir);
+    let Ok(entries) = std::fs::read_dir(&root) else {
+        return;
+    };
+    let keep_name = format!("v{keep_version}");
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if name_str.starts_with('v') && name_str != keep_name {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -788,9 +850,9 @@ pub fn run_shell(sudo: Option<&str>, args: &[&str]) -> Result<()> {
     Ok(())
 }
 
-/// `None` when already root, else `Some("sudo")` when sudo exists.
-pub fn sudo_prefix() -> Option<String> {
-    let is_root = std::process::Command::new("id")
+/// Return `true` when the current process runs with UID 0.
+pub fn is_current_uid_zero() -> bool {
+    std::process::Command::new("id")
         .arg("-u")
         .output()
         .ok()
@@ -801,8 +863,12 @@ pub fn sudo_prefix() -> Option<String> {
                 .ok()
         })
         .map(|u| u == 0)
-        .unwrap_or(false);
-    if is_root {
+        .unwrap_or(false)
+}
+
+/// `None` when already root, else `Some("sudo")` when sudo exists.
+pub fn sudo_prefix() -> Option<String> {
+    if is_current_uid_zero() {
         None
     } else if std::process::Command::new("which")
         .arg("sudo")
@@ -825,11 +891,91 @@ pub struct ApplyOutcome {
     pub backup_runner: Option<PathBuf>,
 }
 
+/// Best-effort cleanup of older `neomind.*.bak` and `neomind-extension-runner.*.bak`
+/// files before creating the current version's backup, preventing eMMC exhaustion
+/// on embedded devices across multiple upgrades.
+fn prune_old_backups(
+    sudo: Option<&str>,
+    install_dir: &Path,
+    keep_bin_bak: &Path,
+    keep_runner_bak: &Path,
+) {
+    let Ok(entries) = std::fs::read_dir(install_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let Ok(ft) = entry.file_type() else {
+            continue;
+        };
+        if !ft.is_file() {
+            continue;
+        }
+        let path = entry.path();
+        if path == keep_bin_bak || path == keep_runner_bak {
+            continue;
+        }
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let is_old_backup = (name_str.starts_with("neomind.")
+            || name_str.starts_with("neomind-extension-runner."))
+            && name_str.ends_with(".bak");
+        if !is_old_backup {
+            continue;
+        }
+        if sudo.is_some() {
+            let _ = run_shell(sudo, &["rm", "-f", "--", &path.to_string_lossy()]);
+        } else {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Pure-Rust atomic file install (`temp sibling` -> `chmod 0755` -> `rename`),
+/// avoiding external GNU `install`/`cp` flags on minimal BusyBox rootfs.
+pub fn copy_file_atomic(src: &Path, dst: &Path, mode: u32) -> Result<()> {
+    let parent = dst
+        .parent()
+        .ok_or_else(|| anyhow!("destination {} has no parent directory", dst.display()))?;
+    let file_name = dst
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| anyhow!("destination {} has invalid file name", dst.display()))?;
+    let tmp = parent.join(format!(".{file_name}.new.{}", std::process::id()));
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(src, &tmp).with_context(|| {
+        format!(
+            "failed to copy {} to temporary file {}",
+            src.display(),
+            tmp.display()
+        )
+    })?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Err(e) = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e).with_context(|| format!("failed to chmod {}", tmp.display()));
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = mode;
+    if let Err(e) = std::fs::rename(&tmp, dst) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e)
+            .with_context(|| format!("failed to rename {} -> {}", tmp.display(), dst.display()));
+    }
+    Ok(())
+}
+
 /// Back up + atomically install the staged binaries (step shared by the CLI
-/// interactive path and `--apply-staged`). `sudo` may be `None` when root.
+/// interactive path and `--apply-staged`). `sudo` may be `None` when root or
+/// running in standalone mode with direct write permissions.
 ///
-/// Safety: `install -m 755` replaces atomically; the running process keeps
-/// executing the old inode until restarted.
+/// Safety: `install -m 755` (or pure-Rust temp+rename when `sudo.is_none()`)
+/// replaces atomically; the running process keeps executing the old inode until
+/// restarted.
 pub fn apply_binaries(
     sudo: Option<&str>,
     install_dir: &Path,
@@ -842,65 +988,88 @@ pub fn apply_binaries(
     let bak_bin = install_dir.join(format!("neomind.{current_version}.bak"));
     let bak_runner = install_dir.join(format!("neomind-extension-runner.{current_version}.bak"));
 
+    prune_old_backups(sudo, install_dir, &bak_bin, &bak_runner);
+
     let had_cur_bin = cur_bin.exists();
     if had_cur_bin {
-        run_shell(
-            sudo,
-            &[
-                "cp",
-                "-a",
-                &cur_bin.to_string_lossy(),
-                &bak_bin.to_string_lossy(),
-            ],
-        )?;
+        if sudo.is_some() {
+            run_shell(
+                sudo,
+                &[
+                    "cp",
+                    "-a",
+                    &cur_bin.to_string_lossy(),
+                    &bak_bin.to_string_lossy(),
+                ],
+            )?;
+        } else {
+            copy_file_atomic(&cur_bin, &bak_bin, 0o755)?;
+        }
     }
     if new_runner.is_some() && cur_runner.exists() {
+        if sudo.is_some() {
+            run_shell(
+                sudo,
+                &[
+                    "cp",
+                    "-a",
+                    &cur_runner.to_string_lossy(),
+                    &bak_runner.to_string_lossy(),
+                ],
+            )?;
+        } else {
+            copy_file_atomic(&cur_runner, &bak_runner, 0o755)?;
+        }
+    }
+
+    if sudo.is_some() {
         run_shell(
             sudo,
             &[
-                "cp",
-                "-a",
-                &cur_runner.to_string_lossy(),
-                &bak_runner.to_string_lossy(),
+                "install",
+                "-m",
+                "755",
+                &new_bin.to_string_lossy(),
+                &cur_bin.to_string_lossy(),
             ],
         )?;
+    } else {
+        copy_file_atomic(new_bin, &cur_bin, 0o755)?;
     }
-
-    run_shell(
-        sudo,
-        &[
-            "install",
-            "-m",
-            "755",
-            &new_bin.to_string_lossy(),
-            &cur_bin.to_string_lossy(),
-        ],
-    )?;
     if let Some(runner) = new_runner {
         // Only swap the runner when one is already installed — a standalone
         // binary-only install shouldn't grow a runner it never had.
         if cur_runner.exists() {
-            if let Err(err) = run_shell(
-                sudo,
-                &[
-                    "install",
-                    "-m",
-                    "755",
-                    &runner.to_string_lossy(),
-                    &cur_runner.to_string_lossy(),
-                ],
-            ) {
+            let runner_res = if sudo.is_some() {
+                run_shell(
+                    sudo,
+                    &[
+                        "install",
+                        "-m",
+                        "755",
+                        &runner.to_string_lossy(),
+                        &cur_runner.to_string_lossy(),
+                    ],
+                )
+            } else {
+                copy_file_atomic(runner, &cur_runner, 0o755)
+            };
+            if let Err(err) = runner_res {
                 // Roll back the already-swapped main binary so main & runner stay in sync.
                 if had_cur_bin && bak_bin.exists() {
-                    let _ = run_shell(
-                        sudo,
-                        &[
-                            "cp",
-                            "-a",
-                            &bak_bin.to_string_lossy(),
-                            &cur_bin.to_string_lossy(),
-                        ],
-                    );
+                    if sudo.is_some() {
+                        let _ = run_shell(
+                            sudo,
+                            &[
+                                "cp",
+                                "-a",
+                                &bak_bin.to_string_lossy(),
+                                &cur_bin.to_string_lossy(),
+                            ],
+                        );
+                    } else {
+                        let _ = copy_file_atomic(&bak_bin, &cur_bin, 0o755);
+                    }
                 }
                 return Err(err).context(
                     "failed to install neomind-extension-runner (rolled back neomind binary)",
@@ -919,19 +1088,41 @@ pub fn apply_binaries(
     })
 }
 
+fn detect_web_dir_owner() -> Option<&'static str> {
+    let has_user = |user: &str| -> bool {
+        std::process::Command::new("id")
+            .arg(user)
+            .output()
+            .map(|o| o.status.success())
+            .unwrap_or(false)
+    };
+    if has_user("www-data") {
+        Some("www-data:www-data")
+    } else if has_user("neomind") {
+        Some("neomind:neomind")
+    } else {
+        None
+    }
+}
+
 /// Stage-swap `web_tarball` into the live web dir (best-effort, atomic-ish).
-///
-/// Ownership follows `install.sh` (www-data preferred, neomind fallback) —
-/// the old CLI path chowned to neomind unconditionally, which broke nginx
-/// reads on www-data-owned installs.
-///
-/// Extraction happens as the INVOKING user in a dir they can write (next to
-/// the tarball — the CLI temp dir or the API staging dir), then the result
-/// is moved into place with sudo. Extracting directly into a sudo-created
-/// stage would fail for a non-root caller (root-owned dir, non-root unpack).
 pub fn apply_web_dir(sudo: Option<&str>, web_tarball: &Path) -> Result<bool> {
-    let web = web_dir();
-    let web_str = web.to_string_lossy().to_string();
+    apply_web_dir_at(sudo, web_tarball, &web_dir())
+}
+
+/// Stage-swap `web_tarball` into the specified `web` directory.
+///
+/// Ownership follows `install.sh` (`www-data` preferred, `neomind` fallback),
+/// and is skipped when neither user exists (e.g. Buildroot/standalone root)
+/// or when running unprivileged without `sudo`.
+pub fn apply_web_dir_at(sudo: Option<&str>, web_tarball: &Path, web: &Path) -> Result<bool> {
+    let web_str_raw = web.to_string_lossy();
+    let trimmed = web_str_raw.trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err(anyhow!("refusing to replace root directory '/' as web dir"));
+    }
+    let web_str = trimmed.to_string();
+    let web_norm = Path::new(&web_str);
     let stage = format!("{}.new.{}", web_str, std::process::id());
     let old = format!("{}.old.{}", web_str, std::process::id());
 
@@ -948,19 +1139,13 @@ pub fn apply_web_dir(sudo: Option<&str>, web_tarball: &Path) -> Result<bool> {
     // No-op after a successful mv; cleans up when it failed.
     let _ = std::fs::remove_dir_all(&extract_dir);
     into_stage?;
-    let owner = if std::process::Command::new("id")
-        .arg("www-data")
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
-    {
-        "www-data:www-data"
-    } else {
-        "neomind:neomind"
-    };
-    run_shell(sudo, &["chown", "-R", owner, &stage])?;
+    if sudo.is_some() || is_current_uid_zero() {
+        if let Some(owner) = detect_web_dir_owner() {
+            run_shell(sudo, &["chown", "-R", owner, &stage])?;
+        }
+    }
     run_shell(sudo, &["rm", "-rf", &old])?;
-    let had_existing = web.exists();
+    let had_existing = web_norm.exists();
     if had_existing {
         run_shell(sudo, &["mv", &web_str, &old])?;
     }
@@ -1303,11 +1488,202 @@ mod tests {
             server_tarball: Some("neomind.tar.gz".into()),
             extension_runner: Some("neomind-extension-runner".into()),
             web_tarball: Some("neomind-web.tar.gz".into()),
+            server_pid: None,
+            server_args: None,
+            server_cwd: None,
+            install_dir: None,
+            web_dir: None,
         };
         let json = serde_json::to_string(&m).unwrap();
         let back: StagingManifest = serde_json::from_str(&json).unwrap();
         assert_eq!(back.version, "0.9.22");
         assert_eq!(back.server_tarball.as_deref(), Some("neomind.tar.gz"));
         assert_eq!(back.web_tarball.as_deref(), Some("neomind-web.tar.gz"));
+
+        // Legacy manifest JSON without standalone fields must still deserialize.
+        let legacy_json = r#"{
+            "version": "1.4.6",
+            "arch": "arm64",
+            "staged_at": 999,
+            "server_binary": "neomind",
+            "extension_runner": null,
+            "web_tarball": null
+        }"#;
+        let legacy: StagingManifest = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy.version, "1.4.6");
+        assert!(legacy.server_pid.is_none());
+        assert!(legacy.server_args.is_none());
+
+        // Full standalone manifest round-trips cleanly.
+        let standalone = StagingManifest {
+            version: "1.4.8".into(),
+            arch: "arm64".into(),
+            staged_at: 54321,
+            server_binary: "neomind".into(),
+            server_tarball: None,
+            extension_runner: Some("neomind-extension-runner".into()),
+            web_tarball: Some("neomind-web.tar.gz".into()),
+            server_pid: Some(28447),
+            server_args: Some(vec![
+                "serve".into(),
+                "--host".into(),
+                "0.0.0.0".into(),
+                "--port".into(),
+                "9375".into(),
+            ]),
+            server_cwd: Some("/opt/neomind".into()),
+            install_dir: Some("/opt/neomind/bin".into()),
+            web_dir: Some("/opt/neomind/web".into()),
+        };
+        let standalone_json = serde_json::to_string(&standalone).unwrap();
+        let standalone_back: StagingManifest = serde_json::from_str(&standalone_json).unwrap();
+        assert_eq!(standalone_back.server_pid, Some(28447));
+        assert_eq!(
+            standalone_back.server_args.as_deref(),
+            Some(
+                [
+                    "serve".to_string(),
+                    "--host".to_string(),
+                    "0.0.0.0".to_string(),
+                    "--port".to_string(),
+                    "9375".to_string()
+                ]
+                .as_slice()
+            )
+        );
+        assert_eq!(standalone_back.web_dir.as_deref(), Some("/opt/neomind/web"));
+    }
+
+    #[test]
+    fn web_dir_with_prefers_env_then_default_then_exe_sibling() {
+        let tmp = tempfile::tempdir().unwrap();
+        let opt_root = tmp.path().join("opt_neomind");
+        let bin_dir = opt_root.join("bin");
+        let sibling_web = opt_root.join("web");
+        std::fs::create_dir_all(&bin_dir).unwrap();
+        std::fs::create_dir_all(&sibling_web).unwrap();
+        std::fs::write(sibling_web.join("index.html"), b"<html></html>").unwrap();
+        let exe = bin_dir.join("neomind");
+
+        let missing_default = tmp.path().join("missing_var_www");
+
+        // 1. Explicit NEOMIND_WEB_DIR wins.
+        assert_eq!(
+            web_dir_with(
+                Some(std::ffi::OsString::from("/custom/web")),
+                Some(&exe),
+                &missing_default
+            ),
+            PathBuf::from("/custom/web")
+        );
+
+        // 2. Existing default (/var/www/neomind) wins when env unset.
+        let existing_default = tmp.path().join("var_www");
+        std::fs::create_dir_all(&existing_default).unwrap();
+        assert_eq!(
+            web_dir_with(None, Some(&exe), &existing_default),
+            existing_default
+        );
+
+        // 3. Sibling ../web wins when default does not exist (Buildroot /opt/neomind/{bin,web}).
+        assert_eq!(
+            web_dir_with(None, Some(&exe), &missing_default),
+            sibling_web.canonicalize().unwrap()
+        );
+
+        // 4. Fallback to default when nothing matches.
+        assert_eq!(web_dir_with(None, None, &missing_default), missing_default);
+    }
+
+    #[test]
+    fn cleanup_stale_staging_dirs_removes_only_other_versions() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data_dir = tmp.path();
+        let root = staging_root(data_dir);
+        std::fs::create_dir_all(root.join("v1.4.6")).unwrap();
+        std::fs::create_dir_all(root.join("v1.4.7")).unwrap();
+        std::fs::create_dir_all(root.join("v1.4.8")).unwrap();
+        std::fs::create_dir_all(root.join("other-dir")).unwrap();
+
+        cleanup_stale_staging_dirs(data_dir, "1.4.8");
+
+        assert!(!root.join("v1.4.6").exists());
+        assert!(!root.join("v1.4.7").exists());
+        assert!(root.join("v1.4.8").exists());
+        assert!(root.join("other-dir").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn apply_binaries_prunes_older_backups_and_installs_atomically() {
+        let tmp = tempfile::tempdir().unwrap();
+        let install_dir = tmp.path().join("bin");
+        let staged_dir = tmp.path().join("staged");
+        std::fs::create_dir_all(&install_dir).unwrap();
+        std::fs::create_dir_all(&staged_dir).unwrap();
+
+        let cur_bin = install_dir.join("neomind");
+        let old_bak = install_dir.join("neomind.1.4.4.bak");
+        let companion = install_dir.join("neomind-rkllm-server");
+        let new_bin = staged_dir.join("neomind");
+
+        std::fs::write(&cur_bin, b"v1.4.6-bin").unwrap();
+        std::fs::write(&old_bak, b"v1.4.4-bak").unwrap();
+        std::fs::write(&companion, b"rkllm").unwrap();
+        std::fs::write(&new_bin, b"v1.4.8-bin").unwrap();
+
+        let outcome = apply_binaries(None, &install_dir, &new_bin, None, "1.4.6").unwrap();
+        assert_eq!(std::fs::read(&cur_bin).unwrap(), b"v1.4.8-bin");
+        assert_eq!(
+            std::fs::read(&outcome.backup_binary).unwrap(),
+            b"v1.4.6-bin"
+        );
+        assert!(!old_bak.exists(), "older .bak must be pruned");
+        assert!(companion.exists(), "companion binary must stay untouched");
+    }
+
+    #[test]
+    fn apply_web_dir_at_swaps_without_requiring_neomind_user() {
+        use flate2::write::GzEncoder;
+        use flate2::Compression;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let web_dir = tmp.path().join("web");
+        std::fs::create_dir_all(&web_dir).unwrap();
+        std::fs::write(web_dir.join("index.html"), b"old").unwrap();
+
+        let web_tgz = tmp.path().join("neomind-web.tar.gz");
+        {
+            let f = std::fs::File::create(&web_tgz).unwrap();
+            let enc = GzEncoder::new(f, Compression::default());
+            let mut builder = tar::Builder::new(enc);
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Regular);
+            let data = b"<html>new</html>";
+            header.set_size(data.len() as u64);
+            header.set_mode(0o644);
+            header.set_cksum();
+            builder
+                .append_data(&mut header, "./index.html", &data[..])
+                .unwrap();
+            builder.into_inner().unwrap().finish().unwrap();
+        }
+
+        assert!(apply_web_dir_at(None, &web_tgz, &web_dir).unwrap());
+        assert_eq!(
+            std::fs::read(web_dir.join("index.html")).unwrap(),
+            b"<html>new</html>"
+        );
+
+        // Trailing slash must be stripped so stage/old dirs stay siblings, not children.
+        let with_slash = PathBuf::from(format!("{}/", web_dir.display()));
+        assert!(apply_web_dir_at(None, &web_tgz, &with_slash).unwrap());
+        assert_eq!(
+            std::fs::read(web_dir.join("index.html")).unwrap(),
+            b"<html>new</html>"
+        );
+
+        // Root path '/' must be rejected.
+        assert!(apply_web_dir_at(None, &web_tgz, Path::new("/")).is_err());
     }
 }

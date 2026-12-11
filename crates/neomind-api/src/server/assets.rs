@@ -86,6 +86,8 @@ pub fn resolve_web_dir() -> Option<PathBuf> {
     let mut candidates = vec![PathBuf::from("/var/www/neomind"), PathBuf::from("web/dist")];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(exe_dir) = exe.parent() {
+            candidates.push(exe_dir.join("../web"));
+            candidates.push(exe_dir.join("web"));
             candidates.push(exe_dir.join("web/dist"));
             candidates.push(exe_dir.join("../web/dist"));
             candidates.push(exe_dir.join("../../web/dist"));

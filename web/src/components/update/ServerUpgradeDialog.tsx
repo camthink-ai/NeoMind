@@ -268,6 +268,25 @@ export function ServerUpgradeDialog({ open, onClose }: ServerUpgradeDialogProps)
 
   const upgradable = !!check?.available && check.supported
   const showHint = !!check && !check.supported
+  const deploymentHint = (() => {
+    if (!check || check.supported) return null
+    switch (check.deployment) {
+      case 'docker':
+        return t('settings:serverUpgradeHintDocker')
+      case 'systemd':
+        return !check.helper_available
+          ? t('settings:serverUpgradeHintSystemdHelperMissing')
+          : check.notes ?? t('settings:serverUpgradeUnsupported')
+      case 'standalone':
+        return !check.helper_available
+          ? t('settings:serverUpgradeHintStandaloneNotWritable')
+          : check.notes ?? t('settings:serverUpgradeUnsupported')
+      case 'unsupported':
+        return t('settings:serverUpgradeHintUnsupported')
+      default:
+        return check.notes ?? t('settings:serverUpgradeUnsupported')
+    }
+  })()
   const hasReleaseNotes = upgradable && stage === 'idle' && !!check?.release_notes
   // Checking and the final reload need no actions: the header already states
   // the state, so an extra disabled button (plus its divider) was pure noise.
@@ -367,10 +386,10 @@ export function ServerUpgradeDialog({ open, onClose }: ServerUpgradeDialogProps)
         )}
 
         {/* Deployment hint (docker / unsupported / helper missing) */}
-        {showHint && stage === 'idle' && check?.notes && (
+        {showHint && stage === 'idle' && deploymentHint && (
           <div className="flex items-start gap-2 rounded-xl border border-border bg-muted-20 px-3.5 py-3">
             <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-muted-foreground" />
-            <p className="text-xs leading-relaxed text-muted-foreground whitespace-pre-line">{check.notes}</p>
+            <p className="text-xs leading-relaxed text-muted-foreground whitespace-pre-line">{deploymentHint}</p>
           </div>
         )}
 

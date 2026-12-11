@@ -31,7 +31,7 @@ export interface ImSession {
 export interface ServerUpgradeCheck {
   /** Whether web-triggered upgrade can run on this server. */
   supported: boolean
-  /** "docker" | "systemd" | "unsupported" */
+  /** "docker" | "systemd" | "standalone" | "unsupported" */
   deployment: string
   /** Whether the root helper units are installed (install.sh). */
   helper_available: boolean
@@ -41,7 +41,7 @@ export interface ServerUpgradeCheck {
   release_notes?: string | null
   /** `latest_version` is strictly newer than `current_version`. */
   available: boolean
-  /** Operator hint when upgrade cannot proceed (both languages, \n-separated). */
+  /** Operator hint when upgrade cannot proceed (single-language English fallback). */
   notes?: string | null
 }
 

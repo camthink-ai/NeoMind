@@ -201,21 +201,25 @@ pub async fn run_upgrade(version: Option<String>, yes: bool) -> Result<()> {
             "✅ neomind upgraded to v{target} (no systemd service detected — restart manually)"
         );
     }
-    print_rollback_hint(&install_dir, &outcome);
+    print_rollback_hint(&install_dir, &outcome, true);
     Ok(())
 }
 
 /// `neomind upgrade --apply-staged` — apply what the API staged.
 ///
-/// Runs as root via `neomind-upgrade-apply.service` (started by its `.path`
-/// unit when the API writes the trigger file). The staging dir follows the
-/// same data-dir resolution as the API (`NEOMIND_DATA_DIR` else `data/`, set
-/// as WorkingDirectory/Environment by the installer's units), so both sides
-/// agree without configuration.
+/// On systemd deployments, runs as root via `neomind-upgrade-apply.service`
+/// (started by its `.path` unit when the API writes the trigger file).
+/// On standalone non-systemd deployments (e.g. Buildroot / BusyBox init),
+/// runs as a detached worker spawned by the API, swapping binaries/web assets
+/// and restarting the standalone server process.
 pub fn run_apply_staged() -> Result<()> {
     if !cfg!(target_os = "linux") {
-        return Err(anyhow!("--apply-staged targets Linux systemd deployments"));
+        return Err(anyhow!("--apply-staged targets Linux deployments"));
     }
+
+    let is_systemd = std::path::Path::new("/run/systemd/system").is_dir()
+        && (systemctl_is_active()
+            || std::path::Path::new("/etc/systemd/system/neomind.service").exists());
 
     let staging_root = up::staging_root(&neomind_core::paths::data_dir());
 
@@ -278,14 +282,25 @@ pub fn run_apply_staged() -> Result<()> {
         None => None,
     };
 
-    // Root privilege boundary: fetch checksums.txt directly over HTTPS from the
-    // pinned GitHub release URL (never trusting unprivileged manifest.json) and
-    // verify SHA-256 BEFORE executing verify_binary_version or installing.
+    // Privilege boundary:
+    // - Systemd: fetch checksums.txt directly over HTTPS from the pinned GitHub
+    //   release URL (never trusting unprivileged manifest.json) and verify
+    //   SHA-256 inside a root-owned 0700 tempdir BEFORE running the binary.
+    // - Standalone: same-UID worker whose staging phase already verified
+    //   SHA-256 (and may have removed server_tarball to save space on small
+    //   rootfs); if server_tarball is still present, still verify it against
+    //   checksums.txt unless NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1.
     let _verified_tmp: Option<up::UpgradeTempDir>;
-    let (new_bin, new_runner, release_checksums) = if up::allow_unverified_upgrade() {
-        eprintln!(
-            "⚠️ NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1 is set — skipping release SHA-256 verification"
-        );
+    let (new_bin, new_runner, release_checksums) = if up::allow_unverified_upgrade()
+        || (!is_systemd && manifest.server_tarball.is_none())
+    {
+        if up::allow_unverified_upgrade() {
+            eprintln!(
+                "⚠️ NEOMIND_ALLOW_UNVERIFIED_UPGRADE=1 is set — skipping release SHA-256 verification"
+            );
+        } else {
+            println!("Standalone apply: using staging-verified binaries");
+        }
         _verified_tmp = None;
         (staged_bin, staged_runner, None)
     } else {
@@ -374,22 +389,30 @@ pub fn run_apply_staged() -> Result<()> {
         }
     };
 
-    // Copy staged web tarball into a root-owned 0700 dir before verifying SHA-256 and swapping
-    // so an unprivileged `neomind` user cannot swap the archive between verify and apply_web_dir.
+    // In systemd mode, copy staged web tarball into a root-owned 0700 dir before
+    // verifying SHA-256 and swapping across the privilege boundary. In standalone
+    // mode without checksums re-fetch, use the already staging-verified tarball.
     let _verified_web_tmp;
     let verified_web_tarball = if let Some(web_tgz) = web_tarball.as_ref() {
-        let web_tmp = up::create_upgrade_tempdir()?;
-        let root_web_tgz = web_tmp.path().join("neomind-web.tar.gz");
-        std::fs::copy(web_tgz, &root_web_tgz)?;
-        if let Some(checksums) = release_checksums.as_ref() {
-            let expected_web_sha = checksums.get("neomind-web.tar.gz").ok_or_else(|| {
-                anyhow!("release checksums.txt for v{version} has no entry for neomind-web.tar.gz")
-            })?;
-            up::verify_file_sha256(&root_web_tgz, expected_web_sha)?;
-            println!("Verified SHA-256 checksum for neomind-web.tar.gz");
+        if is_systemd || release_checksums.is_some() {
+            let web_tmp = up::create_upgrade_tempdir()?;
+            let root_web_tgz = web_tmp.path().join("neomind-web.tar.gz");
+            std::fs::copy(web_tgz, &root_web_tgz)?;
+            if let Some(checksums) = release_checksums.as_ref() {
+                let expected_web_sha = checksums.get("neomind-web.tar.gz").ok_or_else(|| {
+                    anyhow!(
+                        "release checksums.txt for v{version} has no entry for neomind-web.tar.gz"
+                    )
+                })?;
+                up::verify_file_sha256(&root_web_tgz, expected_web_sha)?;
+                println!("Verified SHA-256 checksum for neomind-web.tar.gz");
+            }
+            _verified_web_tmp = Some(web_tmp);
+            Some(root_web_tgz)
+        } else {
+            _verified_web_tmp = None;
+            Some(web_tgz.clone())
         }
-        _verified_web_tmp = Some(web_tmp);
-        Some(root_web_tgz)
     } else {
         _verified_web_tmp = None;
         None
@@ -399,7 +422,7 @@ pub fn run_apply_staged() -> Result<()> {
     println!("Verified staged binary: {vstr}");
 
     let install_dir = up::install_dir_from_exe();
-    let sudo = up::sudo_prefix();
+    let sudo = if is_systemd { up::sudo_prefix() } else { None };
 
     let outcome = up::apply_binaries(
         sudo.as_deref(),
@@ -411,26 +434,42 @@ pub fn run_apply_staged() -> Result<()> {
     println!("Installed → {}", install_dir.join("neomind").display());
 
     if let Some(web_tgz) = verified_web_tarball.as_ref() {
-        match up::apply_web_dir(sudo.as_deref(), web_tgz) {
-            Ok(_) => println!("Frontend updated → {}", up::web_dir().display()),
+        let target_web_dir = if !is_systemd {
+            manifest
+                .web_dir
+                .as_deref()
+                .map(PathBuf::from)
+                .filter(|p| p.is_dir())
+                .unwrap_or_else(up::web_dir)
+        } else {
+            up::web_dir()
+        };
+        let web_res = if is_systemd {
+            up::apply_web_dir(sudo.as_deref(), web_tgz)
+        } else {
+            up::apply_web_dir_at(None, web_tgz, &target_web_dir)
+        };
+        match web_res {
+            Ok(_) => println!("Frontend updated → {}", target_web_dir.display()),
             Err(e) => eprintln!("⚠️ frontend swap failed (binary upgrade still applied): {e}"),
         }
-    }
-
-    // Restart the service it was triggered from (unit exists on disk even if
-    // the API stopped it mid-shutdown).
-    if systemctl_is_active() || std::path::Path::new("/etc/systemd/system/neomind.service").exists()
-    {
-        println!("Restarting neomind service...");
-        up::run_shell(sudo.as_deref(), &["systemctl", "restart", "neomind"])?;
     }
 
     // Clean the staging dir this manifest came from (keep others — an older
     // staged version might still be wanted for a manual rollback-by-retry).
     let _ = std::fs::remove_dir_all(&staging);
 
+    // Restart the service it was triggered from.
+    if is_systemd {
+        println!("Restarting neomind service...");
+        up::run_shell(sudo.as_deref(), &["systemctl", "restart", "neomind"])?;
+    } else {
+        println!("Restarting standalone neomind server...");
+        restart_standalone_server(&install_dir, &manifest, &outcome)?;
+    }
+
     println!("✅ staged upgrade to v{} applied", version);
-    print_rollback_hint(&install_dir, &outcome);
+    print_rollback_hint(&install_dir, &outcome, is_systemd);
     Ok(())
 }
 
@@ -530,6 +569,13 @@ pub async fn run_uninstall(purge: bool, yes: bool) -> Result<()> {
     let _ = up::run_shell(sudo.as_deref(), &["systemctl", "stop", "neomind"]);
     let _ = up::run_shell(sudo.as_deref(), &["systemctl", "disable", "neomind"]);
 
+    // 1b. Stop + remove SysVinit/Buildroot init script if installed.
+    let init_script = std::path::Path::new("/etc/init.d/S99neomind");
+    if init_script.exists() {
+        let _ = up::run_shell(sudo.as_deref(), &["/etc/init.d/S99neomind", "stop"]);
+        let _ = up::run_shell(sudo.as_deref(), &["rm", "-f", "/etc/init.d/S99neomind"]);
+    }
+
     // 2. Remove the service units + reload (main unit + the upgrade helper
     //    service/path pair).
     let _ = up::run_shell(
@@ -606,22 +652,324 @@ fn systemctl_is_active() -> bool {
         .unwrap_or(false)
 }
 
-fn print_rollback_hint(install_dir: &std::path::Path, outcome: &up::ApplyOutcome) {
+fn print_rollback_hint(
+    install_dir: &std::path::Path,
+    outcome: &up::ApplyOutcome,
+    is_systemd: bool,
+) {
     let cur_bin = install_dir.join("neomind");
     let cur_runner = install_dir.join("neomind-extension-runner");
+    let restart_cmd = if is_systemd {
+        "sudo systemctl restart neomind"
+    } else {
+        "restart neomind"
+    };
+    let prefix = if is_systemd { "sudo " } else { "" };
     match &outcome.backup_runner {
         Some(bak_runner) => println!(
-            "Rollback: sudo cp -a {} {} && sudo cp -a {} {} && sudo systemctl restart neomind",
+            "Rollback: {prefix}cp -a {} {} && {prefix}cp -a {} {} && {restart_cmd}",
             outcome.backup_binary.display(),
             cur_bin.display(),
             bak_runner.display(),
             cur_runner.display(),
         ),
         None => println!(
-            "Rollback: sudo cp -a {} {} && sudo systemctl restart neomind",
+            "Rollback: {prefix}cp -a {} {} && {restart_cmd}",
             outcome.backup_binary.display(),
             cur_bin.display(),
         ),
+    }
+}
+
+fn is_neomind_exe_path(path: &std::path::Path) -> bool {
+    let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    name == "neomind" || name == "neomind (deleted)"
+}
+
+fn is_active_neomind_exe_path(path: &std::path::Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("neomind")
+}
+
+fn proc_status_is_alive(status_content: &str) -> bool {
+    for line in status_content.lines() {
+        if let Some(rest) = line.strip_prefix("State:") {
+            let state_char = rest.trim_start().chars().next();
+            return !matches!(state_char, Some('Z' | 'X'));
+        }
+    }
+    true
+}
+
+fn is_pid_alive(pid: u32) -> bool {
+    let proc_dir = format!("/proc/{pid}");
+    if !std::path::Path::new(&proc_dir).exists() {
+        return false;
+    }
+    match std::fs::read_to_string(format!("{proc_dir}/status")) {
+        Ok(content) => proc_status_is_alive(&content),
+        Err(_) => false,
+    }
+}
+
+fn is_pid_neomind(pid: u32) -> bool {
+    match std::fs::read_link(format!("/proc/{pid}/exe")) {
+        Ok(exe) => is_neomind_exe_path(&exe),
+        Err(_) => false,
+    }
+}
+
+fn send_signal(pid: u32, sig: &str) -> Result<()> {
+    let status = std::process::Command::new("kill")
+        .args([sig, &pid.to_string()])
+        .status()
+        .with_context(|| format!("failed to send {sig} to pid {pid}"))?;
+    if !status.success() {
+        return Err(anyhow!("kill {sig} {pid} exited with {status}"));
+    }
+    Ok(())
+}
+
+fn find_running_neomind_serve(
+    install_dir: &std::path::Path,
+    exclude_pid: Option<u32>,
+) -> Option<u32> {
+    let self_pid = std::process::id();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return None;
+    };
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid <= 1 || pid == self_pid || exclude_pid == Some(pid) {
+            continue;
+        }
+        if !is_pid_alive(pid) {
+            continue;
+        }
+        let Ok(exe) = std::fs::read_link(entry.path().join("exe")) else {
+            continue;
+        };
+        if !is_active_neomind_exe_path(&exe) {
+            continue;
+        }
+        // If exe parent is available and differs from install_dir, ignore unrelated binaries.
+        if let Some(parent) = exe.parent() {
+            if let Ok(canon_install) = install_dir.canonicalize() {
+                if let Ok(canon_parent) = parent.canonicalize() {
+                    if canon_parent != canon_install {
+                        continue;
+                    }
+                }
+            }
+        }
+        let Ok(cmdline) = std::fs::read(entry.path().join("cmdline")) else {
+            continue;
+        };
+        let has_serve = cmdline.split(|&b| b == 0).any(|arg| arg == b"serve");
+        if has_serve {
+            return Some(pid);
+        }
+    }
+    None
+}
+
+fn validate_standalone_server_args(args: Option<&[String]>) -> Vec<String> {
+    if let Some(raw) = args {
+        if !raw.is_empty() && raw.iter().any(|a| a == "serve") {
+            return raw.to_vec();
+        }
+    }
+    vec!["serve".to_string()]
+}
+
+fn standalone_server_log_path(cwd: Option<&std::path::Path>) -> PathBuf {
+    if let Some(dir) = cwd {
+        let cwd_logs = dir.join("logs");
+        if cwd_logs.is_dir() {
+            return cwd_logs.join("neomind.log");
+        }
+    }
+    neomind_core::paths::data_dir()
+        .join("logs")
+        .join("neomind-serve.log")
+}
+
+fn spawn_standalone_server(
+    install_dir: &std::path::Path,
+    args: &[String],
+    cwd: Option<&str>,
+) -> Result<std::process::Child> {
+    use std::process::Stdio;
+
+    let bin = install_dir.join("neomind");
+    let mut cmd = std::process::Command::new(&bin);
+    cmd.args(args).stdin(Stdio::null());
+
+    let cwd_path = cwd.map(std::path::Path::new).filter(|p| p.is_dir());
+    if let Some(dir) = cwd_path {
+        cmd.current_dir(dir);
+    }
+
+    let log_path = standalone_server_log_path(cwd_path);
+    if let Some(parent) = log_path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Ok(out) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(&log_path)
+    {
+        if let Ok(err) = out.try_clone() {
+            cmd.stdout(Stdio::from(out)).stderr(Stdio::from(err));
+        } else {
+            cmd.stdout(Stdio::from(out)).stderr(Stdio::null());
+        }
+    } else {
+        cmd.stdout(Stdio::null()).stderr(Stdio::null());
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+
+    cmd.spawn()
+        .with_context(|| format!("failed to spawn {}", bin.display()))
+}
+
+fn restore_standalone_backups(
+    install_dir: &std::path::Path,
+    outcome: &up::ApplyOutcome,
+) -> Result<()> {
+    let cur_bin = install_dir.join("neomind");
+    if outcome.backup_binary.exists() {
+        up::copy_file_atomic(&outcome.backup_binary, &cur_bin, 0o755).with_context(|| {
+            format!(
+                "failed to restore {} from {}",
+                cur_bin.display(),
+                outcome.backup_binary.display()
+            )
+        })?;
+    }
+    if let Some(bak_runner) = outcome.backup_runner.as_ref() {
+        let cur_runner = install_dir.join("neomind-extension-runner");
+        if bak_runner.exists() {
+            let _ = up::copy_file_atomic(bak_runner, &cur_runner, 0o755);
+        }
+    }
+    Ok(())
+}
+
+fn sync_pidfile_if_matches(expected_pid: u32, new_pid: u32) {
+    let pidfile = std::path::Path::new("/run/neomind.pid");
+    if let Ok(content) = std::fs::read_to_string(pidfile) {
+        if content.trim() == expected_pid.to_string() {
+            let _ = std::fs::write(pidfile, format!("{new_pid}\n"));
+        }
+    }
+}
+
+fn restart_standalone_server(
+    install_dir: &std::path::Path,
+    manifest: &up::StagingManifest,
+    outcome: &up::ApplyOutcome,
+) -> Result<()> {
+    let old_pid = manifest
+        .server_pid
+        .filter(|&pid| pid > 1 && pid != std::process::id());
+
+    if let Ok(restart_cmd) = std::env::var("NEOMIND_UPGRADE_RESTART_CMD") {
+        let trimmed = restart_cmd.trim();
+        if !trimmed.is_empty() {
+            println!("Running custom restart command...");
+            up::run_shell(None, &["sh", "-c", trimmed])?;
+            std::thread::sleep(std::time::Duration::from_secs(2));
+            if find_running_neomind_serve(install_dir, old_pid).is_none() {
+                eprintln!(
+                    "❌ neomind not running after custom restart command — rolling back to backup"
+                );
+                restore_standalone_backups(install_dir, outcome)?;
+                let _ = up::run_shell(None, &["sh", "-c", trimmed]);
+                return Err(anyhow!(
+                    "upgraded binary failed to stay running after restart command — rolled back to previous version"
+                ));
+            }
+            return Ok(());
+        }
+    }
+
+    if let Some(pid) = old_pid {
+        if is_pid_neomind(pid) {
+            println!("Stopping previous neomind server (pid={pid})...");
+            if let Err(e) = send_signal(pid, "-TERM") {
+                eprintln!("⚠️ failed to send SIGTERM to pid {pid}: {e}");
+            } else {
+                let term_deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+                while is_pid_alive(pid) && std::time::Instant::now() < term_deadline {
+                    std::thread::sleep(std::time::Duration::from_millis(200));
+                }
+                if is_pid_alive(pid) && is_pid_neomind(pid) {
+                    eprintln!("⚠️ neomind pid {pid} still alive after 35s — sending SIGKILL");
+                    let _ = send_signal(pid, "-KILL");
+                    let kill_deadline =
+                        std::time::Instant::now() + std::time::Duration::from_secs(5);
+                    while is_pid_alive(pid) && std::time::Instant::now() < kill_deadline {
+                        std::thread::sleep(std::time::Duration::from_millis(200));
+                    }
+                }
+            }
+        }
+    }
+
+    // Brief grace window so external supervisors (e.g. inittab::respawn, runit,
+    // supervisord) can respawn the server before we check /proc.
+    std::thread::sleep(std::time::Duration::from_millis(500));
+    if let Some(supervisor_pid) = find_running_neomind_serve(install_dir, old_pid) {
+        println!(
+            "Detected external supervisor respawn (pid={supervisor_pid}) — skipping manual spawn"
+        );
+        return Ok(());
+    }
+
+    let args = validate_standalone_server_args(manifest.server_args.as_deref());
+    let mut child = spawn_standalone_server(install_dir, &args, manifest.server_cwd.as_deref())?;
+    let new_pid = child.id();
+    println!("Spawned neomind server (pid={new_pid})");
+
+    // Keep /run/neomind.pid in sync when it existed and pointed at the old server.
+    if let Some(prev_pid) = old_pid {
+        sync_pidfile_if_matches(prev_pid, new_pid);
+    }
+
+    // Health-guard: if the upgraded binary crashes immediately, roll back so
+    // headless devices are never left unreachable.
+    std::thread::sleep(std::time::Duration::from_secs(2));
+    match child.try_wait() {
+        Ok(Some(status)) => {
+            eprintln!("❌ upgraded neomind exited immediately ({status}) — rolling back to backup");
+            restore_standalone_backups(install_dir, outcome)?;
+            let mut rolled_back =
+                spawn_standalone_server(install_dir, &args, manifest.server_cwd.as_deref())?;
+            let rolled_pid = rolled_back.id();
+            sync_pidfile_if_matches(new_pid, rolled_pid);
+            println!(
+                "Rolled back and respawned previous neomind (pid={})",
+                rolled_pid
+            );
+            let _ = rolled_back.try_wait();
+            return Err(anyhow!(
+                "upgraded binary exited immediately ({status}) — rolled back to previous version"
+            ));
+        }
+        Ok(None) => Ok(()),
+        Err(e) => {
+            eprintln!("⚠️ unable to check spawned neomind child status: {e}");
+            Ok(())
+        }
     }
 }
 
@@ -748,5 +1096,67 @@ mod tests {
             found,
             vec!["neomind-extension-runner.1.3.0.bak", "neomind.1.3.0.bak"]
         );
+    }
+
+    #[test]
+    fn validate_standalone_server_args_preserves_valid_serve_args_and_falls_back() {
+        let custom = vec![
+            "serve".to_string(),
+            "--host".to_string(),
+            "0.0.0.0".to_string(),
+            "--port".to_string(),
+            "9375".to_string(),
+        ];
+        assert_eq!(validate_standalone_server_args(Some(&custom)), custom);
+        assert_eq!(
+            validate_standalone_server_args(None),
+            vec!["serve".to_string()]
+        );
+        let empty: Vec<String> = Vec::new();
+        assert_eq!(
+            validate_standalone_server_args(Some(&empty)),
+            vec!["serve".to_string()]
+        );
+        let non_serve = vec!["status".to_string()];
+        assert_eq!(
+            validate_standalone_server_args(Some(&non_serve)),
+            vec!["serve".to_string()]
+        );
+    }
+
+    #[test]
+    fn is_neomind_exe_path_matches_normal_and_deleted_names() {
+        assert!(is_neomind_exe_path(std::path::Path::new(
+            "/opt/neomind/bin/neomind"
+        )));
+        assert!(is_neomind_exe_path(std::path::Path::new(
+            "/opt/neomind/bin/neomind (deleted)"
+        )));
+        assert!(is_active_neomind_exe_path(std::path::Path::new(
+            "/opt/neomind/bin/neomind"
+        )));
+        assert!(!is_active_neomind_exe_path(std::path::Path::new(
+            "/opt/neomind/bin/neomind (deleted)"
+        )));
+        assert!(!is_neomind_exe_path(std::path::Path::new(
+            "/opt/neomind/bin/neomind-rkllm-server"
+        )));
+        assert!(!is_neomind_exe_path(std::path::Path::new("/bin/busybox")));
+    }
+
+    #[test]
+    fn proc_status_is_alive_treats_zombie_and_dead_as_not_alive() {
+        assert!(proc_status_is_alive(
+            "Name:\tneomind\nState:\tS (sleeping)\nPid:\t123\n"
+        ));
+        assert!(proc_status_is_alive(
+            "Name:\tneomind\nState:\tR (running)\nPid:\t123\n"
+        ));
+        assert!(!proc_status_is_alive(
+            "Name:\tneomind\nState:\tZ (zombie)\nPid:\t123\n"
+        ));
+        assert!(!proc_status_is_alive(
+            "Name:\tneomind\nState:\tX (dead)\nPid:\t123\n"
+        ));
     }
 }

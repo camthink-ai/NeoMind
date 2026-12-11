@@ -1,21 +1,21 @@
 #!/usr/bin/env bash
-# T3.2 / Gate G6 — in-place upgrade acceptance: v1.4.7 binary → tip (1.4.8).
+# T3.2 / Gate G6 — in-place upgrade acceptance: v1.4.8 binary → tip (1.4.9).
 #
 # Lives under scripts/ (tracked) rather than gitignored work/ so Gate G6 cannot
 # silently drift. Pass binaries via env — no hard-coded stage artifact paths.
 #
 # Required:
-#   NEOMIND_BIN_147  path to the previous release neomind binary (e.g. 1.4.7)
-#   NEOMIND_BIN_148  path to the 1.4.8 neomind binary under test
+#   NEOMIND_BIN_148  path to the previous release neomind binary (e.g. 1.4.8)
+#   NEOMIND_BIN_149  path to the 1.4.9 neomind binary under test
 # Compatibility aliases (still accepted):
-#   NEOMIND_BIN_140..146 / NEOMIND_BIN_131..134 → fallback seed/tip env names
+#   NEOMIND_BIN_140..147 / NEOMIND_BIN_131..134 → fallback seed/tip env names
 #
 # Optional:
 #   NEOMIND_UPGRADE_DATA_DIR  parent for this run's data dir, default /tmp/neomind-upgrade-test
 #   NEOMIND_UPGRADE_OUT       default /tmp/neomind-upgrade-verify
 #   NEOMIND_UPGRADE_HTTP_PORT default 19400
 #   NEOMIND_UPGRADE_MQTT_PORT default 19500
-#   NEOMIND_EXPECT_VERSION    default 1.4.8
+#   NEOMIND_EXPECT_VERSION    default 1.4.9
 #
 # Isolated: STRICT_DATA_DIR + private ports. Never touches :29375 / :29385 / :18788.
 # If the chosen HTTP/MQTT port is already listening, exit non-zero (no takeover).
@@ -30,8 +30,11 @@ set -euo pipefail
 
 DATA_ROOT="${NEOMIND_UPGRADE_DATA_DIR:-/tmp/neomind-upgrade-test}"
 OUT_DIR="${NEOMIND_UPGRADE_OUT:-/tmp/neomind-upgrade-verify}"
-# Prefer 1.4.7 → 1.4.8; fall back to legacy 147/146/145/144/143/142/141/140/134/133/132/131 env names.
-if [[ -n "${NEOMIND_BIN_148:-}" ]]; then
+# Prefer 1.4.8 → 1.4.9; fall back to legacy 148/147/146/145/144/143/142/141/140/134/133/132/131 env names.
+if [[ -n "${NEOMIND_BIN_149:-}" ]]; then
+  BIN_FROM="${NEOMIND_BIN_148:-${NEOMIND_BIN_147:-${NEOMIND_BIN_146:-${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}}}}"
+  BIN_TIP="${NEOMIND_BIN_149}"
+elif [[ -n "${NEOMIND_BIN_148:-}" ]]; then
   BIN_FROM="${NEOMIND_BIN_147:-${NEOMIND_BIN_146:-${NEOMIND_BIN_145:-${NEOMIND_BIN_144:-${NEOMIND_BIN_143:-${NEOMIND_BIN_142:-${NEOMIND_BIN_141:-${NEOMIND_BIN_140:-${NEOMIND_BIN_133:-${NEOMIND_BIN_134:-${NEOMIND_BIN_132:-${NEOMIND_BIN_131:-}}}}}}}}}}}}"
   BIN_TIP="${NEOMIND_BIN_148}"
 elif [[ -n "${NEOMIND_BIN_147:-}" ]]; then
@@ -72,7 +75,7 @@ BIN131="$BIN_FROM"
 BIN132="$BIN_TIP"
 HTTP_PORT="${NEOMIND_UPGRADE_HTTP_PORT:-19400}"
 MQTT_PORT="${NEOMIND_UPGRADE_MQTT_PORT:-19500}"
-EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.4.8}"
+EXPECT_VERSION="${NEOMIND_EXPECT_VERSION:-1.4.9}"
 
 DATA_DIR="$DATA_ROOT/run-$(date +%Y%m%d-%H%M%S)-$$"
 # PIDs for cleanup live under this run's DATA_DIR only — never reuse a shared
