@@ -7,6 +7,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.4.9] - 2026-12-11 — Settings & sidebar IA overhaul, live LLM health & capability preview, standalone Linux self-upgrade & RKNN3 KV-cache alignment
+
+UX, platform-settings, and reliability release following `v1.4.8`. Reorganizes Settings into categorized navigation with quick search, integrates onboarding and instance management, adds live LLM health tracking and cloud model capability previews, extends web self-upgrade to standalone Linux installs, and aligns RKNN3 KV-cache prompts. Version **1.4.9** (SDK stays **0.8.1**).
+
+### Added
+- **Categorized Settings IA, quick search, global onboarding & sidebar instance switcher (`SettingsDialog.tsx`, `SettingsNav.tsx`, `GeneralSettingsTab.tsx`, `AiMemorySettingsTab.tsx`, `DevicePolicySettingsTab.tsx`, `DataOpsSettingsTab.tsx`, `InstancesSettingsTab.tsx`, `GlobalOnboardingDialog.tsx`, `AppSidebar.tsx`, `SystemPage.tsx`)**:
+  - Replaced the overloaded single-tab Preferences dump with a 4-group, 11-item monochrome Settings rail featuring `⌘K` instant search, Tauri flush top-bar dragging, unified `max-w-4xl` content alignment, desktop theme switching, collapsible advanced runtime/memory quotas, human-readable duration selectors, per-provider collapsible Web Search credentials, and a Getting Started onboarding trigger.
+  - Added a single lazy root-mounted `GlobalOnboardingDialog` and migrated instance switching/management into `Settings → Instances`, while keeping the main sidebar minimal (displaying the instance alert only when connected remotely or offline, placing an instance status shortcut in the avatar menu, and docking the Settings button beside the expanded avatar row).
+- **Live LLM backend health tracking, compact desktop model selector & Cloud AI capability preview (`llm_backends/instance_manager.rs`, `handlers/llm_backends.rs`, `router.rs`, `api_docs.rs`, `ChatComposer.tsx`, `CloudAiAddDialog.tsx`, `llmBackendSlice.ts`)**:
+  - Added zero-inference single-flight local health probes (Ollama `/api/tags` model check and `llama.cpp` `/health`, 30s TTL, 500ms cap) alongside passive `HealthTrackingRuntime` status tracking for Cloud backends (6h TTL, version-guarded against stale write-backs) and cleared stale status on backend edits.
+  - Redesigned the desktop chat model selector into a zero-jitter single-line dropdown with 0ms hover detail header, vision indicator, duplicate-name disambiguation, and honest 3-state health dots, plus added `GET /api/llm-backends/model-capabilities` and live debounced capability preview in `CloudAiAddDialog`.
+- **Standalone Linux self-upgrade & deployment-aware upgrade hints (`neomind-api/src/upgrade/{mod,common,env,service}.rs`, `neomind-cli/src/self_update.rs`, `scripts/install.sh`, `ServerUpgradeDialog.tsx`)**:
+  - Extended staged web self-upgrade beyond systemd to writable non-systemd Linux installations (e.g. Buildroot, BusyBox init, SysVinit, OpenRC) with detached respawn handling, SHA-256 verification, and explicit deployment-specific upgrade hints in the UI and localization bundles.
+
+### Changed
+- **Extensions moved into `Settings → AI & Capabilities` & monochrome Settings card unification (`ExtensionsSettingsTab.tsx`, `ExtensionCard.tsx`, `ExtensionGrid.tsx`, `SettingsDialog.tsx`, `SettingsNav.tsx`, `ImBridgesTab.tsx`, `UnifiedDeviceConnectionsTab.tsx`, `UnifiedLLMBackendsTab.tsx`, `AiMemorySettingsTab.tsx`, `navItems.ts`, `MobileNav.tsx`, `App.tsx`)**:
+  - Moved the Extensions manager into lazy-loaded `Settings → AI & Capabilities` (keeping the primary sidebar focused on 7 core workspace pages while preserving extension-contributed sidebar pages and `/extensions` / `/plugins` redirects) and lifted nested extension dialogs (`ExtensionDetailsDialog`, `MarketplaceDialog`, `ExtensionUploadDialog`) above `SettingsDialog` (`z-[110]`).
+  - Unified `Extensions`, `IM Channels`, `Device Connections`, and `LLM Backends` onto the monochrome Settings card system with equal-height `h-11` footers and compact status dots, and removed redundant role badges in `AiMemorySettingsTab`.
+- **IM Sessions consolidation into `Settings → IM Channels` (`ImBridgesTab.tsx`, `handlers/im_bridges.rs`, `messages.tsx`, `App.tsx`)**:
+  - Consolidated IM active session metadata (`bound_agent_id`, `last_active`) and Reset Session actions into per-bridge Allowed Chats rows in `Settings → IM Channels`, cleared `im_sessions` entries on allowlist removal, sorted `list_sessions_handler` by `last_active` descending, and removed the redundant Messages → IM Sessions tab (redirecting `/messages/im` to `/messages`).
+- **Cloud AI / Local LLM configuration dialogs & pruned model registry (`CloudAiAddDialog.tsx`, `LocalLlmConfigDialog.tsx`, `UnifiedLLMBackendsTab.tsx`, `UnifiedFormDialog.tsx`, `neomind-core/src/assets/model_registry.json`, `scripts/update-model-registry.sh`)**:
+  - Redesigned Cloud AI setup with dual-protocol vendor presets, segmented OpenAI/Anthropic protocol switching, simplified collapsible context-window override, and a dedicated monochrome `LocalLlmConfigDialog` for Ollama / `llama.cpp`; refreshed and pruned `model_registry.json` (`5,806` entries via `scripts/update-model-registry.sh`).
+- **RKNN3 / `llama.cpp` KV-prefix stability & background memory cooldown (`neomind-agent/src/llm.rs`, `llamacpp.rs`, `agent/{mod,types,streaming/stream_core}.rs`, `neomind-core/src/llm/compaction.rs`, `neomind-core/src/message.rs`)**:
+  - Switched prefix-sensitive RKNN3 sessions to append-only prompt growth across ReAct rounds, pinned `## Current time` with a sticky TTL (`900s` default, `3600s` for RKNN3 / 64K+ local backends) for byte-identical KV prefix reuse, cleared `tool_calls` and `native_assistant_text` on compacted summary messages, and tracked foreground chat cooldown timestamps for background summarization tasks.
+
+### Fixed
+- **Settings frontend-backend persistence alignment (`neomind-storage/src/settings.rs`, `neomind-api/src/handlers/settings.rs`, `handlers/devices/auto_onboard.rs`, `automation/discovery/auto_onboard.rs`, `settingsSlice.ts`, `useTimeFormat.ts`, `LanAccessSection.tsx`)**:
+  - Eliminated the duplicate auto-onboarding toggle conflict by persisting `auto_onboard_max_samples` and `auto_onboard_draft_retention_secs` inside `DeviceDefaults` and bidirectionally syncing live `AutoOnboardManager` state across `/api/devices/drafts/config` and `/api/settings/device`.
+  - Fixed `AgentDefaultsRequest.default_thinking_enabled` with `double_option` so explicit `null` resets back to model auto-detection, returned `summary_instance_id` on `PUT /api/settings/agent`, propagated same-tab time-format changes immediately via `neomind:preferences-changed`, localized timeout options, and gated non-admin Settings controls against 403 backup-list requests.
+- **Chat editor caret placement, shell failure detection & narration guard (`InlineMentionEditor.tsx`, `toolkit/{tool,shell}.rs`, `tool_graph/{mod,types}.rs`, `streaming/intent.rs`, `toolCallUtils.ts`, `useChatStream.ts`, `narration_guard.rs`)**:
+  - Fixed the chat composer pointer click bug where clicking inside entered text snapped the cursor back to the end (`InlineMentionEditor.selection.test.tsx`).
+  - Narrowed exit-0 masked `command not found` heuristics across bash/zsh/dash, aligned signal-killed (`exit_code: null`) and operation-gate error detection across backend and frontend, persisted tool-call success flags in pending stream snapshots, updated `host-ops` / `system-info` macOS guidance, and expanded `is_narration_without_action` to catch long pseudo-execution script replies (`narration_guard.rs`).
+- **Cloud AI context window resolution & error overflow (`neomind-core/src/llm/registry.rs`, `llm_backends/{backends/openai/mod,instance_manager}.rs`, `handlers/llm_backends.rs`)**:
+  - Resolved OpenAI-compatible and custom gateway context limits accurately from `model_registry.json`, propagated backend test errors cleanly, and wrapped long error strings inside dialog banners.
+- **Tauri external link opening, external MQTT broker delete & sampling decimal precision (`web/src-tauri/src/main.rs`, `web/src-tauri/capabilities/default.json`, `web/src/lib/externalLink.ts`, `UnifiedDeviceConnectionsTab.tsx`, `LocalLlmConfigDialog.tsx`)**:
+  - Added validated `open_external_url` Tauri shell command (`http`/`https` only) with global `target="_blank"` link interception and 400ms deduplication so external docs open once in the system browser instead of silently failing or opening duplicate tabs.
+  - Fixed external MQTT broker deletion failing on first click due to stale `editingInstance` state, and formatted Rust `f32` sampling parameters cleanly (`0.7` / `0.9` instead of `0.699999988079071`) with truncated single-line previews in `LocalLlmConfigDialog`.
+
+---
+
 ## [1.4.8] - 2026-12-11 — Web search hardening & admin config, telemetry compaction & backup decoupling, isolated extension lifecycle & mobile chat composer
 
 Reliability, production-operations, and UX release following `v1.4.7`. Hardens `web_search` relevance and adds admin search config, decouples telemetry from backups with live compaction, fixes extension shutdown and MQTT discovery races, and unifies mobile two-line chat controls. Version **1.4.8** (SDK stays **0.8.1**).

@@ -21,7 +21,7 @@ exclude = ["web"]
 resolver = "2"
 
 [workspace.package]
-version = "1.4.8"
+version = "1.4.9"
 edition = "2021"
 rust-version = "1.85"
 authors = ["NeoMind Contributors"]
