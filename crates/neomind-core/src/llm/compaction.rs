@@ -329,6 +329,16 @@ pub fn compact_messages(
                             summary
                         )),
                         tool_name: msg.tool_name.clone(),
+                        // Drop original tool_calls / native_assistant_text when
+                        // compacting so RKNN3 never bypasses the summary with
+                        // pre-compaction assistant text.
+                        tool_calls: if msg.role == MessageRole::Assistant {
+                            None
+                        } else {
+                            msg.tool_calls.clone()
+                        },
+                        native_assistant_text: None,
+                        native_tool_role_name: msg.native_tool_role_name.clone(),
                         reasoning_content: None,
                         timestamp: msg.timestamp,
                         compress_evidence: msg.compress_evidence.clone(),
@@ -865,6 +875,9 @@ mod protection_cap_tests {
             role: MessageRole::Tool,
             content: Content::Text("知".repeat(8_000)),
             tool_name: Some("shell".to_string()),
+            tool_calls: None,
+            native_assistant_text: None,
+            native_tool_role_name: None,
             reasoning_content: None,
             timestamp: None,
             compress_evidence: None,
@@ -908,6 +921,9 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text(big.clone()),
                 tool_name: Some(format!("t{i}")),
+                tool_calls: None,
+                native_assistant_text: None,
+                native_tool_role_name: None,
                 reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
@@ -956,6 +972,9 @@ mod protection_cap_tests {
             role: MessageRole::Tool,
             content: Content::Text("知".repeat(20_000)),
             tool_name: Some("shell".to_string()),
+            tool_calls: None,
+            native_assistant_text: None,
+            native_tool_role_name: None,
             reasoning_content: None,
             timestamp: None,
             compress_evidence: None,
@@ -994,6 +1013,9 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text("知".repeat(4_000)),
                 tool_name: Some(format!("t{i}")),
+                tool_calls: None,
+                native_assistant_text: None,
+                native_tool_role_name: None,
                 reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
@@ -1039,6 +1061,9 @@ mod protection_cap_tests {
                 role: MessageRole::Tool,
                 content: Content::Text("知".repeat(4_000)),
                 tool_name: Some(format!("t{i}")),
+                tool_calls: None,
+                native_assistant_text: None,
+                native_tool_role_name: None,
                 reasoning_content: None,
                 timestamp: None,
                 compress_evidence: None,
@@ -1069,5 +1094,54 @@ mod protection_cap_tests {
             newest + 32 >= 1_000,
             "newest result kept only {newest} tokens, wanted a quarter"
         );
+    }
+
+    #[test]
+    fn compacted_assistant_clears_native_assistant_text_and_tool_calls() {
+        let big_body = "知".repeat(2_000);
+        let assistant_tool_msg = Message {
+            role: MessageRole::Assistant,
+            content: Content::Text(format!("Tool 'cli' returned: {big_body}")),
+            tool_name: None,
+            tool_calls: Some(vec![crate::message::MessageToolCall {
+                id: "call_1".to_string(),
+                name: "cli".to_string(),
+                arguments: serde_json::json!({"command": "device list"}),
+            }]),
+            native_assistant_text: Some(big_body.clone()),
+            native_tool_role_name: None,
+            reasoning_content: Some("thinking".to_string()),
+            timestamp: None,
+            compress_evidence: None,
+        };
+        let messages = vec![
+            Message::system("sys"),
+            assistant_tool_msg,
+            Message::user("old question"),
+            Message::tool_result("cli", "recent_a"),
+            Message::tool_result("cli", "recent_b"),
+            Message::user("latest"),
+        ];
+        let config = CompactionConfig {
+            reserve_tokens_floor: 0,
+            max_history_share: 1.0,
+            min_recent_messages: 2,
+            max_message_length: 100_000,
+            compact_tool_results: true,
+            keep_recent_tool_results: 2,
+        };
+        let result = compact_messages(&messages, &config, 1_500);
+        let compacted = result
+            .messages
+            .iter()
+            .find(|m| m.role == MessageRole::Assistant)
+            .expect("compacted assistant message kept");
+        assert!(compacted
+            .content
+            .as_text()
+            .starts_with("[Previous tool result:"));
+        assert!(compacted.native_assistant_text.is_none());
+        assert!(compacted.tool_calls.is_none());
+        assert!(compacted.reasoning_content.is_none());
     }
 }

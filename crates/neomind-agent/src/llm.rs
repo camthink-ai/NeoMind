@@ -190,6 +190,34 @@ impl Drop for ConcurrencyPermit {
 /// turns returned empty content after retry).
 pub static FOREGROUND_CHAT_INFLIGHT: AtomicUsize = AtomicUsize::new(0);
 
+/// Unix-epoch milliseconds at which the most recent foreground chat guard
+/// finished (`0` when no foreground chat has completed in this process).
+/// Used alongside [`FOREGROUND_CHAT_INFLIGHT`] by background jobs (such as
+/// session memory extraction) to give single-slot local runtimes a cooldown
+/// window before scheduling extra requests.
+pub static LAST_FOREGROUND_CHAT_END_MS: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(0);
+
+fn now_unix_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// Milliseconds elapsed since the last foreground chat completed (`u64::MAX`
+/// if a foreground chat is currently active or none has completed yet).
+pub fn foreground_chat_idle_ms() -> u64 {
+    if FOREGROUND_CHAT_INFLIGHT.load(Ordering::Relaxed) > 0 {
+        return 0;
+    }
+    let last = LAST_FOREGROUND_CHAT_END_MS.load(Ordering::Relaxed);
+    if last == 0 {
+        return u64::MAX;
+    }
+    now_unix_ms().saturating_sub(last)
+}
+
 /// RAII guard for [`FOREGROUND_CHAT_INFLIGHT`]. Acquire alongside the
 /// concurrency permit at every foreground entry point; the guard's lifetime
 /// must mirror the permit's (function scope for blocking chat, stream scope
@@ -206,6 +234,7 @@ impl ForegroundChatGuard {
 impl Drop for ForegroundChatGuard {
     fn drop(&mut self) {
         FOREGROUND_CHAT_INFLIGHT.fetch_sub(1, Ordering::Relaxed);
+        LAST_FOREGROUND_CHAT_END_MS.store(now_unix_ms(), Ordering::Relaxed);
     }
 }
 
@@ -984,6 +1013,18 @@ impl LlmInterface {
             runtime.backend_id().as_str(),
             "openai" | "anthropic" | "google" | "grok" | "qwen"
         )
+    }
+
+    /// Whether the active runtime is a prefix-sensitive RKNN3 endpoint where KV
+    /// checkpoints and direct KV rewind are unavailable, requiring strict
+    /// append-only prompt growth across ReAct rounds and turns.
+    pub(crate) async fn is_rknn3_append_only(&self) -> bool {
+        let Ok(runtime) = self.get_runtime().await else {
+            return false;
+        };
+        runtime.backend_id().as_str() == "llamacpp"
+            && runtime.capabilities().function_calling
+            && runtime.is_rknn3()
     }
 
     /// Remember the raw (uncalibrated) prompt estimate for the next measured
@@ -2000,15 +2041,45 @@ impl LlmInterface {
         }
     }
 
-    /// Pin the current UTC timestamp with a 15-minute session-sticky TTL so
-    /// consecutive turns and multi-round ReAct calls emit a byte-identical
-    /// `## Current time` tail and preserve llama.cpp's KV-prefix cache.
+    fn pinned_timestamp_ttl_secs(
+        backend_id: Option<&str>,
+        is_rknn3: bool,
+        max_ctx: usize,
+    ) -> i64 {
+        if let Ok(raw) = std::env::var("NEOMIND_PINNED_TIMESTAMP_TTL_SECS") {
+            if let Ok(v) = raw.trim().parse::<i64>() {
+                if v > 0 {
+                    return v;
+                }
+            }
+        }
+        if is_rknn3 || (backend_id == Some("llamacpp") && max_ctx >= 65_536) {
+            3600
+        } else {
+            900
+        }
+    }
+
+    /// Pin the current UTC timestamp with a session-sticky TTL (`900s` default,
+    /// `3600s` for RKNN3 / 64K+ local backends) so consecutive turns and multi-round
+    /// ReAct calls emit a byte-identical `## Current time` tail and preserve KV-prefix
+    /// cache across multi-minute pauses.
     pub async fn pin_turn_timestamp(&self) {
-        const PINNED_TIMESTAMP_TTL_SECS: i64 = 900;
+        let (backend_id, is_rknn3, max_ctx) = if let Ok(runtime) = self.get_runtime().await {
+            (
+                Some(runtime.backend_id().as_str().to_string()),
+                runtime.is_rknn3(),
+                runtime.max_context_length(),
+            )
+        } else {
+            let max_ctx = self.max_context_length().await;
+            (None, false, max_ctx)
+        };
+        let ttl_secs = Self::pinned_timestamp_ttl_secs(backend_id.as_deref(), is_rknn3, max_ctx);
         let now = chrono::Utc::now();
         let mut guard = self.turn_timestamp.write().await;
         let should_refresh = match *guard {
-            Some(prev) => (now - prev).num_seconds().abs() >= PINNED_TIMESTAMP_TTL_SECS,
+            Some(prev) => (now - prev).num_seconds().abs() >= ttl_secs,
             None => true,
         };
         if should_refresh {
@@ -2422,6 +2493,7 @@ impl LlmInterface {
         exclude_skill: bool,
         pinned_block: &str,
     ) -> Vec<String> {
+        let omit_ephemeral = self.is_rknn3_append_only().await;
         let mut sections: Vec<String> = Vec::new();
 
         if !crate::skills::disabled_by_env() {
@@ -2431,6 +2503,7 @@ impl LlmInterface {
             }
             let budget = skill_bodies_token_budget(self.max_context_length().await);
             let transient = self.get_skill_context().await;
+            let transient_body_present = transient.as_deref().is_some_and(|b| !b.trim().is_empty());
             if let Some(body) = transient.as_deref() {
                 if !body.trim().is_empty() {
                     let chunk = format!(
@@ -2466,23 +2539,30 @@ impl LlmInterface {
             // was consulted — including while bodies are present, so a later load
             // the shared budget skipped is visible as "not in context" in the
             // very same request (review P1-2: state must reach the model, not
-            // just the logs).
-            let recent_note = {
-                let guard = self.skill_context.read().await;
-                recent_skill_note(&guard.recent)
-            };
-            if let Some(note) = recent_note {
-                if !note.trim().is_empty() {
-                    sections.push(note.trim().to_string());
+            // just the logs). Skip on strict append-only RKNN3 unless an active
+            // transient guide body is already being attached this round.
+            if !omit_ephemeral || transient_body_present {
+                let recent_note = {
+                    let guard = self.skill_context.read().await;
+                    recent_skill_note(&guard.recent)
+                };
+                if let Some(note) = recent_note {
+                    if !note.trim().is_empty() {
+                        sections.push(note.trim().to_string());
+                    }
                 }
             }
         }
 
         // G2 TaskState (goal / confirmed steps / next) — production path.
-        if let Some(section) = self.task_state_prompt.read().await.clone() {
-            let trimmed = section.trim();
-            if !trimmed.is_empty() {
-                sections.push(trimmed.to_string());
+        // Omitted on RKNN3 append-only runtimes so persisted history stays a
+        // strict prefix across ReAct rounds and turns.
+        if !omit_ephemeral {
+            if let Some(section) = self.task_state_prompt.read().await.clone() {
+                let trimmed = section.trim();
+                if !trimmed.is_empty() {
+                    sections.push(trimmed.to_string());
+                }
             }
         }
 
@@ -2503,22 +2583,26 @@ impl LlmInterface {
         }
 
         // Add intent-specific addon if we can classify the user's message.
-        if let Some(msg) = user_message {
-            let intent = self.intent_classifier.classify_for_prompt(msg);
+        // Omitted on RKNN3 append-only runtimes so each turn's user message
+        // starts immediately after history without an ephemeral Turn Context.
+        if !omit_ephemeral {
+            if let Some(msg) = user_message {
+                let intent = self.intent_classifier.classify_for_prompt(msg);
 
-            use crate::prompts::PromptBuilder;
+                use crate::prompts::PromptBuilder;
 
-            let task_type = match intent {
-                Some(crate::agent::staged::IntentCategory::Device) => "device",
-                Some(crate::agent::staged::IntentCategory::Data) => "data",
-                Some(crate::agent::staged::IntentCategory::Rule) => "rule",
-                _ => "general",
-            };
+                let task_type = match intent {
+                    Some(crate::agent::staged::IntentCategory::Device) => "device",
+                    Some(crate::agent::staged::IntentCategory::Data) => "data",
+                    Some(crate::agent::staged::IntentCategory::Rule) => "rule",
+                    _ => "general",
+                };
 
-            let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
-            let trimmed = addon.trim();
-            if !trimmed.is_empty() {
-                sections.push(trimmed.to_string());
+                let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
+                let trimmed = addon.trim();
+                if !trimmed.is_empty() {
+                    sections.push(trimmed.to_string());
+                }
             }
         }
 
@@ -3360,6 +3444,7 @@ impl LlmInterface {
             false,
             tool_choice,
             true,
+            false,
         )
         .await
     }
@@ -3389,17 +3474,20 @@ impl LlmInterface {
         history: &[Message],
         thinking_override: Option<bool>,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
-        self.chat_stream_tool_followup_with_choice(
+        self.chat_stream_tool_followup_with_choice_and_mode(
             original_request,
             round_context,
             history,
             thinking_override,
             None,
+            true,
         )
         .await
     }
 
     /// Continue one user task with an optional protocol-level `ToolChoice` constraint.
+    #[cfg(all(test, feature = "test-utils"))]
+    #[allow(dead_code)]
     pub(crate) async fn chat_stream_tool_followup_with_choice(
         &self,
         original_request: &str,
@@ -3407,6 +3495,27 @@ impl LlmInterface {
         history: &[Message],
         thinking_override: Option<bool>,
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+    ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
+        self.chat_stream_tool_followup_with_choice_and_mode(
+            original_request,
+            round_context,
+            history,
+            thinking_override,
+            tool_choice,
+            false,
+        )
+        .await
+    }
+
+    /// Continue one user task with optional `ToolChoice` and RKNN3 append-only mode.
+    pub(crate) async fn chat_stream_tool_followup_with_choice_and_mode(
+        &self,
+        original_request: &str,
+        round_context: &str,
+        history: &[Message],
+        thinking_override: Option<bool>,
+        tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
+        allow_append_only: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         let message = format!(
             "Original user request:\n{original_request}\n\nTool-round context:\n{round_context}"
@@ -3420,6 +3529,7 @@ impl LlmInterface {
             false,
             tool_choice,
             false,
+            allow_append_only,
         )
         .await
     }
@@ -3473,6 +3583,7 @@ impl LlmInterface {
                 false,
                 Some(neomind_core::llm::backend::ToolChoice::None),
                 true,
+                false,
             )
             .await
         } else if self.supports_cloud_tool_choice_none().await {
@@ -3485,6 +3596,7 @@ impl LlmInterface {
                 false,
                 Some(neomind_core::llm::backend::ToolChoice::None),
                 true,
+                false,
             )
             .await
         } else {
@@ -3496,6 +3608,7 @@ impl LlmInterface {
                 Some(original_request),
                 false,
                 None,
+                false,
                 false,
             )
             .await
@@ -3867,6 +3980,7 @@ impl LlmInterface {
             exclude_skill,
             None,
             false,
+            false,
         )
         .await
     }
@@ -3882,6 +3996,7 @@ impl LlmInterface {
         exclude_skill: bool,
         tool_choice: Option<neomind_core::llm::backend::ToolChoice>,
         keep_full_prompt: bool,
+        append_only_tool_followup: bool,
     ) -> AgentResult<Pin<Box<dyn Stream<Item = AgentResult<(String, bool)>> + Send>>> {
         *self.last_finish_reason.lock().await = None;
         self.last_stream_tool_calls.lock().await.clear();
@@ -4020,11 +4135,30 @@ impl LlmInterface {
             Message::user(&user_message),
         ];
 
+        // On RKNN3 append-only runtimes, standard post-tool follow-up rounds send
+        // `[System, ...history]` ending directly on `role: "tool"` instead of an
+        // ephemeral synthetic `Original user request` / `Tool-round context` user
+        // turn that would be dropped on the next round and break KV tail reuse.
+        let omit_synthetic_followup = append_only_tool_followup
+            && tool_choice.is_none()
+            && !exclude_skill
+            && self.is_rknn3_append_only().await
+            && history.is_some_and(|h| {
+                h.iter()
+                    .rev()
+                    .find(|m| m.role != neomind_core::MessageRole::System)
+                    .is_some_and(|last| {
+                        last.role == neomind_core::MessageRole::Tool
+                            || last.native_tool_role_name.is_some()
+                    })
+            });
+
         // Build messages with history if provided, truncated to fit context window
         let mut history_reason = crate::agent::history_select::HistorySelectReason::Fits;
         let mut available_tokens_obs = 0usize;
         let mut history_before_trim: Vec<Message> = Vec::new();
         let mut selected_history: Vec<Message> = Vec::new();
+        let mut drop_trailing_user = false;
         let messages = if let Some(hist) = history {
             let mut msgs = vec![system_msg];
 
@@ -4036,11 +4170,16 @@ impl LlmInterface {
             history_before_trim = history_msgs.iter().map(|m| (*m).clone()).collect();
 
             // Use token-based budget calculation accounting for tools and template overhead
+            let budget_user_msg = if omit_synthetic_followup {
+                ""
+            } else {
+                &user_message
+            };
             let (available_tokens, _prompt_budget) = self
                 .compute_history_budget(
                     max_ctx,
                     &system_prompt,
-                    &user_message,
+                    budget_user_msg,
                     history_msgs.len(),
                     include_tools,
                     false,
@@ -4067,12 +4206,31 @@ impl LlmInterface {
             );
             history_reason = selected.reason;
             selected_history = selected.messages.clone();
+            drop_trailing_user = omit_synthetic_followup
+                && selected_history.last().is_some_and(|last| {
+                    last.role == neomind_core::MessageRole::Tool
+                        || last.native_tool_role_name.is_some()
+                });
             msgs.extend(selected.messages);
 
-            if let Some(ctx_msg) = turn_context_msg {
-                msgs.push(ctx_msg);
+            if drop_trailing_user {
+                if let Some(ctx_msg) = turn_context_msg {
+                    if let Some(req_text) = task_message {
+                        if let Some(u1_idx) = msgs[1..].iter().rposition(|m| {
+                            m.role == neomind_core::MessageRole::User
+                                && m.native_tool_role_name.is_none()
+                                && m.content.as_text() == req_text
+                        }) {
+                            msgs.insert(1 + u1_idx, ctx_msg);
+                        }
+                    }
+                }
+            } else {
+                if let Some(ctx_msg) = turn_context_msg {
+                    msgs.push(ctx_msg);
+                }
+                msgs.push(user_msg);
             }
-            msgs.push(user_msg);
             msgs
         } else {
             let mut msgs = vec![system_msg];
@@ -4093,7 +4251,7 @@ impl LlmInterface {
             crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost_and_replay(
                 &selected_history,
                 &system_prompt,
-                &user_message,
+                if drop_trailing_user { "" } else { &user_message },
                 // Price images by the backend's REAL window: on an 8–16K
                 // model a 1024/image estimate under-counts 2K-token vision
                 // payloads 2×, exactly where two images eat a quarter of a
@@ -5952,6 +6110,30 @@ mod tests {
         );
     }
 
+    #[test]
+    fn pinned_timestamp_ttl_extends_for_rknn3_and_64k_local() {
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("openai"), false, 128_000),
+            900
+        );
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), false, 32_768),
+            900
+        );
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), true, 65_536),
+            3600
+        );
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), true, 512),
+            3600
+        );
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), false, 65_536),
+            3600
+        );
+    }
+
     #[serial_test::serial]
     #[tokio::test]
     // The guard is held across the whole test ON PURPOSE: it serializes tests
@@ -6048,5 +6230,21 @@ mod tests {
             req_tools.iter().any(|t| t.name == "vision"),
             "vision tool must be exposed in request tools when companion VLM exists"
         );
+    }
+
+    #[test]
+    fn foreground_chat_guard_updates_inflight_and_idle_ms() {
+        let before = FOREGROUND_CHAT_INFLIGHT.load(Ordering::Relaxed);
+        {
+            let _guard = ForegroundChatGuard::acquire();
+            assert_eq!(FOREGROUND_CHAT_INFLIGHT.load(Ordering::Relaxed), before + 1);
+            assert_eq!(foreground_chat_idle_ms(), 0);
+        }
+        assert_eq!(FOREGROUND_CHAT_INFLIGHT.load(Ordering::Relaxed), before);
+        let end_ms = LAST_FOREGROUND_CHAT_END_MS.load(Ordering::Relaxed);
+        assert!(end_ms > 0);
+        if before == 0 {
+            assert!(foreground_chat_idle_ms() < 5_000);
+        }
     }
 }

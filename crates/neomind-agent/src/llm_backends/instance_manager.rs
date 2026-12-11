@@ -236,6 +236,10 @@ impl LlmRuntime for HealthTrackingRuntime {
         self.inner.model_name()
     }
 
+    fn is_rknn3(&self) -> bool {
+        self.inner.is_rknn3()
+    }
+
     async fn is_available(&self) -> bool {
         self.inner.is_available().await
     }
@@ -808,7 +812,7 @@ impl LlmBackendInstanceManager {
                 // fall back to stored capabilities
                 let detected = llamacpp_runtime.detect_capabilities().await;
 
-                let (multimodal, thinking, tools, max_ctx) = match &detected {
+                let (multimodal, thinking, tools, max_ctx, is_rknn3) = match &detected {
                     Some(caps) => {
                         // Update stored capabilities if detection succeeded and values differ.
                         // Respect user override — only update fields that aren't explicitly
@@ -834,7 +838,8 @@ impl LlmBackendInstanceManager {
                         let multimodal_changed = old_multimodal != caps.supports_multimodal;
                         let other_changed = instance.capabilities.max_context != effective_ctx
                             || instance.capabilities.supports_tools != caps.supports_tools
-                            || instance.capabilities.supports_thinking != resolved_thinking;
+                            || instance.capabilities.supports_thinking != resolved_thinking
+                            || instance.is_rknn3 != caps.is_rknn3;
                         if multimodal_changed || other_changed {
                             tracing::info!(
                                 backend_id = %instance.id,
@@ -842,6 +847,7 @@ impl LlmBackendInstanceManager {
                                 new_multimodal = caps.supports_multimodal,
                                 old_ctx = instance.capabilities.max_context,
                                 new_ctx = effective_ctx,
+                                is_rknn3 = caps.is_rknn3,
                                 user_override = ?user_override,
                                 "Updated llama.cpp capabilities from /props detection"
                             );
@@ -854,6 +860,7 @@ impl LlmBackendInstanceManager {
                             updated.capabilities.supports_thinking = resolved_thinking;
                             updated.capabilities.supports_tools = caps.supports_tools;
                             updated.capabilities.max_context = effective_ctx;
+                            updated.is_rknn3 = caps.is_rknn3;
                             if let Err(e) = self.storage.save_instance(&updated) {
                                 tracing::warn!(
                                     error = %e,
@@ -870,11 +877,13 @@ impl LlmBackendInstanceManager {
                             resolved_thinking,
                             caps.supports_tools,
                             effective_ctx,
+                            caps.is_rknn3,
                         )
                     }
                     None => {
                         tracing::debug!(
                             backend_id = %instance.id,
+                            is_rknn3 = instance.is_rknn3,
                             "Could not detect llama.cpp capabilities from /props, using stored values"
                         );
                         let caps = &instance.capabilities;
@@ -883,12 +892,14 @@ impl LlmBackendInstanceManager {
                             caps.supports_thinking,
                             caps.supports_tools,
                             caps.max_context,
+                            instance.is_rknn3,
                         )
                     }
                 };
 
                 let llamacpp_runtime = llamacpp_runtime
-                    .with_capabilities_override(multimodal, thinking, tools, max_ctx);
+                    .with_capabilities_override(multimodal, thinking, tools, max_ctx)
+                    .with_rknn3(is_rknn3);
 
                 Arc::new(llamacpp_runtime) as Arc<dyn LlmRuntime>
             }
@@ -2177,6 +2188,7 @@ mod tests {
             api_key: Some("sk-test".to_string()),
             is_active: true,
             is_builtin: false,
+            is_rknn3: false,
             thinking_is_integral: false,
             temperature: 0.7,
             top_p: 1.0,
@@ -2231,6 +2243,7 @@ mod tests {
             api_key: None,
             is_active: true,
             is_builtin: false,
+            is_rknn3: false,
             thinking_is_integral: false,
             temperature: 0.7,
             top_p: 1.0,
@@ -2660,6 +2673,53 @@ mod tests {
             None,
             "stale HealthTrackingRuntime must not pollute updated instance health"
         );
+    }
+
+    struct FlagStubRuntime(bool);
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for FlagStubRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("flag-stub")
+        }
+
+        fn model_name(&self) -> &str {
+            "flag-stub-model"
+        }
+
+        fn is_rknn3(&self) -> bool {
+            self.0
+        }
+
+        async fn generate(&self, _input: LlmInput) -> Result<LlmOutput, LlmError> {
+            unreachable!("not exercised in is_rknn3 forwarding test")
+        }
+
+        async fn generate_stream(
+            &self,
+            _input: LlmInput,
+        ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+            unreachable!("not exercised in is_rknn3 forwarding test")
+        }
+
+        fn max_context_length(&self) -> usize {
+            4096
+        }
+    }
+
+    #[test]
+    fn health_tracking_runtime_forwards_is_rknn3() {
+        let manager = LlmBackendInstanceManager::new(test_store("health-tracking-rknn3"));
+        let make_tracked = |flag: bool| HealthTrackingRuntime {
+            id: "builtin".into(),
+            config_updated_at: 1,
+            inner: Arc::new(FlagStubRuntime(flag)),
+            instances: manager.instances.clone(),
+            health_cache: manager.health_cache.clone(),
+        };
+
+        assert!(make_tracked(true).is_rknn3());
+        assert!(!make_tracked(false).is_rknn3());
     }
 
     async fn spawn_mock_http_server(

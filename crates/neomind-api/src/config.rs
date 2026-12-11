@@ -199,6 +199,7 @@ impl ConfigSource {
                 Some(LlmBackend::LlamaCpp {
                     endpoint,
                     model: settings.model,
+                    is_rknn3: false,
                     capabilities: None,
                 })
             }
@@ -247,6 +248,7 @@ impl ConfigSource {
                 Some(LlmBackend::LlamaCpp {
                     endpoint,
                     model: llm_config.model.unwrap_or_default(),
+                    is_rknn3: false,
                     capabilities: None,
                 })
             }

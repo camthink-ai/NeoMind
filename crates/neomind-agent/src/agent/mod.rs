@@ -651,16 +651,24 @@ impl Agent {
             LlmBackend::LlamaCpp {
                 endpoint,
                 model,
+                is_rknn3,
                 capabilities,
             } => {
+                // Honor explicit LLAMACPP_TIMEOUT_SECS or LLM_TIMEOUT_SECS overrides,
+                // while keeping a 180s floor so 64K non-streaming calls (e.g. 150s
+                // summarization prefill+decode) are not cut short at 120s.
+                let llamacpp_timeout = std::env::var("LLAMACPP_TIMEOUT_SECS")
+                    .ok()
+                    .and_then(|s| s.parse::<u64>().ok())
+                    .unwrap_or_else(|| ollama_timeout.max(180));
                 tracing::info!(
-                    endpoint = %endpoint, model = %model, timeout = ollama_timeout,
-                    capabilities = ?capabilities,
+                    endpoint = %endpoint, model = %model, timeout = llamacpp_timeout,
+                    is_rknn3, capabilities = ?capabilities,
                     "Creating LlamaCppRuntime"
                 );
                 let config = crate::llm_backends::backends::llamacpp::LlamaCppConfig::new(&model)
                     .with_endpoint(&endpoint)
-                    .with_timeout_secs(ollama_timeout);
+                    .with_timeout_secs(llamacpp_timeout);
                 let mut runtime =
                     crate::llm_backends::backends::llamacpp::LlamaCppRuntime::new(config)
                         .map_err(|e| NeoMindError::llm(e.to_string()))?;
@@ -670,7 +678,7 @@ impl Agent {
                 // live window from /props is authoritative for the prompt
                 // budget, and the probe is cheap on a local llama-server.
                 // Same authority split as the Ollama arm: probe wins for
-                // max_context/tools (no override channel); multimodal/thinking
+                // max_context/tools/is_rknn3 (no override channel); multimodal/thinking
                 // keep stored when present (stored may encode a user override
                 // invisible at this layer) — gotcha #3.
                 let detected = runtime.detect_capabilities().await;
@@ -711,14 +719,12 @@ impl Agent {
                             thinking,
                             tools = d.supports_tools,
                             max_ctx,
+                            is_rknn3 = d.is_rknn3,
                             "LlamaCppRuntime capabilities resolved from /props"
                         );
-                        runtime = runtime.with_capabilities_override(
-                            multimodal,
-                            thinking,
-                            d.supports_tools,
-                            max_ctx,
-                        );
+                        runtime = runtime
+                            .with_capabilities_override(multimodal, thinking, d.supports_tools, max_ctx)
+                            .with_rknn3(d.is_rknn3);
                     }
                     (None, Some(caps)) => {
                         // Probe failed — stored values + conservative context
@@ -729,19 +735,24 @@ impl Agent {
                             thinking_display = %caps.thinking_display,
                             function_calling = %caps.function_calling,
                             max_context = %caps.max_context.unwrap_or(8192),
+                            is_rknn3,
                             "Applying capabilities override to LlamaCppRuntime (probe failed)"
                         );
-                        runtime = runtime.with_capabilities_override(
-                            caps.multimodal,
-                            caps.thinking_display,
-                            caps.function_calling,
-                            caps.max_context.unwrap_or(8192),
-                        );
+                        runtime = runtime
+                            .with_capabilities_override(
+                                caps.multimodal,
+                                caps.thinking_display,
+                                caps.function_calling,
+                                caps.max_context.unwrap_or(8192),
+                            )
+                            .with_rknn3(is_rknn3);
                     }
                     (None, None) => {
                         tracing::debug!(
+                            is_rknn3,
                             "No capabilities and no probe for LlamaCppRuntime, using runtime defaults"
                         );
+                        runtime = runtime.with_rknn3(is_rknn3);
                     }
                 }
 

@@ -2690,3 +2690,491 @@ async fn without_tools_preserves_tools_with_tool_choice_none_on_llamacpp_and_ope
         }
     }
 }
+
+#[tokio::test]
+async fn rknn3_react_followup_is_strictly_append_only_while_standard_llamacpp_keeps_turn_context() {
+    struct ModelNamedLlamaCppRuntime {
+        model_name: &'static str,
+        is_rknn3: bool,
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for ModelNamedLlamaCppRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("llamacpp")
+        }
+        fn model_name(&self) -> &str {
+            self.model_name
+        }
+        fn is_rknn3(&self) -> bool {
+            self.is_rknn3
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.function_calling = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "messages": input.messages,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    let make_iface = |model_name: &'static str, is_rknn3: bool| async move {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+        iface
+            .set_llm(Arc::new(ModelNamedLlamaCppRuntime {
+                model_name,
+                is_rknn3,
+                inner: MockLlmRuntime::new(vec![
+                    MockResponse::text("r1"),
+                    MockResponse::text("r2"),
+                    MockResponse::text("directive"),
+                    MockResponse::text("t2"),
+                ]),
+                requests: requests.clone(),
+            }))
+            .await;
+        iface.set_tool_definitions(vec![tool("cli")]).await;
+        iface
+            .set_task_state_prompt(Some("## Active Task State\n- Goal: list devices".to_string()))
+            .await;
+        (iface, requests)
+    };
+
+    // Build history using AgentMessage::to_core so native_tool_role_name matches production.
+    let u1 = crate::agent::types::AgentMessage::user("查看当前所有设备").to_core();
+    let a1 = crate::agent::types::AgentMessage::assistant_with_tools(
+        "",
+        vec![crate::agent::ToolCall {
+            id: "call_1".to_string(),
+            name: "cli".to_string(),
+            arguments: serde_json::json!({"command": "device list"}),
+            result: Some(serde_json::json!({"devices": ["dev-1"]})),
+            round: Some(1),
+        }],
+    )
+    .to_core();
+    let t1 = crate::agent::types::AgentMessage::tool_result("cli", "{\"devices\":[\"dev-1\"]}")
+        .to_core();
+    let a2 = crate::agent::types::AgentMessage::assistant("已找到设备 dev-1。").to_core();
+
+    // 1. RKNN3 endpoint (flagged via is_rknn3() even without RK tokens in display name).
+    {
+        let (iface, requests) = make_iface("custom-iot-1.7b", true).await;
+
+        drain(
+            iface
+                .chat_stream_with_history("查看当前所有设备", &[])
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_tool_followup(
+                    "查看当前所有设备",
+                    "第 2 轮处理",
+                    &[u1.clone(), a1.clone(), t1.clone()],
+                    Some(false),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        // Forced directive path (allow_append_only = false) still appends the directive message.
+        drain(
+            iface
+                .chat_stream_tool_followup_with_choice_and_mode(
+                    "查看当前所有设备",
+                    "Please execute the action now.",
+                    &[u1.clone(), a1.clone(), t1.clone()],
+                    Some(false),
+                    None,
+                    false,
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_with_history(
+                    "总结一下",
+                    &[u1.clone(), a1.clone(), t1.clone(), a2.clone()],
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 4);
+
+        let r1 = captured[0]["messages"].as_array().unwrap();
+        let r2 = captured[1]["messages"].as_array().unwrap();
+        let r_dir = captured[2]["messages"].as_array().unwrap();
+        let t2 = captured[3]["messages"].as_array().unwrap();
+
+        // Round 1 must be [System, User] with no ephemeral [Turn Context].
+        assert_eq!(r1.len(), 2, "RKNN3 Round 1 must omit [Turn Context]");
+        assert_eq!(r1[0]["role"], "system");
+        assert_eq!(r1[1]["role"], "user");
+        assert_eq!(r1[1]["content"], "查看当前所有设备");
+
+        // Round 2 must be [System, U1, A1, T1] — no trailing synthetic "Original user request".
+        assert_eq!(r2.len(), 4, "RKNN3 Round 2 must end directly on Tool(T1)");
+        assert_eq!(r2[0]["role"], "system");
+        assert_eq!(r2[0]["content"], r1[0]["content"]);
+        assert_eq!(r2[1]["content"], r1[1]["content"]);
+        assert!(r2[2]["tool_calls"].is_array());
+        assert!(
+            !r2.iter().any(|m| m["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Original user request"))),
+            "RKNN3 generic followup must omit Original user request wrapper"
+        );
+
+        // Forced directive (allow_append_only = false) still reaches the model.
+        assert_eq!(r_dir.len(), 5);
+        assert!(
+            r_dir[4]["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Original user request")),
+            "forced directive must still append instruction"
+        );
+
+        // Turn 2 must be [System, U1, A1, T1, A2, U2], strictly extending Round 2!
+        assert_eq!(t2.len(), 6);
+        assert_eq!(t2[0]["content"], r2[0]["content"]);
+        assert_eq!(t2[1]["content"], r2[1]["content"]);
+        assert_eq!(t2[2]["tool_calls"], r2[2]["tool_calls"]);
+        assert_eq!(t2[3]["content"], r2[3]["content"]);
+        assert_eq!(t2[4]["role"], "assistant");
+        assert_eq!(t2[5]["content"], "总结一下");
+    }
+
+    // 2. Non-RK GGUF keeps [Turn Context] and Original user request even if name mentions rk1828.
+    {
+        let (iface, requests) = make_iface("qwen3-rk1828-gguf", false).await;
+
+        drain(
+            iface
+                .chat_stream_with_history("查看当前所有设备", &[])
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_tool_followup(
+                    "查看当前所有设备",
+                    "第 2 轮处理",
+                    &[u1, a1, t1],
+                    Some(false),
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 2);
+
+        let r1 = captured[0]["messages"].as_array().unwrap();
+        let r2 = captured[1]["messages"].as_array().unwrap();
+        assert_eq!(r1.len(), 3, "standard llamacpp keeps [Turn Context] + User");
+        assert!(r1[1]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("[Turn Context]")));
+        assert!(
+            r2.last().unwrap()["content"]
+                .as_str()
+                .is_some_and(|s| s.contains("Original user request")),
+            "standard llamacpp keeps Original user request followup"
+        );
+    }
+}
+
+#[tokio::test]
+async fn rknn3_pinned_skill_and_tool_skill_load_keep_strict_prefix_across_rounds() {
+    struct RkCaptureRuntime {
+        inner: MockLlmRuntime,
+        requests: Arc<Mutex<Vec<serde_json::Value>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for RkCaptureRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("llamacpp")
+        }
+        fn model_name(&self) -> &str {
+            "custom-iot-1.7b"
+        }
+        fn is_rknn3(&self) -> bool {
+            true
+        }
+        fn capabilities(&self) -> BackendCapabilities {
+            let mut caps = self.inner.capabilities();
+            caps.max_context = Some(65536);
+            caps.function_calling = true;
+            caps
+        }
+        fn max_context_length(&self) -> usize {
+            65536
+        }
+        async fn generate(&self, input: LlmInput) -> std::result::Result<LlmOutput, LlmError> {
+            self.inner.generate(input).await
+        }
+        async fn generate_stream(
+            &self,
+            input: LlmInput,
+        ) -> std::result::Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError>
+        {
+            self.requests.lock().unwrap().push(serde_json::json!({
+                "messages": input.messages,
+            }));
+            self.inner.generate_stream(input).await
+        }
+    }
+
+    // 1. With [Turn Context] (skill_distill_prompt / pinned skill / album), RKNN3 Round 1..3
+    // anchor TurnCtx right before U1 and end cleanly on Tool(T_last).
+    {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+        iface
+            .set_llm(Arc::new(RkCaptureRuntime {
+                inner: MockLlmRuntime::new(vec![
+                    MockResponse::text("r1"),
+                    MockResponse::text("r2"),
+                    MockResponse::text("r3"),
+                ]),
+                requests: requests.clone(),
+            }))
+            .await;
+        iface.set_tool_definitions(vec![tool("cli")]).await;
+        iface
+            .set_skill_distill_prompt(Some("## Skill Distill\nKeep steps clean.".to_string()))
+            .await;
+
+        let u1_text = "查看已注册设备";
+        let u1 = crate::agent::types::AgentMessage::user(u1_text).to_core();
+        let a1 = crate::agent::types::AgentMessage::assistant_with_tools(
+            "",
+            vec![crate::agent::ToolCall {
+                id: "call_1".to_string(),
+                name: "cli".to_string(),
+                arguments: serde_json::json!({"command": "device list"}),
+                result: Some(serde_json::json!({"devices": ["d1"]})),
+                round: Some(1),
+            }],
+        )
+        .to_core();
+        let t1 = crate::agent::types::AgentMessage::tool_result("cli", "{\"devices\":[\"d1\"]}")
+            .to_core();
+        let a2 = crate::agent::types::AgentMessage::assistant_with_tools(
+            "",
+            vec![crate::agent::ToolCall {
+                id: "call_2".to_string(),
+                name: "cli".to_string(),
+                arguments: serde_json::json!({"command": "device latest d1"}),
+                result: Some(serde_json::json!({"temp": 23.4})),
+                round: Some(2),
+            }],
+        )
+        .to_core();
+        let t2 = crate::agent::types::AgentMessage::tool_result("cli", "{\"temp\":23.4}").to_core();
+
+        drain(iface.chat_stream_with_history(u1_text, &[]).await.unwrap()).await;
+        drain(
+            iface
+                .chat_stream_tool_followup(
+                    u1_text,
+                    "第 2 轮处理",
+                    &[u1.clone(), a1.clone(), t1.clone()],
+                    None,
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_tool_followup(u1_text, "第 3 轮处理", &[u1, a1, t1, a2, t2], None)
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 3);
+        let r1 = captured[0]["messages"].as_array().unwrap();
+        let r2 = captured[1]["messages"].as_array().unwrap();
+        let r3 = captured[2]["messages"].as_array().unwrap();
+
+        // Round 1: [System, TurnCtx, U1]
+        assert_eq!(r1.len(), 3);
+        assert!(r1[1]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("[Turn Context]") && s.contains("Skill Distill")));
+        assert_eq!(r1[2]["content"], u1_text);
+
+        // Round 2: [System, TurnCtx, U1, A1, T1] — exact prefix of Round 1
+        assert_eq!(r2.len(), 5);
+        for idx in 0..r1.len() {
+            assert_eq!(r2[idx]["role"], r1[idx]["role"], "r2[{idx}] role mismatch");
+            assert_eq!(
+                r2[idx]["content"], r1[idx]["content"],
+                "r2[{idx}] content mismatch"
+            );
+        }
+        assert!(r2[4]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("[Tool: cli returned]")));
+
+        // Round 3: [System, TurnCtx, U1, A1, T1, A2, T2] — exact prefix of Round 2
+        assert_eq!(r3.len(), 7);
+        for idx in 0..r2.len() {
+            assert_eq!(r3[idx]["role"], r2[idx]["role"], "r3[{idx}] role mismatch");
+            assert_eq!(
+                r3[idx]["content"], r2[idx]["content"],
+                "r3[{idx}] content mismatch"
+            );
+            assert_eq!(
+                r3[idx]["tool_calls"], r2[idx]["tool_calls"],
+                "r3[{idx}] tool_calls mismatch"
+            );
+        }
+        assert!(r3[6]["content"]
+            .as_str()
+            .is_some_and(|s| s.contains("[Tool: cli returned]")));
+    }
+
+    // 2. With mid-turn skill(load) tool result in history (no [Turn Context]), Round 1 -> Round 2
+    // -> Round 3 -> Turn 2 stays strictly append-only.
+    {
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let iface = Arc::new(LlmInterface::new(ChatConfig::default()));
+        iface
+            .set_llm(Arc::new(RkCaptureRuntime {
+                inner: MockLlmRuntime::new(vec![
+                    MockResponse::text("r1"),
+                    MockResponse::text("r2"),
+                    MockResponse::text("r3"),
+                    MockResponse::text("t2"),
+                ]),
+                requests: requests.clone(),
+            }))
+            .await;
+        iface
+            .set_tool_definitions(vec![tool("skill"), tool("cli")])
+            .await;
+
+        let u1_text = "先加载设备管理技能并查看设备";
+        let u1 = crate::agent::types::AgentMessage::user(u1_text).to_core();
+        let a1 = crate::agent::types::AgentMessage::assistant_with_tools(
+            "",
+            vec![crate::agent::ToolCall {
+                id: "call_skill".to_string(),
+                name: "skill".to_string(),
+                arguments: serde_json::json!({"action": "load", "id": "device-management"}),
+                result: Some(serde_json::json!({"guide": "Use neomind device list"})),
+                round: Some(1),
+            }],
+        )
+        .to_core();
+        let t1 = crate::agent::types::AgentMessage::tool_result(
+            "skill",
+            "{\"guide\":\"Use neomind device list\"}",
+        )
+        .to_core();
+        let a2 = crate::agent::types::AgentMessage::assistant_with_tools(
+            "",
+            vec![crate::agent::ToolCall {
+                id: "call_cli".to_string(),
+                name: "cli".to_string(),
+                arguments: serde_json::json!({"command": "device list"}),
+                result: Some(serde_json::json!({"total": 0})),
+                round: Some(2),
+            }],
+        )
+        .to_core();
+        let t2 = crate::agent::types::AgentMessage::tool_result("cli", "{\"total\":0}").to_core();
+        let a3 = crate::agent::types::AgentMessage::assistant("已加载技能，当前无设备。").to_core();
+
+        drain(iface.chat_stream_with_history(u1_text, &[]).await.unwrap()).await;
+        drain(
+            iface
+                .chat_stream_tool_followup(
+                    u1_text,
+                    "第 2 轮处理",
+                    &[u1.clone(), a1.clone(), t1.clone()],
+                    None,
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_tool_followup(
+                    u1_text,
+                    "第 3 轮处理",
+                    &[u1.clone(), a1.clone(), t1.clone(), a2.clone(), t2.clone()],
+                    None,
+                )
+                .await
+                .unwrap(),
+        )
+        .await;
+        drain(
+            iface
+                .chat_stream_with_history("总结要点", &[u1, a1, t1, a2, t2, a3])
+                .await
+                .unwrap(),
+        )
+        .await;
+
+        let captured = requests.lock().unwrap();
+        assert_eq!(captured.len(), 4);
+        let r1 = captured[0]["messages"].as_array().unwrap();
+        let r2 = captured[1]["messages"].as_array().unwrap();
+        let r3 = captured[2]["messages"].as_array().unwrap();
+        let turn2 = captured[3]["messages"].as_array().unwrap();
+
+        assert_eq!(r1.len(), 2);
+        assert_eq!(r2.len(), 4);
+        assert_eq!(r3.len(), 6);
+        assert_eq!(turn2.len(), 8);
+
+        for idx in 0..r1.len() {
+            assert_eq!(r2[idx]["content"], r1[idx]["content"]);
+        }
+        for idx in 0..r2.len() {
+            assert_eq!(r3[idx]["content"], r2[idx]["content"]);
+            assert_eq!(r3[idx]["tool_calls"], r2[idx]["tool_calls"]);
+        }
+        for idx in 0..r3.len() {
+            assert_eq!(turn2[idx]["content"], r3[idx]["content"]);
+            assert_eq!(turn2[idx]["tool_calls"], r3[idx]["tool_calls"]);
+        }
+        assert_eq!(turn2[7]["content"], "总结要点");
+    }
+}

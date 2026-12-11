@@ -863,7 +863,8 @@ impl AgentMessage {
                 Message::user(self.content.as_ref())
             }
             "assistant" => {
-                let mut content = self.content.to_string();
+                let original_content = self.content.to_string();
+                let mut content = original_content.clone();
                 // When tool_calls exist and content is empty, inject a concise summary
                 // so the LLM knows what tools were called in previous turns.
                 if let Some(ref tool_calls) = self.tool_calls {
@@ -891,6 +892,21 @@ impl AgentMessage {
                     }
                 }
                 let mut msg = Message::assistant(&content);
+                if let Some(ref tool_calls) = self.tool_calls {
+                    if !tool_calls.is_empty() {
+                        msg.tool_calls = Some(
+                            tool_calls
+                                .iter()
+                                .map(|tc| neomind_core::message::MessageToolCall {
+                                    id: tc.id.clone(),
+                                    name: tc.name.clone(),
+                                    arguments: tc.arguments.clone(),
+                                })
+                                .collect(),
+                        );
+                        msg.native_assistant_text = Some(original_content);
+                    }
+                }
                 if let Some(thinking) = self.raw_thinking.as_deref().or(self.thinking.as_deref()) {
                     if !thinking.trim().is_empty() {
                         msg.reasoning_content = Some(thinking.to_string());
@@ -904,12 +920,18 @@ impl AgentMessage {
                 // The body is passed through untouched: a lineage stamp lives
                 // on `tool_call_id` only, so a tool result whose text merely
                 // resembles one is never rewritten.
-                if let Some(ref tool_name) = self.tool_call_name {
+                let mut msg = if let Some(ref tool_name) = self.tool_call_name {
                     let tool_content = format!("[Tool: {tool_name} returned]\n{}", self.content);
                     Message::user(&tool_content)
                 } else {
                     Message::user(self.content.as_ref())
-                }
+                };
+                msg.native_tool_role_name = Some(
+                    self.tool_call_name
+                        .clone()
+                        .unwrap_or_else(|| "tool".to_string()),
+                );
+                msg
             }
             _ => Message::user(self.content.as_ref()),
         }
@@ -4047,6 +4069,7 @@ pub enum LlmBackend {
     LlamaCpp {
         endpoint: String,
         model: String,
+        is_rknn3: bool,
         capabilities: Option<neomind_core::BackendCapabilities>,
     },
 }

@@ -489,6 +489,7 @@ pub async fn create_backend_handler(
         api_key: req.api_key,
         is_active: false,
         is_builtin: false,
+        is_rknn3: false,
         thinking_is_integral: false,
         temperature: req.temperature,
         top_p: req.top_p,

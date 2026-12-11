@@ -812,7 +812,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
     }
   }, [addPanelMessage, t, hardReset, isStreamingRef])
 
-  // Recovery & safety guard for panel `isCompacting`: clear via 90s cap or
+  // Recovery & safety guard for panel `isCompacting`: clear via 180s cap or
   // `GET /api/sessions/:id` when WS reconnects or stays disconnected.
   useEffect(() => {
     if (!isCompacting) return
@@ -821,7 +821,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
       if (cancelled) return
       setIsCompacting(false)
       setContextAction((prev) => (prev?.phase === "running" ? { phase: "failed" } : prev))
-    }, 90_000)
+    }, 180_000)
 
     const reconcile = () => {
       const sid = panelSessionIdRef.current

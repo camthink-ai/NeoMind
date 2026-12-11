@@ -81,6 +81,7 @@ fn is_model_loading(status: reqwest::StatusCode, body: &str) -> bool {
 fn apply_thinking_override(
     body: &mut serde_json::Value,
     params: &neomind_core::llm::backend::GenerationParams,
+    send_reasoning_effort: bool,
 ) {
     let enabled = params
         .thinking_effort
@@ -88,6 +89,19 @@ fn apply_thinking_override(
         .or(params.thinking_enabled);
     if let Some(enabled) = enabled {
         body["chat_template_kwargs"]["enable_thinking"] = serde_json::json!(enabled);
+    }
+    if send_reasoning_effort {
+        if let Some(effort) = params.thinking_effort {
+            let effort_str = match effort {
+                ThinkingEffort::Low => Some("low"),
+                ThinkingEffort::Medium => Some("medium"),
+                ThinkingEffort::High | ThinkingEffort::XHigh | ThinkingEffort::Max => Some("high"),
+                ThinkingEffort::None => None,
+            };
+            if let Some(level) = effort_str {
+                body["reasoning_effort"] = serde_json::json!(level);
+            }
+        }
     }
     if let Some(budget) = params.reasoning_budget {
         if enabled != Some(false) || budget == 0 {
@@ -231,6 +245,9 @@ pub struct LlamaCppCapabilities {
     /// True when `/props` reported at least one concrete non-placeholder model
     /// identifier (`model_alias`, `model_path`, or `default_generation_settings.model`).
     pub has_concrete_model_name: bool,
+    /// True when `/props` identifies an RKNN3 server (`runtime == "rknn3"`,
+    /// `neomind-rkllm-server` `build_info`, or `.rknn` / `.rkllm` model file).
+    pub is_rknn3: bool,
 }
 
 /// Per-slot context a single request can claim on a PARTITIONED server
@@ -251,6 +268,7 @@ pub struct LlamaCppRuntime {
     model: String,
     metrics: Arc<RwLock<BackendMetrics>>,
     capabilities_override: Option<LlamaCppCapabilities>,
+    is_rknn3: bool,
 }
 
 impl LlamaCppRuntime {
@@ -278,6 +296,7 @@ impl LlamaCppRuntime {
             model,
             metrics: Arc::new(RwLock::new(BackendMetrics::default())),
             capabilities_override: None,
+            is_rknn3: false,
         })
     }
 
@@ -296,13 +315,26 @@ impl LlamaCppRuntime {
             max_context,
             total_slots: None,
             has_concrete_model_name: !self.config.model.trim().is_empty(),
+            is_rknn3: self.is_rknn3,
         });
         self
     }
 
+    /// Explicitly mark whether this runtime is backed by RKNN3 (`neomind-rkllm-server`),
+    /// derived from manifest format rules (`format == "rknn3"`) and/or live `/props`.
+    pub fn with_rknn3(mut self, is_rknn3: bool) -> Self {
+        self.is_rknn3 = is_rknn3;
+        if let Some(ref mut caps) = self.capabilities_override {
+            caps.is_rknn3 = is_rknn3;
+        }
+        self
+    }
+
     fn is_rkllm_endpoint(&self) -> bool {
-        let lower = self.model.to_ascii_lowercase();
-        lower.contains("-rk") || lower.contains("rknn") || lower.contains("rkllm")
+        self.capabilities_override
+            .as_ref()
+            .map(|c| c.is_rknn3)
+            .unwrap_or(self.is_rknn3)
     }
 
     fn apply_tools_and_tool_choice(
@@ -432,6 +464,8 @@ impl LlamaCppRuntime {
         let (model_name, has_concrete_model_name, supports_thinking) =
             resolve_props_thinking_detection(&props, &self.config.model);
 
+        let is_rknn3 = detect_props_is_rknn3(&props);
+
         tracing::info!(
             model = model_name,
             n_ctx,
@@ -440,6 +474,7 @@ impl LlamaCppRuntime {
             supports_tools,
             supports_thinking,
             has_concrete_model_name,
+            is_rknn3,
             "Detected llama.cpp capabilities from /props"
         );
 
@@ -450,6 +485,7 @@ impl LlamaCppRuntime {
             max_context: n_ctx,
             total_slots: props.total_slots,
             has_concrete_model_name,
+            is_rknn3,
         })
     }
 
@@ -487,11 +523,12 @@ impl LlamaCppRuntime {
         let can_multimodal = self.supports_multimodal();
         let replay_reasoning =
             self.config.replay_reasoning_content || Self::env_replay_reasoning_content();
+        let native_rknn_tools = self.is_rkllm_endpoint() && self.capabilities().function_calling;
 
         messages
             .iter()
             .map(|msg| {
-                let content = match &msg.content {
+                let mut content = match &msg.content {
                     Content::Text(text) => ApiContent::Text(text.clone()),
                     Content::Parts(parts) => {
                         let mut stripped_paths: Vec<String> = Vec::new();
@@ -583,12 +620,55 @@ impl LlamaCppRuntime {
                     }
                 };
 
-                let role = match msg.role {
+                let mut role = match msg.role {
                     MessageRole::System => "system",
                     MessageRole::User => "user",
                     MessageRole::Assistant => "assistant",
                     MessageRole::Tool => "tool",
                 };
+                let mut tool_name = msg.tool_name.clone();
+                let mut tool_calls: Option<Vec<ApiToolCall>> = None;
+
+                if native_rknn_tools {
+                    if msg.role == MessageRole::Assistant
+                        && msg.tool_calls.as_ref().is_some_and(|t| !t.is_empty())
+                    {
+                        if let Some(ref native_text) = msg.native_assistant_text {
+                            content = ApiContent::Text(native_text.clone());
+                        }
+                        if let Some(ref tcs) = msg.tool_calls {
+                            tool_calls = Some(
+                                tcs.iter()
+                                    .enumerate()
+                                    .map(|(idx, tc)| ApiToolCall {
+                                        id: if tc.id.trim().is_empty() {
+                                            format!("call_{idx}")
+                                        } else {
+                                            tc.id.clone()
+                                        },
+                                        call_type: "function".to_string(),
+                                        function: ApiToolCallFunction {
+                                            name: tc.name.clone(),
+                                            arguments: match &tc.arguments {
+                                                serde_json::Value::String(s) => s.clone(),
+                                                other => other.to_string(),
+                                            },
+                                        },
+                                    })
+                                    .collect(),
+                            );
+                        }
+                    } else if let Some(ref tname) = msg.native_tool_role_name {
+                        role = "tool";
+                        tool_name = Some(tname.clone());
+                        let header = format!("[Tool: {tname} returned]\n");
+                        if let ApiContent::Text(ref mut text) = content {
+                            if let Some(stripped) = text.strip_prefix(&header) {
+                                *text = stripped.to_string();
+                            }
+                        }
+                    }
+                }
 
                 let reasoning_content =
                     if replay_reasoning && msg.role == MessageRole::Assistant {
@@ -603,7 +683,8 @@ impl LlamaCppRuntime {
                 ApiMessage {
                     role: role.to_string(),
                     content,
-                    tool_name: msg.tool_name.clone(),
+                    tool_name,
+                    tool_calls,
                     reasoning_content,
                 }
             })
@@ -628,6 +709,10 @@ impl LlmRuntime for LlamaCppRuntime {
 
     fn model_name(&self) -> &str {
         &self.model
+    }
+
+    fn is_rknn3(&self) -> bool {
+        self.is_rkllm_endpoint()
     }
 
     fn replays_reasoning(&self) -> bool {
@@ -709,7 +794,7 @@ impl LlmRuntime for LlamaCppRuntime {
             "stream": false,
             "cache_prompt": cache_prompt,
         });
-        apply_thinking_override(&mut req_body, &input.params);
+        apply_thinking_override(&mut req_body, &input.params, self.is_rkllm_endpoint());
 
         if !model.is_empty() {
             req_body["model"] = serde_json::json!(model);
@@ -798,28 +883,8 @@ impl LlmRuntime for LlamaCppRuntime {
                 .record_failure();
 
             // Check for context overflow and return specific error for retry
-            if body.contains("exceed_context_size_error") {
-                let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
-                let err_obj = parsed.as_ref().and_then(|v| v.get("error"));
-                let prompt_tokens = err_obj
-                    .and_then(|e| e.get("n_prompt_tokens"))
-                    .and_then(|t| t.as_u64())
-                    .unwrap_or(0) as usize;
-                // Prefer the server-reported n_ctx — it reflects the ACTUAL
-                // --ctx-size the server was started with. Our cached
-                // max_context_length() may be stale (e.g. server restarted
-                // with a different ctx-size but capabilities not re-detected)
-                // or a theoretical default, leading to misleading messages
-                // like "11958 < 32000" when the real limit is 8192.
-                let max_context = err_obj
-                    .and_then(|e| e.get("n_ctx"))
-                    .and_then(|t| t.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or_else(|| self.max_context_length());
-                return Err(LlmError::ContextOverflow {
-                    prompt_tokens,
-                    max_context,
-                });
+            if let Some(overflow) = parse_context_overflow_error(&body, self.max_context_length()) {
+                return Err(overflow);
             }
 
             return Err(LlmError::Generation(format!(
@@ -1036,7 +1101,7 @@ impl LlmRuntime for LlamaCppRuntime {
             "cache_prompt": cache_prompt,
             "stream_options": { "include_usage": true },
         });
-        apply_thinking_override(&mut req_body, &input.params);
+        apply_thinking_override(&mut req_body, &input.params, self.is_rkllm_endpoint());
 
         if !model.is_empty() {
             req_body["model"] = serde_json::json!(model);
@@ -1157,10 +1222,23 @@ impl LlmRuntime for LlamaCppRuntime {
                     let mut thinking_chars: usize = 0;
                     let mut has_visible_output = false;
                     let mut abort_thinking_stall = false;
+                    let mut caller_cancelled = false;
 
-                    while let Some(chunk_result) =
-                        super::next_bytes_or_end(&mut stream, read_idle_timeout).await
-                    {
+                    loop {
+                        let chunk_result = tokio::select! {
+                            biased;
+                            _ = tx.closed() => {
+                                tracing::info!(
+                                    "llama.cpp stream receiver dropped; closing upstream HTTP stream"
+                                );
+                                caller_cancelled = true;
+                                break;
+                            }
+                            next = super::next_bytes_or_end(&mut stream, read_idle_timeout) => match next {
+                                Some(item) => item,
+                                None => break,
+                            },
+                        };
                         match chunk_result {
                             Ok(chunk) => {
                                 buffer.extend_from_slice(&chunk);
@@ -1169,6 +1247,10 @@ impl LlmRuntime for LlamaCppRuntime {
                                 while let Some(nl_pos) =
                                     buffer[search_start..].iter().position(|&b| b == b'\n')
                                 {
+                                    if tx.is_closed() {
+                                        caller_cancelled = true;
+                                        break;
+                                    }
                                     let line_end = search_start + nl_pos;
                                     let line_bytes = &buffer[..line_end];
                                     let line =
@@ -1462,7 +1544,7 @@ impl LlmRuntime for LlamaCppRuntime {
                                         }
                                     }
                                 }
-                                if abort_thinking_stall {
+                                if abort_thinking_stall || caller_cancelled {
                                     break;
                                 }
                             }
@@ -1475,9 +1557,8 @@ impl LlmRuntime for LlamaCppRuntime {
                     // Backstop for streams that end without [DONE]: flush
                     // any think-marker repair still held back and log the
                     // repair once per response (idempotent after [DONE]).
-                    // Skip flushing when aborted due to pure-thinking stall so held
-                    // probing whitespace is never emitted as visible output.
-                    if !abort_thinking_stall {
+                    // Skip flushing when aborted due to pure-thinking stall or caller cancel.
+                    if !abort_thinking_stall && !caller_cancelled {
                         let (repaired, visible) = content_filter.finish();
                         if !repaired.is_empty() {
                             let _ = tx.send(Ok(StreamEvent::Thinking(repaired))).await;
@@ -1498,23 +1579,10 @@ impl LlmRuntime for LlamaCppRuntime {
                             status,
                             body,
                         } => {
-                            if body.contains("exceed_context_size_error") {
-                                let parsed = serde_json::from_str::<serde_json::Value>(&body).ok();
-                                let err_obj = parsed.as_ref().and_then(|v| v.get("error"));
-                                let prompt_tokens = err_obj
-                                    .and_then(|e| e.get("n_prompt_tokens"))
-                                    .and_then(|t| t.as_u64())
-                                    .unwrap_or(0)
-                                    as usize;
-                                let max_context = err_obj
-                                    .and_then(|e| e.get("n_ctx"))
-                                    .and_then(|t| t.as_u64())
-                                    .map(|n| n as usize)
-                                    .unwrap_or(max_context_capture);
-                                LlmError::ContextOverflow {
-                                    prompt_tokens,
-                                    max_context,
-                                }
+                            if let Some(overflow) =
+                                parse_context_overflow_error(&body, max_context_capture)
+                            {
+                                overflow
                             } else {
                                 LlmError::Generation(format!(
                                     "llama.cpp API error {}: {}",
@@ -1633,6 +1701,12 @@ pub struct LlamaCppProps {
     /// Server software version
     #[serde(default)]
     pub version: Option<String>,
+    /// Explicit runtime identifier advertised by RKNN3 servers (`"rknn3"`)
+    #[serde(default)]
+    pub runtime: Option<String>,
+    /// Server build info banner (e.g. `"neomind-rkllm-server 0.5.4 (rknn3)"`)
+    #[serde(default)]
+    pub build_info: Option<String>,
     /// Model alias (display name)
     #[serde(default)]
     pub model_alias: Option<String>,
@@ -1645,6 +1719,37 @@ pub struct LlamaCppProps {
     /// Chat template capabilities
     #[serde(default)]
     pub chat_template_caps: Option<ChatTemplateCaps>,
+}
+
+/// Authoritative RKNN3 server detection from live `/props` metadata and model
+/// file extension rules (`.rknn` / `.rkllm`), independent of display model names.
+pub fn detect_props_is_rknn3(props: &LlamaCppProps) -> bool {
+    if props
+        .runtime
+        .as_deref()
+        .is_some_and(|r| r.trim().eq_ignore_ascii_case("rknn3"))
+    {
+        return true;
+    }
+    if props.build_info.as_deref().is_some_and(|b| {
+        let lower = b.to_ascii_lowercase();
+        lower.contains("neomind-rkllm-server") || lower.contains("(rknn3)")
+    }) {
+        return true;
+    }
+    [
+        props.model_path.as_deref(),
+        props
+            .default_generation_settings
+            .as_ref()
+            .and_then(|s| s.model.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|path| {
+        let lower = path.trim().to_ascii_lowercase();
+        lower.ends_with(".rknn") || lower.ends_with(".rkllm")
+    })
 }
 
 /// Supported modalities reported by llama.cpp server.
@@ -1751,11 +1856,27 @@ fn resolve_props_model_name<'a>(props: &'a LlamaCppProps, fallback_model: &'a st
 }
 
 #[derive(Debug, Serialize)]
+struct ApiToolCallFunction {
+    name: String,
+    arguments: String,
+}
+
+#[derive(Debug, Serialize)]
+struct ApiToolCall {
+    id: String,
+    #[serde(rename = "type")]
+    call_type: String,
+    function: ApiToolCallFunction,
+}
+
+#[derive(Debug, Serialize)]
 struct ApiMessage {
     role: String,
     content: ApiContent,
     #[serde(skip_serializing_if = "Option::is_none")]
     tool_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tool_calls: Option<Vec<ApiToolCall>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     reasoning_content: Option<String>,
 }
@@ -1853,6 +1974,30 @@ fn extract_kv_cache_hit(
     } else {
         None
     }
+}
+
+/// Parse llama-server / neomind-rkllm-server context overflow error payloads.
+fn parse_context_overflow_error(body: &str, fallback_max_ctx: usize) -> Option<LlmError> {
+    if !body.contains("exceed_context_size_error")
+        && !body.contains("prompt exceeds max_context_len")
+    {
+        return None;
+    }
+    let parsed = serde_json::from_str::<serde_json::Value>(body).ok();
+    let err_obj = parsed.as_ref().and_then(|v| v.get("error"));
+    let prompt_tokens = err_obj
+        .and_then(|e| e.get("n_prompt_tokens"))
+        .and_then(|t| t.as_u64())
+        .unwrap_or(0) as usize;
+    let max_context = err_obj
+        .and_then(|e| e.get("n_ctx"))
+        .and_then(|t| t.as_u64())
+        .map(|n| n as usize)
+        .unwrap_or(fallback_max_ctx);
+    Some(LlmError::ContextOverflow {
+        prompt_tokens,
+        max_context,
+    })
 }
 
 #[derive(Debug, Deserialize)]
@@ -1971,7 +2116,7 @@ mod tests {
     #[test]
     fn test_llamacpp_thinking_unspecified_preserves_server_default() {
         let mut body = serde_json::json!({"cache_prompt": true});
-        apply_thinking_override(&mut body, &Default::default());
+        apply_thinking_override(&mut body, &Default::default(), true);
         assert_eq!(body, serde_json::json!({"cache_prompt": true}));
     }
 
@@ -1982,6 +2127,8 @@ mod tests {
             (Some(false), None, false),
             (Some(true), None, true),
             (Some(true), Some(ThinkingEffort::None), false),
+            (Some(false), Some(ThinkingEffort::Low), true),
+            (Some(true), Some(ThinkingEffort::Medium), true),
             (Some(false), Some(ThinkingEffort::High), true),
         ] {
             let params = GenerationParams {
@@ -1989,10 +2136,35 @@ mod tests {
                 thinking_effort: effort,
                 ..Default::default()
             };
-            let mut body = serde_json::json!({"chat_template_kwargs": {"other": 1}});
-            apply_thinking_override(&mut body, &params);
-            assert_eq!(body["chat_template_kwargs"]["enable_thinking"], expected);
-            assert_eq!(body["chat_template_kwargs"]["other"], 1);
+            // RKNN3 endpoint forwards `reasoning_effort` when set
+            let mut rk_body = serde_json::json!({"chat_template_kwargs": {"other": 1}});
+            apply_thinking_override(&mut rk_body, &params, true);
+            assert_eq!(rk_body["chat_template_kwargs"]["enable_thinking"], expected);
+            assert_eq!(rk_body["chat_template_kwargs"]["other"], 1);
+            match effort {
+                Some(ThinkingEffort::High) => assert_eq!(rk_body["reasoning_effort"], "high"),
+                Some(ThinkingEffort::Low) => assert_eq!(rk_body["reasoning_effort"], "low"),
+                Some(ThinkingEffort::Medium) => assert_eq!(rk_body["reasoning_effort"], "medium"),
+                Some(ThinkingEffort::XHigh) | Some(ThinkingEffort::Max) => {
+                    assert_eq!(rk_body["reasoning_effort"], "high")
+                }
+                Some(ThinkingEffort::None) | None => {
+                    assert!(rk_body.get("reasoning_effort").is_none())
+                }
+            }
+
+            // Standard GGUF llama-server keeps `enable_thinking` and omits `reasoning_effort`
+            let mut gguf_body = serde_json::json!({"chat_template_kwargs": {"other": 1}});
+            apply_thinking_override(&mut gguf_body, &params, false);
+            assert_eq!(
+                gguf_body["chat_template_kwargs"]["enable_thinking"],
+                expected
+            );
+            assert_eq!(gguf_body["chat_template_kwargs"]["other"], 1);
+            assert!(
+                gguf_body.get("reasoning_effort").is_none(),
+                "non-RK GGUF request must never emit reasoning_effort"
+            );
         }
     }
 
@@ -2008,6 +2180,7 @@ mod tests {
                 reasoning_budget: Some(1536),
                 ..Default::default()
             },
+            true,
         );
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], true);
         assert_eq!(body["reasoning_budget"], 1536);
@@ -2021,6 +2194,7 @@ mod tests {
                 reasoning_budget: Some(1536),
                 ..Default::default()
             },
+            true,
         );
         assert!(body_off.get("reasoning_budget").is_none());
 
@@ -2032,6 +2206,7 @@ mod tests {
                 reasoning_budget: Some(0),
                 ..Default::default()
             },
+            true,
         );
         assert_eq!(body_zero["reasoning_budget"], 0);
 
@@ -2040,6 +2215,7 @@ mod tests {
             role: "user".to_string(),
             content: ApiContent::Text("hi".to_string()),
             tool_name: None,
+            tool_calls: None,
             reasoning_content: None,
         }];
         assert!(runtime.cache_prompt_for(&text_msgs, None));
@@ -2981,10 +3157,12 @@ mod kv_cache_hit_telemetry_tests {
         assert_eq!(body_named["chat_template_kwargs"]["enable_thinking"], false);
         assert_eq!(body_named["max_tokens"], 1024);
 
-        // 2) RK neomind-rkllm-server endpoint sends object format & keeps all tools.
-        let rk_rt = LlamaCppRuntime::new(LlamaCppConfig::new("sparkx2.6-1.7b-rk1828"))
+        // 2) RK neomind-rkllm-server endpoint (flagged via `.with_rknn3(true)`,
+        //    independent of model display name) sends object format & keeps all tools.
+        let rk_rt = LlamaCppRuntime::new(LlamaCppConfig::new("custom-iot-1.7b"))
             .unwrap()
-            .with_capabilities_override(false, true, true, 65536);
+            .with_capabilities_override(false, true, true, 65536)
+            .with_rknn3(true);
         let mut body_rk_named = serde_json::json!({});
         rk_rt.apply_tools_and_tool_choice(
             &mut body_rk_named,
@@ -3104,6 +3282,8 @@ mod kv_cache_hit_telemetry_tests {
             }),
             total_slots: Some(1),
             version: None,
+            runtime: None,
+            build_info: None,
             model_alias: Some("   ".into()),
             model_path: Some("default".into()),
             modalities: None,
@@ -3121,6 +3301,8 @@ mod kv_cache_hit_telemetry_tests {
             }),
             total_slots: Some(1),
             version: None,
+            runtime: None,
+            build_info: None,
             model_alias: Some("gpt-3.5-turbo".into()),
             model_path: Some("".into()),
             modalities: None,
@@ -3137,6 +3319,8 @@ mod kv_cache_hit_telemetry_tests {
             default_generation_settings: None,
             total_slots: Some(1),
             version: None,
+            runtime: None,
+            build_info: None,
             model_alias: Some("local-llm".into()),
             model_path: Some("/models/Qwen3.5_4B.gguf".into()),
             modalities: None,
@@ -3151,6 +3335,8 @@ mod kv_cache_hit_telemetry_tests {
             default_generation_settings: None,
             total_slots: Some(1),
             version: None,
+            runtime: None,
+            build_info: None,
             model_alias: Some("/models/Llama-3.1-8B-Instruct.gguf".into()),
             model_path: Some("/models/Llama-3.1-8B-Instruct.gguf".into()),
             modalities: None,
@@ -3160,5 +3346,222 @@ mod kv_cache_hit_telemetry_tests {
             resolve_props_thinking_detection(&non_thinking_gguf, "sparkx2.6-1.7b");
         assert!(has_concrete_llama);
         assert!(!thinking_llama);
+    }
+
+    #[test]
+    fn parse_context_overflow_error_handles_llamacpp_and_legacy_rkllm_payloads() {
+        let standard = r#"{"error":{"code":400,"message":"request (66120 tokens) exceeds the available context size (65536 tokens)","type":"exceed_context_size_error","n_prompt_tokens":66120,"n_ctx":65536}}"#;
+        match parse_context_overflow_error(standard, 32_768) {
+            Some(LlmError::ContextOverflow {
+                prompt_tokens,
+                max_context,
+            }) => {
+                assert_eq!(prompt_tokens, 66_120);
+                assert_eq!(max_context, 65_536);
+            }
+            other => panic!("expected ContextOverflow, got {other:?}"),
+        }
+
+        let legacy_rk = r#"{"error":{"code":400,"message":"prompt exceeds max_context_len","type":"invalid_request_error"}}"#;
+        match parse_context_overflow_error(legacy_rk, 65_536) {
+            Some(LlmError::ContextOverflow {
+                prompt_tokens,
+                max_context,
+            }) => {
+                assert_eq!(prompt_tokens, 0);
+                assert_eq!(max_context, 65_536);
+            }
+            other => panic!("expected legacy ContextOverflow, got {other:?}"),
+        }
+
+        let unrelated =
+            r#"{"error":{"code":400,"message":"bad json","type":"invalid_request_error"}}"#;
+        assert!(parse_context_overflow_error(unrelated, 65_536).is_none());
+    }
+
+    #[tokio::test]
+    async fn dropping_stream_receiver_aborts_prefill_keepalive_upstream_promptly() {
+        use std::io::{Read, Write};
+        use std::net::TcpListener;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let headers_sent = Arc::new(AtomicBool::new(false));
+        let upstream_closed = Arc::new(AtomicBool::new(false));
+        let headers_sent_srv = headers_sent.clone();
+        let upstream_closed_srv = upstream_closed.clone();
+
+        let server = std::thread::spawn(move || {
+            let (mut socket, _) = listener.accept().unwrap();
+            let _ = socket.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+            let mut buf = [0u8; 4096];
+            let _ = socket.read(&mut buf);
+            let hdr = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n: prefill 4096/64020\n\n";
+            if socket.write_all(hdr.as_bytes()).is_err() || socket.flush().is_err() {
+                upstream_closed_srv.store(true, Ordering::SeqCst);
+                return;
+            }
+            headers_sent_srv.store(true, Ordering::SeqCst);
+            let start = std::time::Instant::now();
+            while start.elapsed() < std::time::Duration::from_secs(5) {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                if socket.write_all(b": prefill 8192/64020\n\n").is_err() || socket.flush().is_err()
+                {
+                    upstream_closed_srv.store(true, Ordering::SeqCst);
+                    return;
+                }
+            }
+        });
+
+        let runtime = LlamaCppRuntime::new(
+            LlamaCppConfig::new("sparkx2.6-1.7b")
+                .with_endpoint(format!("http://{}", addr))
+                .with_timeout_secs(30),
+        )
+        .unwrap();
+        let input = neomind_core::llm::backend::LlmInput::new("hello");
+
+        let stream = runtime.generate_stream(input).await.unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        while !headers_sent.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+        assert!(headers_sent.load(Ordering::SeqCst));
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+
+        drop(stream);
+
+        let close_deadline = std::time::Instant::now() + std::time::Duration::from_millis(1500);
+        while !upstream_closed.load(Ordering::SeqCst) && std::time::Instant::now() < close_deadline
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(15)).await;
+        }
+        assert!(
+            upstream_closed.load(Ordering::SeqCst),
+            "upstream TCP stream must close promptly when receiver drops during prefill keep-alives"
+        );
+        let _ = server.join();
+    }
+
+    #[test]
+    fn rknn3_endpoint_preserves_native_tool_calls_and_tool_role_while_standard_keeps_legacy() {
+        let mut assistant = Message::assistant(
+            "In a previous turn I called the shell tool with ls and received: ok. These results are from earlier and should not be repeated.",
+        );
+        assistant.tool_calls = Some(vec![neomind_core::message::MessageToolCall {
+            id: "".to_string(),
+            name: "shell".to_string(),
+            arguments: serde_json::json!({"command": "neomind device list"}),
+        }]);
+        assistant.native_assistant_text = Some("我将查看设备列表。".to_string());
+
+        let mut tool_msg = Message::user("[Tool: shell returned]\n{\"devices\":[]}");
+        tool_msg.native_tool_role_name = Some("shell".to_string());
+
+        let msgs = vec![
+            Message::system("sys"),
+            Message::user("列出设备"),
+            assistant,
+            tool_msg,
+        ];
+
+        // RKNN3 endpoint flagged explicitly via `.with_rknn3(true)` (arbitrary model name)
+        let rk_rt = LlamaCppRuntime::new(LlamaCppConfig::new("custom-iot-1.7b"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 65536)
+            .with_rknn3(true);
+        assert!(rk_rt.is_rknn3());
+        let rk_api = rk_rt.messages_to_api(&msgs);
+        assert_eq!(rk_api[2].role, "assistant");
+        assert!(matches!(&rk_api[2].content, ApiContent::Text(t) if t == "我将查看设备列表。"));
+        let tcs = rk_api[2]
+            .tool_calls
+            .as_ref()
+            .expect("RKNN3 must emit native tool_calls");
+        assert_eq!(tcs.len(), 1);
+        assert_eq!(tcs[0].id, "call_0");
+        assert_eq!(tcs[0].function.name, "shell");
+        assert!(tcs[0].function.arguments.contains("neomind device list"));
+
+        assert_eq!(rk_api[3].role, "tool");
+        assert_eq!(rk_api[3].tool_name.as_deref(), Some("shell"));
+        assert!(matches!(&rk_api[3].content, ApiContent::Text(t) if t == "{\"devices\":[]}"));
+
+        // Non-RK GGUF keeps legacy text-summary + User "[Tool: ...]" even if model name has "rk1828".
+        let std_rt = LlamaCppRuntime::new(LlamaCppConfig::new("qwen3-rk1828-gguf"))
+            .unwrap()
+            .with_capabilities_override(false, true, true, 32768);
+        assert!(!std_rt.is_rknn3());
+        let std_api = std_rt.messages_to_api(&msgs);
+        assert_eq!(std_api[2].role, "assistant");
+        assert!(std_api[2].tool_calls.is_none());
+        assert!(
+            matches!(&std_api[2].content, ApiContent::Text(t) if t.starts_with("In a previous turn I called"))
+        );
+        assert_eq!(std_api[3].role, "user");
+        assert!(
+            matches!(&std_api[3].content, ApiContent::Text(t) if t.starts_with("[Tool: shell returned]\n"))
+        );
+    }
+
+    #[test]
+    fn detect_props_is_rknn3_uses_runtime_build_info_and_file_ext_not_model_name() {
+        let by_runtime = LlamaCppProps {
+            default_generation_settings: None,
+            total_slots: Some(1),
+            version: None,
+            runtime: Some("rknn3".into()),
+            build_info: None,
+            model_alias: Some("plain-alias".into()),
+            model_path: Some("/opt/models/plain-model".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert!(detect_props_is_rknn3(&by_runtime));
+
+        let by_build_info = LlamaCppProps {
+            default_generation_settings: None,
+            total_slots: Some(1),
+            version: None,
+            runtime: None,
+            build_info: Some("neomind-rkllm-server 0.5.4 (rknn3)".into()),
+            model_alias: Some("plain-alias".into()),
+            model_path: None,
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert!(detect_props_is_rknn3(&by_build_info));
+
+        let by_rknn_ext = LlamaCppProps {
+            default_generation_settings: None,
+            total_slots: Some(1),
+            version: None,
+            runtime: None,
+            build_info: None,
+            model_alias: Some("custom-alias".into()),
+            model_path: Some("/opt/models/custom-v1.rknn".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert!(detect_props_is_rknn3(&by_rknn_ext));
+
+        // GGUF file carrying "RK1828" in model_alias must NOT be misclassified as RKNN3.
+        let gguf_with_rk_alias = LlamaCppProps {
+            default_generation_settings: Some(GenerationSettings {
+                model: Some("/models/Qwen3-4B-Q4_K_M.gguf".into()),
+                n_ctx: Some(32768),
+            }),
+            total_slots: Some(1),
+            version: Some("b5000".into()),
+            runtime: None,
+            build_info: Some("llama-server b5000".into()),
+            model_alias: Some("Spark-X2.6-1.7B (RK1828 NPU)".into()),
+            model_path: Some("/models/Qwen3-4B-Q4_K_M.gguf".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert!(!detect_props_is_rknn3(&gguf_with_rk_alias));
     }
 }

@@ -632,7 +632,16 @@ impl LlamaServerProcess {
         if let Some(rk) = &cfg.rknn3 {
             cmd.args(build_rknn3_args(cfg, rk));
             #[cfg(target_os = "linux")]
-            cmd.env("LD_LIBRARY_PATH", rknn3_ld_library_path());
+            {
+                cmd.env("LD_LIBRARY_PATH", rknn3_ld_library_path());
+                let is_native = rk
+                    .device_id
+                    .as_deref()
+                    .is_some_and(|d| d.trim().eq_ignore_ascii_case("native"));
+                if !is_native && std::env::var_os("RKNN_PINGPONG_TOKEN_SIZE").is_none() {
+                    cmd.env("RKNN_PINGPONG_TOKEN_SIZE", "1024");
+                }
+            }
         } else {
             cmd.args(build_llama_args(cfg));
         }

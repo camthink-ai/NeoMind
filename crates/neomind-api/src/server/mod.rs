@@ -907,6 +907,18 @@ pub async fn run_with_shutdown(
                                     endpoint,
                                 } => {
                                     tracing::info!(endpoint = %endpoint, "Builtin LLM ready");
+                                    let _ = bg_state_for_builtin
+                                        .agents
+                                        .session_manager
+                                        .configure_llm_from_instance_manager()
+                                        .await;
+                                }
+                                crate::builtin_llm::state::BootstrapOutcome::ServerAlreadyRunning => {
+                                    let _ = bg_state_for_builtin
+                                        .agents
+                                        .session_manager
+                                        .configure_llm_from_instance_manager()
+                                        .await;
                                 }
                                 crate::builtin_llm::state::BootstrapOutcome::ModelMissing => {
                                     tracing::info!("Builtin LLM model not downloaded yet; UI will guide download");
@@ -1146,6 +1158,24 @@ pub async fn run_with_shutdown(
                                         continue;
                                     }
                                 };
+
+                                let is_rknn3 = llm.is_rknn3();
+                                let busy = neomind_agent::llm::FOREGROUND_CHAT_INFLIGHT
+                                    .load(std::sync::atomic::Ordering::Relaxed)
+                                    > 0
+                                    || (is_rknn3
+                                        && neomind_agent::llm::foreground_chat_idle_ms() < 90_000);
+                                if busy {
+                                    let defer_secs = if is_rknn3 { 90 } else { 30 };
+                                    tracing::info!(
+                                        is_rknn3,
+                                        defer_secs,
+                                        "Deferring background system summary while foreground chat is active or cooling down"
+                                    );
+                                    next_summary_at = tokio::time::Instant::now()
+                                        + Duration::from_secs(defer_secs);
+                                    continue;
+                                }
 
                                 let session_store = ctx_state.agents.session_manager.session_store();
                                 let _ = crate::server::system_context::summarize_chat_context(

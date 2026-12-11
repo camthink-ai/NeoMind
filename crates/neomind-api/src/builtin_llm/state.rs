@@ -210,6 +210,7 @@ pub async fn bootstrap(
                 // whatever a PREVIOUS build stamped (e.g. Ling imported
                 // before the registry field existed).
                 updated.thinking_is_integral = def.thinking_is_integral;
+                updated.is_rknn3 = def.manifest.is_rknn3();
                 // Same for the display name — the stable instance id means a
                 // name stamped by an older build/model switch would otherwise
                 // outlive the model it described (spawn_builtin_server has the
@@ -482,6 +483,7 @@ pub async fn bootstrap(
         .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
+    instance.is_rknn3 = manifest.is_rknn3();
     let _ = manager.upsert_instance(instance).await;
 
     // 活跃策略:仅当没有任何活跃后端时设为活跃(「有后端不抢」)。

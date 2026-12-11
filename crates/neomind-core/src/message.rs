@@ -158,6 +158,19 @@ impl fmt::Display for ContentPart {
     }
 }
 
+/// Lightweight tool call metadata attached to an assistant `Message`
+/// so backends with native multi-turn tool templates (e.g. RKNN3) can emit
+/// structured `tool_calls` without disturbing text-based history budgeting.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct MessageToolCall {
+    /// Tool call identifier.
+    pub id: String,
+    /// Tool function name.
+    pub name: String,
+    /// Tool arguments (JSON value or serialized JSON string).
+    pub arguments: serde_json::Value,
+}
+
 /// A chat message.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
@@ -169,6 +182,18 @@ pub struct Message {
     /// Only meaningful when role == MessageRole::Tool.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tool_name: Option<String>,
+    /// Optional structured tool calls preserved from `AgentMessage`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tool_calls: Option<Vec<MessageToolCall>>,
+    /// Verbatim assistant text before `to_core()` synthesized a text summary
+    /// for legacy backends. In-process only.
+    #[serde(skip)]
+    pub native_assistant_text: Option<String>,
+    /// Original tool name when a `"tool"` message was converted to `User` by
+    /// `to_core()`, allowing native `role: "tool"` emission by stripping
+    /// `[Tool: <name> returned]\n` from the current `content`. In-process only.
+    #[serde(skip)]
+    pub native_tool_role_name: Option<String>,
     /// Optional reasoning/thinking trace produced alongside an assistant message.
     /// Populated in-process from assistant thinking output and replayed only
     /// when a backend explicitly opts in (e.g. RK1828 `tail` continuation).
@@ -191,6 +216,9 @@ impl Message {
             role,
             content: content.into(),
             tool_name: None,
+            tool_calls: None,
+            native_assistant_text: None,
+            native_tool_role_name: None,
             reasoning_content: None,
             timestamp: Some(chrono::Utc::now()),
             compress_evidence: None,
@@ -203,6 +231,9 @@ impl Message {
             role: MessageRole::Tool,
             content: Content::text(content),
             tool_name: Some(tool_name.into()),
+            tool_calls: None,
+            native_assistant_text: None,
+            native_tool_role_name: None,
             reasoning_content: None,
             timestamp: Some(chrono::Utc::now()),
             compress_evidence: None,

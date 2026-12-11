@@ -81,9 +81,9 @@ fn stream_connect_error_to_llm_error(
             body,
         }),
         StreamConnectError::Network(msg) => Some(LlmError::Network(msg)),
-        StreamConnectError::HeaderTimeout => Some(LlmError::Timeout(
-            stream_header_timeout().as_secs().max(1),
-        )),
+        StreamConnectError::HeaderTimeout => {
+            Some(LlmError::Timeout(stream_header_timeout().as_secs().max(1)))
+        }
         StreamConnectError::LoadingTimedOut => {
             Some(LlmError::Generation("Model still loading".to_string()))
         }

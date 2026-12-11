@@ -63,6 +63,7 @@ fn make_instance(
         api_key: None,
         is_active: false,
         is_builtin: false,
+        is_rknn3: false,
         thinking_is_integral: model.contains("lfm2.5"),
         temperature: 0.2,
         top_p: 0.9,

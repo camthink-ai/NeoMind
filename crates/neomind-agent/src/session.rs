@@ -266,6 +266,7 @@ fn instance_to_llm_backend(instance: &LlmBackendInstance) -> Result<LlmBackend> 
                 .clone()
                 .unwrap_or_else(|| "http://127.0.0.1:8080".to_string()),
             model: instance.model.clone(),
+            is_rknn3: instance.is_rknn3,
             capabilities,
         },
         LlmBackendType::OpenAi => LlmBackend::OpenAi {
@@ -2068,6 +2069,7 @@ impl SessionManager {
             }
         };
         let model = runtime.model_name().to_string();
+        let is_rknn3 = runtime.is_rknn3();
 
         // Explicit reads use the latest files; no snapshot is injected into chat.
         // Path AND merge limits come from the configured MemorySystemConfig —
@@ -2138,23 +2140,48 @@ Assistant: {ar}\n"
             // it, the extraction LLM call is already in flight when that
             // turn starts (the wait below can only gate calls not yet sent,
             // it cannot cancel one already running on the server).
-            tokio::time::sleep(std::time::Duration::from_secs(15)).await;
-            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(120);
+            // Single-slot RKNN3 backends cannot preserve prefix KV across
+            // two concurrent/different-prompt conversations cleanly without heavy
+            // cold prefill on the next user turn, so give them a longer quiet window.
+            let default_idle_secs: u64 = if is_rknn3 { 90 } else { 15 };
+            let idle_wait_secs: u64 = std::env::var("NEOMIND_MEMORY_EXTRACT_IDLE_SECS")
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
+                .filter(|&v| v > 0)
+                .unwrap_or(default_idle_secs);
+            let max_defer_secs: u64 = if is_rknn3 { 300 } else { 120 };
+
+            tokio::time::sleep(std::time::Duration::from_secs(idle_wait_secs)).await;
+            let deadline =
+                tokio::time::Instant::now() + std::time::Duration::from_secs(max_defer_secs);
             let mut deferred = false;
             while crate::llm::FOREGROUND_CHAT_INFLIGHT.load(std::sync::atomic::Ordering::Relaxed)
                 > 0
+                || (is_rknn3
+                    && crate::llm::foreground_chat_idle_ms() < idle_wait_secs.saturating_mul(1000))
             {
                 if !deferred {
                     deferred = true;
                     tracing::info!(
                         session_id,
-                        "memory extraction: deferring — foreground chat stream active (shared backend)"
+                        is_rknn3,
+                        idle_wait_secs,
+                        "memory extraction: deferring — foreground chat active or cooling down (shared backend)"
                     );
                 }
                 if tokio::time::Instant::now() >= deadline {
+                    if is_rknn3 {
+                        tracing::warn!(
+                            session_id,
+                            max_defer_secs,
+                            "memory extraction: foreground chat still active/cooling after timeout — skipping on single-slot RKNN3"
+                        );
+                        return;
+                    }
                     tracing::warn!(
                         session_id,
-                        "memory extraction: foreground chat still active after 120s — proceeding anyway"
+                        max_defer_secs,
+                        "memory extraction: foreground chat still active/cooling after timeout — proceeding anyway"
                     );
                     break;
                 }

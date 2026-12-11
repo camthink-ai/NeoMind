@@ -84,10 +84,19 @@ const SUMMARY_SYSTEM_PROMPT: &str = "你是对话压缩器。将以下对话历�
 const SUMMARY_PLAIN_SYSTEM_PROMPT: &str =
     "仅输出结构化 Markdown 记忆章节，严格依据给定对话内容总结，禁止调用工具或输出多余说明。";
 
-/// Bounded below the frontend 90s compaction safety cap so `_compact_guard` is
+/// Bounded below the frontend 180s compaction safety cap so `_compact_guard` is
 /// always released and the deterministic fallback summary lands before the UI
-/// unlocks.
+/// unlocks. `max_ctx >= 65_536` scales to 150s for edge NPUs (e.g. RK1828)
+/// where 30K–45K summarization prefill can approach 75s.
 const SUMMARY_LLM_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(75);
+
+fn summary_llm_timeout_for_ctx(max_ctx: usize) -> std::time::Duration {
+    if max_ctx >= 65_536 {
+        std::time::Duration::from_secs(150)
+    } else {
+        SUMMARY_LLM_TIMEOUT
+    }
+}
 
 async fn summarize_with_timeout<T, E, F>(fut: F, timeout: std::time::Duration) -> Option<T>
 where
@@ -1737,7 +1746,7 @@ pub async fn trigger_summarization_with_start_notify(
                 &summary_prompt,
                 Some(false),
             ),
-            SUMMARY_LLM_TIMEOUT,
+            summary_llm_timeout_for_ctx(summary_context),
         )
         .await
     };
@@ -3094,5 +3103,17 @@ mod r1_three_layer_compaction_tests {
         }
         let reason = evidence_reject_reason(&looped, &[&m1]);
         assert_eq!(reason, Some("repetitive_loop"));
+    }
+
+    #[test]
+    fn summary_llm_timeout_scales_for_64k_context() {
+        assert_eq!(
+            summary_llm_timeout_for_ctx(32_768),
+            std::time::Duration::from_secs(75)
+        );
+        assert_eq!(
+            summary_llm_timeout_for_ctx(65_536),
+            std::time::Duration::from_secs(150)
+        );
     }
 }

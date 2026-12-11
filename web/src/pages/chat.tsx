@@ -990,7 +990,7 @@ export function ChatPage() {
   // Recovery & safety guard for `isCompacting`: if the WebSocket drops while
   // background auto-compaction runs (or reconnects after `ContextCompacted`
   // fired offline), reconcile against `GET /api/sessions/:id` and cap the
-  // lock at 90s so the composer can never stay wedged.
+  // lock at 180s so the composer can never stay wedged.
   useEffect(() => {
     if (!isCompacting) return
     let cancelled = false
@@ -998,7 +998,7 @@ export function ChatPage() {
       if (cancelled) return
       setIsCompacting(false)
       setContextAction((prev) => (prev?.phase === "running" ? { phase: "failed" } : prev))
-    }, 90_000)
+    }, 180_000)
 
     const reconcile = () => {
       if (!sessionId || cancelled) return

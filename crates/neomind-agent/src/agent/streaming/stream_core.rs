@@ -742,12 +742,9 @@ pub(super) fn drive_react_stream(
 
         // === SAFEGUARD: Track stream start time for timeout ===
         let stream_start = Instant::now();
-        // First-chunk arrival. `stream_start` covers backend queueing +
-        // prompt prefill BEFORE the first token (tens of seconds on
-        // local models — longer when the previous turn's request still
-        // occupies the only llama.cpp slot). Perceived-latency warnings
-        // must measure actual GENERATION time, not queue wait.
-        let mut first_chunk_at: Option<Instant> = None;
+        // First-chunk arrival & long-thinking flag are reset at the start of each
+        // round inside `'multi_round_loop` (lines below) so perceived-latency
+        // warnings measure only that round's generation wait.
 
         // === KEEPALIVE: Track last event time for heartbeat ===
         #[allow(unused_assignments)]
@@ -757,7 +754,6 @@ pub(super) fn drive_react_stream(
         #[allow(unused_variables)]
         // === TIMEOUT WARNING FLAGS ===
         let mut timeout_warned = false;
-        let mut long_thinking_warned = false;
 
         // === SAFEGUARD: Track recent chunks for repetition detection ===
         let mut recent_chunks: Vec<String> = Vec::new();
@@ -1117,6 +1113,11 @@ pub(super) fn drive_react_stream(
             // the stream timeout.
         // (The scheduled-agent path brakes via cross-round dedup → AllDuplicate.)
         'multi_round_loop: loop {
+            // Reset per-round thinking latency tracking so multi-round ReAct turns
+            // measure only the current round's generation delay instead of
+            // accumulating elapsed time from prior rounds.
+            let mut first_chunk_at: Option<Instant> = None;
+            let mut long_thinking_warned = false;
             // Calls in THIS round whose (tool + arguments) signature has
             // not been seen yet this turn — the progress signal.
             let mut round_new_calls: usize = 0;
@@ -1189,6 +1190,7 @@ pub(super) fn drive_react_stream(
                     + narration_nudges
                     + device_onboarding_redirects
                     + usize::from(agent_conclusion_redirect_sent);
+                let mut is_generic_tool_followup = false;
                 let context_msg = if guide_recovery_this_round {
                     super::guard::guide_recovery_directive().to_string()
                 } else if let Some(trunc_retry) = truncation_retry_pending.take() {
@@ -1383,6 +1385,7 @@ pub(super) fn drive_react_stream(
                         );
                         "You have now listed the relevant CLI surface more than once but the user's action is still not performed. Do NOT call any more list/help/query tools. Either execute the actual action command now with the concrete arguments, or — only if a required value is genuinely missing — ask the user for exactly that value and end your turn.".to_string()
                     } else {
+                        is_generic_tool_followup = action_exit_guard.is_empty();
                         let tg_frontier_hint = if crate::tool_graph::is_enabled() {
                             crate::tool_graph::build_frontier_hint_for_turn(
                                 &user_message,
@@ -1435,9 +1438,14 @@ pub(super) fn drive_react_stream(
                 // Disable thinking for post-tool-execution rounds to preserve generation
                 // budget for content output. Small thinking models (qwen3.5:2b) often
                 // consume all num_predict tokens on thinking, leaving content=0.
+                // Skip on RKNN3 append-only endpoints where flipping `enable_thinking`
+                // alters `default_system` at token 3 and breaks KV tail reuse
+                // (`neomind-rkllm-server` already bounds thinking via `--reasoning-budget`).
                 let thinking_override = {
                     let current_thinking = llm_interface.get_thinking_enabled().await;
-                    if current_thinking == Some(true) {
+                    if current_thinking == Some(true)
+                        && !llm_interface.is_rknn3_append_only().await
+                    {
                         tracing::info!(
                             round = tool_iteration_count + 1,
                             "Disabling thinking for post-tool round to preserve content budget"
@@ -1463,12 +1471,13 @@ pub(super) fn drive_react_stream(
                         &user_message, &context_msg, &history_for_llm, thinking_override,
                     ).await
                 } else {
-                    llm_interface.chat_stream_tool_followup_with_choice(
+                    llm_interface.chat_stream_tool_followup_with_choice_and_mode(
                         &user_message,
                         &context_msg,
                         &history_for_llm,
                         thinking_override,
                         round_tool_choice,
+                        is_generic_tool_followup,
                     ).await
                 };
 

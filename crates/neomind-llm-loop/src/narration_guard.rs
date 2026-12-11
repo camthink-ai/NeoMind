@@ -1510,12 +1510,94 @@ fn trim_repetitive_loop_tail_impl(text: &str) -> String {
     }
 }
 
+fn head_has_execution_promise(head: &str) -> bool {
+    let lower = head.to_lowercase();
+    if ACTION_PROMISE_PATTERNS.iter().any(|p| {
+        if p.is_ascii() {
+            english_promise_pattern_hits(&lower, p)
+        } else {
+            chinese_promise_pattern_hits(&lower, p)
+        }
+    }) {
+        return true;
+    }
+    has_structural_english_action_promise(&lower) || has_structural_chinese_action_promise(head)
+}
+
+/// Catch longer (<= 4000 char) pseudo-execution replies where the model opens
+/// with an action promise, pastes a fenced script, and closes with a prompt
+/// asking/waiting for the code to be executed without invoking any tool.
+fn is_fenced_code_deferral(trimmed: &str) -> bool {
+    const MAX_CODE_DEFERRAL_CHARS: usize = 4000;
+    if trimmed.chars().count() > MAX_CODE_DEFERRAL_CHARS {
+        return false;
+    }
+    let Some(first_fence) = trimmed.find("```") else {
+        return false;
+    };
+    let Some(last_fence) = trimmed.rfind("```") else {
+        return false;
+    };
+    if last_fence <= first_fence {
+        return false;
+    }
+    let after_fence = trimmed[last_fence + 3..].trim();
+    if after_fence.is_empty() {
+        return false;
+    }
+    let head: String = trimmed.chars().take(PROMISE_HEAD_CHARS).collect();
+    if !head_has_execution_promise(&head) {
+        return false;
+    }
+    let Some(last_line) = after_fence.lines().rev().find(|l| !l.trim().is_empty()) else {
+        return false;
+    };
+    let tail = last_line.trim();
+    if tail.ends_with('?') || tail.ends_with('？') {
+        return false;
+    }
+    let tail_lower = tail.to_lowercase();
+    const EXCLUSIONS: &[&str] = &[
+        "是否",
+        "请确认",
+        "随时",
+        "如果有",
+        "如需",
+        "按需",
+        "可以运行",
+        "if you",
+        "feel free",
+        "let me know",
+        "whenever you",
+    ];
+    if EXCLUSIONS.iter().any(|p| tail_lower.contains(p)) {
+        return false;
+    }
+    const DEFERRAL_CUES: &[&str] = &[
+        "请执行",
+        "执行后我会",
+        "运行后我会",
+        "我会查看结果",
+        "查看执行结果",
+        "等待执行",
+        "please run",
+        "please execute",
+        "once executed",
+        "i'll check the result",
+        "i will check the result",
+    ];
+    DEFERRAL_CUES.iter().any(|cue| tail_lower.contains(cue))
+}
+
 pub fn is_narration_without_action(text: &str) -> bool {
     let trimmed = text.trim();
     if is_repetitive_narration_loop(trimmed) {
         return true;
     }
     if tail_promises_next_tool_action(trimmed) {
+        return true;
+    }
+    if is_fenced_code_deferral(trimmed) {
         return true;
     }
     if trimmed.chars().count() > NARRATION_MAX_CHARS {
@@ -1588,16 +1670,10 @@ pub fn is_narration_without_action(text: &str) -> bool {
             return true;
         }
     }
-    if ACTION_PROMISE_PATTERNS.iter().any(|p| {
-        if p.is_ascii() {
-            english_promise_pattern_hits(&lower, p)
-        } else {
-            chinese_promise_pattern_hits(&lower, p)
-        }
-    }) {
+    if head_has_execution_promise(&head) {
         return true;
     }
-    has_structural_english_action_promise(&lower) || has_structural_chinese_action_promise(&head)
+    false
 }
 
 /// True when `text` contains Chinese text — the language selector for
@@ -2613,5 +2689,43 @@ python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data
             "aborted prefix trim must shrink loop tail ({} vs {early})",
             early_trimmed.chars().count()
         );
+    }
+
+    #[test]
+    fn fenced_code_deferral_catches_code_without_tool_call_and_spares_tutorials() {
+        let padding = "payload = {'temperature': 24.5, 'humidity': 65}\n".repeat(14);
+        let reply_45 = format!(
+            "我将使用已创建的 webhook 地址模拟设备上报。先模拟对两个虚拟传感器各进行 2–3 次上报。\n\n执行模拟上报：\n\n```python\n{padding}```\n\n请执行，我会查看结果。"
+        );
+        assert!(reply_45.chars().count() > super::NARRATION_MAX_CHARS);
+        assert!(
+            is_narration_without_action(&reply_45),
+            "pseudo-execution reply pasting Python + '请执行，我会查看结果。' must be caught"
+        );
+
+        let reply_47 = format!(
+            "我将使用正确的 webhook 地址重新模拟数据上报。\n\n```python\n{padding}```\n\n执行后我会查看每台传感器上报的结果。"
+        );
+        assert!(
+            is_narration_without_action(&reply_47),
+            "pseudo-execution reply pasting Python + '执行后我会查看...' must be caught"
+        );
+
+        let tutorial_1 = format!(
+            "以下是 Python 示例：\n\n```python\n{padding}```\n\n你可以按需修改参数。"
+        );
+        assert!(!is_narration_without_action(&tutorial_1));
+
+        let tutorial_2 = format!(
+            "如果需要手动测试，可以运行下面的脚本：\n\n```bash\necho {padding}\n```\n\n随时告诉我。"
+        );
+        assert!(!is_narration_without_action(&tutorial_2));
+
+        let long_padding = "payload = {'temperature': 24.5, 'humidity': 65}\n".repeat(22);
+        let non_exec_review = format!(
+            "我将列出配置片段供你提交审阅：\n\n```python\n{long_padding}```\n\n提交 PR 后我会查看。"
+        );
+        assert!(non_exec_review.chars().count() > 900);
+        assert!(!is_narration_without_action(&non_exec_review));
     }
 }

@@ -52,6 +52,11 @@ pub struct LlmBackendInstance {
     #[serde(default)]
     pub is_builtin: bool,
 
+    /// Whether this instance runs on an RKNN3 NPU server (`neomind-rkllm-server`),
+    /// stamped from the package manifest (`format == "rknn3"`) and/or live `/props`.
+    #[serde(default)]
+    pub is_rknn3: bool,
+
     /// 模型的思考是否不可关(如 LFM2.5):非 chat 调用也不强制 thinking_enabled=false。
     #[serde(default)]
     pub thinking_is_integral: bool,
@@ -359,6 +364,7 @@ impl LlmBackendInstance {
             api_key: None,
             is_active: false,
             is_builtin: false,
+            is_rknn3: false,
             thinking_is_integral: false,
             temperature: default_temperature(),
             top_p: default_top_p(),

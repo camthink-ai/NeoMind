@@ -766,6 +766,13 @@ pub trait LlmRuntime: Send + Sync {
     /// Get the current model name.
     fn model_name(&self) -> &str;
 
+    /// Whether this runtime is backed by an RKNN3 NPU server (`neomind-rkllm-server`),
+    /// determined from manifest format rules (`format == "rknn3"` / `.rknn`) and/or
+    /// live `/props` metadata rather than display model names.
+    fn is_rknn3(&self) -> bool {
+        false
+    }
+
     /// Check if the backend is available.
     async fn is_available(&self) -> bool {
         true

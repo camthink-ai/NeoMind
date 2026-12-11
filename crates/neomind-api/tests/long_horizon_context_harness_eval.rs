@@ -724,6 +724,7 @@ async fn setup_long_horizon_harness() -> LongHorizonHarness {
         api_key: None,
         is_active: true,
         is_builtin: false,
+        is_rknn3: false,
         thinking_is_integral: model.to_lowercase().contains("lfm2.5"),
         temperature,
         top_p,

@@ -1619,6 +1619,7 @@ async fn import_rknn3_from_dir(
                             let backend = LlmBackend::LlamaCpp {
                                 endpoint: endpoint.clone(),
                                 model: instance.model.clone(),
+                                is_rknn3: instance.is_rknn3,
                                 capabilities: Some(convert_capabilities(&instance.capabilities)),
                             };
                             let _ = state.agents.session_manager.set_llm_backend(backend).await;
@@ -2628,6 +2629,7 @@ pub async fn download_handler(
                                         format!("http://127.0.0.1:{}", cfg.port)
                                     }),
                                     model: instance.model.clone(),
+                                    is_rknn3: instance.is_rknn3,
                                     capabilities: Some(convert_capabilities(
                                         &instance.capabilities,
                                     )),
@@ -3249,6 +3251,7 @@ async fn spawn_builtin_server(
         .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
+    instance.is_rknn3 = installed.manifest.is_rknn3();
     // Per-model sampling: applies both as server-side defaults (above) and
     // on the request side (the instance fields are what chat sends).
     if let Some(t) = installed.temperature {
@@ -3502,6 +3505,7 @@ async fn spawn_companion_server(
         .unwrap_or(mmproj_attached || rknn3_has_vision);
     instance.capabilities.supports_multimodal = multimodal;
     instance.capabilities.multimodal_source = Some("runtime_api".to_string());
+    instance.is_rknn3 = installed.manifest.is_rknn3();
     let _ = manager.upsert_instance(instance).await;
 
     tracing::info!(
@@ -4337,6 +4341,7 @@ pub async fn restart_handler(
                                 .clone()
                                 .unwrap_or_else(|| format!("http://127.0.0.1:{}", cfg.port)),
                             model: instance.model.clone(),
+                            is_rknn3: instance.is_rknn3,
                             capabilities: Some(convert_capabilities(&instance.capabilities)),
                         };
                         let _ = state.agents.session_manager.set_llm_backend(backend).await;
@@ -4377,6 +4382,7 @@ pub async fn restart_handler(
                             .clone()
                             .unwrap_or_else(|| endpoint.clone()),
                         model: instance.model.clone(),
+                        is_rknn3: instance.is_rknn3,
                         capabilities: Some(convert_capabilities(&instance.capabilities)),
                     };
                     if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
@@ -4545,6 +4551,7 @@ pub async fn activate_handler(
     let backend = LlmBackend::LlamaCpp {
         endpoint,
         model: instance.model.clone(),
+        is_rknn3: instance.is_rknn3,
         capabilities: Some(convert_capabilities(&instance.capabilities)),
     };
     state
@@ -4780,6 +4787,7 @@ async fn restart_builtin_engine(state: &crate::server::types::ServerState) -> Re
                     let backend = LlmBackend::LlamaCpp {
                         endpoint: instance.endpoint.clone().unwrap_or_default(),
                         model: instance.model.clone(),
+                        is_rknn3: instance.is_rknn3,
                         capabilities: Some(convert_capabilities(&instance.capabilities)),
                     };
                     if let Err(e) = state.agents.session_manager.set_llm_backend(backend).await {
