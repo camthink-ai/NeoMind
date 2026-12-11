@@ -4,13 +4,367 @@
 //! supporting dynamic backend switching, connection testing, and runtime caching.
 
 use std::collections::HashMap;
+use std::pin::Pin;
 use std::sync::{Arc, OnceLock, RwLock};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
-use neomind_core::llm::backend::{LlmError, LlmInput, LlmRuntime};
+use futures::{Stream, StreamExt};
+use neomind_core::llm::backend::{
+    BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk, LlmError, LlmInput, LlmOutput,
+    LlmRuntime, StreamChunk,
+};
 use neomind_core::llm::detect_vision_capability;
 use neomind_storage::{ConnectionTestResult, LlmBackendInstance, LlmBackendStore, LlmBackendType};
+
+/// Cache TTL for local backend health probes (Ollama, llama.cpp).
+const LOCAL_HEALTH_TTL_SECS: u64 = 30;
+/// Cache TTL for passive/manual cloud backend health observations.
+const CLOUD_HEALTH_TTL_SECS: u64 = 6 * 3600;
+/// HTTP timeout for zero-inference local health checks (`/api/tags`, `/health`).
+const LOCAL_PROBE_TIMEOUT_SECS: u64 = 2;
+/// Maximum time list/get handlers wait inline for stale local probes before
+/// returning and letting the background task finish populating the cache.
+const LOCAL_PROBE_INLINE_WAIT_MS: u64 = 500;
+
+fn is_local_backend_type(backend_type: &LlmBackendType) -> bool {
+    matches!(
+        backend_type,
+        LlmBackendType::Ollama | LlmBackendType::LlamaCpp
+    )
+}
+
+/// Classify whether an LLM error reflects backend unavailability / auth failure
+/// rather than a per-request payload problem (like context overflow or bad input).
+pub(crate) fn is_backend_health_error(err: &LlmError) -> bool {
+    match err {
+        LlmError::BackendUnavailable(_)
+        | LlmError::ModelNotFound(_)
+        | LlmError::Network(_)
+        | LlmError::Timeout(_)
+        | LlmError::Io(_) => true,
+        LlmError::Api { status, .. } => {
+            *status == 401 || *status == 403 || *status == 404 || *status >= 500
+        }
+        LlmError::ContextOverflow { .. }
+        | LlmError::InvalidInput(_)
+        | LlmError::Generation(_)
+        | LlmError::Serialization(_)
+        | LlmError::Unknown(_) => false,
+    }
+}
+
+fn local_probe_client() -> &'static reqwest::Client {
+    static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_secs(LOCAL_PROBE_TIMEOUT_SECS))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+    })
+}
+
+fn ollama_tags_contains_model(body: &serde_json::Value, configured_model: &str) -> bool {
+    let Some(models) = body.get("models").and_then(|v| v.as_array()) else {
+        // Minimal/custom health proxies without a `models` array count as healthy on 200 OK.
+        return true;
+    };
+    let target = configured_model.trim();
+    if target.is_empty() {
+        return true;
+    }
+    let target_with_latest = (!target.contains(':')).then(|| format!("{target}:latest"));
+    models.iter().any(|entry| {
+        ["name", "model"].iter().any(|field| {
+            entry
+                .get(*field)
+                .and_then(|v| v.as_str())
+                .map(|candidate| {
+                    let c = candidate.trim();
+                    c.eq_ignore_ascii_case(target)
+                        || target_with_latest
+                            .as_deref()
+                            .is_some_and(|with_tag| c.eq_ignore_ascii_case(with_tag))
+                })
+                .unwrap_or(false)
+        })
+    })
+}
+
+async fn probe_local_endpoint(inst: &LlmBackendInstance) -> bool {
+    let client = local_probe_client();
+    match inst.backend_type {
+        LlmBackendType::Ollama => {
+            let base = inst
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("http://localhost:11434")
+                .trim_end_matches('/');
+            let url = format!("{base}/api/tags");
+            match client.get(&url).send().await {
+                Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
+                    Ok(json) => ollama_tags_contains_model(&json, &inst.model),
+                    Err(_) => false,
+                },
+                _ => false,
+            }
+        }
+        LlmBackendType::LlamaCpp => {
+            let trimmed = inst
+                .endpoint
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("http://127.0.0.1:8080")
+                .trim_end_matches('/');
+            let base = trimmed.strip_suffix("/v1").unwrap_or(trimmed);
+            let url = format!("{base}/health");
+            let mut req = client.get(&url);
+            if let Some(ref key) = inst.api_key {
+                if !key.is_empty() {
+                    req = req.bearer_auth(key);
+                }
+            }
+            match req.send().await {
+                Ok(resp) => resp.status().is_success(),
+                Err(_) => false,
+            }
+        }
+        _ => false,
+    }
+}
+
+struct ProbeFlightGuard {
+    id: String,
+    probing_ids: Arc<DashMap<String, ()>>,
+}
+
+impl Drop for ProbeFlightGuard {
+    fn drop(&mut self) {
+        self.probing_ids.remove(&self.id);
+    }
+}
+
+fn record_health_if_version_matches(
+    instances: &DashMap<String, LlmBackendInstance>,
+    health_cache: &DashMap<String, (bool, Instant)>,
+    id: &str,
+    expected_updated_at: i64,
+    healthy: bool,
+) {
+    let still_current = instances
+        .get(id)
+        .map(|inst| inst.updated_at == expected_updated_at)
+        .unwrap_or(false);
+    if still_current {
+        health_cache.insert(id.to_string(), (healthy, Instant::now()));
+    }
+}
+
+fn wrap_tracked_stream<T: Send + 'static>(
+    id: String,
+    expected_updated_at: i64,
+    instances: Arc<DashMap<String, LlmBackendInstance>>,
+    health_cache: Arc<DashMap<String, (bool, Instant)>>,
+    inner: Pin<Box<dyn Stream<Item = Result<T, LlmError>> + Send>>,
+) -> Pin<Box<dyn Stream<Item = Result<T, LlmError>> + Send>> {
+    Box::pin(futures::stream::unfold(
+        (inner, id, expected_updated_at, instances, health_cache, false),
+        |(mut stream, id, expected_updated_at, instances, cache, mut marked_ok)| async move {
+            let item = stream.next().await?;
+            match &item {
+                Ok(_) => {
+                    if !marked_ok {
+                        record_health_if_version_matches(
+                            &instances,
+                            &cache,
+                            &id,
+                            expected_updated_at,
+                            true,
+                        );
+                        marked_ok = true;
+                    }
+                }
+                Err(e) if is_backend_health_error(e) => {
+                    record_health_if_version_matches(
+                        &instances,
+                        &cache,
+                        &id,
+                        expected_updated_at,
+                        false,
+                    );
+                }
+                Err(_) => {}
+            }
+            Some((
+                item,
+                (stream, id, expected_updated_at, instances, cache, marked_ok),
+            ))
+        },
+    ))
+}
+
+/// Transparent runtime wrapper that updates `health_cache` passively from real
+/// LLM requests without issuing synthetic probe traffic. Guards writes with
+/// `config_updated_at` so stale in-flight requests cannot poison edited/removed configs.
+struct HealthTrackingRuntime {
+    id: String,
+    config_updated_at: i64,
+    inner: Arc<dyn LlmRuntime>,
+    instances: Arc<DashMap<String, LlmBackendInstance>>,
+    health_cache: Arc<DashMap<String, (bool, Instant)>>,
+}
+
+#[async_trait::async_trait]
+impl LlmRuntime for HealthTrackingRuntime {
+    fn backend_id(&self) -> BackendId {
+        self.inner.backend_id()
+    }
+
+    fn model_name(&self) -> &str {
+        self.inner.model_name()
+    }
+
+    async fn is_available(&self) -> bool {
+        self.inner.is_available().await
+    }
+
+    async fn warmup(&self) -> Result<(), LlmError> {
+        self.inner.warmup().await
+    }
+
+    async fn generate(&self, input: LlmInput) -> Result<LlmOutput, LlmError> {
+        let res = self.inner.generate(input).await;
+        match &res {
+            Ok(_) => {
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    &self.id,
+                    self.config_updated_at,
+                    true,
+                );
+            }
+            Err(e) if is_backend_health_error(e) => {
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    &self.id,
+                    self.config_updated_at,
+                    false,
+                );
+            }
+            Err(_) => {}
+        }
+        res
+    }
+
+    async fn generate_stream(
+        &self,
+        input: LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+        match self.inner.generate_stream(input).await {
+            Ok(stream) => Ok(wrap_tracked_stream(
+                self.id.clone(),
+                self.config_updated_at,
+                self.instances.clone(),
+                self.health_cache.clone(),
+                stream,
+            )),
+            Err(e) => {
+                if is_backend_health_error(&e) {
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        &self.id,
+                        self.config_updated_at,
+                        false,
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn generate_stream_events(
+        &self,
+        input: LlmInput,
+    ) -> Result<Pin<Box<dyn Stream<Item = EventStreamChunk> + Send>>, LlmError> {
+        match self.inner.generate_stream_events(input).await {
+            Ok(stream) => Ok(wrap_tracked_stream(
+                self.id.clone(),
+                self.config_updated_at,
+                self.instances.clone(),
+                self.health_cache.clone(),
+                stream,
+            )),
+            Err(e) => {
+                if is_backend_health_error(&e) {
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        &self.id,
+                        self.config_updated_at,
+                        false,
+                    );
+                }
+                Err(e)
+            }
+        }
+    }
+
+    async fn generate_to_completion(&self, input: LlmInput) -> Result<LlmOutput, LlmError> {
+        let res = self.inner.generate_to_completion(input).await;
+        match &res {
+            Ok(_) => {
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    &self.id,
+                    self.config_updated_at,
+                    true,
+                );
+            }
+            Err(e) if is_backend_health_error(e) => {
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    &self.id,
+                    self.config_updated_at,
+                    false,
+                );
+            }
+            Err(_) => {}
+        }
+        res
+    }
+
+    fn max_context_length(&self) -> usize {
+        self.inner.max_context_length()
+    }
+
+    fn estimate_tokens(&self, text: &str) -> usize {
+        self.inner.estimate_tokens(text)
+    }
+
+    fn supports_multimodal(&self) -> bool {
+        self.inner.supports_multimodal()
+    }
+
+    fn replays_reasoning(&self) -> bool {
+        self.inner.replays_reasoning()
+    }
+
+    fn capabilities(&self) -> BackendCapabilities {
+        self.inner.capabilities()
+    }
+
+    fn metrics(&self) -> BackendMetrics {
+        self.inner.metrics()
+    }
+}
 
 use super::backends::create_backend;
 #[cfg(feature = "llamacpp")]
@@ -179,6 +533,9 @@ pub struct LlmBackendInstanceManager {
 
     /// Health check results cache
     health_cache: Arc<DashMap<String, (bool, Instant)>>,
+
+    /// Single-flight guard for in-flight local health probes
+    probing_ids: Arc<DashMap<String, ()>>,
 }
 
 impl LlmBackendInstanceManager {
@@ -212,6 +569,7 @@ impl LlmBackendInstanceManager {
             active_id: Arc::new(RwLock::new(active_id)),
             runtime_cache: Arc::new(DashMap::new()),
             health_cache: Arc::new(DashMap::new()),
+            probing_ids: Arc::new(DashMap::new()),
         }
     }
 
@@ -256,8 +614,31 @@ impl LlmBackendInstanceManager {
             .map(|item| ensure_instance_capabilities(item.value().clone()))
             .ok_or_else(|| LlmError::BackendUnavailable(format!("Backend instance {}", id)))?;
 
-        // Create runtime from instance
-        let runtime = self.create_runtime(&instance).await?;
+        let config_updated_at = instance.updated_at;
+
+        // Create runtime from instance and wrap it so real LLM calls keep health_cache current.
+        let inner_runtime = match self.create_runtime(&instance).await {
+            Ok(runtime) => runtime,
+            Err(e) => {
+                if is_backend_health_error(&e) {
+                    record_health_if_version_matches(
+                        &self.instances,
+                        &self.health_cache,
+                        id,
+                        config_updated_at,
+                        false,
+                    );
+                }
+                return Err(e);
+            }
+        };
+        let runtime: Arc<dyn LlmRuntime> = Arc::new(HealthTrackingRuntime {
+            id: id.to_string(),
+            config_updated_at,
+            inner: inner_runtime,
+            instances: self.instances.clone(),
+            health_cache: self.health_cache.clone(),
+        });
 
         // Cache the runtime
         self.runtime_cache.insert(id.to_string(), runtime.clone());
@@ -708,11 +1089,25 @@ impl LlmBackendInstanceManager {
     }
 
     /// Add or update an instance
-    pub async fn upsert_instance(&self, instance: LlmBackendInstance) -> Result<(), LlmError> {
+    pub async fn upsert_instance(&self, mut instance: LlmBackendInstance) -> Result<(), LlmError> {
         // Validate
         instance.validate().map_err(LlmError::InvalidInput)?;
 
         let id = instance.id.clone();
+        // Bump updated_at monotonically on edits so stale in-flight HealthTrackingRuntime
+        // or probe tasks from the prior config cannot pollute health_cache.
+        let prev_updated_at = self.instances.get(&id).map(|i| i.updated_at);
+        let now = chrono::Utc::now().timestamp();
+        instance.updated_at = match prev_updated_at {
+            Some(prev) => now.max(prev.saturating_add(1)),
+            None => {
+                if instance.updated_at > 0 {
+                    instance.updated_at
+                } else {
+                    now
+                }
+            }
+        };
 
         // Save to storage
         self.storage
@@ -722,8 +1117,9 @@ impl LlmBackendInstanceManager {
         // Update in-memory cache - DashMap insert is lock-free
         self.instances.insert(id.clone(), instance);
 
-        // Clear runtime cache for this instance
+        // Clear runtime and health caches for this instance so config edits are reflected immediately
         self.runtime_cache.remove(&id);
+        self.health_cache.remove(&id);
 
         Ok(())
     }
@@ -801,6 +1197,8 @@ impl LlmBackendInstanceManager {
             .get_instance(id)
             .ok_or_else(|| LlmError::BackendUnavailable(format!("Backend instance {}", id)))?;
 
+        let expected_updated_at = instance.updated_at;
+
         // Try to create runtime and test with a simple request
         match self.create_runtime(&instance).await {
             Ok(runtime) => {
@@ -812,25 +1210,37 @@ impl LlmBackendInstanceManager {
                     Ok(_) => {
                         let latency = start.elapsed().as_millis() as u64;
 
-                        // Cache health result - DashMap insert is lock-free
-                        self.health_cache
-                            .insert(id.to_string(), (true, Instant::now()));
+                        record_health_if_version_matches(
+                            &self.instances,
+                            &self.health_cache,
+                            id,
+                            expected_updated_at,
+                            true,
+                        );
 
                         Ok(ConnectionTestResult::success(latency))
                     }
                     Err(e) => {
-                        // Cache health result
-                        self.health_cache
-                            .insert(id.to_string(), (false, Instant::now()));
+                        record_health_if_version_matches(
+                            &self.instances,
+                            &self.health_cache,
+                            id,
+                            expected_updated_at,
+                            false,
+                        );
 
                         Ok(ConnectionTestResult::failed(e.to_string()))
                     }
                 }
             }
             Err(e) => {
-                // Cache health result
-                self.health_cache
-                    .insert(id.to_string(), (false, Instant::now()));
+                record_health_if_version_matches(
+                    &self.instances,
+                    &self.health_cache,
+                    id,
+                    expected_updated_at,
+                    false,
+                );
 
                 Ok(ConnectionTestResult::failed(e.to_string()))
             }
@@ -1333,12 +1743,106 @@ impl LlmBackendInstanceManager {
         self.runtime_cache.clear();
     }
 
-    /// Get health check status (cached)
+    /// Record a health observation for a configured instance.
+    pub fn record_health_status(&self, id: &str, healthy: bool) {
+        if self.instances.contains_key(id) {
+            self.health_cache
+                .insert(id.to_string(), (healthy, Instant::now()));
+        }
+    }
+
+    /// Get health check status (cached, using shorter TTL for local probes and longer TTL for passive cloud observations).
     pub fn get_health_status(&self, id: &str) -> Option<bool> {
+        let ttl_secs = self
+            .instances
+            .get(id)
+            .map(|inst| {
+                if is_local_backend_type(&inst.backend_type) {
+                    LOCAL_HEALTH_TTL_SECS
+                } else {
+                    CLOUD_HEALTH_TTL_SECS
+                }
+            })
+            .unwrap_or(LOCAL_HEALTH_TTL_SECS);
         self.health_cache
             .get(id)
-            .filter(|item| item.value().1.elapsed() < std::time::Duration::from_secs(60))
+            .filter(|item| item.value().1.elapsed() < Duration::from_secs(ttl_secs))
             .map(|item| item.value().0)
+    }
+
+    /// Probe all visible local backends whose cached health status is missing or
+    /// expired. Uses single-flight deduplication per backend ID and waits up to
+    /// `LOCAL_PROBE_INLINE_WAIT_MS` inline so unreachable remote hosts never block API reads.
+    pub async fn probe_local_health_for_ids(&self, ids: &[String]) {
+        use dashmap::mapref::entry::Entry;
+
+        let stale_ttl = Duration::from_secs(LOCAL_HEALTH_TTL_SECS);
+        let mut claimed: Vec<(LlmBackendInstance, ProbeFlightGuard)> = Vec::new();
+
+        for id in ids {
+            let Some(inst) = self.get_instance(id) else {
+                continue;
+            };
+            if !is_local_backend_type(&inst.backend_type) {
+                continue;
+            }
+            let is_stale = self
+                .health_cache
+                .get(id)
+                .map(|cached| cached.value().1.elapsed() >= stale_ttl)
+                .unwrap_or(true);
+            if !is_stale {
+                continue;
+            }
+            if let Entry::Vacant(vacant) = self.probing_ids.entry(id.clone()) {
+                vacant.insert(());
+                let guard = ProbeFlightGuard {
+                    id: id.clone(),
+                    probing_ids: self.probing_ids.clone(),
+                };
+                claimed.push((inst, guard));
+            }
+        }
+
+        if claimed.is_empty() {
+            return;
+        }
+
+        let instances = self.instances.clone();
+        let health_cache = self.health_cache.clone();
+        let handle = tokio::spawn(async move {
+            futures::future::join_all(claimed.into_iter().map(|(inst, _guard)| {
+                let instances = instances.clone();
+                let health_cache = health_cache.clone();
+                async move {
+                    let ok = probe_local_endpoint(&inst).await;
+                    record_health_if_version_matches(
+                        &instances,
+                        &health_cache,
+                        &inst.id,
+                        inst.updated_at,
+                        ok,
+                    );
+                    drop(_guard);
+                }
+            }))
+            .await;
+        });
+
+        let _ = tokio::time::timeout(Duration::from_millis(LOCAL_PROBE_INLINE_WAIT_MS), handle).await;
+    }
+
+    /// Probe all local backends (Ollama, llama.cpp) whose cached health status
+    /// is missing or expired. Runs probes concurrently with a short timeout and
+    /// zero LLM inference traffic; cloud backends are untouched.
+    pub async fn probe_local_health_if_stale(&self) {
+        let all_ids: Vec<String> = self.instances.iter().map(|item| item.key().clone()).collect();
+        self.probe_local_health_for_ids(&all_ids).await;
+    }
+
+    /// Probe a single local backend if its cached health status is missing or expired.
+    pub async fn probe_local_health_for(&self, id: &str) {
+        self.probe_local_health_for_ids(&[id.to_string()]).await;
     }
 }
 
@@ -1494,10 +1998,15 @@ impl LlmBackendInstanceManager {
         runtime.fetch_capabilities_from_api().await
     }
 
-    /// Spawn a background task that periodically refreshes runtime-detected
-    /// capabilities. The task runs forever; the handle is dropped (detached)
-    /// since the manager's lifetime equals the process lifetime.
+    /// Spawn background tasks that warm up local health checks and periodically
+    /// refresh runtime-detected capabilities. Detached — runs for the process lifetime.
     pub fn start_capability_refresh_loop(self: &Arc<Self>) {
+        let warmup_manager = self.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_secs(2)).await;
+            warmup_manager.probe_local_health_if_stale().await;
+        });
+
         let manager = self.clone();
         tokio::spawn(async move {
             // Wait an initial 60s after startup before the first refresh,
@@ -1970,5 +2479,334 @@ mod tests {
         // Concrete /props model allows model swap update (e.g. Qwen3 -> Llama-3.1)
         assert!(!resolve_llamacpp_thinking_support(true, false, true));
         assert!(resolve_llamacpp_thinking_support(false, true, true));
+    }
+
+    #[test]
+    fn is_backend_health_error_distinguishes_reachability_from_request_errors() {
+        assert!(is_backend_health_error(&LlmError::Network(
+            "connection refused".into()
+        )));
+        assert!(is_backend_health_error(&LlmError::Timeout(30)));
+        assert!(is_backend_health_error(&LlmError::BackendUnavailable(
+            "down".into()
+        )));
+        assert!(is_backend_health_error(&LlmError::ModelNotFound(
+            "missing".into()
+        )));
+        assert!(is_backend_health_error(&LlmError::Api {
+            status: 401,
+            body: "unauthorized".into(),
+        }));
+        assert!(is_backend_health_error(&LlmError::Api {
+            status: 503,
+            body: "bad gateway".into(),
+        }));
+
+        // Request-specific errors do NOT mean the backend is offline.
+        assert!(!is_backend_health_error(&LlmError::ContextOverflow {
+            prompt_tokens: 9000,
+            max_context: 4096,
+        }));
+        assert!(!is_backend_health_error(&LlmError::InvalidInput(
+            "bad param".into()
+        )));
+        assert!(!is_backend_health_error(&LlmError::Api {
+            status: 429,
+            body: "rate limited".into(),
+        }));
+        assert!(!is_backend_health_error(&LlmError::Api {
+            status: 400,
+            body: "bad request".into(),
+        }));
+    }
+
+    struct StubRuntime {
+        mode: std::sync::Mutex<u8>,
+    }
+
+    #[async_trait::async_trait]
+    impl LlmRuntime for StubRuntime {
+        fn backend_id(&self) -> BackendId {
+            BackendId::new("stub")
+        }
+
+        fn model_name(&self) -> &str {
+            "stub-model"
+        }
+
+        async fn generate(&self, _input: LlmInput) -> Result<LlmOutput, LlmError> {
+            match *self.mode.lock().unwrap() {
+                0 => Ok(LlmOutput {
+                    text: "ok".into(),
+                    finish_reason: neomind_core::llm::backend::FinishReason::Stop,
+                    usage: None,
+                    thinking: None,
+                    tool_calls: None,
+                }),
+                1 => Err(LlmError::Network("timeout".into())),
+                _ => Err(LlmError::ContextOverflow {
+                    prompt_tokens: 100,
+                    max_context: 64,
+                }),
+            }
+        }
+
+        async fn generate_stream(
+            &self,
+            _input: LlmInput,
+        ) -> Result<Pin<Box<dyn Stream<Item = StreamChunk> + Send>>, LlmError> {
+            match *self.mode.lock().unwrap() {
+                0 => Ok(Box::pin(futures::stream::iter(vec![Ok((
+                    "hi".to_string(),
+                    false,
+                ))]))),
+                1 => Err(LlmError::Network("refused".into())),
+                _ => Ok(Box::pin(futures::stream::iter(vec![Err(
+                    LlmError::Network("mid-stream drop".into()),
+                )]))),
+            }
+        }
+
+        fn max_context_length(&self) -> usize {
+            4096
+        }
+    }
+
+    #[tokio::test]
+    async fn health_tracking_runtime_records_success_and_health_errors_passively() {
+        let manager = LlmBackendInstanceManager::new(test_store("health-tracking"));
+        let mut cloud = LlmBackendInstance::new(
+            "cloud-a".into(),
+            "Cloud".into(),
+            LlmBackendType::OpenAi,
+        );
+        cloud.api_key = Some("sk-test".into());
+        manager.upsert_instance(cloud).await.unwrap();
+
+        let stub = Arc::new(StubRuntime {
+            mode: std::sync::Mutex::new(0),
+        });
+        let tracked = HealthTrackingRuntime {
+            id: "cloud-a".into(),
+            config_updated_at: manager.get_instance("cloud-a").unwrap().updated_at,
+            inner: stub.clone(),
+            instances: manager.instances.clone(),
+            health_cache: manager.health_cache.clone(),
+        };
+
+        // Initially untested.
+        assert_eq!(manager.get_health_status("cloud-a"), None);
+
+        // Successful generate marks online.
+        tracked.generate(LlmInput::new("hi")).await.unwrap();
+        assert_eq!(manager.get_health_status("cloud-a"), Some(true));
+
+        // ContextOverflow leaves online status intact.
+        *stub.mode.lock().unwrap() = 2;
+        assert!(tracked.generate(LlmInput::new("hi")).await.is_err());
+        assert_eq!(manager.get_health_status("cloud-a"), Some(true));
+
+        // Network error marks offline.
+        *stub.mode.lock().unwrap() = 1;
+        assert!(tracked.generate(LlmInput::new("hi")).await.is_err());
+        assert_eq!(manager.get_health_status("cloud-a"), Some(false));
+
+        // Stream success recovers back to online; mid-stream Network drops to offline.
+        *stub.mode.lock().unwrap() = 0;
+        let chunks: Vec<_> = tracked
+            .generate_stream(LlmInput::new("hi"))
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert_eq!(chunks.len(), 1);
+        assert_eq!(manager.get_health_status("cloud-a"), Some(true));
+
+        *stub.mode.lock().unwrap() = 2;
+        let err_chunks: Vec<_> = tracked
+            .generate_stream(LlmInput::new("hi"))
+            .await
+            .unwrap()
+            .collect()
+            .await;
+        assert!(err_chunks[0].is_err());
+        assert_eq!(manager.get_health_status("cloud-a"), Some(false));
+
+        // Config update clears cached health AND blocks stale in-flight runtime write-back.
+        let mut updated = manager.get_instance("cloud-a").unwrap();
+        updated.model = "gpt-4o-mini".into();
+        manager.upsert_instance(updated).await.unwrap();
+        assert_eq!(manager.get_health_status("cloud-a"), None);
+
+        *stub.mode.lock().unwrap() = 0;
+        tracked.generate(LlmInput::new("stale ok")).await.unwrap();
+        assert_eq!(
+            manager.get_health_status("cloud-a"),
+            None,
+            "stale HealthTrackingRuntime must not pollute updated instance health"
+        );
+    }
+
+    async fn spawn_mock_http_server(
+        status_line: &'static str,
+        body: &'static str,
+    ) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+        (format!("http://{}", addr), handle)
+    }
+
+    #[tokio::test]
+    async fn probe_local_health_probes_local_endpoints_models_and_skips_cloud() {
+        let (ollama_url, h1) = spawn_mock_http_server(
+            "200 OK",
+            r#"{"models":[{"name":"llama3:latest"},{"name":"other:7b"}]}"#,
+        )
+        .await;
+        let (llama_err_url, h2) =
+            spawn_mock_http_server("503 Service Unavailable", r#"{}"#).await;
+
+        let manager = LlmBackendInstanceManager::new(test_store("probe-local-health"));
+
+        // Ollama instance whose base model matches `llama3:latest`
+        let mut ollama_ok = LlmBackendInstance::new(
+            "local-ollama-ok".into(),
+            "Local Ollama".into(),
+            LlmBackendType::Ollama,
+        );
+        ollama_ok.model = "llama3".into();
+        ollama_ok.endpoint = Some(ollama_url.clone());
+        manager.upsert_instance(ollama_ok).await.unwrap();
+
+        // Ollama instance whose configured model was removed even though daemon returns 200 OK
+        let mut ollama_missing = LlmBackendInstance::new(
+            "local-ollama-missing".into(),
+            "Missing Model".into(),
+            LlmBackendType::Ollama,
+        );
+        ollama_missing.model = "qwen3:32b".into();
+        ollama_missing.endpoint = Some(ollama_url);
+        manager.upsert_instance(ollama_missing).await.unwrap();
+
+        let mut llamacpp = LlmBackendInstance::new(
+            "local-llama".into(),
+            "Local Llama".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        llamacpp.endpoint = Some(llama_err_url);
+        manager.upsert_instance(llamacpp).await.unwrap();
+
+        let mut cloud = LlmBackendInstance::new(
+            "cloud-openai".into(),
+            "Cloud OpenAI".into(),
+            LlmBackendType::OpenAi,
+        );
+        cloud.api_key = Some("sk-test".into());
+        manager.upsert_instance(cloud).await.unwrap();
+
+        // Only probe visible subset — leaves `local-ollama-missing` untouched until requested.
+        manager
+            .probe_local_health_for_ids(&["local-ollama-ok".into(), "local-llama".into()])
+            .await;
+
+        assert_eq!(manager.get_health_status("local-ollama-ok"), Some(true));
+        assert_eq!(manager.get_health_status("local-llama"), Some(false));
+        assert_eq!(manager.get_health_status("local-ollama-missing"), None);
+        assert_eq!(manager.get_health_status("cloud-openai"), None);
+
+        // Now probe missing-model instance and verify it catches missing model tag.
+        manager.probe_local_health_for("local-ollama-missing").await;
+        assert_eq!(manager.get_health_status("local-ollama-missing"), Some(false));
+
+        h1.abort();
+        h2.abort();
+    }
+
+    #[test]
+    fn ollama_tags_matching_and_empty_endpoint_guards() {
+        let json = serde_json::json!({
+            "models": [
+                { "name": "qwen3.5:9b" },
+                { "name": "llama3.2:latest" }
+            ]
+        });
+        assert!(ollama_tags_contains_model(&json, "qwen3.5:9b"));
+        assert!(ollama_tags_contains_model(&json, "llama3.2"));
+        assert!(!ollama_tags_contains_model(&json, "mistral:7b"));
+        assert!(ollama_tags_contains_model(&serde_json::json!({}), "anything"));
+    }
+
+    #[tokio::test]
+    async fn fast_local_probe_records_health_before_slow_peer_finishes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let (fast_url, h_fast) = spawn_mock_http_server("200 OK", r#"{}"#).await;
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let slow_addr = listener.local_addr().unwrap();
+        let h_slow = tokio::spawn(async move {
+            loop {
+                let Ok((mut sock, _)) = listener.accept().await else {
+                    break;
+                };
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 512];
+                    let _ = sock.read(&mut buf).await;
+                    tokio::time::sleep(Duration::from_millis(850)).await;
+                    let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}";
+                    let _ = sock.write_all(resp.as_bytes()).await;
+                });
+            }
+        });
+
+        let manager = LlmBackendInstanceManager::new(test_store("fast-vs-slow"));
+
+        let mut fast = LlmBackendInstance::new(
+            "fast-llama".into(),
+            "Fast Llama".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        fast.endpoint = Some(fast_url);
+        manager.upsert_instance(fast).await.unwrap();
+
+        let mut slow = LlmBackendInstance::new(
+            "slow-llama".into(),
+            "Slow Llama".into(),
+            LlmBackendType::LlamaCpp,
+        );
+        slow.endpoint = Some(format!("http://{}", slow_addr));
+        manager.upsert_instance(slow).await.unwrap();
+
+        manager
+            .probe_local_health_for_ids(&["fast-llama".into(), "slow-llama".into()])
+            .await;
+
+        // Fast peer finished well before 500ms inline wait cutoff and wrote immediately.
+        assert_eq!(manager.get_health_status("fast-llama"), Some(true));
+        // Slow peer (850ms) is still in flight at 500ms, then finishes in background.
+        assert_eq!(manager.get_health_status("slow-llama"), None);
+
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        assert_eq!(manager.get_health_status("slow-llama"), Some(true));
+
+        h_fast.abort();
+        h_slow.abort();
     }
 }

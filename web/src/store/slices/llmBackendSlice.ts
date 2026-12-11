@@ -31,7 +31,7 @@ export interface LlmBackendState {
 
 export interface LlmBackendSlice extends LlmBackendState {
   // CRUD operations
-  loadBackends: () => Promise<void>
+  loadBackends: (options?: { minIntervalMs?: number; silent?: boolean }) => Promise<void>
   loadBackendTypes: () => Promise<void>
   createBackend: (backend: CreateLlmBackendRequest) => Promise<string>
   updateBackend: (id: string, updates: UpdateLlmBackendRequest) => Promise<boolean>
@@ -65,10 +65,14 @@ export const createLlmBackendSlice: StateCreator<
   testResults: {},
 
   // Load all backends
-  loadBackends: async () => {
-    if (!fetchCache.shouldFetch('llmBackends')) return
+  loadBackends: async (options) => {
+    const minIntervalMs = options?.minIntervalMs
+    const silent = options?.silent ?? false
+    if (!fetchCache.shouldFetch('llmBackends', minIntervalMs)) return
     fetchCache.markFetching('llmBackends')
-    set({ llmBackendLoading: true, error: null })
+    if (!silent) {
+      set({ llmBackendLoading: true, error: null })
+    }
     try {
       const data = await api.listLlmBackends()
       const backends = data.backends || []
@@ -77,15 +81,17 @@ export const createLlmBackendSlice: StateCreator<
       // configured install flashes the setup guide until this fetch lands.
       if (backends.length > 0) localStorage.setItem('neomind_has_llm_backends', '1')
       else localStorage.removeItem('neomind_has_llm_backends')
-      set({
+      set((state) => ({
         llmBackends: backends,
         activeBackendId: data.active_id,
-        llmBackendLoading: false,
-      })
+        llmBackendLoading: silent ? state.llmBackendLoading : false,
+      }))
       fetchCache.markFetched('llmBackends')
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'
-      set({ error: message, llmBackendLoading: false })
+      if (!silent) {
+        set({ error: message, llmBackendLoading: false })
+      }
       fetchCache.invalidate('llmBackends')
     }
   },
@@ -126,15 +132,16 @@ export const createLlmBackendSlice: StateCreator<
     set({ llmBackendLoading: true, error: null })
     try {
       await api.updateLlmBackend(id, updates)
-      // Update local state
+      // Update local state (clear stale health since server clears health_cache on edit)
       set((state) => ({
         llmBackends: state.llmBackends.map((b) =>
           b.id === id
-            ? { ...b, ...updates, updated_at: Date.now() / 1000 }
+            ? { ...b, ...updates, healthy: undefined, updated_at: Date.now() / 1000 }
             : b
         ),
         llmBackendLoading: false,
       }))
+      fetchCache.invalidate('llmBackends')
       return true
     } catch (err) {
       const message = err instanceof Error ? err.message : 'Unknown error'

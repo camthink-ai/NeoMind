@@ -317,6 +317,9 @@ pub async fn list_backends_handler(
         instances.retain(|inst| inst.is_active);
     }
 
+    let visible_ids: Vec<String> = instances.iter().map(|inst| inst.id.clone()).collect();
+    manager.probe_local_health_for_ids(&visible_ids).await;
+
     // Convert to DTOs
     let mut dtos: Vec<BackendInstanceDto> = instances
         .into_iter()
@@ -364,6 +367,7 @@ pub async fn get_backend_handler(
     Path(id): Path<String>,
 ) -> HandlerResult<serde_json::Value> {
     let manager = get_manager()?;
+    manager.probe_local_health_for(&id).await;
 
     let instance = manager
         .get_instance(&id)

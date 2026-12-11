@@ -5,6 +5,7 @@ import { render, screen, fireEvent, waitFor, within } from '@testing-library/rea
 import { ChatComposer } from '../ChatComposer'
 import { Confirmer } from '@/components/ui/confirmer'
 import { MAX_ORIGINAL_IMAGE_MB, MAX_ATTACHED_IMAGES } from '@/lib/image'
+import type { LlmBackendInstance } from '@/types'
 
 const { toastMock } = vi.hoisted(() => ({
   toastMock: vi.fn(),
@@ -602,5 +603,237 @@ describe('ChatComposer image upload', () => {
     const uploadBtn = screen.getByRole('button', { name: 'chat:image.maxCountReached' })
     expect(uploadBtn).toBeDisabled()
     expect(screen.getByTitle('chat:image.maxCountReached')).toContainElement(uploadBtn)
+  })
+})
+
+describe('ChatComposer desktop model selector', () => {
+  const makeBackend = (overrides: Partial<LlmBackendInstance> = {}): LlmBackendInstance => ({
+    id: 'b1',
+    name: 'qwen3.5:9b',
+    backend_type: 'ollama',
+    model: 'qwen3.5:9b',
+    api_key_configured: false,
+    is_active: true,
+    temperature: 0.7,
+    top_p: 0.9,
+    top_k: 40,
+    max_tokens: 4096,
+    thinking_enabled: true,
+    healthy: true,
+    updated_at: 0,
+    capabilities: {
+      supports_streaming: true,
+      supports_multimodal: true,
+      supports_thinking: true,
+      supports_tools: true,
+      max_context: 32768,
+    },
+    ...overrides,
+  })
+
+  it('renders trigger with model label, chevron, aria-label, and offline dot when unhealthy', () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+    try {
+      const b1 = makeBackend()
+      const b2 = makeBackend({
+        id: 'b2',
+        name: 'GPT-4o',
+        backend_type: 'openai',
+        model: 'gpt-4o-2024-11-20',
+        healthy: false,
+        is_active: false,
+      })
+      const { rerender } = render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          backends={[b1, b2]}
+          activeBackendId="b1"
+          onActivateBackend={vi.fn()}
+        />,
+      )
+      const trigger = screen.getByRole('button', { name: 'chat:input.selectLLMModel: qwen3.5:9b' })
+      expect(trigger).toHaveAttribute('type', 'button')
+      expect(trigger.className).toContain('active:scale-100')
+      expect(trigger.querySelector('svg.lucide-chevron-down')).toBeTruthy()
+      expect(trigger.querySelector('.bg-success')).toBeTruthy()
+      expect(trigger.querySelector('.bg-error')).toBeNull()
+
+      rerender(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          backends={[b1, b2]}
+          activeBackendId="b2"
+          onActivateBackend={vi.fn()}
+        />,
+      )
+      const unhealthyTrigger = screen.getByRole('button', { name: 'chat:input.selectLLMModel: GPT-4o' })
+      expect(unhealthyTrigger.querySelector('.bg-error')).toBeTruthy()
+      expect(unhealthyTrigger.querySelector('.bg-success')).toBeNull()
+      expect(unhealthyTrigger).toHaveAttribute('title', 'GPT-4o (gpt-4o-2024-11-20)')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
+  })
+
+  it('opens a single-line dropdown that disambiguates duplicate names, keeps vision-only tags, and activates on pick', async () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 1280 })
+    const onActivateBackend = vi.fn()
+    try {
+      const b1 = makeBackend()
+      const b2 = makeBackend({
+        id: 'b2',
+        name: 'Cloud OpenAI',
+        backend_type: 'openai',
+        model: 'gpt-4o',
+        healthy: false,
+        is_active: false,
+        capabilities: {
+          supports_streaming: true,
+          supports_multimodal: false,
+          supports_thinking: false,
+          supports_tools: true,
+          max_context: 128000,
+        },
+      })
+      const b3 = makeBackend({
+        id: 'b3',
+        name: 'Shared Model',
+        backend_type: 'ollama',
+        model: 'shared:local',
+        healthy: true,
+        is_active: false,
+        capabilities: {
+          supports_streaming: true,
+          supports_multimodal: false,
+          supports_thinking: false,
+          supports_tools: true,
+          max_context: 32768,
+        },
+      })
+      const b4 = makeBackend({
+        id: 'b4',
+        name: 'Shared Model',
+        backend_type: 'openai',
+        model: 'shared:cloud',
+        healthy: undefined,
+        is_active: false,
+        capabilities: {
+          supports_streaming: true,
+          supports_multimodal: true,
+          supports_thinking: false,
+          supports_tools: true,
+          max_context: 128000,
+        },
+      })
+      const onRefreshBackends = vi.fn()
+
+      render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          backends={[b1, b2, b3, b4]}
+          activeBackendId="b1"
+          onActivateBackend={onActivateBackend}
+          onRefreshBackends={onRefreshBackends}
+        />,
+      )
+
+      const trigger = screen.getByRole('button', { name: 'chat:input.selectLLMModel: qwen3.5:9b' })
+      fireEvent.keyDown(trigger, { key: 'Enter' })
+
+      const menu = await screen.findByRole('menu')
+      expect(onRefreshBackends).toHaveBeenCalledTimes(1)
+      expect(within(menu).getByText('chat:input.selectLLMModel')).toBeInTheDocument()
+
+      const items = within(menu).getAllByRole('menuitem')
+      expect(items).toHaveLength(4)
+
+      // Items show online/offline/untested dots and avoid slow native title tooltips
+      expect(items[0]).not.toHaveAttribute('title')
+      expect(items[1]).not.toHaveAttribute('title')
+      expect(items[0].querySelector('.bg-success')).toBeTruthy()
+      expect(items[1].querySelector('.bg-error')).toBeTruthy()
+      expect(items[3].querySelector('.bg-success')).toBeNull()
+      expect(items[3].querySelector('.bg-error')).toBeNull()
+      expect(items[3].querySelector('.border-muted-foreground')).toBeTruthy()
+      expect(within(items[0]).queryByText('ollama')).toBeNull()
+      expect(within(items[1]).queryByText(/openai/)).toBeNull()
+      expect(within(items[1]).getByText('common:offline')).toBeInTheDocument()
+
+      // Duplicate display names inline provider for disambiguation
+      expect(within(items[2]).getByText('ollama')).toBeInTheDocument()
+      expect(within(items[3]).getByText('openai')).toBeInTheDocument()
+
+      // Instant 0ms hover/focus detail bar sits directly under the header above items
+      const detail = within(menu).getByTestId('model-option-detail')
+      expect(Boolean(detail.compareDocumentPosition(items[0]) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(true)
+      expect(within(detail).getByText('ollama · qwen3.5:9b')).toBeInTheDocument()
+      expect(within(detail).getByText('common:online')).toBeInTheDocument()
+
+      fireEvent.mouseEnter(items[1])
+      expect(within(detail).getByText('openai · gpt-4o')).toBeInTheDocument()
+      expect(within(detail).getByText('common:offline')).toBeInTheDocument()
+
+      fireEvent.mouseEnter(items[3])
+      expect(within(detail).getByText('openai · shared:cloud')).toBeInTheDocument()
+      expect(within(detail).getByText('Untested')).toBeInTheDocument()
+
+      // No capability icons; only Vision text tag for multimodal rows
+      expect(menu.querySelectorAll('svg.lucide-eye, svg.lucide-wrench, svg.lucide-brain').length).toBe(0)
+      expect(within(menu).getAllByText('Vision')).toHaveLength(2)
+      expect(within(menu).queryByText('Tools')).toBeNull()
+      expect(within(menu).queryByText('Thinking')).toBeNull()
+
+      fireEvent.click(items[1])
+      expect(onActivateBackend).toHaveBeenCalledWith('b2')
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
+  })
+
+  it('opens mobile model sheet with subtitle metadata and triggers silent refresh', async () => {
+    const origWidth = window.innerWidth
+    Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: 390 })
+    const onRefreshBackends = vi.fn()
+    try {
+      const b1 = makeBackend()
+      const b2 = makeBackend({
+        id: 'b2',
+        name: 'Cloud OpenAI',
+        backend_type: 'openai',
+        model: 'gpt-4o',
+        healthy: false,
+        is_active: false,
+      })
+
+      render(
+        <ChatComposer
+          value=""
+          onChange={vi.fn()}
+          onSend={vi.fn()}
+          backends={[b1, b2]}
+          activeBackendId="b1"
+          onActivateBackend={vi.fn()}
+          onRefreshBackends={onRefreshBackends}
+        />,
+      )
+
+      const trigger = screen.getByRole('button', { name: 'chat:input.selectLLMModel: qwen3.5:9b' })
+      fireEvent.click(trigger)
+
+      expect(onRefreshBackends).toHaveBeenCalledTimes(1)
+      const dialog = await screen.findByRole('dialog')
+      expect(within(dialog).getByText('ollama')).toBeInTheDocument()
+      expect(within(dialog).getByText('openai · gpt-4o')).toBeInTheDocument()
+    } finally {
+      Object.defineProperty(window, 'innerWidth', { configurable: true, writable: true, value: origWidth })
+    }
   })
 })

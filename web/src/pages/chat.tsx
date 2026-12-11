@@ -1761,6 +1761,7 @@ export function ChatPage() {
       backends={llmBackends}
       activeBackendId={activeBackendId}
       onActivateBackend={activateBackend}
+      onRefreshBackends={() => { void loadBackends({ minIntervalMs: 2_000, silent: true }) }}
       contextUsage={contextUsage}
       onCompact={sessionId ? handleCompact : undefined}
       onClearContext={sessionId ? handleClearContext : undefined}

@@ -17,6 +17,7 @@ import {
   BookOpen,
   Box,
   Check,
+  ChevronDown,
   Image as ImageIcon,
   LayoutGrid,
   Loader2,
@@ -83,74 +84,90 @@ const MENTION_TYPE_META: Record<
   dashboard: { icon: LayoutGrid },
 }
 
-/** Shared model row for desktop dropdown + mobile sheet.
- *  Left check slot, name first, provider/model secondary, low-contrast
- *  capability chips. Selected chrome lives on the parent row (bg-muted). */
+/** Shared model row for desktop dropdown (compact single-line) + mobile sheet (`showMeta`).
+ *  Left: 6px online/offline/untested dot + display name (+ inline provider only when
+ *  duplicate names need disambiguation, + offline badge when unhealthy, + optional subtitle).
+ *  Right: quiet Vision tag (when multimodal) + fixed-width check slot. */
 function ModelOptionBody({
   backend,
   active,
+  disambiguate = false,
+  showMeta = false,
 }: {
   backend: LlmBackendInstance
   active: boolean
+  disambiguate?: boolean
+  showMeta?: boolean
 }) {
   const { t } = useTranslation()
   const provider = t(`common:llm.providers.${backend.backend_type}`, {
     defaultValue: backend.backend_type,
   })
-  const capabilities = [
-    backend.capabilities?.supports_tools
-      ? t("chat:capability.tools", { defaultValue: "Tools" })
-      : null,
-    backend.capabilities?.supports_multimodal
-      ? t("chat:capability.vision", { defaultValue: "Vision" })
-      : null,
-    backend.capabilities?.supports_thinking
-      ? t("chat:capability.thinking", { defaultValue: "Thinking" })
-      : null,
-  ].filter((label): label is string => Boolean(label))
-  const source = [provider, backend.model].filter(Boolean).join(" · ")
+  const displayName = (backend.name || backend.model || "").trim()
+  const modelId = (backend.model || "").trim()
+  const showModelId = Boolean(modelId) && modelId.toLowerCase() !== displayName.toLowerCase()
+  const subtitle = showMeta
+    ? [disambiguate ? null : provider, showModelId ? modelId : null].filter(Boolean).join(" · ")
+    : ""
 
   return (
     <>
-      <span
-        className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center"
-        aria-hidden="true"
-      >
-        {active ? <Check className="h-4 w-4 text-foreground" /> : null}
-      </span>
-      {backend.healthy != null && (
+      <span className="flex min-w-0 flex-1 items-center gap-2">
         <span
-          title={backend.healthy ? t("common:online") : t("common:offline")}
           className={cn(
-            "mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full",
-            backend.healthy ? "bg-success" : "bg-error",
+            "h-1.5 w-1.5 shrink-0 rounded-full",
+            backend.healthy === true
+              ? "bg-success"
+              : backend.healthy === false
+                ? "bg-error"
+                : "border border-muted-foreground opacity-50",
           )}
           aria-hidden="true"
         />
-      )}
-      <span className="min-w-0 flex-1">
-        <span
-          className={cn(
-            "block truncate text-sm leading-5 text-foreground",
-            active && "font-medium",
-          )}
-        >
-          {backend.name || backend.model}
-        </span>
-        <span className="mt-0.5 flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5">
-          {source && (
-            <span className="min-w-0 truncate text-mini text-muted-foreground">
-              {source}
-            </span>
-          )}
-          {capabilities.map((label) => (
+        <span className="min-w-0 flex-1">
+          <span className="flex min-w-0 items-center gap-1.5">
             <span
-              key={label}
-              className="shrink-0 rounded-md bg-muted-30 px-1.5 py-px text-mini text-muted-foreground"
+              className={cn(
+                "truncate text-[13px] leading-5 text-foreground",
+                active && "font-medium",
+              )}
             >
-              {label}
+              {displayName}
             </span>
-          ))}
+            {disambiguate && provider && (
+              <span className="shrink-0 text-mini text-muted-foreground">
+                {provider}
+              </span>
+            )}
+            {backend.healthy === false && (
+              <span className="shrink-0 rounded bg-error-light px-1.5 py-px text-nano font-medium text-error">
+                {t("common:offline")}
+              </span>
+            )}
+          </span>
+          {subtitle && (
+            <span className="mt-0.5 block truncate text-mini text-muted-foreground">
+              {subtitle}
+            </span>
+          )}
+        </span>
+      </span>
+      <span className="flex shrink-0 items-center gap-2">
+        {backend.capabilities?.supports_multimodal && (
+          <span
+            className={cn(
+              "shrink-0 rounded px-1.5 py-0.5 text-nano font-medium leading-none text-muted-foreground",
+              active ? "border border-border bg-background" : "bg-muted-30",
+            )}
+          >
+            {t("chat:capability.vision", { defaultValue: "Vision" })}
+          </span>
+        )}
+        <span
+          className="flex h-4 w-4 shrink-0 items-center justify-center"
+          aria-hidden="true"
+        >
+          {active ? <Check className="!h-3.5 !w-3.5 text-primary" strokeWidth={2.25} /> : null}
         </span>
       </span>
     </>
@@ -195,6 +212,7 @@ interface ChatComposerProps {
   backends?: LlmBackendInstance[]
   activeBackendId?: string | null
   onActivateBackend?: (id: string) => void
+  onRefreshBackends?: () => void
   // Context usage indicator — null hides it. The breakdown powers the hover
   // card; parts are undefined while only a character estimate is available.
   contextUsage?: {
@@ -247,6 +265,7 @@ export function ChatComposer({
   backends,
   activeBackendId,
   onActivateBackend,
+  onRefreshBackends,
   contextUsage,
   onCompact,
   onClearContext,
@@ -268,6 +287,7 @@ export function ChatComposer({
   const activeEditorHostRef = editorHostRef ?? internalEditorHostRef
   const [isUploadingImage, setIsUploadingImage] = useState(false)
   const [modelSheetOpen, setModelSheetOpen] = useState(false)
+  const [hoveredBackendId, setHoveredBackendId] = useState<string | null>(null)
   const [mobileExpanded, setMobileExpanded] = useState(false)
 
   // ---- @-mention picker (server search + pagination) ----
@@ -1805,99 +1825,189 @@ export function ChatComposer({
           )}
 
           {/* Model selector */}
-          {backends && backends.length > 0 && (!isMobile || backends.length > 1) && (isMobile ? (
-            <>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => setModelSheetOpen(true)}
-                className="relative h-10 w-10 shrink-0 rounded-full p-0 text-muted-foreground sm:h-10 sm:w-10"
-                aria-label={`${t("chat:input.selectLLMModel")}: ${
-                  backends.find(b => b.id === activeBackendId)?.name ||
-                  backends.find(b => b.id === activeBackendId)?.model ||
-                  t("chat:input.selectModel")
-                }`}
-                title={
-                  backends.find(b => b.id === activeBackendId)?.name ||
-                  backends.find(b => b.id === activeBackendId)?.model ||
-                  t("chat:input.selectModel")
-                }
-              >
-                <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
-              </Button>
-              <Sheet open={modelSheetOpen} onOpenChange={setModelSheetOpen}>
-                <SheetContent
-                  side="bottom"
-                  className="max-h-[70dvh] rounded-t-[1.75rem] border-t border-border px-0 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pt-3 [&>button]:hidden"
-                >
-                  <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-border" aria-hidden="true" />
-                  <div className="px-5 pb-3">
-                    <SheetTitle className="text-left text-xl font-semibold">
-                      {t("chat:input.selectLLMModel")}
-                    </SheetTitle>
-                  </div>
-                  <div className="space-y-1 overflow-y-auto px-3 pb-1">
-                    {backends.map((backend) => {
-                      const active = backend.id === activeBackendId
-                      return (
-                        <button
-                          key={backend.id}
-                          type="button"
-                          onClick={() => {
-                            onActivateBackend?.(backend.id)
-                            setModelSheetOpen(false)
-                          }}
-                          className={cn(
-                            "flex min-h-11 w-full items-start gap-2.5 rounded-xl px-3 py-2.5 text-left transition-colors",
-                            active ? "bg-muted" : "active:bg-muted-30",
-                          )}
-                        >
-                          <ModelOptionBody backend={backend} active={active} />
-                        </button>
-                      )
-                    })}
-                  </div>
-                </SheetContent>
-              </Sheet>
-            </>
-          ) : (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
+          {backends && backends.length > 0 && (!isMobile || backends.length > 1) && (() => {
+            const activeBackend = backends.find((b) => b.id === activeBackendId)
+            const activeModelLabel =
+              activeBackend?.name || activeBackend?.model || t("chat:input.selectModel")
+            const activeModelTitle =
+              activeBackend?.model &&
+              activeBackend?.name &&
+              activeBackend.model.toLowerCase() !== activeBackend.name.toLowerCase()
+                ? `${activeBackend.name} (${activeBackend.model})`
+                : activeModelLabel
+            const nameCounts = new Map<string, number>()
+            for (const b of backends) {
+              const key = (b.name || b.model || "").trim().toLowerCase()
+              nameCounts.set(key, (nameCounts.get(key) ?? 0) + 1)
+            }
+            const isDuplicateName = (b: LlmBackendInstance) =>
+              (nameCounts.get((b.name || b.model || "").trim().toLowerCase()) ?? 0) > 1
+            const rowTitle = (b: LlmBackendInstance) => {
+              const provider = t(`common:llm.providers.${b.backend_type}`, {
+                defaultValue: b.backend_type,
+              })
+              return [provider, b.model].filter(Boolean).join(" · ")
+            }
+
+            return isMobile ? (
+              <>
                 <Button
+                  type="button"
                   variant="ghost"
-                  size="sm"
-                  className="h-8 px-2 rounded-lg text-muted-foreground hover:text-foreground text-xs gap-1 max-w-[120px] sm:max-w-[140px] sm:h-8"
+                  size="icon-sm"
+                  onClick={() => {
+                    onRefreshBackends?.()
+                    setModelSheetOpen(true)
+                  }}
+                  className="relative h-10 w-10 shrink-0 rounded-full p-0 text-muted-foreground sm:h-10 sm:w-10"
+                  aria-label={`${t("chat:input.selectLLMModel")}: ${activeModelLabel}`}
+                  title={activeModelTitle}
                 >
-                  <span className="truncate">
-                    {backends.find(b => b.id === activeBackendId)?.name ||
-                     backends.find(b => b.id === activeBackendId)?.model ||
-                     t("chat:input.selectModel")}
-                  </span>
+                  <Sparkles className="h-[18px] w-[18px]" aria-hidden="true" />
                 </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent
-                align="start"
-                className="w-[min(22rem,calc(100vw-2rem))] max-h-[min(18rem,50vh)] overflow-y-auto p-1 scrollbar-none"
-              >
-                {backends.map((backend) => {
-                  const isActive = backend.id === activeBackendId
-                  return (
-                    <DropdownMenuItem
-                      key={backend.id}
-                      onClick={() => onActivateBackend?.(backend.id)}
-                      className={cn(
-                        "my-0 min-h-0 items-start gap-2.5 rounded-lg px-2.5 py-1.5 focus:bg-muted focus:text-foreground sm:min-h-0 sm:py-1.5",
-                        isActive && "bg-muted",
-                      )}
+                <Sheet open={modelSheetOpen} onOpenChange={setModelSheetOpen}>
+                  <SheetContent
+                    side="bottom"
+                    className="max-h-[70dvh] rounded-t-[1.75rem] border-t border-border px-0 pb-[calc(1rem+env(safe-area-inset-bottom,0px))] pt-3 [&>button]:hidden"
+                  >
+                    <div className="mx-auto mb-4 h-1 w-10 rounded-full bg-border" aria-hidden="true" />
+                    <div className="px-5 pb-3">
+                      <SheetTitle className="text-left text-xl font-semibold">
+                        {t("chat:input.selectLLMModel")}
+                      </SheetTitle>
+                    </div>
+                    <div className="space-y-1 overflow-y-auto px-3 pb-1">
+                      {backends.map((backend) => {
+                        const active = backend.id === activeBackendId
+                        return (
+                          <button
+                            key={backend.id}
+                            type="button"
+                            onClick={() => {
+                              onActivateBackend?.(backend.id)
+                              setModelSheetOpen(false)
+                            }}
+                            className={cn(
+                              "flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-2 text-left transition-colors",
+                              active ? "bg-muted" : "active:bg-muted-30",
+                              backend.healthy === false && "opacity-70",
+                            )}
+                          >
+                            <ModelOptionBody
+                              backend={backend}
+                              active={active}
+                              disambiguate={isDuplicateName(backend)}
+                              showMeta
+                            />
+                          </button>
+                        )
+                      })}
+                    </div>
+                  </SheetContent>
+                </Sheet>
+              </>
+            ) : (() => {
+              const inspectedBackend =
+                backends.find((b) => b.id === (hoveredBackendId ?? activeBackendId)) ??
+                backends[0]
+
+              return (
+                <DropdownMenu
+                  onOpenChange={(open) => {
+                    if (open) onRefreshBackends?.()
+                    else setHoveredBackendId(null)
+                  }}
+                >
+                  <DropdownMenuTrigger asChild>
+                    <Button
+                      type="button"
+                      variant="ghost"
+                      size="sm"
+                      aria-label={`${t("chat:input.selectLLMModel")}: ${activeModelLabel}`}
+                      title={activeModelTitle}
+                      className="group h-8 max-w-[180px] gap-1.5 rounded-lg px-2.5 text-xs font-medium text-muted-foreground transition-colors active:scale-100 hover:bg-muted-30 hover:text-foreground data-[state=open]:bg-muted-30 data-[state=open]:text-foreground sm:h-8 sm:max-w-[220px]"
                     >
-                      <ModelOptionBody backend={backend} active={isActive} />
-                    </DropdownMenuItem>
-                  )
-                })}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ))}
+                      {activeBackend?.healthy != null && (
+                        <span
+                          className={cn(
+                            "h-1.5 w-1.5 shrink-0 rounded-full",
+                            activeBackend.healthy ? "bg-success" : "bg-error",
+                          )}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className="truncate">{activeModelLabel}</span>
+                      <ChevronDown
+                        className="h-3.5 w-3.5 shrink-0 opacity-60 transition-transform duration-150 group-data-[state=open]:rotate-180"
+                        aria-hidden="true"
+                      />
+                    </Button>
+                  </DropdownMenuTrigger>
+                  <DropdownMenuContent
+                    side="top"
+                    align="start"
+                    sideOffset={8}
+                    onCloseAutoFocus={(e) => e.preventDefault()}
+                    className="w-[min(19rem,calc(100vw-2rem))] overflow-hidden p-0 data-[state=open]:animate-none data-[state=closed]:animate-none"
+                  >
+                    <div className="border-b border-border bg-muted-20 px-3 py-2">
+                      <div className="text-xs font-medium text-foreground">
+                        {t("chat:input.selectLLMModel")}
+                      </div>
+                      {inspectedBackend && (
+                        <div
+                          data-testid="model-option-detail"
+                          className="mt-0.5 flex items-center justify-between gap-2 text-[11px] leading-4 text-muted-foreground"
+                        >
+                          <span className="truncate">{rowTitle(inspectedBackend)}</span>
+                          <span
+                            className={cn(
+                              "shrink-0 font-medium",
+                              inspectedBackend.healthy === true
+                                ? "text-success"
+                                : inspectedBackend.healthy === false
+                                  ? "text-error"
+                                  : "text-muted-foreground",
+                            )}
+                          >
+                            {inspectedBackend.healthy === true
+                              ? t("common:online")
+                              : inspectedBackend.healthy === false
+                                ? t("common:offline")
+                                : t("chat:model.untested", { defaultValue: "Untested" })}
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                    <div className="max-h-[min(17rem,45vh)] space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
+                      {backends.map((backend) => {
+                        const isActive = backend.id === activeBackendId
+                        return (
+                          <DropdownMenuItem
+                            key={backend.id}
+                            onMouseEnter={() => setHoveredBackendId(backend.id)}
+                            onFocus={() => setHoveredBackendId(backend.id)}
+                            onClick={() => onActivateBackend?.(backend.id)}
+                            className={cn(
+                              "my-0 flex h-9 min-h-0 cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 focus:bg-muted focus:text-foreground sm:min-h-0 sm:py-1.5",
+                              isActive ? "bg-muted" : "hover:bg-muted-30",
+                              backend.healthy === false && "opacity-70",
+                            )}
+                          >
+                            <ModelOptionBody
+                              backend={backend}
+                              active={isActive}
+                              disambiguate={isDuplicateName(backend)}
+                            />
+                          </DropdownMenuItem>
+                        )
+                      })}
+                    </div>
+                  </DropdownMenuContent>
+                </DropdownMenu>
+              )
+            })()
+          })()}
 
           {/* Context usage — progress ring; hover for the breakdown card */}
           {contextUsage && (() => {

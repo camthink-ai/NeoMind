@@ -1566,6 +1566,7 @@ export function PanelChatView({ onClose, onStreamingChange, showMinimize, onNavi
           backends={llmBackends}
           activeBackendId={activeBackendId}
           onActivateBackend={activateBackend}
+          onRefreshBackends={() => { void loadBackends({ minIntervalMs: 2_000, silent: true }) }}
           contextUsage={contextUsage}
           onCompact={handleCompact}
           onClearContext={handleClearContext}
