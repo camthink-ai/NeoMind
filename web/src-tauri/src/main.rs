@@ -470,6 +470,7 @@ pub fn run() {
             get_lan_access,
             set_lan_access,
             dismiss_lan_notice,
+            open_external_url,
             update::check_update,
             update::download_and_install,
             update::get_app_version,
@@ -610,6 +611,24 @@ fn dismiss_lan_notice(app_handle: AppHandle) {
     let mut settings = read_desktop_settings(&app_handle);
     settings.lan_compat_notice_shown = true;
     write_desktop_settings(&app_handle, &settings);
+}
+
+fn validate_external_url(url: &str) -> Result<String, String> {
+    let trimmed = url.trim();
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid URL: {e}"))?;
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Err("Only http and https URLs are allowed".to_string());
+    }
+    Ok(parsed.to_string())
+}
+
+#[tauri::command]
+fn open_external_url(app_handle: AppHandle, url: String) -> Result<(), String> {
+    let validated = validate_external_url(&url)?;
+    #[allow(deprecated)]
+    tauri_plugin_shell::ShellExt::shell(&app_handle)
+        .open(validated, None)
+        .map_err(|e| format!("Failed to open URL: {e}"))
 }
 
 fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -957,5 +976,31 @@ mod cli_dispatch {
                 Some(1)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod external_url_tests {
+    use super::validate_external_url;
+
+    #[test]
+    fn accepts_http_and_https_urls() {
+        assert_eq!(
+            validate_external_url(" https://wiki.camthink.ai/docs/neomind/user-guide/ai-chat/#chat-from-telegram--feishu-im-bridges ")
+                .unwrap(),
+            "https://wiki.camthink.ai/docs/neomind/user-guide/ai-chat/#chat-from-telegram--feishu-im-bridges"
+        );
+        assert_eq!(
+            validate_external_url("http://example.com/path?a=1").unwrap(),
+            "http://example.com/path?a=1"
+        );
+    }
+
+    #[test]
+    fn rejects_non_http_and_empty_urls() {
+        assert!(validate_external_url("file:///etc/passwd").is_err());
+        assert!(validate_external_url("javascript:alert(1)").is_err());
+        assert!(validate_external_url("").is_err());
+        assert!(validate_external_url("   ").is_err());
     }
 }

@@ -438,4 +438,67 @@ describe('LocalLlmConfigDialog', () => {
       )
     })
   })
+
+  it('rounds Rust f32 float drift in Sampling Parameters preview and keeps label on one line', async () => {
+    vi.mocked(api.listOllamaModels).mockResolvedValue({
+      count: 1,
+      models: [
+        {
+          name: 'qwen3.5:9b',
+          supports_multimodal: false,
+          supports_thinking: false,
+          supports_tools: true,
+          max_context: 32768,
+        },
+      ],
+    })
+
+    const editingInstance: PluginInstance = {
+      id: 'ollama-f32',
+      name: 'Ollama Local',
+      plugin_type: 'ollama',
+      enabled: true,
+      running: true,
+      config: {
+        endpoint: 'http://localhost:11434',
+        model: 'qwen3.5:9b',
+        temperature: 0.699999988079071,
+        top_p: 0.8999999761581421,
+        top_k: 20,
+      },
+      capabilities: {
+        supports_streaming: true,
+        supports_multimodal: false,
+        supports_thinking: false,
+        supports_tools: true,
+        max_context: 32768,
+      },
+    }
+
+    render(
+      <LocalLlmConfigDialog
+        open
+        onOpenChange={onOpenChange}
+        backendType="ollama"
+        editingInstance={editingInstance}
+        onCreate={onCreate}
+        onUpdate={onUpdate}
+        onRefresh={vi.fn()}
+      />,
+    )
+
+    const preview = await screen.findByText('temp 0.7 · top-p 0.9 · k 20')
+    expect(preview.className).toContain('truncate')
+    expect(preview.className).toContain('max-w-[60%]')
+
+    const toggleBtn = screen.getByRole('button', { name: /localSamplingParams|Sampling Parameters/ })
+    expect(toggleBtn.querySelector('.whitespace-nowrap')).toBeTruthy()
+
+    fireEvent.click(toggleBtn)
+    const inputs = document.querySelectorAll('input')
+    // inputs: [endpoint, instanceName, temperature, topP, topK]
+    expect((inputs[2] as HTMLInputElement).value).toBe('0.7')
+    expect((inputs[3] as HTMLInputElement).value).toBe('0.9')
+    expect((inputs[4] as HTMLInputElement).value).toBe('20')
+  })
 })

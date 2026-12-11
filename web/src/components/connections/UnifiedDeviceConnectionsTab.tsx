@@ -3,6 +3,10 @@ import { useTranslation } from 'react-i18next'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { showErrorToast } from '@/lib/error-messages'
 import {
+  ArrowLeft,
+  ChevronRight,
+  Plus,
+  RefreshCw,
   Server,
   Edit,
   Trash2,
@@ -12,26 +16,16 @@ import {
   Copy,
   Check,
   Cpu,
-  LucideIcon,
+  type LucideIcon,
   Loader2,
   AlertTriangle,
   KeyRound,
   Settings,
 } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
-import {
-  
-  
-  
-  
-  
-  
-  DialogContentBody,
-} from '@/components/ui/dialog'
+import { DialogContentBody } from '@/components/ui/dialog'
 import {
   AlertDialog,
   AlertDialogContent,
@@ -40,16 +34,21 @@ import {
   AlertDialogHeader,
   AlertDialogTitle,
 } from '@/components/ui/alert-dialog'
-import { EmptyState, LoadingState, ListToolbar } from '@/components/shared'
+import { EmptyState, LoadingState } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { api } from '@/lib/api'
 import { useServerUrl } from '@/lib/server-url'
-import { UniversalPluginConfigDialog, type PluginInstance, type UnifiedPluginType } from '@/components/plugins/UniversalPluginConfigDialog'
+import {
+  UniversalPluginConfigDialog,
+  type PluginInstance,
+  type UnifiedPluginType,
+} from '@/components/plugins/UniversalPluginConfigDialog'
 import { EmbeddedBrokerConfigDialog } from './EmbeddedBrokerConfigDialog'
 import type { PluginConfigSchema, AdapterType } from '@/types'
 import { useToast } from '@/hooks/use-toast'
 import { ADAPTER_TYPES } from '@/constants/deviceAdapters'
 import { copyToClipboard } from '@/lib/clipboard'
+import { settingsSectionTitle } from '@/pages/settings/SettingsRow'
 
 // Icon mapping for adapter types
 const ICON_MAP: Record<string, LucideIcon> = {
@@ -210,7 +209,7 @@ function toUnifiedPluginType(type: AdapterType): UnifiedPluginType {
     type: 'device_adapter',
     name: type.name,
     description: type.description,
-    icon: type.icon, // Icon name string
+    icon: type.icon,
     color: type.icon_bg,
     config_schema: schema,
     can_add_multiple: type.can_add_multiple,
@@ -227,8 +226,8 @@ function WebhookTokenDisplay({ token }: { token?: string }) {
   if (!token) {
     return (
       <div className="flex items-center gap-2 text-xs text-muted-foreground">
-        <KeyRound className="h-3 w-3" />
-        {t('devices:add.webhookTokenNone')}
+        <KeyRound className="h-3 w-3 shrink-0" />
+        <span>{t('devices:add.webhookTokenNone')}</span>
       </div>
     )
   }
@@ -236,13 +235,14 @@ function WebhookTokenDisplay({ token }: { token?: string }) {
   return (
     <div className="flex items-center gap-2 min-w-0">
       <KeyRound className="h-3 w-3 text-muted-foreground shrink-0" />
-      <code className="text-xs font-mono flex-1 min-w-0 truncate bg-muted px-1.5 py-0.5 rounded">
+      <code className="text-xs font-mono flex-1 min-w-0 truncate rounded border border-border bg-muted px-2 py-0.5 text-foreground">
         {token.slice(0, 8)}{'•'.repeat(8)}{token.slice(-4)}
       </code>
       <Button
+        type="button"
         variant="ghost"
-        size="sm"
-        className="h-6 w-6 p-0 shrink-0 sm:h-6 sm:w-6"
+        size="icon"
+        className="h-7 w-7 shrink-0 sm:h-7 sm:w-7"
         onClick={async () => {
           await copyToClipboard(token)
           setCopied(true)
@@ -250,7 +250,7 @@ function WebhookTokenDisplay({ token }: { token?: string }) {
           setTimeout(() => setCopied(false), 2000)
         }}
       >
-        {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+        {copied ? <Check className="h-3.5 w-3.5 text-success" /> : <Copy className="h-3.5 w-3.5" />}
       </Button>
     </div>
   )
@@ -295,7 +295,6 @@ export function UnifiedDeviceConnectionsTab() {
   const loadData = async () => {
     setLoading(true)
     try {
-      // Load connection data in parallel
       const [mqttResult, brokersResult, devicesResult] = await Promise.allSettled([
         api.getMqttStatus(),
         api.getBrokers(),
@@ -325,14 +324,14 @@ export function UnifiedDeviceConnectionsTab() {
 
   const getDeviceCount = (type: string) => {
     if (type === 'mqtt') {
-      // Count all MQTT devices (builtin + all external brokers)
       return devices.filter((d: any) =>
-        !d.plugin_id || d.plugin_id === 'internal-mqtt' || d.plugin_id === 'builtin' ||
-        externalBrokers.some((b: any) => b.id === d.plugin_id)
+        !d.plugin_id ||
+        d.plugin_id === 'internal-mqtt' ||
+        d.plugin_id === 'builtin' ||
+        externalBrokers.some((b: any) => b.id === d.plugin_id),
       ).length
     }
     if (type === 'webhook') {
-      // Count webhook devices
       return devices.filter((d: any) => d.adapter_type === 'webhook').length
     }
     return 0
@@ -340,19 +339,22 @@ export function UnifiedDeviceConnectionsTab() {
 
   const getConnectionStatus = (type: string) => {
     if (type === 'mqtt') {
-      // Connected if builtin OR any external broker is connected
       return (mqttStatus?.connected || false) || externalBrokers.some((b) => b.connected)
     }
     if (type === 'webhook') {
-      // Always "available" - built-in endpoint
       return getDeviceCount(type) > 0
     }
     return false
   }
 
+  const getAdapterDescription = (type: AdapterType) => {
+    if (type.id === 'mqtt') return t('settings:connections.mqttDesc')
+    if (type.id === 'webhook') return t('settings:connections.webhookDesc')
+    return type.description
+  }
+
   const getWebhookUrl = () => {
     // Use canonical serverUrl (LAN IP in Tauri, window.location.origin in browser)
-    // Don't use server_ip:port as it may not be accessible from external networks
     return `${serverUrl}/api/devices/{device_id}/webhook`
   }
 
@@ -361,8 +363,8 @@ export function UnifiedDeviceConnectionsTab() {
     await copyToClipboard(url)
     setWebhookUrlCopied(true)
     toast({
-      title: 'Webhook URL copied to clipboard',
-      description: 'Replace {device_id} with your actual device ID',
+      title: t('settings:connections.urlCopied'),
+      description: t('settings:connections.urlCopiedDesc'),
     })
     setTimeout(() => setWebhookUrlCopied(false), 2000)
   }
@@ -381,7 +383,6 @@ export function UnifiedDeviceConnectionsTab() {
     const type = selectedType!
 
     if (type.id === 'mqtt') {
-      // Helper to get optional string value - only include if defined and non-empty
       const getOptionalString = (value: unknown): string | undefined => {
         if (value === undefined || value === null || value === '') return undefined
         return String(value)
@@ -415,13 +416,11 @@ export function UnifiedDeviceConnectionsTab() {
       const broker = externalBrokers.find((b) => b.id === id)
       if (!broker) throw new Error('Broker not found')
 
-      // Helper to get optional string value - only include if defined and non-empty
       const getOptionalString = (value: unknown): string | undefined => {
         if (value === undefined || value === null || value === '') return undefined
         return String(value)
       }
 
-      // Use existing broker name since it's not editable in the form
       const name = broker.name || (config.name as string)
 
       await api.updateBroker(id, {
@@ -443,13 +442,16 @@ export function UnifiedDeviceConnectionsTab() {
     }
   }
 
-  // Handle delete - show confirmation dialog
-  const handleDelete = async (_id: string) => {
-    const instance = editingInstance
+  // Handle delete - show confirmation dialog directly using targetInstance or broker lookup
+  const handleDelete = async (id: string, targetInstance?: PluginInstance) => {
+    const broker = externalBrokers.find((b) => b.id === id)
+    const instance =
+      targetInstance ??
+      (editingInstance?.id === id ? editingInstance : null) ??
+      (broker ? brokerToInstance(broker) : null)
 
     if (!instance) return
 
-    // Set instance for deletion and show confirmation dialog
     setInstanceToDelete(instance)
     setDeleteDialogOpen(true)
   }
@@ -466,13 +468,11 @@ export function UnifiedDeviceConnectionsTab() {
         throw new Error('Cannot delete built-in adapter')
       }
 
-      // Success
       toast({
         title: t('common:success', { defaultValue: 'Success' }),
         description: t('plugins:deleteSuccess', { defaultValue: 'Broker deleted successfully' }),
       })
 
-      // Close dialog and refresh data
       setDeleteDialogOpen(false)
       setInstanceToDelete(null)
       await loadData()
@@ -486,7 +486,6 @@ export function UnifiedDeviceConnectionsTab() {
 
   // Handle test
   const handleTest = async (id: string) => {
-    // Check by id prefix or against externalBrokers list — works from both dialog and card list
     const isExternalBroker = id !== 'builtin' && externalBrokers.some((b) => b.id === id)
 
     if (isExternalBroker || editingInstance?.plugin_type === 'mqtt') {
@@ -510,12 +509,10 @@ export function UnifiedDeviceConnectionsTab() {
     }
   }
 
-  // Loading state
   if (loading) {
     return <LoadingState variant="page" text={t('common:loading')} />
   }
 
-  // Empty state - when no adapter types are available
   if (adapterTypes.length === 0) {
     return (
       <EmptyState
@@ -530,50 +527,78 @@ export function UnifiedDeviceConnectionsTab() {
   // ========== LIST VIEW ==========
   if (view === 'list') {
     return (
-      <>
-        {/* Connection Type Cards Grid - Dynamically loaded */}
-        <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,260px),1fr))]">
-          {adapterTypes.map((type) => {
-            const isActive = getConnectionStatus(type.id)
-            const deviceCount = getDeviceCount(type.id)
-            const IconComponent = ICON_MAP[type.icon] || Server
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 pb-8">
+        {adapterTypes.map((type) => {
+          const isActive = getConnectionStatus(type.id)
+          const deviceCount = getDeviceCount(type.id)
+          const IconComponent = ICON_MAP[type.icon] || Server
+          const statusLabel =
+            type.id === 'webhook'
+              ? t('settings:connections.ready')
+              : isActive
+                ? t('plugins:llm.running')
+                : t('plugins:llm.notConfigured')
 
-            return (
-              <Card
-                key={type.id}
-                className={cn(
-                  "cursor-pointer transition-all duration-normal hover:shadow-md",
-                  isActive && "border-success border-2"
-                )}
-                onClick={() => handleTypeSelect(type.id)}
-              >
-                <CardContent className="p-4">
-                  <div className="flex items-start gap-3">
-                    <div className={cn("flex items-center justify-center h-10 w-10 rounded-lg shrink-0", type.icon_bg)}>
-                      <IconComponent className="h-5 w-5" />
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <CardTitle className="text-base truncate min-w-0">{type.name}</CardTitle>
-                        <span className={cn("text-xs font-medium shrink-0", isActive ? "text-success" : "text-muted-foreground")}>
-                          {isActive ? t('plugins:llm.running') : t('plugins:llm.notConfigured')}
-                        </span>
-                      </div>
-                      <CardDescription className="mt-1 text-xs line-clamp-1">
-                        {type.description}
-                      </CardDescription>
-                    </div>
+          return (
+            <div
+              key={type.id}
+              role="button"
+              tabIndex={0}
+              onClick={() => handleTypeSelect(type.id)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault()
+                  handleTypeSelect(type.id)
+                }
+              }}
+              className="flex flex-col justify-between rounded-xl border border-border bg-card transition-colors hover:bg-muted-30 cursor-pointer"
+            >
+              <div className="p-4">
+                <div className="flex items-start gap-3">
+                  <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
+                    <IconComponent className="h-4 w-4" />
                   </div>
-                  <div className="mt-3 flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">{t('plugins:llm.devices')}</span>
-                    <span className="font-medium text-foreground">{deviceCount}</span>
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {type.name}
+                      </span>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                        <span
+                          className={cn(
+                            'h-1.5 w-1.5 rounded-full',
+                            isActive ? 'bg-success' : 'bg-muted-foreground',
+                          )}
+                        />
+                        <span>{statusLabel}</span>
+                      </span>
+                    </div>
+                    <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
+                      {getAdapterDescription(type)}
+                    </p>
                   </div>
-                </CardContent>
-              </Card>
-            )
-          })}
-        </div>
-      </>
+                </div>
+              </div>
+
+              <div className="flex h-11 items-center justify-between gap-2 border-t border-border px-4">
+                <span className="truncate text-xs text-muted-foreground">
+                  {deviceCount > 0
+                    ? t('settings:connections.devicesCount', { count: deviceCount })
+                    : t('settings:connections.noDevicesYet')}
+                </span>
+                <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground">
+                  <span>
+                    {type.id === 'mqtt'
+                      ? t('settings:connections.manage')
+                      : t('settings:connections.viewGuide')}
+                  </span>
+                  <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                </span>
+              </div>
+            </div>
+          )
+        })}
+      </div>
     )
   }
 
@@ -581,60 +606,94 @@ export function UnifiedDeviceConnectionsTab() {
   if (view === 'detail' && selectedType) {
     const adapterType = adapterTypes.find(at => at.id === selectedType.id) || adapterTypes[0]
 
-    // Special handling for Webhook - show usage info instead of instances
+    // Webhook detail view
     if (selectedType.id === 'webhook') {
       const IconComponent = ICON_MAP[adapterType?.icon || 'Webhook'] || Webhook
+      const webhookDevices = devices.filter((d: any) => d.adapter_type === 'webhook')
 
       return (
-        <>
-          {/* Header with back button — sticky (see shared ListToolbar). */}
-          <ListToolbar
-            onBack={() => setView('list')}
-            backLabel={t('plugins:llm.back')}
-            icon={<IconComponent className="h-5 w-5 sm:h-6 sm:w-6" />}
-            iconBg={adapterType?.icon_bg || ""}
-            title={adapterType?.name || ""}
-            description={adapterType?.description}
-            responsiveIcon
-          />
+        <div className="space-y-6 pb-8">
+          {/* Compact header */}
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <button
+                type="button"
+                onClick={() => setView('list')}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                <span>{t('plugins:llm.back')}</span>
+              </button>
 
-          {/* Webhook Info Card */}
-          <Card className="mb-6">
-            <CardHeader>
-              <CardTitle>How Webhook Works</CardTitle>
-              <CardDescription>
-                Devices push data to your server via HTTP POST - no connection management needed
-              </CardDescription>
-            </CardHeader>
-            <CardContent className="space-y-6">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={loadData}
+              >
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                <span>{t('settings:connections.refresh')}</span>
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
+                <IconComponent className="h-4 w-4" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-foreground">
+                  {adapterType?.name}
+                </h3>
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {adapterType ? getAdapterDescription(adapterType) : ''}
+                </p>
+              </div>
+            </div>
+          </div>
+
+          {/* Section 1: Endpoint & Payload */}
+          <section>
+            <h3 className={settingsSectionTitle}>{t('settings:connections.endpointTitle')}</h3>
+            <p className="mb-3 -mt-1.5 text-xs text-muted-foreground">
+              {t('settings:connections.endpointDesc')}
+            </p>
+
+            <div className="rounded-xl border border-border bg-card p-5 space-y-5">
               {/* Webhook URL */}
-              <div className="space-y-2">
-                <Label>Webhook URL</Label>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-foreground">
+                  {t('settings:connections.webhookUrl')}
+                </Label>
                 <div className="flex gap-2 items-center">
                   <Input
                     readOnly
                     value={getWebhookUrl()}
-                    className="font-mono text-xs sm:text-sm min-w-0"
+                    className="font-mono text-xs min-w-0"
                   />
                   <Button
+                    type="button"
                     size="sm"
                     variant="outline"
                     onClick={copyWebhookUrl}
+                    aria-label={t('common:copy', { defaultValue: 'Copy' })}
                     className="shrink-0"
                   >
-                    {webhookUrlCopied ? <Check className="h-4 w-4" /> : <Copy className="h-4 w-4" />}
+                    {webhookUrlCopied ? <Check className="h-4 w-4 text-success" /> : <Copy className="h-4 w-4" />}
                   </Button>
                 </div>
                 <p className="text-xs text-muted-foreground">
-                  Replace <code className="bg-muted px-1 rounded">{'{device_id}'}</code> with your actual device ID
+                  {t('settings:connections.replaceDeviceIdHint', { placeholder: '{device_id}' })}
                 </p>
               </div>
 
-              {/* Request Format */}
-              <div className="space-y-2">
-                <Label>Request Format</Label>
-                <div className="rounded-lg p-3 sm:p-4 -mx-1 sm:mx-0">
-                  <pre className="text-xs sm:text-sm overflow-x-auto whitespace-pre">
+              {/* Request & Response Formats */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                <div className="space-y-1.5 min-w-0">
+                  <Label className="text-xs font-medium text-foreground">
+                    {t('settings:connections.requestFormat')}
+                  </Label>
+                  <div className="rounded-lg border border-border bg-muted p-3 overflow-x-auto">
+                    <pre className="font-mono text-xs leading-relaxed text-foreground whitespace-pre">
 {`POST ${getWebhookUrl()}
 
 {
@@ -645,85 +704,111 @@ export function UnifiedDeviceConnectionsTab() {
     "humidity": 65
   }
 }`}
-                  </pre>
+                    </pre>
+                  </div>
                 </div>
-              </div>
 
-              {/* Response Format */}
-              <div className="space-y-2">
-                <Label>Response Format</Label>
-                <div className="rounded-lg p-3 sm:p-4 -mx-1 sm:mx-0">
-                  <pre className="text-xs sm:text-sm overflow-x-auto whitespace-pre">
+                <div className="space-y-1.5 min-w-0">
+                  <Label className="text-xs font-medium text-foreground">
+                    {t('settings:connections.responseFormat')}
+                  </Label>
+                  <div className="rounded-lg border border-border bg-muted p-3 overflow-x-auto">
+                    <pre className="font-mono text-xs leading-relaxed text-foreground whitespace-pre">
 {`{
   "success": true,
   "device_id": "sensor01",
   "metrics_received": 2,
   "timestamp": 1234567890
 }`}
-                  </pre>
-                </div>
-              </div>
-
-              {/* Devices using webhook */}
-              <div className="space-y-2">
-                <Label>Devices Using Webhook ({getDeviceCount('webhook')})</Label>
-                {getDeviceCount('webhook') > 0 ? (
-                  <div className="space-y-2">
-                    {devices.filter((d: any) => d.adapter_type === 'webhook').map((device: any) => {
-                      const token = (device.config?.webhook_token || device.connection_config?.webhook_token) as string | undefined
-
-                      return (
-                        <div key={device.id} className="p-3 rounded border space-y-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="font-medium text-sm truncate">{device.name || device.id}</div>
-                              <div className="text-xs text-muted-foreground font-mono truncate">
-                                {getWebhookUrl().replace('{device_id}', device.id)}
-                              </div>
-                            </div>
-                            <Badge variant={device.online ? 'default' : 'secondary'}>
-                              {device.online ? 'Online' : 'Offline'}
-                            </Badge>
-                          </div>
-                          <WebhookTokenDisplay token={token} />
-                        </div>
-                      )
-                    })}
+                    </pre>
                   </div>
-                ) : (
-                  <p className="text-sm text-muted-foreground">No devices using webhook yet</p>
-                )}
+                </div>
               </div>
 
               {/* Authentication guide */}
-              <div className="space-y-2">
-                <Label>{t('devices:add.webhookAuthHeader')}</Label>
+              <div className="space-y-1.5">
+                <Label className="text-xs font-medium text-foreground">
+                  {t('devices:add.webhookAuthHeader')}
+                </Label>
                 <p className="text-xs text-muted-foreground">{t('devices:add.webhookAuthDesc')}</p>
-                <div className="rounded-lg p-3 sm:p-4 -mx-1 sm:mx-0 space-y-2">
-                  <div>
-                    <span className="text-xs font-medium">Authorization Header:</span>
-                    <pre className="text-xs font-mono">Authorization: Bearer {'<token>'}</pre>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 pt-1">
+                  <div className="rounded-lg border border-border bg-muted p-3 space-y-1 min-w-0">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t('settings:connections.authHeader')}
+                    </div>
+                    <pre className="font-mono text-xs text-foreground overflow-x-auto">
+                      Authorization: Bearer {'<token>'}
+                    </pre>
                   </div>
-                  <div>
-                    <span className="text-xs font-medium">Query Parameter:</span>
-                    <pre className="text-xs font-mono">?token={'<token>'}</pre>
+                  <div className="rounded-lg border border-border bg-muted p-3 space-y-1 min-w-0">
+                    <div className="text-[11px] font-medium text-muted-foreground">
+                      {t('settings:connections.queryParam')}
+                    </div>
+                    <pre className="font-mono text-xs text-foreground overflow-x-auto">
+                      ?token={'<token>'}
+                    </pre>
                   </div>
                 </div>
               </div>
-            </CardContent>
-          </Card>
-        </>
+            </div>
+          </section>
+
+          {/* Section 2: Devices Using Webhook */}
+          <section>
+            <h3 className={settingsSectionTitle}>
+              {t('settings:connections.devicesUsingWebhook', { count: webhookDevices.length })}
+            </h3>
+
+            <div className="rounded-xl border border-border bg-card divide-y divide-border">
+              {webhookDevices.length === 0 ? (
+                <div className="px-4 py-6 text-center text-xs text-muted-foreground">
+                  {t('settings:connections.noWebhookDevices')}
+                </div>
+              ) : (
+                webhookDevices.map((device: any) => {
+                  const token = (device.config?.webhook_token || device.connection_config?.webhook_token) as string | undefined
+                  return (
+                    <div key={device.id} className="px-4 py-3.5 sm:px-5 space-y-2.5">
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="text-sm font-medium text-foreground truncate">
+                            {device.name || device.id}
+                          </div>
+                          <div className="mt-0.5 text-xs text-muted-foreground font-mono truncate">
+                            {getWebhookUrl().replace('{device_id}', device.id)}
+                          </div>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              device.online ? 'bg-success' : 'bg-muted-foreground',
+                            )}
+                          />
+                          <span>
+                            {device.online
+                              ? t('settings:connections.online')
+                              : t('settings:connections.offline')}
+                          </span>
+                        </span>
+                      </div>
+                      <WebhookTokenDisplay token={token} />
+                    </div>
+                  )
+                })
+              )}
+            </div>
+          </section>
+        </div>
       )
     }
 
-    // Get instances for this type
+    // MQTT detail view
     let pluginInstances: PluginInstance[] = []
 
     if (selectedType.id === 'mqtt') {
-      // Unified MQTT: builtin + external brokers
       pluginInstances = []
 
-      // Add builtin broker
       if (mqttStatus?.connected || mqttStatus !== null) {
         pluginInstances.push({
           id: 'builtin',
@@ -742,95 +827,151 @@ export function UnifiedDeviceConnectionsTab() {
         })
       }
 
-      // Add external brokers
       pluginInstances.push(...externalBrokers.map(brokerToInstance))
     }
 
     const IconComponent = ICON_MAP[adapterType?.icon || 'Server'] || Server
 
     return (
-      <>
-        {/* Header with back button — sticky (see shared ListToolbar). */}
-        <ListToolbar
-          onBack={() => setView('list')}
-          backLabel={t('plugins:llm.back')}
-          icon={<IconComponent className="h-6 w-6" />}
-          iconBg={adapterType?.icon_bg || ""}
-          title={adapterType?.name || ""}
-          description={adapterType?.description}
-        />
+      <div className="space-y-6 pb-8">
+        {/* Compact navigation & identity header */}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setView('list')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{t('plugins:llm.back')}</span>
+            </button>
 
-        {/* Instance Cards */}
-        {pluginInstances.length === 0 ? (
-          <Card className="border-dashed">
-            <CardContent className="flex flex-col items-center justify-center py-12">
-              <div className={cn("flex items-center justify-center w-16 h-16 rounded-lg mb-4", adapterType?.icon_bg)}>
-                <IconComponent className="h-8 w-8" />
-              </div>
-              <h3 className="text-lg font-semibold mb-1">
-                {t('plugins:llm.noInstanceYet', { name: adapterType?.name })}
-              </h3>
-              <p className="text-sm text-muted-foreground mb-4">
-                {t('plugins:llm.configureToStart', { name: adapterType?.name })}
-              </p>
-              {selectedType.id === 'mqtt' && (
-                <Button onClick={() => {
-                  setEditingInstance(null)
-                  setConfigDialogOpen(true)
-                }}>
-                  <Server className="mr-2 h-4 w-4" />
-                  {t('devices:connections.addConnection')}
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={loadData}
+              >
+                <RefreshCw className="mr-1.5 h-3.5 w-3.5" />
+                <span>{t('settings:connections.refresh')}</span>
+              </Button>
+              {selectedType.can_add_multiple && (
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setEditingInstance(null)
+                    setConfigDialogOpen(true)
+                  }}
+                >
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  <span>{t('devices:connections.addConnection')}</span>
                 </Button>
               )}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-4 grid-cols-[minmax(0,1fr)] md:grid-cols-2">
-            {pluginInstances.map((instance) => {
-              const testResult = testResults[instance.id]
-              const isMqtt = instance.plugin_type === 'mqtt'
-              const isBuiltin = (instance as any).isBuiltin
+            </div>
+          </div>
 
-              return (
-                <Card
-                  key={instance.id}
-                  className={cn(
-                    "transition-all duration-normal hover:shadow-md",
-                    instance.running && "border-success"
-                  )}
-                >
-                  <CardHeader className="pb-3">
-                    <div className="flex items-start justify-between">
-                      <div className="flex-1 min-w-0">
-                        <div className="flex items-center gap-2 mb-1 min-w-0">
-                          <CardTitle className="text-base truncate min-w-0">{instance.name}</CardTitle>
+          <div className="flex items-center gap-3">
+            <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
+              <IconComponent className="h-4 w-4" />
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-base font-semibold text-foreground">
+                {adapterType?.name}
+              </h3>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {adapterType ? getAdapterDescription(adapterType) : ''}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Brokers List Section */}
+        <section>
+          <h3 className={settingsSectionTitle}>{t('settings:connections.brokersTitle')}</h3>
+          <p className="mb-3 -mt-1.5 text-xs text-muted-foreground">
+            {t('settings:connections.brokersDesc')}
+          </p>
+
+          <div className="rounded-xl border border-border bg-card divide-y divide-border">
+            {pluginInstances.length === 0 ? (
+              <div className="py-10 px-4">
+                {selectedType.id === 'mqtt' ? (
+                  <EmptyState
+                    icon="device"
+                    title={t('plugins:llm.noInstanceYet', { name: adapterType?.name })}
+                    description={t('plugins:llm.configureToStart', { name: adapterType?.name })}
+                    action={{
+                      label: t('devices:connections.addConnection'),
+                      icon: <Plus className="h-4 w-4" />,
+                      onClick: () => {
+                        setEditingInstance(null)
+                        setConfigDialogOpen(true)
+                      },
+                    }}
+                  />
+                ) : (
+                  <EmptyState
+                    title={t('plugins:llm.noInstanceYet', { name: adapterType?.name })}
+                    description={t('plugins:llm.configureToStart', { name: adapterType?.name })}
+                  />
+                )}
+              </div>
+            ) : (
+              pluginInstances.map((instance) => {
+                const testResult = testResults[instance.id]
+                const isMqtt = instance.plugin_type === 'mqtt'
+                const isBuiltin = (instance as any).isBuiltin
+                const statusLabel = instance.running
+                  ? t('plugins:llm.running')
+                  : instance.enabled
+                    ? t('plugins:enabled')
+                    : t('settings:connections.offline')
+
+                return (
+                  <div key={instance.id} className="px-4 py-3.5 sm:px-5 space-y-2.5">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="min-w-0 flex-1">
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {instance.name}
+                          </span>
                           {isBuiltin && (
-                            <Badge variant="outline" className="text-xs shrink-0">{t('devices:onboarding.builtin')}</Badge>
+                            <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground shrink-0">
+                              {t('devices:onboarding.builtin')}
+                            </span>
                           )}
-                          {instance.running && (
-                            <Badge variant="default" className="text-xs shrink-0">{t('plugins:llm.running')}</Badge>
-                          )}
-                          {instance.enabled && !instance.running && (
-                            <Badge variant="outline" className="text-xs shrink-0">{t('plugins:enabled')}</Badge>
-                          )}
+                          <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-foreground">
+                            <span
+                              className={cn(
+                                'h-1.5 w-1.5 rounded-full',
+                                instance.running ? 'bg-success' : 'bg-muted-foreground',
+                              )}
+                            />
+                            <span>{statusLabel}</span>
+                          </span>
                         </div>
-                        <CardDescription className="font-mono text-xs truncate">
+                        <div className="mt-1 font-mono text-xs text-muted-foreground truncate">
                           {isMqtt && isBuiltin
                             ? `${mqttStatus?.server_ip || 'localhost'}:${mqttStatus?.listen_port || 1883}`
                             : `${instance.config?.broker}:${instance.config?.port}`}
-                        </CardDescription>
+                        </div>
                       </div>
-                      <div className="flex items-center gap-1 shrink-0 ml-2">
+
+                      <div className="flex items-center gap-1 shrink-0">
                         {isMqtt && isBuiltin && (
                           <Button
+                            type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 sm:h-8 sm:w-8"
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8"
                             onClick={(e) => {
                               e.stopPropagation()
                               setBrokerConfigDialogOpen(true)
                             }}
                             aria-label={t('settings:broker.settings')}
+                            title={t('settings:broker.settings')}
                           >
                             <Settings className="h-4 w-4" />
                           </Button>
@@ -838,9 +979,10 @@ export function UnifiedDeviceConnectionsTab() {
                         {isMqtt && !isBuiltin && (
                           <>
                             <Button
+                              type="button"
                               variant="ghost"
-                              size="sm"
-                              className="h-8 w-8 p-0 sm:h-8 sm:w-8"
+                              size="icon"
+                              className="h-8 w-8 sm:h-8 sm:w-8"
                               disabled={testingId === instance.id}
                               onClick={async () => {
                                 setTestingId(instance.id)
@@ -854,6 +996,7 @@ export function UnifiedDeviceConnectionsTab() {
                                   setTestingId(null)
                                 }
                               }}
+                              aria-label={t('plugins:testConnection')}
                               title={t('plugins:testConnection')}
                             >
                               {testingId === instance.id ? (
@@ -863,13 +1006,15 @@ export function UnifiedDeviceConnectionsTab() {
                               )}
                             </Button>
                             <Button
+                              type="button"
                               variant="ghost"
-                              size="sm"
-                              className="h-8 w-8 p-0 sm:h-8 sm:w-8"
+                              size="icon"
+                              className="h-8 w-8 sm:h-8 sm:w-8"
                               onClick={() => {
                                 setEditingInstance(instance)
                                 setConfigDialogOpen(true)
                               }}
+                              aria-label={t('plugins:edit')}
                               title={t('plugins:edit')}
                             >
                               <Edit className="h-4 w-4" />
@@ -878,13 +1023,12 @@ export function UnifiedDeviceConnectionsTab() {
                         )}
                         {!isBuiltin && (
                           <Button
+                            type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 text-error hover:text-error sm:h-8 sm:w-8"
-                            onClick={() => {
-                              setEditingInstance(instance)
-                              handleDelete(instance.id)
-                            }}
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8 text-error hover:bg-error-light hover:text-error"
+                            onClick={() => handleDelete(instance.id, instance)}
+                            aria-label={t('plugins:delete')}
                             title={t('plugins:delete')}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -892,45 +1036,30 @@ export function UnifiedDeviceConnectionsTab() {
                         )}
                       </div>
                     </div>
-                  </CardHeader>
 
-                  <CardContent className="pb-3">
-                    <div className="space-y-2 text-sm">
-                      {testResult && (
-                        <div className={cn(
-                          "text-xs p-2 rounded",
+                    {testResult && (
+                      <div
+                        className={cn(
+                          'rounded-lg border px-3 py-2 text-xs break-words',
                           testResult.success
-                            ? "bg-success-light text-success dark:bg-success-light dark:text-success"
-                            : "bg-error-light text-error"
-                        )}>
-                          {testResult.message}
-                        </div>
-                      )}
-                      {instance.status?.error && (
-                        <div className="text-xs text-error">
-                          {instance.status.error}
-                        </div>
-                      )}
-                    </div>
-                  </CardContent>
-                </Card>
-              )
-            })}
+                            ? 'border-border bg-muted text-foreground'
+                            : 'border-error-light bg-error-light text-error',
+                        )}
+                      >
+                        {testResult.message}
+                      </div>
+                    )}
+                    {instance.status?.error && (
+                      <div className="rounded-lg border border-error-light bg-error-light px-3 py-2 text-xs text-error break-words">
+                        {instance.status.error}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
           </div>
-        )}
-
-        {/* Add Instance Button */}
-        {selectedType.can_add_multiple && (
-          <div className="mt-4">
-            <Button onClick={() => {
-              setEditingInstance(null)
-              setConfigDialogOpen(true)
-            }}>
-              <Server className="mr-2 h-4 w-4" />
-              {t('devices:connections.addConnection')}
-            </Button>
-          </div>
-        )}
+        </section>
 
         {/* Unified Config Dialog */}
         <UniversalPluginConfigDialog
@@ -972,7 +1101,7 @@ export function UnifiedDeviceConnectionsTab() {
               <AlertDialogDescription>
                 {t('plugins:deleteConfirmDesc', {
                   defaultValue: 'Are you sure you want to delete "{{name}}"? This action cannot be undone.',
-                  name: instanceToDelete?.name || ''
+                  name: instanceToDelete?.name || '',
                 })}
               </AlertDialogDescription>
             </AlertDialogHeader>
@@ -1007,7 +1136,7 @@ export function UnifiedDeviceConnectionsTab() {
             </AlertDialogFooter>
           </AlertDialogContent>
         </AlertDialog>
-      </>
+      </div>
     )
   }
 

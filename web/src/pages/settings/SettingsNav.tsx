@@ -8,6 +8,7 @@ import {
   Globe,
   Info,
   Plug,
+  Puzzle,
   Search,
   Send,
   Server,
@@ -96,6 +97,12 @@ export function getSettingsNavGroups(
               },
             ]
           : []),
+        {
+          value: "extensions",
+          label: t("common:nav.extensions"),
+          subtitle: t("settings:navExtensionsDesc"),
+          icon: <Puzzle className="h-4 w-4" />,
+        },
       ],
     },
     {
@@ -165,7 +172,7 @@ export function SettingsNav({
   onSectionChange,
   onBack,
 }: SettingsNavProps) {
-  const { t } = useTranslation(["common", "settings", "devices", "agents", "instances"])
+  const { t } = useTranslation(["common", "settings", "extensions", "devices", "agents", "instances"])
   const [query, setQuery] = useState("")
   const searchInputRef = useRef<HTMLInputElement>(null)
 
@@ -265,6 +272,12 @@ export function SettingsNav({
         sectionLabel: t("settings:webSearchTitle"),
         label: t("settings:webSearchTitle"),
         keywords: "web search bocha tavily brave searxng 联网搜索 引擎 密钥",
+      },
+      {
+        section: "extensions",
+        sectionLabel: t("common:nav.extensions"),
+        label: t("common:nav.extensions"),
+        keywords: "extensions plugins marketplace upload nep reload 扩展 插件 市场 安装",
       },
       {
         section: "connections",

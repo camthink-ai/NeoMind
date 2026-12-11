@@ -95,6 +95,18 @@ function formatContextTokens(tokens: number): string {
   return `${tokens.toLocaleString()} tokens`
 }
 
+function formatSamplingDecimal(value: unknown, fallback: string): string {
+  const num = typeof value === 'number' ? value : Number.parseFloat(String(value ?? ''))
+  if (!Number.isFinite(num)) return fallback
+  return String(Math.round(num * 100) / 100)
+}
+
+function formatSamplingInt(value: unknown, fallback: string): string {
+  const num = typeof value === 'number' ? value : Number.parseInt(String(value ?? ''), 10)
+  if (!Number.isFinite(num)) return fallback
+  return String(Math.round(num))
+}
+
 function parseFiniteOr(
   raw: string,
   fallback: number,
@@ -302,9 +314,9 @@ export function LocalLlmConfigDialog({
       setEndpoint(ep)
       setSelectedModel(savedModel)
       setApiKey(savedKey)
-      setTemperature(String(typeof cfg.temperature === 'number' ? cfg.temperature : 0.7))
-      setTopP(String(typeof cfg.top_p === 'number' ? cfg.top_p : 0.9))
-      setTopK(String(typeof cfg.top_k === 'number' ? cfg.top_k : 20))
+      setTemperature(formatSamplingDecimal(cfg.temperature, '0.7'))
+      setTopP(formatSamplingDecimal(cfg.top_p, '0.9'))
+      setTopK(formatSamplingInt(cfg.top_k, '20'))
       setLlamacppServerInfo(null)
       setLlamacppProbeFailed(false)
       setOllamaConnected(null)
@@ -646,9 +658,12 @@ export function LocalLlmConfigDialog({
 
   const IconComp = isOllama ? Server : Cpu
 
+  const tempPreview = formatSamplingDecimal(temperature, '0.7')
+  const topPPreview = formatSamplingDecimal(topP, '0.9')
+  const topKPreview = formatSamplingInt(topK, '20')
   const samplingSummary = isOllama
-    ? `temp ${temperature || '0.7'} · top-p ${topP || '0.9'} · k ${topK || '20'}`
-    : `${apiKey.trim() ? t('plugins:llm.localApiKeySet', { defaultValue: 'Key set' }) : t('plugins:llm.localNoApiKey', { defaultValue: 'No key' })} · temp ${temperature || '0.7'} · top-p ${topP || '0.9'}`
+    ? `temp ${tempPreview} · top-p ${topPPreview} · k ${topKPreview}`
+    : `${apiKey.trim() ? t('plugins:llm.localApiKeySet', { defaultValue: 'Key set' }) : t('plugins:llm.localNoApiKey', { defaultValue: 'No key' })} · temp ${tempPreview} · top-p ${topPPreview}`
 
   const llamaModelName =
     (llamacppServerInfo?.status === 'ok' ? llamacppServerInfo.server.model_name : undefined) ||
@@ -956,13 +971,13 @@ export function LocalLlmConfigDialog({
             type="button"
             aria-expanded={advancedOpen}
             onClick={() => setAdvancedOpen((prev) => !prev)}
-            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted-30"
+            className="flex w-full items-center justify-between gap-3 px-3 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted-30"
           >
-            <span className="flex items-center gap-1.5">
+            <span className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
               {advancedOpen ? (
-                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+                <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               ) : (
-                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
               )}
               <span>
                 {isOllama
@@ -970,7 +985,10 @@ export function LocalLlmConfigDialog({
                   : t('plugins:llm.cloudAdvanced', { defaultValue: 'Advanced' })}
               </span>
             </span>
-            <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+            <span
+              title={samplingSummary}
+              className="min-w-0 max-w-[60%] truncate rounded-md border border-border bg-muted px-2 py-0.5 font-mono text-[11px] font-normal tabular-nums text-muted-foreground"
+            >
               {samplingSummary}
             </span>
           </button>

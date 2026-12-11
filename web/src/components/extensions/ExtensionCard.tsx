@@ -71,6 +71,15 @@ export function ExtensionCard({
       : t('crashedTooltip', { defaultValue: 'Stopped after repeated crashes' })
     : undefined
 
+  const dotColor =
+    hasError || hasCrashed
+      ? "bg-error"
+      : hasWarning
+        ? "bg-warning"
+        : isFailed
+          ? "bg-muted-foreground"
+          : "bg-success"
+
   return (
     <Card
       role="button"
@@ -78,50 +87,47 @@ export function ExtensionCard({
       onClick={() => onDetails?.()}
       onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onDetails?.() } }}
       className={cn(
-        "group h-full overflow-hidden flex flex-col cursor-pointer rounded-2xl border bg-card shadow-none active:scale-[0.99] md:rounded-xl md:shadow-sm",
-        "md:transition-all md:duration-fast md:ease-out md:hover:border-[var(--border-hover)] md:hover:shadow-md",
+        "group flex h-full cursor-pointer flex-col overflow-hidden rounded-xl border border-border bg-card shadow-none transition-colors hover:bg-muted-30",
         "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2",
       )}
     >
-      <CardContent className="flex flex-1 flex-col px-4 py-3.5 md:p-4">
-        {/* Header: status-tinted icon + name + state + actions.
-            On mobile the icon tile is hidden, so the state pill next to the
-            name is the only status indicator — keep both signals. */}
-        <div className="flex min-w-0 items-start justify-between gap-2 md:mb-3">
+      <CardContent className="flex flex-1 flex-col p-4">
+        <div className="flex min-w-0 items-start justify-between gap-2">
           <div className="flex min-w-0 flex-1 items-center gap-3">
-            {/* Monochrome icon tile with status corner dot (unified across entity cards) */}
-            <div className="relative hidden w-10 h-10 rounded-lg border border-border bg-muted-30 text-foreground items-center justify-center shrink-0 transition-colors md:flex">
+            <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
               <CategoryIcon className="h-4 w-4" strokeWidth={1.75} />
-              {/* Status indicator dot (aligned with AgentCard) */}
-              <div className={cn(
-                "absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full ring-2 ring-card",
-                hasError || hasCrashed ? "bg-error" : hasWarning ? "bg-warning" : isFailed ? "bg-muted-foreground" : "bg-success"
-              )} />
             </div>
-            <div className="min-w-0">
+            <div className="min-w-0 flex-1">
               <div className="flex items-center gap-2">
-                <h3 className="font-semibold text-sm truncate" title={extension.name}>{extension.name}</h3>
-                <span className={cn(
-                  textNano, "shrink-0 rounded-full px-1.5 py-0.5",
-                  hasError || hasCrashed ? "bg-error-light text-error" :
-                  hasWarning ? "bg-warning-light text-warning" :
-                  isFailed ? "bg-muted-30 text-muted-foreground" :
-                  "bg-success-light text-success"
-                )} title={crashTitle}>
+                <h3 className="truncate text-sm font-medium text-foreground" title={extension.name}>
+                  {extension.name}
+                </h3>
+                <span
+                  className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground"
+                  title={crashTitle}
+                >
+                  <span className={cn("h-1.5 w-1.5 rounded-full", dotColor)} />
                   {displayState}
                 </span>
               </div>
-              <div className="flex items-center gap-2 mt-0.5">
-                <span className={cn(textMini, "text-muted-foreground font-mono truncate max-w-[160px]")} title={extension.id}>{extension.id}</span>
+              <div className="mt-0.5 flex items-center gap-2">
+                <span className={cn(textMini, "max-w-[180px] truncate font-mono text-muted-foreground")} title={extension.id}>
+                  {extension.id}
+                </span>
                 {extension.version && (
-                  <span className={cn(textNano, "text-muted-foreground shrink-0")}>v{extension.version}</span>
+                  <span className={cn(textNano, "shrink-0 text-muted-foreground")}>v{extension.version}</span>
                 )}
               </div>
             </div>
           </div>
           <DropdownMenu>
             <DropdownMenuTrigger asChild onClick={(e) => e.stopPropagation()}>
-              <Button variant="ghost" size="icon-sm" className="shrink-0" aria-label={t('card.moreActions', { defaultValue: 'More actions' })}>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                className="h-7 w-7 shrink-0 text-muted-foreground hover:text-foreground"
+                aria-label={t('card.moreActions', { defaultValue: 'More actions' })}
+              >
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -138,9 +144,8 @@ export function ExtensionCard({
           </DropdownMenu>
         </div>
 
-        {/* Description / Error summary — share one fixed two-line slot (min-h-10)
-            so error cards keep identical height to healthy cards in the grid. */}
-        <div className="mb-3 hidden min-h-10 md:block">
+        {/* Description / Error summary — two-line slot keeps grid card heights consistent. */}
+        <div className="mt-3 min-h-[2.25rem]">
           {hasError && extension.last_error ? (
             <p className="line-clamp-2 break-words text-xs leading-relaxed text-error">
               {extension.last_error}
@@ -151,42 +156,37 @@ export function ExtensionCard({
             </p>
           ) : null}
         </div>
-
-        {/* Footer: capabilities + (optional) AI-tools-off badge + author.
-            Single line, stable height whether tools are on or off. */}
-        <div className="mt-auto hidden items-center gap-2 pt-2 md:flex">
-          {extension.commands?.length > 0 && (
-            <span className={cn(textMini, "text-muted-foreground flex items-center gap-1 shrink-0")}>
-              <Terminal className="h-3 w-3" />
-              {extension.commands.length} {t('commandsLabel', { defaultValue: 'commands' })}
-            </span>
-          )}
-          {extension.metrics?.length > 0 && (
-            <span className={cn(textMini, "text-muted-foreground flex items-center gap-1 shrink-0")}>
-              <Database className="h-3 w-3" />
-              {extension.metrics.length} {t('metricsLabel', { defaultValue: 'metrics' })}
-            </span>
-          )}
-          {!toolsEnabled && (
-            <span
-              className={cn(
-                textNano,
-                "flex items-center gap-1 px-1.5 py-0.5 rounded-full shrink-0",
-                "bg-warning-light text-warning",
-              )}
-              title={t('card.aiToolsOff', { defaultValue: 'Hidden from agent' })}
-            >
-              <EyeOff className="h-3 w-3" />
-              {t('card.aiToolsOffShort', { defaultValue: 'AI off' })}
-            </span>
-          )}
-          {extension.author && (
-            <span className={cn(textNano, "text-muted-foreground truncate ml-auto")} title={extension.author}>
-              {t('card.byAuthor', { author: extension.author })}
-            </span>
-          )}
-        </div>
       </CardContent>
+
+      {/* Footer: capabilities + (optional) AI-tools-off badge + author */}
+      <div className="flex h-11 shrink-0 items-center gap-2.5 border-t border-border px-4">
+        {extension.commands?.length > 0 && (
+          <span className={cn(textMini, "flex shrink-0 items-center gap-1 text-muted-foreground")}>
+            <Terminal className="h-3 w-3" />
+            {extension.commands.length} {t('commandsLabel', { defaultValue: 'commands' })}
+          </span>
+        )}
+        {extension.metrics?.length > 0 && (
+          <span className={cn(textMini, "flex shrink-0 items-center gap-1 text-muted-foreground")}>
+            <Database className="h-3 w-3" />
+            {extension.metrics.length} {t('metricsLabel', { defaultValue: 'metrics' })}
+          </span>
+        )}
+        {!toolsEnabled && (
+          <span
+            className="inline-flex shrink-0 items-center gap-1 rounded-md border border-border bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+            title={t('card.aiToolsOff', { defaultValue: 'Hidden from agent' })}
+          >
+            <EyeOff className="h-3 w-3" />
+            {t('card.aiToolsOffShort', { defaultValue: 'AI off' })}
+          </span>
+        )}
+        {extension.author && (
+          <span className="ml-auto truncate text-[11px] text-muted-foreground" title={extension.author}>
+            {t('card.byAuthor', { author: extension.author })}
+          </span>
+        )}
+      </div>
     </Card>
   )
 }

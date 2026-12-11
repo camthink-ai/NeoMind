@@ -1,5 +1,5 @@
 /// Smoke tests for the AppSidebar rail — the app's primary navigation.
-/// Guards the chrome contract: 8 named nav buttons, aria-current on the
+/// Guards the chrome contract: 7 named nav buttons, aria-current on the
 /// active route, fixed rail surface.
 import { describe, it, expect } from 'vitest'
 import { render, screen } from '@testing-library/react'
@@ -19,12 +19,13 @@ function renderSidebar(path = '/devices') {
 }
 
 describe('AppSidebar', () => {
-  it('renders all 8 nav items as labeled buttons', () => {
+  it('renders all 7 core nav items as labeled buttons (extensions moved to Settings)', () => {
     renderSidebar()
     for (const label of ['nav.dashboard', 'nav.agents', 'nav.devices', 'nav.visual-dashboard',
-                         'nav.automation', 'nav.data', 'nav.messages', 'nav.extensions']) {
+                         'nav.automation', 'nav.data', 'nav.messages']) {
       expect(screen.getByRole('button', { name: label })).toBeInTheDocument()
     }
+    expect(screen.queryByRole('button', { name: 'nav.extensions' })).not.toBeInTheDocument()
   })
 
   it('marks the active route with aria-current="page" (only one)', () => {

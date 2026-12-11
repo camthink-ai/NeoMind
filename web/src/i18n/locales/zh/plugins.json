@@ -32,6 +32,8 @@
     "effortMedium": "中",
     "effortHigh": "高",
     "back": "返回",
+    "manage": "管理",
+    "refresh": "刷新",
     "running": "运行中",
     "notConfigured": "未配置",
     "configured": "已配置",

@@ -15,6 +15,7 @@ import { useDataChangeEvents } from "@/hooks/useDataChangeEvents"
 import { Toaster } from "@/components/ui/toaster"
 import { Confirmer } from "@/components/ui/confirmer"
 import { tokenManager, getApiBase, isTauriEnv, setApiBase, getApiKey } from "@/lib/api"
+import { installTauriExternalLinkHandler } from "@/lib/externalLink"
 import { releaseActiveBleSession } from "@/lib/ct-prov"
 import { prefetchServerUrl } from "@/lib/server-url"
 import { StartupLoading } from "@/components/StartupLoading"
@@ -53,7 +54,6 @@ const DevicesPage = lazy(() => import('@/pages/devices').then(m => ({ default: m
 const AutomationPage = lazy(() => import('@/pages/automation').then(m => ({ default: m.AutomationPage })))
 const AgentsPage = lazy(() => import('@/pages/agents').then(m => ({ default: m.AgentsPage })))
 const MessagesPage = lazy(() => import('@/pages/messages').then(m => ({ default: m.default })))
-const ExtensionsPage = lazy(() => import('@/pages/extensions').then(m => ({ default: m.ExtensionsPage })))
 const SystemPage = lazy(() => import('@/pages/SystemPage'))
 const SharedDashboardPage = lazy(() => import('@/pages/share/SharedDashboard'))
 const NotFound = lazy(() => import('@/pages/NotFound'))
@@ -119,6 +119,14 @@ function SettingsRoute() {
   const openSettings = useStore((state) => state.openSettings)
   useEffect(() => {
     openSettings()
+  }, [openSettings])
+  return <Navigate to="/" replace />
+}
+
+function ExtensionsRoute() {
+  const openSettings = useStore((state) => state.openSettings)
+  useEffect(() => {
+    openSettings("extensions")
   }, [openSettings])
   return <Navigate to="/" replace />
 }
@@ -344,6 +352,10 @@ function App() {
   // WebSocket connection state, used for the fallback error overlay (web build
   // or a missed Tauri event).
   const [wsConnectionState, setWsConnectionState] = useState<ConnectionState>({ status: 'disconnected' })
+
+  useEffect(() => {
+    return installTauriExternalLinkHandler()
+  }, [])
 
   // Surface a backend startup failure (port conflict, crash at startup) as a
   // clear error page instead of letting the user stare at endless
@@ -680,8 +692,8 @@ function App() {
                       <Route path="/messages" element={<MessagesPage />} />
                       <Route path="/messages/channels" element={<MessagesPage />} />
                       <Route path="/messages/im" element={<Navigate to="/messages" replace />} />
-                      {/* Extensions */}
-                      <Route path="/extensions" element={<ExtensionsPage />} />
+                      {/* Extensions (now lives in SettingsDialog -> extensions) */}
+                      <Route path="/extensions" element={<ExtensionsRoute />} />
                       <Route path="/plugins" element={<Navigate to="/extensions" replace />} />
                       {/* System container page (mobile primary nav target) */}
                       <Route path="/system" element={<SystemPage />} />

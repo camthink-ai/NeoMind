@@ -40,7 +40,6 @@ export const navItems: NavItem[] = [
   { id: "automation", path: "/automation", icon: Workflow, labelKey: "nav.automation" },
   { id: "data", path: "/data", icon: Database, labelKey: "nav.data" },
   { id: "messages", path: "/messages", icon: Bell, labelKey: "nav.messages" },
-  { id: "extensions", path: "/extensions", icon: Puzzle, labelKey: "nav.extensions" },
 ]
 
 /** Active-route check, shared by sidebar and any nav surface */

@@ -4,28 +4,26 @@ import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { confirm } from '@/hooks/use-confirm'
 import { toast } from '@/hooks/use-toast'
 import {
+  ArrowLeft,
+  ChevronRight,
+  Plus,
+  RefreshCw,
   Server,
   Loader2,
   TestTube,
   Edit,
   Trash2,
   Eye,
-  Wrench,
-  Brain,
   Download,
-  
   Zap,
   Cpu,
   BrainCircuit,
   Cloud,
-  
   Settings2,
   AlertTriangle,
   Play,
   Power,
 } from 'lucide-react'
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Input } from '@/components/ui/input'
@@ -33,10 +31,11 @@ import { Progress } from '@/components/ui/progress'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { RuntimeUpgradeDialog } from '@/components/llm/RuntimeUpgradeDialog'
 import { FormField } from '@/components/ui/field'
-import { EmptyState, LoadingState, ListToolbar } from '@/components/shared'
+import { EmptyState, LoadingState } from '@/components/shared'
 import { cn } from '@/lib/utils'
 import { api, fetchAPI } from '@/lib/api'
 import { useStore } from '@/store'
+import { settingsSectionTitle } from '@/pages/settings/SettingsRow'
 import { UniversalPluginConfigDialog, API_KEY_MASK, type PluginInstance, type UnifiedPluginType } from '@/components/plugins/UniversalPluginConfigDialog'
 import { BuiltinModelWizard } from '@/components/llm/BuiltinModelWizard'
 import { CloudAiAddDialog, type CloudAiEditTarget } from '@/components/llm/CloudAiAddDialog'
@@ -55,6 +54,15 @@ import type {
 
 type View = 'list' | 'detail'
 
+function formatCompactContext(tokens?: number | null): string | null {
+  if (!tokens || tokens <= 0) return null
+  if (tokens >= 1_000_000) {
+    return `${(tokens / 1_000_000).toFixed(tokens % 1_000_000 === 0 ? 0 : 1)}M`
+  }
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
+  return String(tokens)
+}
+
 /** The Cloud AI card's pseudo-type — one card, two protocol paths; the
  *  add/edit dialogs use the concrete protocol type, never this schema. */
 function cloudAiCardType(t: (k: string) => string): UnifiedPluginType {
@@ -63,8 +71,8 @@ function cloudAiCardType(t: (k: string) => string): UnifiedPluginType {
     type: 'llm_backend',
     name: t('plugins:llm.protocol.cloudai.name'),
     description: t('plugins:llm.protocol.cloudai.desc'),
-    icon: <Cloud className="h-6 w-6" />,
-    color: 'bg-muted-30 border border-border text-foreground',
+    icon: <Cloud className="h-4 w-4" strokeWidth={1.75} />,
+    color: 'border border-border bg-muted text-muted-foreground',
     config_schema: { type: 'object', properties: {} },
     can_add_multiple: true,
     builtin: false,
@@ -83,54 +91,54 @@ interface UnifiedLLMBackendsTabProps {
 }
 
 // LLM Provider icon and color config (names are internationalized via getLlmProviderInfo)
-const NEUTRAL_PROVIDER_ICON_BG = 'bg-muted-30 border border-border text-foreground'
+const NEUTRAL_PROVIDER_ICON_BG = 'border border-border bg-muted text-muted-foreground'
 
 const LLM_PROVIDER_CONFIG: Record<string, {
   icon: React.ReactNode
   iconBg: string
 }> = {
   ollama: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   openai: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   anthropic: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   google: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   xai: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   qwen: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   deepseek: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   glm: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   minimax: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   llamacpp: {
-    icon: <Server className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Server className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
   cloudai: {
-    icon: <Cloud className="h-5 w-5" strokeWidth={1.75} />,
+    icon: <Cloud className="h-4 w-4" strokeWidth={1.75} />,
     iconBg: NEUTRAL_PROVIDER_ICON_BG,
   },
 }
@@ -184,7 +192,7 @@ function getBuiltinStatusInfo(
     case 'not_configured':
       return {
         text: t('plugins:llm.builtinNotDownloaded'),
-        pillClass: 'bg-muted text-muted-foreground',
+        pillClass: 'border border-border bg-muted text-muted-foreground',
         percent: null,
       }
     case 'downloading': {
@@ -197,7 +205,7 @@ function getBuiltinStatusInfo(
           percent != null
             ? t('plugins:llm.builtinDownloading', { percent })
             : t('plugins:llm.builtinDownloadingNoProgress'),
-        pillClass: 'bg-info-light text-info',
+        pillClass: 'border border-border bg-muted text-foreground',
         percent,
       }
     }
@@ -346,6 +354,8 @@ export function UnifiedLLMBackendsTab({
   const [configDialogOpen, setConfigDialogOpen] = useState(false)
   const [editingInstance, setEditingInstance] = useState<PluginInstance | null>(null)
   const [testResults, setTestResults] = useState<Record<string, { success: boolean; message: string }>>({})
+  const [testingId, setTestingId] = useState<string | null>(null)
+  const [refreshing, setRefreshing] = useState(false)
 
   // Built-in LLM card state (polled from /api/builtin-llm/status)
   const [builtinStatus, setBuiltinStatus] = useState<BuiltinLlmStatus | null>(null)
@@ -642,18 +652,32 @@ export function UnifiedLLMBackendsTab({
     }
   }
 
+  const refreshDetail = async () => {
+    setRefreshing(true)
+    try {
+      await loadData(true)
+    } finally {
+      setRefreshing(false)
+    }
+  }
+
   // Handle test connection
   const handleTest = async (id: string): Promise<{ success: boolean; message?: string; error?: string; latency_ms?: number }> => {
-    const result = await onTestBackend(id)
-    const message = result.success
-      ? `${t('plugins:llm.latency')}: ${result.latency_ms?.toFixed(0) || '0'}ms`
-      : (result.error || 'Failed')
+    setTestingId(id)
+    try {
+      const result = await onTestBackend(id)
+      const message = result.success
+        ? `${t('plugins:llm.latency')}: ${result.latency_ms?.toFixed(0) || '0'}ms`
+        : (result.error || 'Failed')
 
-    setTestResults(prev => ({
-      ...prev,
-      [id]: { success: result.success, message },
-    }))
-    return result
+      setTestResults(prev => ({
+        ...prev,
+        [id]: { success: result.success, message },
+      }))
+      return result
+    } finally {
+      setTestingId(prev => (prev === id ? null : prev))
+    }
   }
 
   if (loading) {
@@ -693,12 +717,11 @@ export function UnifiedLLMBackendsTab({
         : null
     const builtinInfo = builtinStatus ? getBuiltinStatusInfo(builtinStatus, t) : null
     const builtinCard = builtinStatus && builtinInfo ? (
-      <Card className="mb-4 rounded-xl border border-border transition-colors">
-        <CardContent className="p-4 space-y-3">
+      <div className="mb-4 rounded-xl border border-border bg-card p-4 space-y-3">
           {/* ── Top Row: Identity + Primary Actions (eliminates heavy bottom toolbar) */}
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
             <div className="flex min-w-0 items-center gap-3">
-              <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border border-border bg-muted-30 text-foreground">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
                 <BrainCircuit className="h-4 w-4" strokeWidth={1.75} />
               </div>
               <div className="min-w-0">
@@ -707,16 +730,7 @@ export function UnifiedLLMBackendsTab({
                     {installedModelName ?? t('plugins:llm.builtinTitle')}
                   </h3>
                   {builtinStatus.installed && builtinStatus.server_state !== 'downloading' ? (
-                    <span
-                      className={cn(
-                        'inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium',
-                        builtinStatus.server_state === 'running'
-                          ? 'bg-success-light text-success'
-                          : builtinStatus.deliberately_stopped
-                            ? 'bg-warning-light text-warning'
-                            : 'bg-muted-30 text-muted-foreground',
-                      )}
-                    >
+                    <span className="inline-flex shrink-0 items-center gap-1.5 rounded border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-foreground">
                       <span
                         className={cn(
                           'h-1.5 w-1.5 rounded-full',
@@ -727,16 +741,18 @@ export function UnifiedLLMBackendsTab({
                               : 'bg-muted-foreground',
                         )}
                       />
-                      {builtinStatus.server_state === 'running'
-                        ? (builtinIsActive ? t('plugins:llm.active') : t('plugins:llm.companionRunning'))
-                        : builtinStatus.deliberately_stopped
-                          ? t('plugins:llm.builtinStopped')
-                          : t('plugins:llm.companionStopped')}
+                      <span>
+                        {builtinStatus.server_state === 'running'
+                          ? (builtinIsActive ? t('plugins:llm.active') : t('plugins:llm.companionRunning'))
+                          : builtinStatus.deliberately_stopped
+                            ? t('plugins:llm.builtinStopped')
+                            : t('plugins:llm.companionStopped')}
+                      </span>
                     </span>
                   ) : (
                     <span
                       className={cn(
-                        'inline-flex h-5 shrink-0 items-center gap-1 rounded-full px-2 text-[11px] font-medium',
+                        'inline-flex h-5 shrink-0 items-center gap-1 rounded px-2 text-[11px] font-medium',
                         builtinInfo.pillClass,
                       )}
                     >
@@ -964,8 +980,7 @@ export function UnifiedLLMBackendsTab({
               )}
             </div>
           )}
-        </CardContent>
-      </Card>
+      </div>
     ) : null
 
     // Runtime upgrade dialog (opened from the runtime row / its badge).
@@ -1060,42 +1075,40 @@ export function UnifiedLLMBackendsTab({
             to avoid surprising the user. Gated on builtinStatus being present
             so servers without the /api/builtin-llm endpoints never show it. */}
         {isAdmin && instances.length === 0 && builtinStatus && !builtinStatus.installed && (
-          <Card className="mb-4 border-primary">
-            <CardContent className="p-5">
-              <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
-                <div className="flex items-center justify-center h-12 w-12 rounded-xl shrink-0 bg-primary-light text-primary">
-                  <Cpu className="h-6 w-6" />
-                </div>
-                <div className="min-w-0 flex-1">
-                  <h3 className="text-base font-semibold text-foreground">
-                    {t('plugins:llm.firstRunBannerTitle')}
-                  </h3>
-                  <p className="mt-1 text-sm text-muted-foreground leading-relaxed">
-                    {t('plugins:llm.firstRunBannerDesc')}
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <Button onClick={() => {
-                    setWizardStartInPicker(false)
-                    setWizardOpen(true)
-                  }}>
-                    <Download className="mr-2 h-4 w-4" />
-                    {t('plugins:llm.emptyStateDownloadBuiltin')}
-                  </Button>
-                  <Button variant="secondary" onClick={handleAddOwnBackend}>
-                    <Server className="mr-2 h-4 w-4" />
-                    {t('plugins:llm.emptyStateAddOwnBackend')}
-                  </Button>
-                </div>
+          <div className="mb-4 rounded-xl border border-border bg-card p-5">
+            <div className="flex flex-col items-start gap-4 sm:flex-row sm:items-center">
+              <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-xl border border-border bg-muted text-muted-foreground">
+                <Cpu className="h-5 w-5" />
               </div>
-            </CardContent>
-          </Card>
+              <div className="min-w-0 flex-1">
+                <h3 className="text-base font-semibold text-foreground">
+                  {t('plugins:llm.firstRunBannerTitle')}
+                </h3>
+                <p className="mt-1 text-sm text-muted-foreground leading-relaxed">
+                  {t('plugins:llm.firstRunBannerDesc')}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <Button onClick={() => {
+                  setWizardStartInPicker(false)
+                  setWizardOpen(true)
+                }}>
+                  <Download className="mr-2 h-4 w-4" />
+                  {t('plugins:llm.emptyStateDownloadBuiltin')}
+                </Button>
+                <Button variant="secondary" onClick={handleAddOwnBackend}>
+                  <Server className="mr-2 h-4 w-4" />
+                  {t('plugins:llm.emptyStateAddOwnBackend')}
+                </Button>
+              </div>
+            </div>
+          </div>
         )}
 
         {/* Provider Cards Grid — protocol-first: Ollama / llama.cpp / Cloud AI
             (OpenAI-compatible, Anthropic). All other vendors ride the
             OpenAI-compatible path via their endpoint. */}
-        <div className="grid gap-4 grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,260px),1fr))]">
+        <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 pb-8">
           {PROTOCOL_TYPE_IDS.map((pid) => {
             const type = backendTypes.find((b) => b.id === pid)
             if (!type) return null
@@ -1104,9 +1117,6 @@ export function UnifiedLLMBackendsTab({
             // Protocol label overrides the raw vendor name (Cloud AI buckets).
             const protocolName = t(`plugins:llm.protocol.${type.id}.name`, { defaultValue: info.name })
             const protocolDesc = t(`plugins:llm.protocol.${type.id}.desc`, { defaultValue: type.description })
-            // Badge is NOT "has any instance" — NeoMind has one global active
-            // backend. Instances on this card with another type active →
-            // "Configured"; only the active type shows "Running".
             const hasActive = typeInstances.some(i => i.id === activeBackendId)
             const hasInstances = typeInstances.length > 0
             const statusLabel = hasActive
@@ -1114,53 +1124,66 @@ export function UnifiedLLMBackendsTab({
               : hasInstances
                 ? t('plugins:llm.configured')
                 : t('plugins:llm.notConfigured')
-            const statusClass = hasActive
-              ? 'text-success'
-              : hasInstances
-                ? 'text-info'
-                : 'text-muted-foreground'
+
+            const activate = () => {
+              setSelectedType(toUnifiedPluginType(type, t))
+              setView('detail')
+            }
 
             return (
-              <Card
+              <div
                 key={pid}
-                className="cursor-pointer transition-all duration-normal hover:border-border-hover hover:shadow-sm"
-                onClick={() => {
-                  setSelectedType(toUnifiedPluginType(type, t))
-                  setView('detail')
+                role="button"
+                tabIndex={0}
+                onClick={activate}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    activate()
+                  }
                 }}
+                className="flex flex-col justify-between rounded-xl border border-border bg-card transition-colors hover:bg-muted-30 cursor-pointer"
               >
-                <CardContent className="p-4">
+                <div className="p-4">
                   <div className="flex items-start gap-3">
-                    <div className={cn("flex items-center justify-center h-10 w-10 rounded-lg shrink-0", info.iconBg)}>
+                    <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-lg', info.iconBg)}>
                       {info.icon}
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <CardTitle className="text-base truncate min-w-0">{protocolName}</CardTitle>
-                        <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium shrink-0", statusClass)}>
-                          {hasActive && <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />}
-                          {statusLabel}
+                        <span className="truncate text-sm font-medium text-foreground">{protocolName}</span>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              hasActive ? 'bg-success' : 'bg-muted-foreground',
+                            )}
+                          />
+                          <span>{statusLabel}</span>
                         </span>
                       </div>
-                      <CardDescription className="mt-1 text-xs line-clamp-1">
+                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                         {protocolDesc}
-                      </CardDescription>
+                      </p>
                     </div>
                   </div>
-                  <div className="mt-3 flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">{t('plugins:llm.instances')}</span>
-                    <span className="font-medium text-foreground">{t('plugins:llm.instancesCount', { count: typeInstances.length })}</span>
-                  </div>
-                </CardContent>
-              </Card>
+                </div>
+
+                <div className="flex h-11 items-center justify-between gap-2 border-t border-border px-4">
+                  <span className="truncate text-xs text-muted-foreground">
+                    {t('plugins:llm.instancesCount', { count: typeInstances.length })}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground">
+                    <span>{t('plugins:llm.manage')}</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                  </span>
+                </div>
+              </div>
             )
           })}
 
           {/* Cloud AI — one card; the add dialog picks the protocol path. */}
           {(() => {
-            // Same grouping as the detail view: every non-local, non-builtin
-            // instance (incl. legacy vendor types from before the
-            // protocol-first refactor) lives under Cloud AI.
             const cloudInstances = instances.filter(
               i => !i.is_builtin && i.backend_type !== 'ollama' && i.backend_type !== 'llamacpp'
             )
@@ -1171,43 +1194,62 @@ export function UnifiedLLMBackendsTab({
               : hasInstances
                 ? t('plugins:llm.configured')
                 : t('plugins:llm.notConfigured')
-            const statusClass = hasActive
-              ? 'text-success'
-              : hasInstances
-                ? 'text-info'
-                : 'text-muted-foreground'
+
+            const activate = () => {
+              setSelectedType(cloudAiCardType(t))
+              setView('detail')
+            }
+
             return (
-              <Card
-                className="cursor-pointer transition-all duration-normal hover:border-border-hover hover:shadow-sm"
-                onClick={() => {
-                  setSelectedType(cloudAiCardType(t))
-                  setView('detail')
+              <div
+                role="button"
+                tabIndex={0}
+                onClick={activate}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault()
+                    activate()
+                  }
                 }}
+                className="flex flex-col justify-between rounded-xl border border-border bg-card transition-colors hover:bg-muted-30 cursor-pointer"
               >
-                <CardContent className="p-4">
+                <div className="p-4">
                   <div className="flex items-start gap-3">
-                    <div className="flex items-center justify-center h-10 w-10 rounded-lg shrink-0 border border-border bg-muted-30 text-foreground">
-                      <Cloud className="h-5 w-5" strokeWidth={1.75} />
+                    <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-border bg-muted text-muted-foreground">
+                      <Cloud className="h-4 w-4" strokeWidth={1.75} />
                     </div>
                     <div className="min-w-0 flex-1">
                       <div className="flex items-center justify-between gap-2">
-                        <CardTitle className="text-base truncate min-w-0">{t('plugins:llm.protocol.cloudai.name')}</CardTitle>
-                        <span className={cn("inline-flex items-center gap-1.5 text-xs font-medium shrink-0", statusClass)}>
-                          {hasActive && <span className="h-1.5 w-1.5 rounded-full bg-success" aria-hidden="true" />}
-                          {statusLabel}
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {t('plugins:llm.protocol.cloudai.name')}
+                        </span>
+                        <span className="inline-flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                          <span
+                            className={cn(
+                              'h-1.5 w-1.5 rounded-full',
+                              hasActive ? 'bg-success' : 'bg-muted-foreground',
+                            )}
+                          />
+                          <span>{statusLabel}</span>
                         </span>
                       </div>
-                      <CardDescription className="mt-1 text-xs line-clamp-1">
+                      <p className="mt-1 line-clamp-2 text-xs leading-relaxed text-muted-foreground">
                         {t('plugins:llm.protocol.cloudai.desc')}
-                      </CardDescription>
+                      </p>
                     </div>
                   </div>
-                  <div className="mt-3 flex items-center justify-between text-xs">
-                    <span className="text-muted-foreground">{t('plugins:llm.instances')}</span>
-                    <span className="font-medium text-foreground">{t('plugins:llm.instancesCount', { count: cloudInstances.length })}</span>
-                  </div>
-                </CardContent>
-              </Card>
+                </div>
+
+                <div className="flex h-11 items-center justify-between gap-2 border-t border-border px-4">
+                  <span className="truncate text-xs text-muted-foreground">
+                    {t('plugins:llm.instancesCount', { count: cloudInstances.length })}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1 text-xs font-medium text-foreground">
+                    <span>{t('plugins:llm.manage')}</span>
+                    <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+                  </span>
+                </div>
+              </div>
             )
           })()}
         </div>
@@ -1573,142 +1615,199 @@ export function UnifiedLLMBackendsTab({
     const pluginInstances = typeInstances.map(i => toPluginInstance(i, activeBackendId))
 
     return (
-      <>
-        {/* Header with back button — sticky (see shared ListToolbar). */}
-        <ListToolbar
-          onBack={() => setView('list')}
-          backLabel={t('plugins:llm.back')}
-          icon={displayIcon}
-          iconBg={displayIconBg}
-          title={displayName}
-          description={selectedType.description}
-          badges={
-            <>
-              {selectedType.supports_streaming && (
-                <Badge variant="outline" className="text-xs shrink-0">{t('plugins:llm.streamingOutput')}</Badge>
-              )}
-              {selectedType.default_model && (
-                <Badge variant="outline" className="text-xs text-muted-foreground shrink-0">
-                  {t('plugins:llm.defaultModel')}: {selectedType.default_model}
-                </Badge>
-              )}
-              {selectedType.requires_api_key && (
-                <Badge variant="outline" className="text-xs text-warning border-warning shrink-0">
-                  {t('plugins:llm.requiresApiKey')}
-                </Badge>
-              )}
-            </>
-          }
-        />
+      <div className="space-y-6 pb-8">
+        {/* Compact navigation & identity header */}
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              onClick={() => setView('list')}
+              className="inline-flex items-center gap-1.5 text-xs font-medium text-muted-foreground transition-colors hover:text-foreground"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{t('plugins:llm.back')}</span>
+            </button>
 
-        {/* Instances */}
-        {pluginInstances.length === 0 ? (
-          <Card className="border-dashed">
-            <CardContent className="flex flex-col items-center justify-center py-12">
-              <div className={cn("flex items-center justify-center w-16 h-16 rounded-lg mb-4", displayIconBg)}>
-                {displayIcon}
-              </div>
-              <h3 className="text-lg font-semibold mb-1">{t('plugins:llm.noInstanceYet', { name: displayName })}</h3>
-              <p className="text-sm text-muted-foreground mb-4">
-                {t('plugins:llm.configureToStart', { name: displayName })}
-              </p>
+            <div className="flex items-center gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                disabled={refreshing}
+                onClick={refreshDetail}
+              >
+                <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', refreshing && 'animate-spin')} />
+                <span>{t('plugins:llm.refresh')}</span>
+              </Button>
               {isAdmin && (
-                <Button onClick={() => {
-                  setEditingInstance(null)
-                  if (isCloudAi) { setCloudAddOpen(true) } else { setConfigDialogOpen(true) }
-                }}>
-                  <Server className="mr-2 h-4 w-4" />
-                  {t('plugins:llm.addInstance2', { name: displayName })}
+                <Button
+                  type="button"
+                  size="sm"
+                  onClick={() => {
+                    setEditingInstance(null)
+                    if (isCloudAi) {
+                      setCloudAddOpen(true)
+                    } else {
+                      setConfigDialogOpen(true)
+                    }
+                  }}
+                >
+                  <Plus className="mr-1.5 h-3.5 w-3.5" />
+                  <span>{t('plugins:llm.addInstance')}</span>
                 </Button>
               )}
-            </CardContent>
-          </Card>
-        ) : (
-          <div className="grid gap-4 grid-cols-[minmax(0,1fr)] md:grid-cols-2">
-            {pluginInstances.map((instance) => {
-              const isActive = instance.id === activeBackendId
-              const testResult = testResults[instance.id]
-              // Cloud AI groups multiple protocols — label each card with
-              // its concrete one (protocol key first, legacy vendor name as
-              // fallback). The type is immutable after creation (backend
-              // contract has no backend_type on update).
-              const protocolLabel = t(`plugins:llm.protocol.${instance.plugin_type}.name`, {
-                defaultValue: getLlmProviderInfo(instance.plugin_type, t).name,
-              })
+            </div>
+          </div>
 
-              return (
-                <Card
-                  key={instance.id}
-                  className={cn(
-                    "min-w-0 overflow-hidden transition-all duration-normal",
-                    isActive && "border-success"
-                  )}
-                >
-                  <CardHeader className="pb-3">
-                    <div className="flex min-w-0 items-start justify-between gap-2">
+          <div className="flex items-center gap-3">
+            <div className={cn('flex h-10 w-10 shrink-0 items-center justify-center rounded-lg', displayIconBg)}>
+              {displayIcon}
+            </div>
+            <div className="min-w-0 flex-1">
+              <h3 className="text-base font-semibold text-foreground">
+                {displayName}
+              </h3>
+              {selectedType.description && (
+                <p className="mt-0.5 text-xs text-muted-foreground">
+                  {selectedType.description}
+                </p>
+              )}
+            </div>
+          </div>
+        </div>
+
+        {/* Instances grouped list */}
+        <section>
+          <h3 className={settingsSectionTitle}>
+            {t('plugins:llm.instances')} ({pluginInstances.length})
+          </h3>
+
+          <div className="rounded-xl border border-border bg-card divide-y divide-border">
+            {pluginInstances.length === 0 ? (
+              <div className="py-10 px-4">
+                {isAdmin ? (
+                  <EmptyState
+                    icon="device"
+                    title={t('plugins:llm.noInstanceYet', { name: displayName })}
+                    description={t('plugins:llm.configureToStart', { name: displayName })}
+                    action={{
+                      label: t('plugins:llm.addInstance2', { name: displayName }),
+                      icon: <Plus className="h-4 w-4" />,
+                      onClick: () => {
+                        setEditingInstance(null)
+                        if (isCloudAi) {
+                          setCloudAddOpen(true)
+                        } else {
+                          setConfigDialogOpen(true)
+                        }
+                      },
+                    }}
+                  />
+                ) : (
+                  <EmptyState
+                    title={t('plugins:llm.noInstanceYet', { name: displayName })}
+                    description={t('plugins:llm.configureToStart', { name: displayName })}
+                  />
+                )}
+              </div>
+            ) : (
+              pluginInstances.map((instance) => {
+                const isActive = instance.id === activeBackendId
+                const testResult = testResults[instance.id]
+                const protocolLabel = t(`plugins:llm.protocol.${instance.plugin_type}.name`, {
+                  defaultValue: getLlmProviderInfo(instance.plugin_type, t).name,
+                })
+                const caps = instance.capabilities as BackendCapabilities | undefined
+                const ctxLabel = formatCompactContext(caps?.max_context)
+
+                return (
+                  <div key={instance.id} className="px-4 py-3.5 sm:px-5 space-y-2.5">
+                    <div className="flex items-start justify-between gap-3">
                       <div className="min-w-0 flex-1">
-                        <div className="mb-1 flex min-w-0 items-center gap-2">
-                          <CardTitle className="min-w-0 truncate text-base">{instance.name}</CardTitle>
+                        <div className="flex flex-wrap items-center gap-2 min-w-0">
+                          <span className="truncate text-sm font-medium text-foreground">
+                            {instance.name}
+                          </span>
                           {isCloudAi && (
-                            <Badge variant="outline" className="shrink-0 text-xs">{protocolLabel}</Badge>
+                            <span className="shrink-0 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] leading-none text-muted-foreground">
+                              {protocolLabel}
+                            </span>
                           )}
-                          {isActive && <Badge variant="default" className="shrink-0 text-xs">{t('plugins:llm.active')}</Badge>}
+                          {isActive && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] leading-none text-foreground">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                              <span>{t('plugins:llm.active')}</span>
+                            </span>
+                          )}
                         </div>
-                        <CardDescription className="truncate font-mono text-xs" title={String(instance.config?.model || '-')}>
-                          {instance.config?.model as string || '-'}
-                        </CardDescription>
-                        {/* Capability icons — same monochrome style as chat model dropdown */}
-                        {(() => {
-                          const caps = instance.capabilities as BackendCapabilities | undefined
-                          if (!caps) return null
-                          return (
-                            <div className="flex items-center gap-1 mt-2 text-muted-foreground">
-                              {caps.supports_multimodal && (
-                                <span
-                                  title={
-                                    caps.multimodal_user_override != null
-                                      ? t('plugins:llm.capabilityVisionOverride', {
-                                          source: caps.multimodal_source ?? 'user_override',
-                                        })
-                                      : t('plugins:llm.capabilityVision')
-                                  }
-                                >
-                                  <Eye className="h-3.5 w-3.5" />
-                                </span>
-                              )}
-                              {caps.supports_tools && (
-                                <span title={t('plugins:llm.capabilityTools')}>
-                                  <Wrench className="h-3.5 w-3.5" />
-                                </span>
-                              )}
-                              {caps.supports_thinking && (
-                                <span title={t('plugins:llm.capabilityThinking')}>
-                                  <Brain className="h-3.5 w-3.5" />
-                                </span>
-                              )}
-                            </div>
-                          )
-                        })()}
+
+                        <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-muted-foreground min-w-0">
+                          <span className="truncate text-foreground" title={String(instance.config?.model || '-')}>
+                            {(instance.config?.model as string) || '-'}
+                          </span>
+                          {instance.config?.endpoint != null && String(instance.config.endpoint).trim() !== '' && (
+                            <>
+                              <span aria-hidden="true">·</span>
+                              <span className="truncate" title={String(instance.config.endpoint)}>
+                                {String(instance.config.endpoint)}
+                              </span>
+                            </>
+                          )}
+                        </div>
+
+                        {caps && (ctxLabel || caps.supports_multimodal || caps.supports_thinking || caps.supports_tools) && (
+                          <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px]">
+                            {ctxLabel && (
+                              <span className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono font-medium leading-none text-foreground">
+                                {ctxLabel}
+                              </span>
+                            )}
+                            {caps.supports_multimodal && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                                {t('plugins:llm.cloudCapVision', { defaultValue: 'Vision' })}
+                              </span>
+                            )}
+                            {caps.supports_thinking && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                                {t('plugins:llm.cloudCapThinking', { defaultValue: 'Thinking' })}
+                              </span>
+                            )}
+                            {caps.supports_tools && (
+                              <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                                {t('plugins:llm.cloudCapTools', { defaultValue: 'Tools' })}
+                              </span>
+                            )}
+                          </div>
+                        )}
                       </div>
+
                       {isAdmin && (
-                        <div className="flex items-center gap-1">
+                        <div className="flex shrink-0 items-center gap-1">
                           <Button
+                            type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 sm:h-8 sm:w-8"
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8"
+                            disabled={testingId === instance.id}
+                            aria-label={t('plugins:testConnection')}
+                            title={t('plugins:testConnection')}
                             onClick={() => handleTest(instance.id)}
                           >
-                            <TestTube className="h-4 w-4" />
+                            {testingId === instance.id ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <TestTube className="h-4 w-4" />
+                            )}
                           </Button>
                           <Button
+                            type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 sm:h-8 sm:w-8"
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8"
+                            aria-label={t('plugins:edit')}
+                            title={t('plugins:edit')}
                             onClick={() => {
                               if (isCloudAi) {
-                                // Cloud AI edits go through the add dialog in
-                                // edit mode — its protocol select doubles as
-                                // the backend_type switcher.
                                 setCloudEditTarget({
                                   id: instance.id,
                                   name: instance.name,
@@ -1727,9 +1826,12 @@ export function UnifiedLLMBackendsTab({
                             <Edit className="h-4 w-4" />
                           </Button>
                           <Button
+                            type="button"
                             variant="ghost"
-                            size="sm"
-                            className="h-8 w-8 p-0 text-error hover:text-error sm:h-8 sm:w-8"
+                            size="icon"
+                            className="h-8 w-8 sm:h-8 sm:w-8 text-error hover:bg-error-light hover:text-error"
+                            aria-label={t('plugins:delete')}
+                            title={t('plugins:delete')}
                             onClick={() => handleDelete(instance.id)}
                           >
                             <Trash2 className="h-4 w-4" />
@@ -1737,49 +1839,26 @@ export function UnifiedLLMBackendsTab({
                         </div>
                       )}
                     </div>
-                  </CardHeader>
 
-                  <CardContent className="pb-3">
-                    <div className="min-w-0 space-y-2 text-sm">
-                      {instance.config?.endpoint != null && (
-                        <div className="flex min-w-0 items-center justify-between gap-2">
-                          <span className="text-muted-foreground shrink-0">{t('plugins:llm.endpoint')}:</span>
-                          <span className="font-mono text-xs truncate min-w-0">{String(instance.config.endpoint)}</span>
-                        </div>
-                      )}
-                      {testResult && (
-                        <div
-                          title={testResult.message}
-                          className={cn(
-                            "min-w-0 max-h-28 overflow-y-auto rounded p-2 text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
-                            testResult.success
-                              ? "bg-success-light text-success dark:bg-success-light dark:text-success"
-                              : "bg-error-light text-error"
-                          )}
-                        >
-                          {testResult.message}
-                        </div>
-                      )}
-                    </div>
-                  </CardContent>
-                </Card>
-              )
-            })}
+                    {testResult && (
+                      <div
+                        title={testResult.message}
+                        className={cn(
+                          'min-w-0 max-h-28 overflow-y-auto rounded-lg border px-3 py-2 text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]',
+                          testResult.success
+                            ? 'border-border bg-muted text-foreground'
+                            : 'border-error-light bg-error-light text-error',
+                        )}
+                      >
+                        {testResult.message}
+                      </div>
+                    )}
+                  </div>
+                )
+              })
+            )}
           </div>
-        )}
-
-        {/* Add Instance Button — Admin only */}
-        {isAdmin && pluginInstances.length > 0 && (
-          <div className="mt-4">
-            <Button onClick={() => {
-              setEditingInstance(null)
-              if (isCloudAi) { setCloudAddOpen(true) } else { setConfigDialogOpen(true) }
-            }}>
-              <Server className="mr-2 h-4 w-4" />
-              {t('plugins:llm.addInstance')}
-            </Button>
-          </div>
-        )}
+        </section>
 
         {/* Unified Config Dialog */}
 
@@ -1832,7 +1911,7 @@ export function UnifiedLLMBackendsTab({
             setTestResults={setTestResults}
           />
         )}
-      </>
+      </div>
     )
   }
 

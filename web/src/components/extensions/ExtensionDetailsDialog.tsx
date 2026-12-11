@@ -1398,7 +1398,7 @@ export function ExtensionDetailsDialog({
   const showConfigFooter = activeSection === "config" && !configLoading && hasConfigParams
 
   return (
-    <FullScreenDialog open={open} onOpenChange={(newOpen) => { if (!newOpen) handleClose() }}>
+    <FullScreenDialog open={open} onOpenChange={(newOpen) => { if (!newOpen) handleClose() }} zIndex={110}>
       <FullScreenDialogHeader
         icon={<Zap className="h-5 w-5" />}
         title={extension.name}

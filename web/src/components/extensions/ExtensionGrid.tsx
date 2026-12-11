@@ -111,22 +111,23 @@ export function ExtensionGrid({
 
   if (loading) {
     return (
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,280px),1fr))] gap-2 md:gap-5">
-        {Array.from({ length: 6 }).map((_, i) => (
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        {Array.from({ length: 4 }).map((_, i) => (
           <div
             key={i}
-            className="rounded-xl border border-border bg-card p-4 space-y-3 animate-fade-in-up"
-            style={{ animationDelay: `${i * 60}ms`, animationFillMode: 'both' }}
+            className="flex flex-col overflow-hidden rounded-xl border border-border bg-card"
           >
-            <div className="flex items-start gap-3">
-              <Skeleton className="h-10 w-10 rounded-lg shrink-0" />
-              <div className="flex-1 space-y-2">
-                <Skeleton className="h-4 w-3/5" />
-                <Skeleton className="h-3 w-2/5" />
+            <div className="space-y-3 p-4">
+              <div className="flex items-start gap-3">
+                <Skeleton className="h-9 w-9 shrink-0 rounded-lg" />
+                <div className="flex-1 space-y-2">
+                  <Skeleton className="h-4 w-3/5" />
+                  <Skeleton className="h-3 w-2/5" />
+                </div>
               </div>
+              <Skeleton className="h-9 w-full" />
             </div>
-            <Skeleton className="h-9 w-full" />
-            <div className="flex items-center justify-between pt-1">
+            <div className="flex h-11 items-center justify-between border-t border-border px-4">
               <Skeleton className="h-3 w-24" />
               <Skeleton className="h-3 w-16" />
             </div>
@@ -151,7 +152,7 @@ export function ExtensionGrid({
     const marqueeItems = [...showcaseExtensions, ...showcaseExtensions]
 
     return (
-      <div className="flex flex-col items-center px-1 py-10 sm:px-4 sm:py-12">
+      <div className="flex flex-col items-center px-1 py-6 sm:px-2 sm:py-8">
         {/* Hero */}
         <div className="mb-5 hidden h-12 w-12 items-center justify-center rounded-xl border border-border bg-muted-30 text-foreground sm:flex">
           <Plug className="h-5 w-5" strokeWidth={1.75} />
@@ -275,20 +276,15 @@ export function ExtensionGrid({
       )}
 
       {/* Extension Cards Grid */}
-      <div className="grid grid-cols-[repeat(auto-fill,minmax(max(25%_-_1rem,280px),1fr))] gap-2 md:gap-5">
-        {filteredExtensions.map((extension, index) => (
-          <div
+      <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+        {filteredExtensions.map((extension) => (
+          <ExtensionCard
             key={extension.id}
-            className="animate-fade-in-up"
-            style={{ animationDelay: `${index * 50}ms`, animationFillMode: 'both' }}
-          >
-            <ExtensionCard
-              extension={extension}
-              onDetails={() => onDetails?.(extension.id)}
-              onUninstall={() => onUninstall?.(extension.id)}
-              onReload={() => onReload?.(extension.id)}
-            />
-          </div>
+            extension={extension}
+            onDetails={() => onDetails?.(extension.id)}
+            onUninstall={() => onUninstall?.(extension.id)}
+            onReload={() => onReload?.(extension.id)}
+          />
         ))}
       </div>
     </div>

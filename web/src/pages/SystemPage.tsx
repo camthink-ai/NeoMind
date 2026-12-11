@@ -130,7 +130,7 @@ export default function SystemPage() {
           </Section>
 
           <Section title={t("common:system.sectionSystem")}>
-            <MoreRow title={t("common:nav.extensions")} description={t("common:system.cards.extensions")} onClick={() => navigate("/extensions")} />
+            <MoreRow title={t("common:nav.extensions")} description={t("common:system.cards.extensions")} onClick={() => openSettings("extensions")} />
             <MoreRow title={t("common:nav.settings")} description={t("common:system.cards.settings")} onClick={() => openSettings()} />
             <MoreRow title={t("common:system.instanceManager")} description={t("common:system.cards.instance")} onClick={() => openSettings("instances")} />
             {contributedPages.map((page) => (

@@ -115,6 +115,7 @@ export type SettingsSection =
   | "llm"
   | "ai-memory"
   | "web-search"
+  | "extensions"
   | "connections"
   | "device-policy"
   | "im"

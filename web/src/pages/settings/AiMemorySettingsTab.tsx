@@ -287,14 +287,7 @@ export function AiMemorySettingsTab() {
           </SettingsRow>
 
           <SettingsRow
-            label={
-              <span className="inline-flex items-center gap-2">
-                <span>{t("settings:summaryInstance")}</span>
-                <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                  {t("settings:compactionRoleBadge")}
-                </span>
-              </span>
-            }
+            label={t("settings:summaryInstance")}
             description={t("settings:summaryInstanceDesc")}
           >
             <Select
@@ -350,16 +343,7 @@ export function AiMemorySettingsTab() {
           </SettingsRow>
 
           <SettingsRow
-            label={
-              <span className="inline-flex items-center gap-2">
-                <span>
-                  {t("agents:systemMemory.config.summaryBackend", "Summary LLM Backend")}
-                </span>
-                <span className="rounded border border-border bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">
-                  {t("settings:memoryRoleBadge")}
-                </span>
-              </span>
-            }
+            label={t("agents:systemMemory.config.summaryBackend", "Summary LLM Backend")}
             description={t(
               "agents:systemMemory.config.summaryBackendHint",
               "Backend used for periodic summaries (active backend if unset)",

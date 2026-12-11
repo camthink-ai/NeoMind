@@ -32,6 +32,8 @@
     "effortMedium": "Medium",
     "effortHigh": "High",
     "back": "Back",
+    "manage": "Manage",
+    "refresh": "Refresh",
     "running": "Running",
     "notConfigured": "Not Configured",
     "configured": "Configured",

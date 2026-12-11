@@ -27,7 +27,6 @@ import {
   LayoutGrid,
   Workflow,
   Database,
-  Puzzle,
   Settings,
   X,
   LogOut,
@@ -79,7 +78,6 @@ const SYSTEM_ENTRIES: NavEntry[] = [
   { id: "automation", path: "/automation", icon: Workflow, labelKey: "nav.automation" },
   { id: "data", path: "/data", icon: Database, labelKey: "nav.data" },
   { id: "messages", path: "/messages", icon: Bell, labelKey: "nav.messages" },
-  { id: "extensions", path: "/extensions", icon: Puzzle, labelKey: "nav.extensions" },
   { id: "settings", path: "/settings", icon: Settings, labelKey: "nav.settings" },
 ]
 

@@ -62,7 +62,7 @@ export const IM_PLATFORMS: ImPlatformDef[] = [
     nameKey: 'common:im.platforms.telegram',
     descriptionKey: 'settings:im.telegramCardDesc',
     icon: Send,
-    iconBg: 'bg-info-light text-info',
+    iconBg: 'border border-border bg-muted text-muted-foreground',
     available: true,
     docs: IM_BRIDGE_GUIDE,
     fields: [
@@ -89,7 +89,7 @@ export const IM_PLATFORMS: ImPlatformDef[] = [
     nameKey: 'common:im.platforms.feishu',
     descriptionKey: 'settings:im.feishuCardDesc',
     icon: MessageSquare,
-    iconBg: 'bg-success-light text-success',
+    iconBg: 'border border-border bg-muted text-muted-foreground',
     available: true,
     docs: IM_BRIDGE_GUIDE,
     fields: [

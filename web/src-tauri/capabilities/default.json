@@ -29,6 +29,7 @@
     "core:webview:allow-create-webview-window",
     "process:allow-exit",
     "process:allow-restart",
+    "shell:allow-open",
     "notification:default",
     "notification:allow-is-permission-granted",
     "blec:default"

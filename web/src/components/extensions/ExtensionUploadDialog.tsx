@@ -379,6 +379,7 @@ export function ExtensionUploadDialog({
           onOpenChange(newOpen)
         }
       }}
+      className="z-[110]"
       title={t('extensions:uploadExtension')}
       icon={<Package className="h-5 w-5 text-primary" />}
       width="sm"

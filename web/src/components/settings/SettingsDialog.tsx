@@ -2,7 +2,7 @@
  * SettingsDialog — full-bleed settings overlay with categorized navigation,
  * quick search, and modular domain tabs.
  */
-import { useEffect, useState } from "react"
+import { lazy, Suspense, useEffect, useState } from "react"
 import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import { ChevronLeft } from "lucide-react"
@@ -19,7 +19,14 @@ import { DataOpsSettingsTab } from "@/pages/settings/DataOpsSettingsTab"
 import { InstancesSettingsTab } from "@/pages/settings/InstancesSettingsTab"
 import { UnifiedLLMBackendsTab } from "@/components/llm/UnifiedLLMBackendsTab"
 import { UnifiedDeviceConnectionsTab } from "@/components/connections"
+import { Skeleton } from "@/components/ui/skeleton"
 import { ImBridgesTab } from "@/components/im/ImBridgesTab"
+
+const ExtensionsSettingsTab = lazy(() =>
+  import("@/pages/settings/ExtensionsSettingsTab").then((m) => ({
+    default: m.ExtensionsSettingsTab,
+  })),
+)
 import {
   SettingsNav,
   getSettingsNavGroups,
@@ -62,7 +69,7 @@ export function SettingsDialog() {
       if (e.key !== "Escape" || e.defaultPrevented) return
       const hasNestedOverlay = Boolean(
         document.querySelector(
-          '[role="alertdialog"], [role="dialog"]:not([data-settings-dialog]), [data-radix-popper-content-wrapper]',
+          '[role="alertdialog"], [role="dialog"]:not([data-settings-dialog]):not(.hidden), [data-radix-popper-content-wrapper]',
         ),
       )
       if (hasNestedOverlay) return
@@ -181,6 +188,18 @@ export function SettingsDialog() {
             )}
             {effectiveSection === "ai-memory" && <AiMemorySettingsTab />}
             {effectiveSection === "web-search" && <WebSearchSettingsSection standalone />}
+            {effectiveSection === "extensions" && (
+              <Suspense
+                fallback={
+                  <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+                    <Skeleton className="h-36 rounded-xl" />
+                    <Skeleton className="h-36 rounded-xl" />
+                  </div>
+                }
+              >
+                <ExtensionsSettingsTab />
+              </Suspense>
+            )}
             {effectiveSection === "connections" && <UnifiedDeviceConnectionsTab />}
             {effectiveSection === "device-policy" && <DevicePolicySettingsTab />}
             {effectiveSection === "im" && <ImBridgesTab />}

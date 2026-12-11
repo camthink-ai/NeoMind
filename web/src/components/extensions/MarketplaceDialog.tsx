@@ -294,7 +294,7 @@ export function MarketplaceDialog({
   const showInstallFooter = showDetail && selectedExtension && !isInstalled(selectedExtension.id)
 
   return (
-    <FullScreenDialog open={open} onOpenChange={(v) => { if (!v) handleClose(); else onOpenChange(v) }}>
+    <FullScreenDialog open={open} onOpenChange={(v) => { if (!v) handleClose(); else onOpenChange(v) }} zIndex={110}>
       {showDetail ? (
         <header className="flex h-14 shrink-0 items-center justify-between gap-3 border-b border-border px-4 md:px-6">
           <div className="flex min-w-0 items-center gap-2">
