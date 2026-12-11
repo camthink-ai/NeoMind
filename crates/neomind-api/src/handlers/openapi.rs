@@ -21,7 +21,7 @@ use utoipa::OpenApi;
 #[openapi(
     info(
         title = "NeoMind API",
-        version = "1.4.7",
+        version = "1.4.8",
         description = "Edge AI/IoT platform API. All responses use the \
 {success, data|error:{code,message}} envelope. Timestamps are Unix seconds \
 unless a field is documented otherwise. Interactive docs: /api/docs; full \
@@ -425,6 +425,9 @@ route index (including not-yet-schematized endpoints): /api/docs/routes.json."
         crate::handlers::settings::update_market_source_handler,
         crate::handlers::settings::get_llm_sources_handler,
         crate::handlers::settings::update_llm_sources_handler,
+        crate::handlers::settings::get_web_search_config,
+        crate::handlers::settings::update_web_search_config,
+        crate::handlers::settings::test_web_search_config,
         // ---- backups ----
         crate::handlers::settings::create_backup_handler,
         crate::handlers::settings::list_backups_handler,
@@ -579,6 +582,8 @@ crate::handlers::dashboards::AddComponentsRequest,
     crate::handlers::mqtt::broker_config::UploadTlsRequest,
     crate::handlers::agents::ValidateCronRequest,
     crate::handlers::agents::ValidateLlmRequest,
+    crate::handlers::settings::WebSearchConfigRequest,
+    crate::handlers::settings::WebSearchTestRequest,
     crate::handlers::devices::metrics::WriteMetricRequest,
     crate::handlers::agents::AgentResourceRequest,
     crate::handlers::agents::AgentScheduleRequest,
