@@ -797,4 +797,23 @@ describe('useChatStream', () => {
     expect(latest.streamingRoundThinking[2]).toBe('T1+T2')
     expect(Object.values(latest.streamingRoundThinking).join('')).toBe('T1+T2')
   })
+
+  it('pairs ToolCallEnd by round before falling back so unclosed prior-round calls are not clobbered', async () => {
+    const onEnd = vi.fn()
+    render(<Harness onEnd={onEnd} />)
+
+    act(() => latest.beginTurn())
+    await act(async () => {
+      emit({ type: 'ToolCallStart', tool: 'shell', arguments: { command: 'first' }, round: 1, sessionId: 's1' })
+      emit({ type: 'IntermediateEnd', sessionId: 's1' })
+      emit({ type: 'ToolCallStart', tool: 'shell', arguments: { command: 'second' }, round: 2, sessionId: 's1' })
+      emit({ type: 'ToolCallEnd', tool: 'shell', result: 'round2-ok', success: true, round: 2, sessionId: 's1' })
+      emit({ type: 'end', sessionId: 's1' })
+    })
+
+    const result = onEnd.mock.calls[0][0] as StreamEndResult
+    expect(result.toolCalls).toHaveLength(2)
+    expect(result.toolCalls[0].result).toBeNull()
+    expect(result.toolCalls[1]).toMatchObject({ result: 'round2-ok', success: true, round: 2 })
+  })
 })

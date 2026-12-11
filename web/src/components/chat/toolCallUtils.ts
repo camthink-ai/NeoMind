@@ -25,30 +25,97 @@ function asResultObject(result: unknown): Record<string, unknown> | null {
     : null
 }
 
+const POSIX_SHELL_BINS = new Set(["sh", "dash", "ash", "ksh", "busybox"])
+
+function isShellCommandNotFoundLine(line: string): boolean {
+  const low = line.trim().toLowerCase()
+  if (
+    low.includes(": command not found") ||
+    low.includes("command not found:") ||
+    low.endsWith("command not found")
+  ) {
+    return true
+  }
+  if (low.endsWith(": not found")) {
+    const colonIdx = low.indexOf(":")
+    if (colonIdx !== -1) {
+      const prefix = low.slice(0, colonIdx).trim()
+      const slashIdx = prefix.lastIndexOf("/")
+      const bin = slashIdx === -1 ? prefix : prefix.slice(slashIdx + 1)
+      return POSIX_SHELL_BINS.has(bin)
+    }
+  }
+  return false
+}
+
+function isShellBannerLine(line: string): boolean {
+  const trimmed = line.trim()
+  if (!trimmed) return true
+  if (trimmed.startsWith("==") && trimmed.endsWith("==")) return true
+  if (trimmed.startsWith("--") && trimmed.endsWith("--")) return true
+  return /^[=\-*#_:\s]+$/.test(trimmed)
+}
+
+function isMaskedCommandNotFound(stdout: string, stderr: string): boolean {
+  let hasNotFound = false
+  let hasSubstantive = false
+  const lines = `${stdout}\n${stderr}`.split("\n")
+  for (const raw of lines) {
+    const trimmed = raw.trim()
+    if (!trimmed) continue
+    if (isShellCommandNotFoundLine(trimmed)) {
+      hasNotFound = true
+    } else if (!isShellBannerLine(trimmed)) {
+      hasSubstantive = true
+    }
+  }
+  return hasNotFound && !hasSubstantive
+}
+
+function isShellEnvelopeError(r: Record<string, unknown>): boolean {
+  if (r.timed_out === true) return true
+  if ("exit_code" in r && r.exit_code === null) return true
+  if (typeof r.exit_code === "number" && r.exit_code !== 0) return true
+  if (
+    isMaskedCommandNotFound(
+      typeof r.stdout === "string" ? r.stdout : "",
+      typeof r.stderr === "string" ? r.stderr : "",
+    )
+  ) {
+    return true
+  }
+  return false
+}
+
 /** A failed tool is flagged by the live event, carries a shell/CLI failure
  * envelope, or carries a non-empty domain error envelope. The shell branch
  * mirrors the backend's `effective_success` (stream_core judges retries and
- * progress with it — the UI must not disagree): exit_code != 0, timed_out,
- * or pipeline-masked "command not found" are failures even when the
- * transport-level `success` flag is true (2026-11-10: exit_code=2 commands
- * were rendered as successful). Persisted history has no `success` flag at
- * all, so the envelope checks are the only signal after a reload. */
+ * progress with it — the UI must not disagree): exit_code != 0, signal-killed
+ * (`exit_code: null`), timed_out, operation-gate failures, or pipeline-masked
+ * "command not found" (with no substantive output) are failures even when the
+ * transport-level `success` flag is true. Persisted history has no top-level
+ * `ToolCall.success` flag at all, so envelope checks are the only signal
+ * after reload. */
 export function isToolError(toolCall: ToolCall): boolean {
   if (toolCall.success === false) return true
   const r = asResultObject(toolCall.result)
   if (!r) return false
-  const isShell = toolCall.name === "shell" || "exit_code" in r || "timed_out" in r
-  if (isShell) {
-    if (r.timed_out === true) return true
-    if (typeof r.exit_code === "number" && r.exit_code !== 0) return true
-    if (["stdout", "stderr"].some(
-      (k) => typeof r[k] === "string" && (r[k] as string).toLowerCase().includes("command not found"),
-    )) {
+  if (r._operation_in_progress === true) return true
+  if (r._operation_resume === true) {
+    if (r.success === false) return true
+    const inner = asResultObject(r.data)
+    if (
+      inner &&
+      (toolCall.name === "shell" || "exit_code" in inner || "timed_out" in inner) &&
+      isShellEnvelopeError(inner)
+    ) {
       return true
     }
-    // No shell-envelope failure — FALL THROUGH to the error-envelope check:
-    // legacy records carry {"error": "Tool execution failed"} with no exit
-    // code, and must not render as successful (2026-11-10 review regression).
+  }
+  if (r.success === false) return true
+  const isShell = toolCall.name === "shell" || "exit_code" in r || "timed_out" in r
+  if (isShell && isShellEnvelopeError(r)) {
+    return true
   }
   // Domain tools (and shell fall-through): a non-empty error envelope is a
   // failure; payloads that merely CONTAIN an `error` field (e.g. {"error":
@@ -92,13 +159,13 @@ export function getToolDisplayName(name: string, args?: unknown): string {
   return name
 }
 
+const STDOUT_FAILURE_CUE_RE =
+  /error|failed|cannot|denied|refused|unreachable|not found|timed out|timeout|unknown host|could not resolve|100(?:\.0+)?% packet loss|invalid|missing/i
+
 /** Short failure reason for the tool row (right side). Prefer envelope
  * error / stderr first line; fall back to null so the caller can show the
  * generic "failed" label. */
 export function getToolFailureReason(toolCall: ToolCall): string | null {
-  const r = asResultObject(toolCall.result)
-  if (!r) return null
-
   const pick = (raw: unknown): string | null => {
     if (typeof raw !== "string") return null
     const line = raw.trim().split("\n").find((l) => l.trim())?.trim()
@@ -106,12 +173,58 @@ export function getToolFailureReason(toolCall: ToolCall): string | null {
     return line.length > 48 ? `${line.slice(0, 45)}…` : line
   }
 
-  return (
+  const r = asResultObject(toolCall.result)
+  if (!r) {
+    // Live Err(e) tool failures pass a plain string like "Tool execution failed: ..."
+    return typeof toolCall.result === "string" ? pick(toolCall.result) : null
+  }
+
+  const direct =
     pick(r.error) ||
     pick(r.stderr) ||
     pick(r.message) ||
-    (r.timed_out === true ? "timeout" : null)
-  )
+    pick(r.summary)
+  if (direct) return direct
+
+  if (r._operation_resume === true) {
+    const inner = asResultObject(r.data)
+    if (inner) {
+      const innerReason =
+        pick(inner.error) ||
+        pick(inner.stderr) ||
+        (inner.timed_out === true ? "timeout" : null)
+      if (innerReason) return innerReason
+    }
+  }
+
+  if (r.timed_out === true) return "timeout"
+
+  if (typeof r.stdout === "string") {
+    const stdoutObj = asResultObject(r.stdout)
+    if (stdoutObj) {
+      const jsonErr = pick(stdoutObj.error) || pick(stdoutObj.message)
+      if (jsonErr) return jsonErr
+    }
+    const lines = r.stdout
+      .split("\n")
+      .map((l) => l.trim())
+      .filter((l) => l && !isShellBannerLine(l))
+    if (r.exit_code === 0) {
+      const nf = lines.find((l) => isShellCommandNotFoundLine(l))
+      if (nf) return pick(nf)
+    } else if (typeof r.exit_code === "number" && r.exit_code !== 0) {
+      // With `2>&1`, real failures often land at the tail of stdout after an
+      // earlier optional probe printed `command not found` — prefer the last
+      // failure line rather than blaming the earlier optional command.
+      for (let i = lines.length - 1; i >= 0; i--) {
+        if (STDOUT_FAILURE_CUE_RE.test(lines[i])) {
+          return pick(lines[i])
+        }
+      }
+    }
+  }
+
+  return null
 }
 
 /** Walk a tool result for structured device-command delivery (`sent` +

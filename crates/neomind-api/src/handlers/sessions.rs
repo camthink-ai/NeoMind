@@ -264,6 +264,7 @@ async fn process_stream_to_channel(
                             tool,
                             adjusted_round.map(|r| r as u32),
                             &json!(result),
+                            *success,
                         );
                         save_pending_now(&pending_state);
                         let mut json = json!({

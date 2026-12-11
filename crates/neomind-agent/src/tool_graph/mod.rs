@@ -794,6 +794,29 @@ mod tests {
         assert!(types::is_readonly_host_diag_command(
             "ip -br addr && ss -tulpn"
         ));
+        assert!(types::is_readonly_host_diag_command(
+            "dscacheutil -q host -a name google.com"
+        ));
+        assert!(!types::is_readonly_host_diag_command(
+            "dscacheutil -flushcache"
+        ));
+        assert!(types::is_readonly_host_diag_command(
+            "vm_stat && sysctl -n machdep.cpu.brand_string && sw_vers"
+        ));
+        assert!(!types::is_readonly_host_diag_command(
+            "sysctl -w net.inet.ip.forwarding=1"
+        ));
+        assert!(!types::is_readonly_host_diag_command(
+            "ifconfig && sysctl net.inet.ip.forwarding=1"
+        ));
+        assert!(types::is_readonly_host_diag_command("arp -a"));
+        assert!(!types::is_readonly_host_diag_command("arp -d 192.168.1.1"));
+        assert!(types::is_readonly_host_diag_command(
+            "system_profiler SPUSBDataType"
+        ));
+        assert!(types::is_readonly_host_diag_command(
+            "curl -sI --max-time 5 https://www.google.com | head -n 5"
+        ));
     }
 
     #[test]

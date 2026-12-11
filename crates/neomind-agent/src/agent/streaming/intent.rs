@@ -997,10 +997,41 @@ fn incomplete_action_note_inner(
     // for safety confirmation or when a probe confirmed the target resource does
     // not exist (honest refusal, not an abandoned/forgotten action).
     if successful_mutations.is_empty() && !tool_results.is_empty() {
+        /// Detect resource-missing errors ("Device 'x' not found", "404 not found")
+        /// while ignoring shell missing-binary errors (`zsh:1: command not found: ip`,
+        /// `/bin/sh: 1: getent: not found`) so running the wrong OS diagnostic binary on
+        /// a mutation turn does not silently suppress the incomplete-action guard.
+        fn contains_resource_not_found(lower: &str) -> bool {
+            for (idx, _) in lower.match_indices("not found") {
+                let prefix = &lower[..idx];
+                if prefix.ends_with("command ") {
+                    continue;
+                }
+                let line_start = prefix
+                    .rfind(['\n', '"'])
+                    .map(|p| p + 1)
+                    .into_iter()
+                    .chain(prefix.rfind("\\n").map(|p| p + 2))
+                    .max()
+                    .unwrap_or(0);
+                let seg = prefix[line_start..].trim();
+                if seg.ends_with(':') {
+                    if let Some((prog, _)) = seg.split_once(':') {
+                        let bin = prog.trim().rsplit('/').next().unwrap_or("");
+                        if matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox") {
+                            continue;
+                        }
+                    }
+                }
+                return true;
+            }
+            false
+        }
+
         let intentionally_blocked_or_missing = tool_results.iter().any(|(_, raw)| {
             let lower = raw.to_ascii_lowercase();
             lower.contains("confirmation required:")
-                || lower.contains("not found")
+                || contains_resource_not_found(&lower)
                 || lower.contains("notfound")
                 || lower.contains("does not exist")
                 || lower.contains("404 not found")
@@ -4112,6 +4143,49 @@ mod tests {
         assert!(
             missing_note.is_none(),
             "not-found probe must not trigger incomplete_action_note: {missing_note:?}"
+        );
+
+        // 3. Shell missing-binary errors (`command not found` / `/bin/sh: 1: ...: not found`)
+        //    must NOT suppress the incomplete action note on a mutation turn
+        //    (whereas a genuine resource not-found probe on the same ask does).
+        let device_missing_note = build_incomplete_action_note_with_results(
+            "立刻给设备 ghost-pump-99 发送 stop 命令",
+            &["neomind device get ghost-pump-99"],
+            &[],
+            &[(
+                "shell".to_string(),
+                r#"{"exit_code":1,"stderr":"Error: Device 'ghost-pump-99' not found"}"#.to_string(),
+            )],
+        );
+        assert!(
+            device_missing_note.is_none(),
+            "device not-found probe must suppress incomplete_action_note: {device_missing_note:?}"
+        );
+        let zsh_missing_note = build_incomplete_action_note_with_results(
+            "立刻给设备 pump-1 发送 stop 命令",
+            &["ip addr"],
+            &[],
+            &[(
+                "shell".to_string(),
+                r#"{"exit_code":127,"stderr":"zsh:1: command not found: ip"}"#.to_string(),
+            )],
+        );
+        assert!(
+            zsh_missing_note.is_some(),
+            "zsh command not found must not suppress incomplete_action_note"
+        );
+        let dash_missing_note = build_incomplete_action_note_with_results(
+            "立刻给设备 pump-1 发送 stop 命令",
+            &["getent hosts x"],
+            &[],
+            &[(
+                "shell".to_string(),
+                r#"{"exit_code":127,"stderr":"/bin/sh: 1: getent: not found"}"#.to_string(),
+            )],
+        );
+        assert!(
+            dash_missing_note.is_some(),
+            "POSIX sh not found must not suppress incomplete_action_note"
         );
     }
 }

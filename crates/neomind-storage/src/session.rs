@@ -503,6 +503,7 @@ impl PendingStreamState {
         name: &str,
         round: Option<u32>,
         result: &serde_json::Value,
+        success: bool,
     ) {
         if let Some(v) = self.tool_calls.as_mut() {
             for c in v.iter_mut() {
@@ -514,6 +515,7 @@ impl PendingStreamState {
                 };
                 if name_ok && resultless && round_ok {
                     c["result"] = truncate_pending_tool_result(result);
+                    c["success"] = serde_json::Value::Bool(success);
                     break;
                 }
             }
@@ -2511,10 +2513,40 @@ mod tests {
             "result": null, "round": 2,
         }));
         // End for round 2's call must not clobber round 1's resultless one.
-        state.complete_tool_call("shell", Some(2), &serde_json::json!({"exit_code": 0}));
+        state.complete_tool_call("shell", Some(2), &serde_json::json!({"exit_code": 0}), true);
         let calls = state.tool_calls.unwrap();
         assert!(calls[0]["result"].is_null());
         assert_eq!(calls[1]["result"]["exit_code"], 0);
+        assert_eq!(calls[1]["success"], serde_json::Value::Bool(true));
+
+        // Failure flags survive both plain-text errors and >8 KiB truncated results.
+        let mut state_err = PendingStreamState::new("s2".to_string(), "q".to_string());
+        state_err.push_tool_call(serde_json::json!({
+            "name": "web_search", "id": "", "arguments": {}, "result": null, "round": 1,
+        }));
+        state_err.push_tool_call(serde_json::json!({
+            "name": "shell", "id": "", "arguments": {}, "result": null, "round": 1,
+        }));
+        state_err.complete_tool_call(
+            "web_search",
+            Some(1),
+            &serde_json::json!("Tool execution failed: timeout"),
+            false,
+        );
+        let big_payload = format!("{{\"exit_code\":1,\"stderr\":\"{}\"}}", "x".repeat(9000));
+        state_err.complete_tool_call(
+            "shell",
+            Some(1),
+            &serde_json::Value::String(big_payload),
+            false,
+        );
+        let err_calls = state_err.tool_calls.unwrap();
+        assert_eq!(err_calls[0]["success"], serde_json::Value::Bool(false));
+        assert_eq!(err_calls[1]["success"], serde_json::Value::Bool(false));
+        assert!(err_calls[1]["result"]
+            .as_str()
+            .unwrap_or("")
+            .contains("pending snapshot truncated at 8 KiB"));
     }
 
     /// Multi-round semantics: IntermediateEnd moves the round's text into

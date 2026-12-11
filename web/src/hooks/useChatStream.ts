@@ -559,7 +559,15 @@ export function useChatStream(options: UseChatStreamOptions) {
         hadLiveDeltaSinceRestoreRef.current = true
         roundHadToolCallRef.current = true
         const updated = [...accRef.current.toolCalls]
-        const idx = updated.findIndex(tc => tc.name === data.tool && tc.result === null)
+        let idx = updated.findIndex(
+          tc =>
+            tc.name === data.tool &&
+            tc.result === null &&
+            (data.round == null || tc.round == null || tc.round === data.round),
+        )
+        if (idx === -1) {
+          idx = updated.findIndex(tc => tc.name === data.tool && tc.result === null)
+        }
         if (idx !== -1) {
           const startedAt = updated[idx].startedAt
           updated[idx] = {

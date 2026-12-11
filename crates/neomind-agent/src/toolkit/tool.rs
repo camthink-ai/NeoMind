@@ -93,6 +93,86 @@ impl ToolOutput {
     }
 }
 
+fn is_shell_command_not_found_line(line: &str) -> bool {
+    let low = line.trim().to_ascii_lowercase();
+    if low.contains(": command not found")
+        || low.contains("command not found:")
+        || low.ends_with("command not found")
+    {
+        return true;
+    }
+    // POSIX /bin/sh (dash, ash, ksh, busybox) reports missing binaries as
+    // `sh: 1: cmd: not found` without the word "command". Only match when the
+    // prefix before the first colon names one of those shells so business errors
+    // like `Error: item: not found` are never misclassified.
+    if low.ends_with(": not found") {
+        if let Some((prefix, _)) = low.split_once(':') {
+            let bin = prefix.trim().rsplit('/').next().unwrap_or("");
+            return matches!(bin, "sh" | "dash" | "ash" | "ksh" | "busybox");
+        }
+    }
+    false
+}
+
+fn is_shell_banner_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    (trimmed.starts_with("==") && trimmed.ends_with("=="))
+        || (trimmed.starts_with("--") && trimmed.ends_with("--"))
+        || trimmed
+            .chars()
+            .all(|c| matches!(c, '=' | '-' | '*' | '#' | '_' | ':' | ' ' | '\t'))
+}
+
+fn is_masked_command_not_found(stdout: &str, stderr: &str) -> bool {
+    let mut has_not_found = false;
+    let mut has_substantive = false;
+    for line in stdout.lines().chain(stderr.lines()) {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        if is_shell_command_not_found_line(trimmed) {
+            has_not_found = true;
+        } else if !is_shell_banner_line(trimmed) {
+            has_substantive = true;
+        }
+    }
+    has_not_found && !has_substantive
+}
+
+fn shell_body_succeeded(body: &Value) -> bool {
+    if body
+        .get("timed_out")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    match body.get("exit_code") {
+        // Subprocess terminated by signal (`ExitStatus::code()` is `None` while
+        // `timed_out == false`) is a failure, matching `ShellTool`'s `is_error`.
+        Some(v) if v.is_null() => false,
+        Some(v) => match v.as_i64() {
+            Some(code) if code != 0 => false,
+            Some(0) => {
+                // Pipeline masking: `badcmd 2>&1 | head -40` exits 0 (head's
+                // status) while the shell printed "command not found" into the
+                // captured output. Treat that as a failure ONLY when there is no
+                // substantive command output alongside it (so compound scripts that
+                // probe one optional binary on macOS/Linux don't taint a working check).
+                let stdout = body.get("stdout").and_then(|v| v.as_str()).unwrap_or("");
+                let stderr = body.get("stderr").and_then(|v| v.as_str()).unwrap_or("");
+                !is_masked_command_not_found(stdout, stderr)
+            }
+            _ => true,
+        },
+        None => true,
+    }
+}
+
 /// Effective success for CONTROL-FLOW consumers (retries, caching, success
 /// accounting, loop guards). The SHELL tool reports `success=true` with the
 /// exit code inside `data` BY DESIGN — the model must read stderr to fix
@@ -124,49 +204,14 @@ pub fn effective_success(name: &str, out: &ToolOutput) -> bool {
         // Nested shell body may carry exit_code under data.data.
         if name == "shell" {
             if let Some(inner) = out.data.get("data") {
-                if inner
-                    .get("timed_out")
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(false)
-                {
+                if !shell_body_succeeded(inner) {
                     return false;
-                }
-                if let Some(code) = inner.get("exit_code").and_then(|v| v.as_i64()) {
-                    if code != 0 {
-                        return false;
-                    }
                 }
             }
         }
     }
     if name == "shell" {
-        if out
-            .data
-            .get("timed_out")
-            .and_then(|v| v.as_bool())
-            .unwrap_or(false)
-        {
-            return false;
-        }
-        if let Some(code) = out.data.get("exit_code").and_then(|v| v.as_i64()) {
-            if code != 0 {
-                return false;
-            }
-            // Pipeline masking: `badcmd 2>&1 | head -40` exits 0 (head's
-            // status) while the shell printed "command not found" into the
-            // captured output. Treat that as a failure so the
-            // failure-strike breaker arms and the duplicate advisory never
-            // counts it a success (live 2026-10-27: an invented
-            // `web_fetch … | head` came back exit 0 + "command not found").
-            let shell_said_not_found = ["stdout", "stderr"].iter().any(|k| {
-                out.data
-                    .get(k)
-                    .and_then(|v| v.as_str())
-                    .map(|s| s.to_lowercase().contains("command not found"))
-                    .unwrap_or(false)
-            });
-            return !shell_said_not_found;
-        }
+        return shell_body_succeeded(&out.data);
     }
     true
 }
@@ -240,21 +285,81 @@ mod effective_success_tests {
             "stderr": "bash: web_fetch: command not found"
         }));
         assert!(!effective_success("shell", &bash));
-        // Accepted cost: a genuinely successful command whose output merely
-        // DISCUSSES the phrase (e.g. grepping docs for it) also counts as
-        // failure. The phrase in exit-0 output is ambiguous and we take the
-        // failure side — strike miscounts are recoverable (vary the command
-        // or proceed to the answer), masked failures are not.
+        // Banner-only output + command not found still fails (no substantive result).
+        let banner_only = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "== DNS 查询 google.com ==\nzsh:2: command not found: getent\n---END---",
+            "stderr": ""
+        }));
+        assert!(!effective_success("shell", &banner_only));
+        // Real macOS compound diagnostics: optional Linux cmd missing, primary checks succeed.
+        let compound_ping = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "zsh:1: command not found: ip\n---PING---\nPING 192.168.31.25 (192.168.31.25): 56 data bytes\n3 packets transmitted, 3 packets received, 0.0% packet loss\n",
+            "stderr": ""
+        }));
+        assert!(effective_success("shell", &compound_ping));
+        let compound_google = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "== ping google.com ==\nPING google.com (142.250.197.238): 56 data bytes\n2 packets transmitted, 2 packets received, 0.0% packet loss\n== DNS 查询 google.com ==\nzsh:2: command not found: getent\n== curl test ==\nHTTP/2 200 \r\ncontent-type: text/html; charset=ISO-8859-1\r\n",
+            "stderr": ""
+        }));
+        assert!(effective_success("shell", &compound_google));
+        // Output merely mentioning the phrase alongside substantive lines is not a masked failure.
         let phrasey = ToolOutput::success(serde_json::json!({
             "exit_code": 0,
             "stdout": "grep found: 'command not found' in guide.md"
         }));
-        assert!(!effective_success("shell", &phrasey));
+        assert!(effective_success("shell", &phrasey));
         // exit != 0 without the phrase still fails (unchanged behavior).
         let plain_fail = ToolOutput::success(serde_json::json!({
             "exit_code": 2, "stdout": "usage: …"
         }));
         assert!(!effective_success("shell", &plain_fail));
+
+        // Signal-killed subprocess (`exit_code: null`, `timed_out: false`) is a failure.
+        let signal_killed = ToolOutput::success(serde_json::json!({
+            "exit_code": null, "timed_out": false, "stdout": "", "stderr": ""
+        }));
+        assert!(!effective_success("shell", &signal_killed));
+
+        // POSIX /bin/sh (dash) missing-command line without the word "command".
+        let dash = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": "/bin/sh: 1: web_fetch: not found"
+        }));
+        assert!(!effective_success("shell", &dash));
+        let dash_compound = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "/bin/sh: 1: getent: not found\nPING 127.0.0.1: 56 data bytes\n1 packets transmitted, 1 packets received",
+            "stderr": ""
+        }));
+        assert!(effective_success("shell", &dash_compound));
+
+        // Business payload ending with `: not found` must NOT trigger POSIX sh missing-binary heuristic.
+        let business_not_found = ToolOutput::success(serde_json::json!({
+            "exit_code": 0,
+            "stdout": "Error: item: not found",
+            "stderr": ""
+        }));
+        assert!(effective_success("shell", &business_not_found));
+
+        // Nested `_operation_resume` shell bodies share the same signal / masked checks.
+        let resume_masked = ToolOutput::success(serde_json::json!({
+            "_operation_resume": true,
+            "operation_id": "op-4",
+            "success": true,
+            "data": {"exit_code": 0, "stdout": "zsh:1: command not found: ip", "stderr": ""}
+        }));
+        assert!(!effective_success("shell", &resume_masked));
+        let resume_signal = ToolOutput::success(serde_json::json!({
+            "_operation_resume": true,
+            "operation_id": "op-5",
+            "success": true,
+            "data": {"exit_code": null, "timed_out": false}
+        }));
+        assert!(!effective_success("shell", &resume_signal));
     }
 }
 

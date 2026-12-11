@@ -28,8 +28,152 @@ describe("isToolError — shell envelope (effective_success mirror)", () => {
     expect(isToolError(tc({ success: true, result: { exit_code: 0, stdout: "ok", stderr: "" } }))).toBe(false)
   })
 
-  it("pipeline masking: exit 0 + 'command not found' text is a failure (backend parity)", () => {
+  it("pipeline masking: exit 0 + 'command not found' only (or banners only) is a failure (backend parity)", () => {
     expect(isToolError(tc({ success: true, result: { exit_code: 0, stdout: "…: command not found", stderr: "" } }))).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: {
+            exit_code: 0,
+            stdout: "== DNS 查询 google.com ==\nzsh:2: command not found: getent\n---END---",
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      getToolFailureReason(
+        tc({
+          success: true,
+          result: { exit_code: 0, stdout: "zsh:1: command not found: web_fetch", stderr: "" },
+        }),
+      ),
+    ).toBe("zsh:1: command not found: web_fetch")
+  })
+
+  it("compound diagnostic exit 0 with partial command not found + substantive output is a success", () => {
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: {
+            exit_code: 0,
+            stdout:
+              "== ping google.com ==\nPING google.com: 56 data bytes\n== DNS 查询 google.com ==\nzsh:2: command not found: getent\n== curl test ==\nHTTP/2 200 \r\n",
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: { exit_code: 0, stdout: "grep found: 'command not found' in guide.md", stderr: "" },
+        }),
+      ),
+    ).toBe(false)
+  })
+
+  it("signal-killed shell (exit_code: null, timed_out: false) is a failure", () => {
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: { exit_code: null, timed_out: false, stdout: "", stderr: "" },
+        }),
+      ),
+    ).toBe(true)
+  })
+
+  it("POSIX /bin/sh (dash) missing-binary line is detected when masked and ignored in compound checks", () => {
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: { exit_code: 0, stdout: "", stderr: "/bin/sh: 1: getent: not found" },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: {
+            exit_code: 0,
+            stdout: "/bin/sh: 1: getent: not found\nPING 127.0.0.1: 56 data bytes\n1 packets transmitted, 1 packets received",
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(
+        tc({
+          success: true,
+          result: { exit_code: 0, stdout: "Error: item: not found", stderr: "" },
+        }),
+      ),
+    ).toBe(false)
+  })
+
+  it("operation-gate and outer success=false envelopes stay failures after reload", () => {
+    expect(
+      isToolError(
+        tc({
+          name: "run_now",
+          result: { _operation_in_progress: true, operation_id: "op-1", summary: "running" },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          name: "shell",
+          result: { _operation_resume: true, success: false, summary: "failed" },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          name: "shell",
+          result: {
+            _operation_resume: true,
+            success: true,
+            data: { exit_code: 1, stderr: "boom" },
+          },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          name: "shell",
+          result: {
+            _operation_resume: true,
+            success: true,
+            data: { exit_code: 0, stdout: "zsh:1: command not found: ip", stderr: "" },
+          },
+        }),
+      ),
+    ).toBe(true)
+    expect(
+      isToolError(
+        tc({
+          name: "shell",
+          result: {
+            _operation_resume: true,
+            success: true,
+            data: { exit_code: 0, stdout: "ok", stderr: "" },
+          },
+        }),
+      ),
+    ).toBe(false)
+    expect(
+      isToolError(tc({ name: "web_search", result: { success: false, error: null } })),
+    ).toBe(true)
   })
 
   it("JSON-STRING result shape is parsed (persisted/eval records)", () => {
@@ -111,6 +255,50 @@ describe("getToolFailureReason", () => {
     expect(
       getToolFailureReason(tc({ result: { error: "device offline" } })),
     ).toBe("device offline")
+  })
+
+  it("falls back to plain-text string result for live Err(e) tool failures", () => {
+    expect(
+      getToolFailureReason(
+        tc({ name: "web_search", success: false, result: "Tool execution failed: timeout" }),
+      ),
+    ).toBe("Tool execution failed: timeout")
+  })
+
+  it("reads error from 2>&1 stdout without blaming an earlier optional command-not-found probe", () => {
+    expect(
+      getToolFailureReason(
+        tc({
+          result: {
+            exit_code: 6,
+            stdout: "zsh:1: command not found: getent\ncurl: (6) Could not resolve host: bad.invalid",
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe("curl: (6) Could not resolve host: bad.invalid")
+    expect(
+      getToolFailureReason(
+        tc({
+          result: {
+            exit_code: 2,
+            stdout: "ping: cannot resolve bad.invalid: Unknown host",
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe("ping: cannot resolve bad.invalid: Unknown host")
+    expect(
+      getToolFailureReason(
+        tc({
+          result: {
+            exit_code: 1,
+            stdout: JSON.stringify({ success: false, error: "Device not found" }),
+            stderr: "",
+          },
+        }),
+      ),
+    ).toBe("Device not found")
   })
 })
 

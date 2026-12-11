@@ -33,7 +33,7 @@ Use skill(action="load", id="system-info", section="<exact returned title>") onl
 
 # System Information & Infrastructure
 
-`neomind system info` now includes a `host` section (OS, kernel, arch, hostname, CPU, RAM, uptime, LAN IP) — for "what device/system is this running on" questions, read that; do not guess. For anything deeper (disk usage, process list, kernel messages, interfaces), run OS commands via the shell tool — it executes on the host itself: `df -h`, `free -h`, `uptime`, `ip addr`, `ps aux | head -20`, `dmesg | tail -30`, `uname -a`.
+`neomind system info` now includes a `host` section (OS, kernel, arch, hostname, CPU, RAM, uptime, LAN IP) — for "what device/system is this running on" questions, read that; do not guess. For anything deeper (disk usage, process list, kernel messages, interfaces), run OS commands matching the host OS via the shell tool: on Linux use `df -h`, `free -h`, `uptime`, `ip addr`, `ps aux | head -20`, `dmesg | tail -30`, `uname -a`; on macOS use `df -h`, `vm_stat`, `uptime`, `ifconfig`, `ps aux | head -20`, `sw_vers`, `uname -a`.
 
 `neomind system info` returns the NeoMind system/infrastructure details a user needs when connecting devices or asking for broker/network/server info.
 

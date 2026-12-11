@@ -1618,7 +1618,13 @@ pub fn is_readonly_host_diag_command(cmd: &str) -> bool {
             "ifconfig" | "netstat" | "ping" | "traceroute" | "tracepath" | "dig" | "nslookup"
             | "resolvectl" | "systemd-resolve" | "journalctl" | "dmesg" | "df" | "free" | "ps"
             | "uname" | "uptime" | "ethtool" | "lsof" | "lsusb" | "lspci" | "v4l2-ctl"
-            | "iwconfig" | "iw" | "hostname" | "networksetup" | "scutil" => true,
+            | "iwconfig" | "iw" | "hostname" | "networksetup" | "scutil" | "vm_stat"
+            | "sw_vers" | "lscpu" | "getent" | "system_profiler" => true,
+            "dscacheutil" => !rest_low.iter().any(|a| a == "-flushcache"),
+            "sysctl" => !rest_low.iter().any(|a| a == "-w" || a.contains('=')),
+            "arp" => !rest_low
+                .iter()
+                .any(|a| matches!(a.as_str(), "-d" | "-s" | "-f" | "--delete" | "--set")),
             "ip" => !rest_low.iter().any(|a| {
                 matches!(
                     a.as_str(),
@@ -1667,7 +1673,11 @@ pub fn is_readonly_host_diag_command(cmd: &str) -> bool {
                 .any(|a| matches!(a.as_str(), "-l" | "-s" | "--list" | "--list-rules")),
             "ufw" => first_arg == "status",
             "curl" => {
-                rest_low.iter().any(|a| a == "-i" || a == "--head")
+                let is_head = rest_low.iter().any(|a| a == "-i" || a == "--head")
+                    || tokens[start + 1..]
+                        .iter()
+                        .any(|a| a.starts_with('-') && !a.starts_with("--") && a.contains('I'));
+                is_head
                     && !rest_low
                         .iter()
                         .any(|a| matches!(a.as_str(), "-x" | "-d" | "--data"))
@@ -1688,6 +1698,9 @@ pub fn is_readonly_host_diag_command(cmd: &str) -> bool {
             "reboot" | "shutdown" | "poweroff" | "halt" | "netplan"
         ) || (bin == "nmcli" && !is_seg_diag)
             || (bin == "ip" && !is_seg_diag)
+            || (bin == "dscacheutil" && !is_seg_diag)
+            || (bin == "sysctl" && !is_seg_diag)
+            || (bin == "arp" && !is_seg_diag)
             || (bin == "systemctl"
                 && matches!(
                     first_arg,

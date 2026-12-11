@@ -4215,7 +4215,28 @@ impl Tool for ShellTool {
         // cost more cases than the index's recall gained. Defensive knowledge
         // (easy-to-miss list, GUI guard) stays out — discoverable via
         // `neomind <domain> <action> --help` or the skill tool.
-        static SLIM: &str = r#"PRIMARY tool for ALL NeoMind platform operations via the `neomind` CLI (JSON by default — omit `--json`) plus native host shell commands.
+        #[cfg(target_os = "macos")]
+        static SLIM: &str = r#"PRIMARY tool for ALL NeoMind platform operations via the `neomind` CLI (JSON by default — omit `--json`) plus native host shell commands (host OS: macOS/zsh — use ifconfig, netstat -rn, scutil --dns, dig/dscacheutil, lsof, vm_stat, sysctl, ping -c 2 -t 3 [BSD -W is ms]; not Linux ip/ss/getent/free/systemctl).
+
+Quick reference (`neomind <domain> --help` or `skill` for full syntax):
+- Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
+- Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
+- Extensions: `extension list` (overview), `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>` (schema).
+- NEVER guess IDs, metrics, or subcommands — read before write when facts are missing or stale.
+- COMPLETE THE FULL FLOW and verify results (e.g. `connector create`, `connector enable`, then `connector test`). On error check `suggestion`.
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; local: `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
+        #[cfg(target_os = "windows")]
+        static SLIM: &str = r#"PRIMARY tool for ALL NeoMind platform operations via the `neomind` CLI (JSON by default — omit `--json`) plus native host shell commands (host OS: Windows).
+
+Quick reference (`neomind <domain> --help` or `skill` for full syntax):
+- Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
+- Control/writes: `device control <ID> <CMD> --param key=value` (NOT standalone `--key` flags), `rule/connector/push enable <ID>`, `llm activate <ID>`, `agent executions|conversation|send-message <ID>`, `message channel-list|channel-create|channel-test`.
+- Extensions: `extension list` (overview), `extension commands --search "<task>"` (use `shell_example`), `extension commands <ID>` (schema).
+- NEVER guess IDs, metrics, or subcommands — read before write when facts are missing or stale.
+- COMPLETE THE FULL FLOW and verify results (e.g. `connector create`, `connector enable`, then `connector test`). On error check `suggestion`.
+- Images: pass `/api/images/<f>` to `vision` or `extension invoke` `params` (auto-encoded; local: `$NEOMIND_IMAGES_DIR/<f>`, data: `$NEOMIND_DATA_DIR`)."#;
+        #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+        static SLIM: &str = r#"PRIMARY tool for ALL NeoMind platform operations via the `neomind` CLI (JSON by default — omit `--json`) plus native host shell commands (host OS: Linux).
 
 Quick reference (`neomind <domain> --help` or `skill` for full syntax):
 - Read: `<domain> get <ID>` / `<domain> list` (positional ID, never `--id`).
