@@ -12,8 +12,7 @@ use neomind_ai_agent::model::{
 use neomind_ai_agent::ports::SourceReadResult;
 
 fn fixture_path() -> PathBuf {
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../tests/fixtures/agent-contract/v2/daily-brief.json")
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/daily-brief.json")
 }
 
 fn load_fixture_json() -> serde_json::Value {
