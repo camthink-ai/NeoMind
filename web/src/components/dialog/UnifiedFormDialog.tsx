@@ -310,9 +310,11 @@ export function UnifiedFormDialog({
             {/* Error message */}
             {submitError && (
               <div className="px-4 py-3 bg-muted border-t border-error">
-                <div className="flex items-center gap-2 text-sm text-error">
-                  <AlertCircle className="h-4 w-4 shrink-0" />
-                  <span>{submitError}</span>
+                <div className="flex items-start gap-2 text-sm text-error">
+                  <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                  <span className="min-w-0 flex-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                    {submitError}
+                  </span>
                 </div>
               </div>
             )}
@@ -419,9 +421,11 @@ export function UnifiedFormDialog({
           {/* Error message */}
           {submitError && (
             <div className="px-6 py-3 bg-muted border-t border-error">
-              <div className="flex items-center gap-2 text-sm text-error">
-                <AlertCircle className="h-4 w-4 shrink-0" />
-                <span>{submitError}</span>
+              <div className="flex items-start gap-2 text-sm text-error">
+                <AlertCircle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span className="min-w-0 flex-1 max-h-24 overflow-y-auto whitespace-pre-wrap break-words [overflow-wrap:anywhere]">
+                  {submitError}
+                </span>
               </div>
             </div>
           )}

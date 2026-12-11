@@ -476,7 +476,7 @@ pub async fn create_backend_handler(
     };
     // Explicit context override wins in both branches — the review caught that
     // create dropped it (only the update handler merged it).
-    if let Some(ctx) = req.max_context {
+    if let Some(ctx) = req.max_context.filter(|&v| v > 0) {
         capabilities.max_context = ctx;
     }
 
@@ -711,7 +711,7 @@ pub async fn update_backend_handler(
     }
     // Explicit context override (custom backends): the user knows their real
     // ctx (e.g. RKLLM3 -c 16384); a user-set value wins over name-detection.
-    if let Some(ctx) = req.max_context {
+    if let Some(ctx) = req.max_context.filter(|&v| v > 0) {
         instance.capabilities.max_context = ctx;
     }
     instance.updated_at = chrono::Utc::now().timestamp();
@@ -1561,9 +1561,34 @@ fn reasoning_for_ollama_model(
 
 /// Detect maximum context window size for a model (works across all backends)
 fn detect_model_context(model_name: &str) -> usize {
+    // Tier 1: consult the embedded LiteLLM-backed model capability registry
+    // first so concrete cloud models get exact vendor-reported limits instead
+    // of falling into broad name heuristics.
+    if let Some(tokens) = neomind_core::llm::registry::lookup_max_input_tokens(model_name) {
+        return tokens;
+    }
+
     let name_lower = model_name.to_lowercase();
 
-    // OpenAI models
+    // OpenAI models (most specific prefixes first so gpt-4.1 doesn't fall into gpt-4 -> 8192)
+    if name_lower.contains("gpt-5.4") {
+        return 1_050_000;
+    }
+    if name_lower.contains("gpt-5") {
+        return 272_000;
+    }
+    if name_lower.contains("gpt-4.1") {
+        return 1_000_000;
+    }
+    if name_lower.starts_with("o1")
+        || name_lower.starts_with("o3")
+        || name_lower.starts_with("o4")
+        || name_lower.contains("/o1")
+        || name_lower.contains("/o3")
+        || name_lower.contains("/o4")
+    {
+        return 200_000;
+    }
     if name_lower.contains("gpt-4") {
         if name_lower.contains("gpt-4-turbo") || name_lower.contains("gpt-4o") {
             return 128000;
@@ -1581,17 +1606,14 @@ fn detect_model_context(model_name: &str) -> usize {
         return 4096;
     }
 
-    // Anthropic models
-    if name_lower.contains("claude-3") {
-        if name_lower.contains("sonnet") {
-            return 200000;
-        }
-        if name_lower.contains("opus") {
-            return 200000;
-        }
-        if name_lower.contains("haiku") {
-            return 200000;
-        }
+    // Anthropic models (Claude 3 & Claude 4 family)
+    if name_lower.contains("claude-4")
+        || name_lower.contains("claude-sonnet-4")
+        || name_lower.contains("claude-opus-4")
+        || name_lower.contains("claude-haiku-4")
+        || name_lower.contains("claude-3")
+    {
+        return 200000;
     }
 
     if name_lower.contains("claude") {
@@ -1599,12 +1621,43 @@ fn detect_model_context(model_name: &str) -> usize {
     }
 
     // Google models
-    if name_lower.contains("gemini-1.5") {
+    if name_lower.contains("gemini") {
         return 1000000;
     }
 
-    if name_lower.contains("gemini") {
-        return 1000000;
+    // Qwen cloud models (keep local Ollama tags like `qwen3:8b` falling through below)
+    if name_lower.contains("qwen-long") {
+        return 1_000_000;
+    }
+    if name_lower.contains("qwen3.5-plus")
+        || name_lower.contains("qwen3.5-flash")
+        || name_lower.contains("qwen3.5-turbo")
+        || name_lower.contains("qwen3.5-max")
+    {
+        return 262_144;
+    }
+    if name_lower.contains("qwen-plus")
+        || name_lower.contains("qwen-max")
+        || name_lower.contains("qwen-turbo")
+        || name_lower.contains("qwen-flash")
+    {
+        return 131_072;
+    }
+
+    // DeepSeek cloud models
+    if name_lower.contains("deepseek-chat")
+        || name_lower.contains("deepseek-reasoner")
+        || name_lower.contains("deepseek-v3")
+    {
+        return 128_000;
+    }
+
+    // Moonshot / Kimi & Volcengine Doubao models
+    if name_lower.contains("kimi") || name_lower.contains("moonshot") {
+        return 262_144;
+    }
+    if name_lower.contains("doubao") {
+        return 256_000;
     }
 
     // xAI models
@@ -1613,13 +1666,19 @@ fn detect_model_context(model_name: &str) -> usize {
     }
 
     // GLM models (智谱)
+    if name_lower.contains("glm-5") {
+        return 200_000;
+    }
     if name_lower.contains("glm") {
         return 128000;
     }
 
     // MiniMax models
+    if name_lower.contains("minimax-m2.5") {
+        return 1_000_000;
+    }
     if name_lower.contains("abab") || name_lower.contains("minimax") {
-        return 512000;
+        return 200_000;
     }
 
     // Fallback to Ollama model detection for local models
@@ -2099,4 +2158,38 @@ pub async fn list_llamacpp_server_info_handler(
     };
 
     ok(json!(response))
+}
+
+#[cfg(test)]
+mod cloud_context_tests {
+    use super::detect_model_context;
+
+    #[test]
+    fn detect_model_context_uses_registry_for_cloud_models() {
+        // Exact registry hits that previously fell into stale 8192 / 100k / 512k guesses
+        assert_eq!(detect_model_context("gpt-4.1"), 1_047_576);
+        assert_eq!(detect_model_context("gpt-5"), 272_000);
+        assert_eq!(detect_model_context("gpt-5.4"), 1_050_000);
+        assert_eq!(detect_model_context("claude-sonnet-4-5"), 200_000);
+        assert_eq!(detect_model_context("qwen3.5-plus"), 991_808);
+        assert_eq!(detect_model_context("minimax-m2"), 200_000);
+        assert_eq!(detect_model_context("MiniMax-M2.5"), 1_000_000);
+        assert_eq!(detect_model_context("glm-5"), 200_000);
+        assert_eq!(detect_model_context("kimi-k2.5"), 262_144);
+        assert_eq!(detect_model_context("deepseek-r1"), 65_536);
+    }
+
+    #[test]
+    fn detect_model_context_unlisted_fallbacks_preserve_modern_limits() {
+        assert_eq!(detect_model_context("gpt-4.1-custom-preview"), 1_000_000);
+        assert_eq!(detect_model_context("gpt-5-custom-preview"), 272_000);
+        assert_eq!(detect_model_context("o3-custom-preview"), 200_000);
+        assert_eq!(detect_model_context("claude-sonnet-4-9-custom"), 200_000);
+        assert_eq!(detect_model_context("grok-3"), 128_000);
+        assert_eq!(detect_model_context("doubao-custom-pro"), 256_000);
+        assert_eq!(detect_model_context("kimi-custom-preview"), 262_144);
+        assert_eq!(detect_model_context("qwen-max-custom"), 131_072);
+        // Legacy GPT-4 still stays 8192 when unmatched
+        assert_eq!(detect_model_context("gpt-4-0613-custom"), 8_192);
+    }
 }

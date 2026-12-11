@@ -5,11 +5,15 @@
 #
 # What it does:
 #   1. Downloads the latest registry from LiteLLM's main branch.
-#   2. Sanity-checks it (valid JSON, plausible entry count, sample keys).
-#   3. Replaces crates/neomind-core/src/assets/model_registry.json.
-#   4. Prints the before/after stats to paste into the registry.rs doc
-#      comment (entry / vision / reasoning counts + today's date).
-#   5. Runs the registry unit tests — upstream PRUNES keys (the 2026-10
+#   2. Prunes each entry to only the capability/context fields NeoMind reads
+#      (max_input_tokens, max_output_tokens, max_tokens, supports_vision,
+#      supports_reasoning, supports_function_calling), drops `sample_spec`
+#      and empty entries, and formats sorted compact one-line-per-model JSON.
+#   3. Sanity-checks it (valid JSON, plausible entry count, sample keys).
+#   4. Replaces crates/neomind-core/src/assets/model_registry.json.
+#   5. Prints the before/after stats & sizes to paste into the registry.rs
+#      doc comment (entry / vision / reasoning counts + today's date).
+#   6. Runs the registry unit tests — upstream PRUNES keys (the 2026-10
 #      snapshot dropped the dated bare Claude-3 keys), and aliases_for()
 #      targets can disappear. If tests fail here, update the alias table
 #      in crates/neomind-core/src/llm/registry.rs before committing.
@@ -30,12 +34,41 @@ trap 'rm -f "$TMP"' EXIT
 echo "→ downloading $URL"
 curl -sSL --max-time 60 "$URL" -o "$TMP"
 
-echo "→ sanity check"
+echo "→ pruning unused fields & sanity check"
 python3 - "$TMP" "$ASSET" <<'PY'
-import json, sys
+import json, os, sys
 
-new = json.load(open(sys.argv[1]))
-old = json.load(open(sys.argv[2]))
+tmp_path, asset_path = sys.argv[1], sys.argv[2]
+KEEP_FIELDS = (
+    "max_input_tokens",
+    "max_output_tokens",
+    "max_tokens",
+    "supports_vision",
+    "supports_reasoning",
+    "supports_function_calling",
+)
+
+old_size = os.path.getsize(asset_path)
+with open(tmp_path, "r", encoding="utf-8") as f:
+    raw = json.load(f)
+with open(asset_path, "r", encoding="utf-8") as f:
+    old = json.load(f)
+
+pruned = {}
+for k, v in sorted(raw.items()):
+    if k == "sample_spec" or not isinstance(v, dict):
+        continue
+    sub = {}
+    for field in KEEP_FIELDS:
+        val = v.get(field)
+        if val is None:
+            continue
+        if field.startswith("supports_") and isinstance(val, bool):
+            sub[field] = val
+        elif field.startswith("max_") and isinstance(val, int) and not isinstance(val, bool) and val > 0:
+            sub[field] = val
+    if sub:
+        pruned[k] = sub
 
 def stats(d):
     e = {k: v for k, v in d.items() if isinstance(v, dict) and k != "sample_spec"}
@@ -45,16 +78,31 @@ def stats(d):
         sum(1 for v in e.values() if v.get("supports_reasoning")),
     )
 
-n, o = stats(new), stats(old)
-# sample_spec in old builds had 2988 total keys; guard against a truncated
-# or schema-broken download: at least 80% of the current entry count, and
-# the two models every downstream test relies on must still resolve.
+n, o = stats(pruned), stats(old)
+# Guard against a truncated download or overly aggressive pruning: at least
+# 80% of the current entry count, and core probe models must still resolve.
 assert n[0] > o[0] * 0.8, f"suspicious shrink: {o[0]} -> {n[0]} entries"
 for probe in ("gpt-4o", "vertex_ai/claude-3-5-sonnet"):
-    assert probe in new, f"probe key missing: {probe}"
-print(f"old: {o[0]} entries, {o[1]} vision, {o[2]} reasoning")
-print(f"new: {n[0]} entries, {n[1]} vision, {n[2]} reasoning")
-print(f"added {len(set(new)-set(old))}, removed {len(set(old)-set(new))}")
+    assert probe in pruned, f"probe key missing: {probe}"
+
+seps = (",", ":")
+lines = ["{"]
+items = list(pruned.items())
+for i, (k, v) in enumerate(items):
+    comma = "," if i + 1 < len(items) else ""
+    key_json = json.dumps(k, ensure_ascii=False)
+    val_json = json.dumps(v, separators=seps, sort_keys=True)
+    lines.append(f"{key_json}:{val_json}{comma}")
+lines.append("}")
+out_text = "\n".join(lines) + "\n"
+
+with open(tmp_path, "w", encoding="utf-8") as f:
+    f.write(out_text)
+
+new_size = os.path.getsize(tmp_path)
+print(f"old: {o[0]} entries, {o[1]} vision, {o[2]} reasoning ({old_size / 1024:.1f} KB)")
+print(f"new: {n[0]} entries, {n[1]} vision, {n[2]} reasoning ({new_size / 1024:.1f} KB)")
+print(f"added {len(set(pruned) - set(old))}, removed {len(set(old) - set(pruned))}")
 PY
 
 chmod 644 "$TMP"   # mktemp creates 0600; the asset is a normal repo file

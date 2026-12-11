@@ -40,6 +40,7 @@ import { useStore } from '@/store'
 import { UniversalPluginConfigDialog, API_KEY_MASK, type PluginInstance, type UnifiedPluginType } from '@/components/plugins/UniversalPluginConfigDialog'
 import { BuiltinModelWizard } from '@/components/llm/BuiltinModelWizard'
 import { CloudAiAddDialog, type CloudAiEditTarget } from '@/components/llm/CloudAiAddDialog'
+import { LocalLlmConfigDialog } from '@/components/llm/LocalLlmConfigDialog'
 import type {
   LlmBackendInstance,
   BackendTypeDefinition,
@@ -557,7 +558,10 @@ export function UnifiedLLMBackendsTab({
   // reopened.
   const handleCloudAiSubmit = async (data: CreateLlmBackendRequest, editingId?: string) => {
     if (editingId) {
-      await onUpdateBackend(editingId, data)
+      const ok = await onUpdateBackend(editingId, data)
+      if (!ok) {
+        throw new Error(useStore.getState().error || 'Failed to update backend')
+      }
     } else {
       await onCreateBackend(data)
     }
@@ -603,7 +607,10 @@ export function UnifiedLLMBackendsTab({
       top_k: config.top_k as number,
       capabilities: config.capabilities as BackendCapabilities | undefined,
     }
-    await onUpdateBackend(id, data)
+    const ok = await onUpdateBackend(id, data)
+    if (!ok) {
+      throw new Error(useStore.getState().error || 'Failed to update backend')
+    }
   }
 
   // Handle delete instance
@@ -836,7 +843,7 @@ export function UnifiedLLMBackendsTab({
           {builtinStatus.server_state === 'error' && builtinStatus.error && (
             <div className="flex items-start gap-2 rounded-lg border border-error bg-error-light px-3 py-2 text-error">
               <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0" />
-              <span className="text-xs leading-snug break-all" title={builtinStatus.error}>
+              <span className="min-w-0 flex-1 text-xs leading-snug break-words [overflow-wrap:anywhere]" title={builtinStatus.error}>
                 {t('plugins:llm.builtinEngineError', { message: builtinStatus.error })}
               </span>
             </div>
@@ -1633,7 +1640,7 @@ export function UnifiedLLMBackendsTab({
                 <Card
                   key={instance.id}
                   className={cn(
-                    "transition-all duration-normal",
+                    "min-w-0 overflow-hidden transition-all duration-normal",
                     isActive && "border-success"
                   )}
                 >
@@ -1733,20 +1740,23 @@ export function UnifiedLLMBackendsTab({
                   </CardHeader>
 
                   <CardContent className="pb-3">
-                    <div className="space-y-2 text-sm">
+                    <div className="min-w-0 space-y-2 text-sm">
                       {instance.config?.endpoint != null && (
-                        <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center justify-between gap-2">
                           <span className="text-muted-foreground shrink-0">{t('plugins:llm.endpoint')}:</span>
                           <span className="font-mono text-xs truncate min-w-0">{String(instance.config.endpoint)}</span>
                         </div>
                       )}
                       {testResult && (
-                        <div className={cn(
-                          "text-xs p-2 rounded",
-                          testResult.success
-                            ? "bg-success-light text-success dark:bg-success-light dark:text-success"
-                            : "bg-error-light text-error"
-                        )}>
+                        <div
+                          title={testResult.message}
+                          className={cn(
+                            "min-w-0 max-h-28 overflow-y-auto rounded p-2 text-xs leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]",
+                            testResult.success
+                              ? "bg-success-light text-success dark:bg-success-light dark:text-success"
+                              : "bg-error-light text-error"
+                          )}
+                        >
                           {testResult.message}
                         </div>
                       )}
@@ -1782,26 +1792,46 @@ export function UnifiedLLMBackendsTab({
           onSubmit={handleCloudAiSubmit}
           editing={cloudEditTarget}
         />
-        <UniversalPluginConfigDialog
-          open={configDialogOpen}
-          onOpenChange={(open) => {
-            setConfigDialogOpen(open)
-            if (!open) {
-              setEditingInstance(null)
-              setTestResults({})
-            }
-          }}
-          pluginType={dialogPluginType}
-          instances={pluginInstances}
-          editingInstance={editingInstance}
-          onCreate={handleCreate}
-          onUpdate={handleUpdate}
-          onDelete={handleDelete}
-          onTest={handleTest}
-          onRefresh={loadData}
-          testResults={testResults}
-          setTestResults={setTestResults}
-        />
+        {(selectedType?.id === 'ollama' || selectedType?.id === 'llamacpp') ? (
+          <LocalLlmConfigDialog
+            open={configDialogOpen}
+            onOpenChange={(open) => {
+              setConfigDialogOpen(open)
+              if (!open) {
+                setEditingInstance(null)
+                setTestResults({})
+              }
+            }}
+            backendType={selectedType.id as 'ollama' | 'llamacpp'}
+            editingInstance={editingInstance}
+            onCreate={handleCreate}
+            onUpdate={handleUpdate}
+            onRefresh={async () => {
+              await loadData()
+            }}
+          />
+        ) : (
+          <UniversalPluginConfigDialog
+            open={configDialogOpen}
+            onOpenChange={(open) => {
+              setConfigDialogOpen(open)
+              if (!open) {
+                setEditingInstance(null)
+                setTestResults({})
+              }
+            }}
+            pluginType={dialogPluginType}
+            instances={pluginInstances}
+            editingInstance={editingInstance}
+            onCreate={handleCreate}
+            onUpdate={handleUpdate}
+            onDelete={handleDelete}
+            onTest={handleTest}
+            onRefresh={loadData}
+            testResults={testResults}
+            setTestResults={setTestResults}
+          />
+        )}
       </>
     )
   }

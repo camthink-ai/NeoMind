@@ -1,9 +1,10 @@
 //! Curated model capability registry, embedded at compile time.
 //!
-//! The data file `data/model_registry.json` is sourced from LiteLLM's
-//! community-maintained `model_prices_and_context_window.json` (4871 keys
-//! as of 2026-11-08, 1847 marked `supports_vision`, 1921
-//! `supports_reasoning`; refresh via scripts/update-model-registry.sh).
+//! The data file `assets/model_registry.json` is sourced from LiteLLM's
+//! community-maintained `model_prices_and_context_window.json` (5806 keys
+//! with context/capability metadata as of 2026-12-11, 2868 marked
+//! `supports_vision`, 2612 `supports_reasoning`; synced and pruned to
+//! capability/context fields via `scripts/update-model-registry.sh`).
 //!
 //! This module implements the same 3-tier fallback chain LiteLLM uses:
 //!
@@ -63,10 +64,21 @@ fn registry() -> &'static HashMap<String, RegistryEntry> {
                 );
                 HashMap::new()
             });
-        let entries: HashMap<String, RegistryEntry> = parsed
-            .into_iter()
-            .map(|(k, v)| (k, RegistryEntry { raw: v }))
-            .collect();
+        let mut entries: HashMap<String, RegistryEntry> = HashMap::with_capacity(parsed.len());
+        // Insert exact-lowercase keys first so canonical lowercase entries win
+        // if a mixed-case entry normalizes to the same key.
+        let mut mixed_case: Vec<(String, serde_json::Value)> = Vec::new();
+        for (k, v) in parsed {
+            let lower = k.to_lowercase();
+            if lower == k {
+                entries.insert(lower, RegistryEntry { raw: v });
+            } else {
+                mixed_case.push((lower, v));
+            }
+        }
+        for (lower, v) in mixed_case {
+            entries.entry(lower).or_insert(RegistryEntry { raw: v });
+        }
         let stats = stats_internal(&entries);
         tracing::info!(
             total = stats.total,
@@ -209,6 +221,13 @@ fn aliases_for(model: &str) -> Vec<&'static str> {
     // and a 2.0-flash advertised as reasoning-capable is wrong in the
     // other direction. Family-level borrows must carry ONLY flags that
     // hold for the WHOLE family.
+    if model.starts_with("claude-3-7-sonnet") || model.starts_with("claude-3.7-sonnet") {
+        return vec![
+            "anthropic/claude-3-7-sonnet-20250219",
+            "claude-3-7-sonnet-20250219",
+            "claude-sonnet-4-5",
+        ];
+    }
     if model.starts_with("gemini-2.0-flash") {
         return vec![
             "gemini-2.0-flash",
@@ -344,6 +363,40 @@ fn lookup_field<T: Copy>(
         }
     }
 
+    // Tier 2.2: canonical cloud provider prefix probing for bare model names.
+    // Non-OpenAI/Anthropic vendors in model_registry.json (DeepSeek, Z.ai,
+    // MiniMax, Moonshot, Volcengine, xAI, Mistral, DashScope, etc.) are stored
+    // under `<provider>/<model>` keys. Native vendor prefixes come before
+    // multi-model aggregators (`dashscope/`, `vertex_ai/`) so native specs
+    // take precedence (e.g. `mistral/` over `vertex_ai/`, `moonshot/` and `zai/`
+    // over `dashscope/`).
+    const CANONICAL_PROVIDER_PREFIXES: &[&str] = &[
+        "openai/",
+        "anthropic/",
+        "gemini/",
+        "deepseek/",
+        "zai/",
+        "minimax/",
+        "moonshot/",
+        "volcengine/",
+        "xai/",
+        "mistral/",
+        "cohere/",
+        "groq/",
+        "dashscope/",
+        "vertex_ai/",
+    ];
+    if !model_lower.contains('/') {
+        for prefix in CANONICAL_PROVIDER_PREFIXES {
+            let candidate = format!("{}{}", prefix, model_lower);
+            if let Some(entry) = reg.get(&candidate) {
+                if let Some(v) = extractor(entry, field) {
+                    return Some(v);
+                }
+            }
+        }
+    }
+
     // Tier 2.5: alias resolution for common short forms (e.g. claude-3-5-sonnet
     // → vertex_ai/claude-3-5-sonnet). Without this, the dated-key-only registry
     // would miss real-world usage where callers pass the alias.
@@ -363,6 +416,16 @@ fn lookup_field<T: Copy>(
             if let Some(entry) = reg.get(base) {
                 if let Some(v) = extractor(entry, field) {
                     return Some(v);
+                }
+            }
+            if !base.contains('/') {
+                for prefix in CANONICAL_PROVIDER_PREFIXES {
+                    let candidate = format!("{}{}", prefix, base);
+                    if let Some(entry) = reg.get(&candidate) {
+                        if let Some(v) = extractor(entry, field) {
+                            return Some(v);
+                        }
+                    }
                 }
             }
         }
@@ -512,5 +575,40 @@ mod tests {
         // OpenAI fine-tune prefix `ft:` also contains a colon.
         let ft = lookup_vision("ft:gpt-4o-2024-08-06");
         assert_eq!(ft, Some(true));
+    }
+
+    #[test]
+    fn lookup_cloud_models_context_and_mixed_case_keys() {
+        // Direct OpenAI / Anthropic / Gemini entries
+        assert!(lookup_max_input_tokens("gpt-4.1").is_some());
+        assert!(lookup_max_input_tokens("gpt-5").is_some());
+        assert!(lookup_max_input_tokens("claude-sonnet-4-5").is_some());
+        assert!(lookup_max_input_tokens("claude-sonnet-4-6").is_some());
+        assert!(lookup_max_input_tokens("claude-3-7-sonnet-20250219").is_some());
+        assert!(lookup_max_input_tokens("claude-3-7-sonnet").is_some());
+
+        // Mixed-case & provider-prefixed keys normalized via lowercase ingest + prefix probe
+        assert_eq!(lookup_max_input_tokens("minimax-m2"), Some(200_000));
+        assert_eq!(lookup_max_input_tokens("MiniMax-M2.5"), Some(1_000_000));
+        assert_eq!(lookup_max_input_tokens("glm-4.5"), Some(128_000));
+        assert_eq!(lookup_max_input_tokens("glm-5"), Some(200_000));
+        assert_eq!(lookup_max_input_tokens("qwen3.5-plus"), Some(991_808));
+        assert!(lookup_max_input_tokens("qwen-plus").is_some());
+        assert_eq!(lookup_max_input_tokens("kimi-k2.5"), Some(262_144));
+        assert_eq!(lookup_max_input_tokens("deepseek-r1"), Some(65_536));
+        assert!(lookup_max_input_tokens("doubao-seed-2-0-pro-260215").is_some());
+        // `:tag` stripped bare model still hits canonical provider prefixes
+        assert_eq!(lookup_max_input_tokens("deepseek-r1:latest"), Some(65_536));
+
+        // Newly synced models from the 2026-12-11 pruned registry snapshot
+        assert_eq!(lookup_max_input_tokens("qwen3.6-plus"), Some(991_808));
+        assert_eq!(lookup_max_input_tokens("minimax-m3.1-flash"), Some(1_000_000));
+        assert_eq!(lookup_max_input_tokens("grok-4.6-latest"), Some(500_000));
+        assert_eq!(lookup_max_input_tokens("kimi-k3.1-pro"), Some(1_048_576));
+
+        // Native vendor prefixes beat aggregators (dashscope / vertex_ai)
+        assert_eq!(lookup_max_input_tokens("mistral-medium-3"), Some(262_144));
+        assert_eq!(lookup_max_input_tokens("kimi-k2.7-code"), Some(262_144));
+        assert_eq!(lookup_max_input_tokens("glm-5.2"), Some(1_000_000));
     }
 }

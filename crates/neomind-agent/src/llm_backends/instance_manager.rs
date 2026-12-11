@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 use dashmap::DashMap;
 use futures::{Stream, StreamExt};
 use neomind_core::llm::backend::{
-    BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk, LlmError, LlmInput, LlmOutput,
-    LlmRuntime, StreamChunk,
+    BackendCapabilities, BackendId, BackendMetrics, EventStreamChunk, LlmError, LlmInput,
+    LlmOutput, LlmRuntime, StreamChunk,
 };
 use neomind_core::llm::detect_vision_capability;
 use neomind_storage::{ConnectionTestResult, LlmBackendInstance, LlmBackendStore, LlmBackendType};
@@ -104,10 +104,12 @@ async fn probe_local_endpoint(inst: &LlmBackendInstance) -> bool {
                 .trim_end_matches('/');
             let url = format!("{base}/api/tags");
             match client.get(&url).send().await {
-                Ok(resp) if resp.status().is_success() => match resp.json::<serde_json::Value>().await {
-                    Ok(json) => ollama_tags_contains_model(&json, &inst.model),
-                    Err(_) => false,
-                },
+                Ok(resp) if resp.status().is_success() => {
+                    match resp.json::<serde_json::Value>().await {
+                        Ok(json) => ollama_tags_contains_model(&json, &inst.model),
+                        Err(_) => false,
+                    }
+                }
                 _ => false,
             }
         }
@@ -171,7 +173,14 @@ fn wrap_tracked_stream<T: Send + 'static>(
     inner: Pin<Box<dyn Stream<Item = Result<T, LlmError>> + Send>>,
 ) -> Pin<Box<dyn Stream<Item = Result<T, LlmError>> + Send>> {
     Box::pin(futures::stream::unfold(
-        (inner, id, expected_updated_at, instances, health_cache, false),
+        (
+            inner,
+            id,
+            expected_updated_at,
+            instances,
+            health_cache,
+            false,
+        ),
         |(mut stream, id, expected_updated_at, instances, cache, mut marked_ok)| async move {
             let item = stream.next().await?;
             match &item {
@@ -946,6 +955,10 @@ impl LlmBackendInstanceManager {
                         };
                         if !timeout_env.is_empty() {
                             cfg.timeout_secs = env_timeout_secs(timeout_env, 300);
+                        }
+
+                        if instance.capabilities.max_context > 0 && cfg.max_context.is_none() {
+                            cfg.max_context = Some(instance.capabilities.max_context);
                         }
 
                         let runtime = CloudRuntime::new(cfg)
@@ -1829,14 +1842,19 @@ impl LlmBackendInstanceManager {
             .await;
         });
 
-        let _ = tokio::time::timeout(Duration::from_millis(LOCAL_PROBE_INLINE_WAIT_MS), handle).await;
+        let _ =
+            tokio::time::timeout(Duration::from_millis(LOCAL_PROBE_INLINE_WAIT_MS), handle).await;
     }
 
     /// Probe all local backends (Ollama, llama.cpp) whose cached health status
     /// is missing or expired. Runs probes concurrently with a short timeout and
     /// zero LLM inference traffic; cloud backends are untouched.
     pub async fn probe_local_health_if_stale(&self) {
-        let all_ids: Vec<String> = self.instances.iter().map(|item| item.key().clone()).collect();
+        let all_ids: Vec<String> = self
+            .instances
+            .iter()
+            .map(|item| item.key().clone())
+            .collect();
         self.probe_local_health_for_ids(&all_ids).await;
     }
 
@@ -2575,11 +2593,8 @@ mod tests {
     #[tokio::test]
     async fn health_tracking_runtime_records_success_and_health_errors_passively() {
         let manager = LlmBackendInstanceManager::new(test_store("health-tracking"));
-        let mut cloud = LlmBackendInstance::new(
-            "cloud-a".into(),
-            "Cloud".into(),
-            LlmBackendType::OpenAi,
-        );
+        let mut cloud =
+            LlmBackendInstance::new("cloud-a".into(), "Cloud".into(), LlmBackendType::OpenAi);
         cloud.api_key = Some("sk-test".into());
         manager.upsert_instance(cloud).await.unwrap();
 
@@ -2680,8 +2695,7 @@ mod tests {
             r#"{"models":[{"name":"llama3:latest"},{"name":"other:7b"}]}"#,
         )
         .await;
-        let (llama_err_url, h2) =
-            spawn_mock_http_server("503 Service Unavailable", r#"{}"#).await;
+        let (llama_err_url, h2) = spawn_mock_http_server("503 Service Unavailable", r#"{}"#).await;
 
         let manager = LlmBackendInstanceManager::new(test_store("probe-local-health"));
 
@@ -2733,7 +2747,10 @@ mod tests {
 
         // Now probe missing-model instance and verify it catches missing model tag.
         manager.probe_local_health_for("local-ollama-missing").await;
-        assert_eq!(manager.get_health_status("local-ollama-missing"), Some(false));
+        assert_eq!(
+            manager.get_health_status("local-ollama-missing"),
+            Some(false)
+        );
 
         h1.abort();
         h2.abort();
@@ -2750,7 +2767,10 @@ mod tests {
         assert!(ollama_tags_contains_model(&json, "qwen3.5:9b"));
         assert!(ollama_tags_contains_model(&json, "llama3.2"));
         assert!(!ollama_tags_contains_model(&json, "mistral:7b"));
-        assert!(ollama_tags_contains_model(&serde_json::json!({}), "anything"));
+        assert!(ollama_tags_contains_model(
+            &serde_json::json!({}),
+            "anything"
+        ));
     }
 
     #[tokio::test]

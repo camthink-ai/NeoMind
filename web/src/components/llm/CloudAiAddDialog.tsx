@@ -1,28 +1,21 @@
 /**
- * CloudAiAddDialog — the add/edit dialog for the Cloud AI card.
+ * CloudAiAddDialog — add/edit dialog for the Cloud AI card.
  *
- * One card, two protocol paths: the user picks the protocol (OpenAI-
- * compatible / Anthropic) inside this dialog, then fills the standard
- * fields. `backend_type` is mapped from the selection; capabilities come
- * from the concrete type (registry + runtime probe) as usual.
- *
- * Edit mode: pass `editing`. The protocol select doubles as the type
- * switcher — changing it PUTs a different backend_type, and the server
- * re-bases capabilities (the endpoint/model fields are kept, so switching
- * protocols usually also means editing the endpoint). The API key field
- * prefills with the API_KEY_MASK sentinel when a key is stored; both the
- * untouched mask and an empty value mean "keep the existing key".
+ * Protocol-first design: major cloud vendors now expose both OpenAI-compatible
+ * and Anthropic-compatible endpoints, so Protocol (`openai` | `anthropic`) is
+ * the top-level selector and vendor pills act as optional dual-protocol quick
+ * fill templates (hidden in edit mode).
  */
 
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Cloud } from 'lucide-react'
+import { ChevronDown, ChevronRight, Cloud } from 'lucide-react'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { FormField } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/password-input'
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { API_KEY_MASK } from '@/components/plugins/UniversalPluginConfigDialog'
+import { cn } from '@/lib/utils'
 import type { CreateLlmBackendRequest } from '@/types'
 
 /** An existing instance loaded into the dialog for editing. */
@@ -47,30 +40,140 @@ interface Props {
   editing?: CloudAiEditTarget | null
 }
 
-const DEFAULTS: Record<'openai' | 'anthropic', { endpoint: string; model: string }> = {
-  // Anthropic may be pasted with or without /v1 — the runtime normalizes
-  // (auto-appends /v1 before joining "/messages").
+type Protocol = 'openai' | 'anthropic'
+
+interface CloudPreset {
+  id: string
+  label: string
+  defaultProtocol: Protocol
+  defaultName: string
+  endpoints: Partial<Record<Protocol, string>>
+  models: Partial<Record<Protocol, string>>
+}
+
+const DEFAULTS: Record<Protocol, { endpoint: string; model: string }> = {
   openai: { endpoint: 'https://api.openai.com/v1', model: 'gpt-4.1-mini' },
   anthropic: { endpoint: 'https://api.anthropic.com/v1', model: 'claude-sonnet-4-5' },
 }
 
+const CLOUD_PRESETS: CloudPreset[] = [
+  {
+    id: 'openai',
+    label: 'OpenAI',
+    defaultProtocol: 'openai',
+    defaultName: 'OpenAI',
+    endpoints: { openai: 'https://api.openai.com/v1' },
+    models: { openai: 'gpt-4.1-mini' },
+  },
+  {
+    id: 'anthropic',
+    label: 'Anthropic',
+    defaultProtocol: 'anthropic',
+    defaultName: 'Anthropic',
+    endpoints: { anthropic: 'https://api.anthropic.com/v1' },
+    models: { anthropic: 'claude-sonnet-4-5' },
+  },
+  {
+    id: 'deepseek',
+    label: 'DeepSeek',
+    defaultProtocol: 'openai',
+    defaultName: 'DeepSeek',
+    endpoints: {
+      openai: 'https://api.deepseek.com/v1',
+      anthropic: 'https://api.deepseek.com/anthropic',
+    },
+    models: { openai: 'deepseek-chat', anthropic: 'deepseek-chat' },
+  },
+  {
+    id: 'qwen',
+    label: 'Qwen',
+    defaultProtocol: 'openai',
+    defaultName: 'Qwen',
+    endpoints: {
+      openai: 'https://dashscope.aliyuncs.com/compatible-mode/v1',
+      anthropic: 'https://dashscope.aliyuncs.com/apps/anthropic',
+    },
+    models: { openai: 'qwen3.5-plus', anthropic: 'qwen3.5-plus' },
+  },
+  {
+    id: 'glm',
+    label: 'GLM',
+    defaultProtocol: 'openai',
+    defaultName: 'GLM',
+    endpoints: {
+      openai: 'https://open.bigmodel.cn/api/paas/v4',
+      anthropic: 'https://open.bigmodel.cn/api/anthropic',
+    },
+    models: { openai: 'glm-5', anthropic: 'glm-5' },
+  },
+  {
+    id: 'kimi',
+    label: 'Kimi',
+    defaultProtocol: 'openai',
+    defaultName: 'Kimi',
+    endpoints: {
+      openai: 'https://api.moonshot.cn/v1',
+      anthropic: 'https://api.moonshot.cn/anthropic',
+    },
+    models: { openai: 'kimi-k2.5', anthropic: 'kimi-k2.5' },
+  },
+  {
+    id: 'minimax',
+    label: 'MiniMax',
+    defaultProtocol: 'openai',
+    defaultName: 'MiniMax',
+    endpoints: {
+      openai: 'https://api.minimax.io/v1',
+      anthropic: 'https://api.minimax.io/anthropic',
+    },
+    models: { openai: 'MiniMax-M2.5', anthropic: 'MiniMax-M2.5' },
+  },
+  {
+    id: 'gemini',
+    label: 'Gemini',
+    defaultProtocol: 'openai',
+    defaultName: 'Gemini',
+    endpoints: {
+      openai: 'https://generativelanguage.googleapis.com/v1beta/openai',
+    },
+    models: { openai: 'gemini-2.5-flash' },
+  },
+]
+
 /** Map a stored backend_type onto a protocol path. Legacy vendor types
  *  (qwen/deepseek/glm/…) are all OpenAI-compatible endpoints. */
-function protocolOf(backendType: string): 'openai' | 'anthropic' {
+function protocolOf(backendType: string): Protocol {
   return backendType === 'anthropic' ? 'anthropic' : 'openai'
+}
+
+function formatCtxValue(raw: string): string | null {
+  const n = Math.floor(Number(raw.trim()))
+  if (!raw.trim() || !Number.isFinite(n) || n <= 0) return null
+  if (n === 32768) return '32K'
+  if (n === 131072) return '128K'
+  if (n === 200000) return '200K'
+  if (n % 1000 === 0 && n >= 10000) return `${n / 1000}K`
+  if (n % 1024 === 0 && n >= 16384) return `${n / 1024}K`
+  return String(n)
 }
 
 export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Props) {
   const { t } = useTranslation(['plugins'])
-  const [protocol, setProtocol] = useState<'openai' | 'anthropic'>('openai')
+  const [selectedPresetId, setSelectedPresetId] = useState<string>('openai')
+  const [protocol, setProtocol] = useState<Protocol>('openai')
   const [name, setName] = useState('')
   const [endpoint, setEndpoint] = useState(DEFAULTS.openai.endpoint)
   const [model, setModel] = useState(DEFAULTS.openai.model)
   const [apiKey, setApiKey] = useState('')
-  // Optional real context window for custom backends (e.g. RKLLM3 runs -c 16384
-  // but openai-typed backends default to 128000 — over-sized prompts hang the
-  // runtime). Sent as capabilities.max_context; the server respects it.
   const [ctx, setCtx] = useState<string>('')
+  const [advancedOpen, setAdvancedOpen] = useState(false)
+
+  // Dirty flags prevent automatic preset/protocol updates from overwriting
+  // values the user has manually customized.
+  const [nameDirty, setNameDirty] = useState(false)
+  const [endpointDirty, setEndpointDirty] = useState(false)
+  const [modelDirty, setModelDirty] = useState(false)
+
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -79,41 +182,87 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
     setError(null)
     if (editing) {
       const p = protocolOf(editing.backend_type)
-      if (editing.max_context) setCtx(String(editing.max_context))
+      setSelectedPresetId('custom')
       setProtocol(p)
       setName(editing.name)
       setEndpoint(editing.endpoint)
       setModel(editing.model)
+      setCtx(editing.max_context ? String(editing.max_context) : '')
+      setAdvancedOpen(Boolean(editing.max_context))
       // Never returned by the API — sentinel mask says "configured".
       setApiKey(editing.api_key_configured ? API_KEY_MASK : '')
+      setNameDirty(true)
+      setEndpointDirty(true)
+      setModelDirty(true)
     } else {
+      setSelectedPresetId('openai')
       setProtocol('openai')
       setName('')
-      setApiKey('')
       setEndpoint(DEFAULTS.openai.endpoint)
       setModel(DEFAULTS.openai.model)
+      setApiKey('')
+      setCtx('')
+      setAdvancedOpen(false)
+      setNameDirty(false)
+      setEndpointDirty(false)
+      setModelDirty(false)
     }
   }, [open, editing])
 
-  const switchProtocol = (p: 'openai' | 'anthropic') => {
-    // Only the protocol changes — never clobber the endpoint/model the
-    // user already has (custom gateways may serve both protocol shapes;
-    // /v1 is auto-normalized per protocol on the backend).
-    setProtocol(p)
+  const applyPreset = (presetId: string) => {
     setError(null)
+    setSelectedPresetId(presetId)
+    if (presetId === 'custom') return
+    const preset = CLOUD_PRESETS.find((p) => p.id === presetId)
+    if (!preset) return
+
+    // Preserve active protocol when the vendor exposes both OpenAI & Anthropic.
+    const nextProtocol: Protocol = preset.endpoints[protocol] ? protocol : preset.defaultProtocol
+    setProtocol(nextProtocol)
+    const nextEndpoint = preset.endpoints[nextProtocol] ?? DEFAULTS[nextProtocol].endpoint
+    const nextModel = preset.models[nextProtocol] ?? DEFAULTS[nextProtocol].model
+    setEndpoint(nextEndpoint)
+    setModel(nextModel)
+    setEndpointDirty(false)
+    setModelDirty(false)
+    if (!nameDirty) {
+      setName(preset.defaultName)
+    }
+  }
+
+  const switchProtocol = (nextProtocol: Protocol) => {
+    setProtocol(nextProtocol)
+    setError(null)
+    if (editing) return
+
+    const preset = CLOUD_PRESETS.find((p) => p.id === selectedPresetId)
+    if (preset && !preset.endpoints[nextProtocol]) {
+      setSelectedPresetId(endpointDirty ? 'custom' : nextProtocol)
+    }
+    if (!endpointDirty) {
+      setEndpoint(preset?.endpoints[nextProtocol] ?? DEFAULTS[nextProtocol].endpoint)
+    }
+    if (!modelDirty) {
+      const presetModel = preset?.models[nextProtocol]
+      setModel(presetModel ?? DEFAULTS[nextProtocol].model)
+    }
   }
 
   const keyProvided =
     apiKey.trim() && apiKey !== API_KEY_MASK ? apiKey.trim() : undefined
 
   const handleSubmit = async () => {
-    // Create: cloud protocol paths require an API key (backend validate()
-    // enforces it) — catch it client-side. Edit: blank/masked = keep stored.
     if (!name.trim() || !endpoint.trim() || !model.trim() || (!editing && !keyProvided)) {
       setError(t('plugins:llm.cloudFillRequired'))
       return
     }
     setSaving(true)
+    const trimmedCtx = ctx.trim()
+    const parsedCtx = Number(trimmedCtx)
+    const validCtx =
+      trimmedCtx !== '' && Number.isFinite(parsedCtx) && Math.floor(parsedCtx) > 0
+        ? Math.floor(parsedCtx)
+        : undefined
     try {
       await onSubmit(
         {
@@ -124,9 +273,7 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
           ...(keyProvided ? { api_key: keyProvided } : {}),
           temperature: 0.7,
           ...(protocol === 'openai' ? { top_p: 0.9 } : {}),
-          ...(ctx.trim() && !Number.isNaN(Number(ctx))
-            ? { max_context: Number(ctx) }
-            : {}),
+          ...(validCtx !== undefined ? { max_context: validCtx } : {}),
         },
         editing?.id
       )
@@ -138,12 +285,25 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
     }
   }
 
+  const ctxFormatted = formatCtxValue(ctx)
+  const ctxBadgeLabel = ctxFormatted
+    ? t('plugins:llm.cloudCtxBadgeCustom', {
+        defaultValue: 'Context: {{value}}',
+        value: ctxFormatted,
+      })
+    : t('plugins:llm.cloudCtxBadgeAuto', { defaultValue: 'Context: Auto' })
+
   return (
     <UnifiedFormDialog
       open={open}
       onOpenChange={onOpenChange}
       title={editing ? t('plugins:llm.cloudEditTitle') : t('plugins:llm.cloudAddTitle')}
-      icon={<Cloud className="h-5 w-5 text-muted-foreground" />}
+      icon={
+        <span className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-border bg-muted text-foreground">
+          <Cloud className="h-4 w-4" />
+        </span>
+      }
+      width="md"
       className="z-[110]"
       loading={false}
       isSubmitting={saving}
@@ -154,47 +314,194 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
       submitError={error ?? undefined}
     >
       <div className="space-y-4">
-        {/* Protocol path — OpenAI-compatible / Anthropic. In edit mode this
-            switches the instance's backend_type. */}
-        <FormField label={t('plugins:llm.cloudProtocol')} helpText={t('plugins:llm.cloudProtocolHelp')}>
-          <Select value={protocol} onValueChange={(v) => switchProtocol(v as 'openai' | 'anthropic')}>
-            <SelectTrigger className="w-full">
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="openai">{t('plugins:llm.protocol.openai.name')}</SelectItem>
-              <SelectItem value="anthropic">{t('plugins:llm.protocol.anthropic.name')}</SelectItem>
-            </SelectContent>
-          </Select>
-        </FormField>
+        {/* Provider quick-fill presets (add mode only) */}
+        {!editing && (
+          <div className="space-y-1.5">
+            <div className="text-xs font-medium text-muted-foreground">
+              {t('plugins:llm.cloudProvider', { defaultValue: 'Provider preset' })}
+            </div>
+            <div className="flex flex-wrap gap-1.5" role="group" aria-label={t('plugins:llm.cloudProvider', { defaultValue: 'Provider preset' })}>
+              {CLOUD_PRESETS.map((preset) => {
+                const active = selectedPresetId === preset.id
+                return (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => applyPreset(preset.id)}
+                    className={cn(
+                      'inline-flex h-7 items-center rounded-full border px-2.5 text-xs font-medium transition-colors',
+                      active
+                        ? 'border-primary bg-primary text-primary-foreground'
+                        : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                    )}
+                  >
+                    {preset.label}
+                  </button>
+                )
+              })}
+              <button
+                type="button"
+                aria-pressed={selectedPresetId === 'custom'}
+                onClick={() => applyPreset('custom')}
+                className={cn(
+                  'inline-flex h-7 items-center rounded-full border px-2.5 text-xs font-medium transition-colors',
+                  selectedPresetId === 'custom'
+                    ? 'border-primary bg-primary text-primary-foreground'
+                    : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                )}
+              >
+                {t('plugins:llm.cloudProviderCustom', { defaultValue: 'Custom' })}
+              </button>
+            </div>
+          </div>
+        )}
 
-        <FormField label={t('plugins:llm.name')}>
-          <Input value={name} onChange={(e) => setName(e.target.value)} placeholder="my-cloud-llm" />
-        </FormField>
+        {/* Protocol selector (segmented toggle) */}
+        <div className="space-y-1.5">
+          <div className="text-sm font-medium text-foreground">
+            {t('plugins:llm.cloudProtocol')}
+          </div>
+          <div
+            role="radiogroup"
+            aria-label={t('plugins:llm.cloudProtocol')}
+            className="grid grid-cols-2 gap-1 rounded-lg border border-border bg-muted p-1"
+          >
+            {(['openai', 'anthropic'] as const).map((p) => {
+              const active = protocol === p
+              return (
+                <button
+                  key={p}
+                  type="button"
+                  role="radio"
+                  aria-checked={active}
+                  onClick={() => switchProtocol(p)}
+                  className={cn(
+                    'h-8 rounded-md px-3 text-xs font-medium transition-all',
+                    active
+                      ? 'border border-border bg-card text-foreground shadow-sm'
+                      : 'border border-transparent text-muted-foreground hover:text-foreground'
+                  )}
+                >
+                  {t(`plugins:llm.protocol.${p}.name`)}
+                </button>
+              )
+            })}
+          </div>
+        </div>
 
-        <FormField label={t('plugins:llm.cloudCtx')} helpText={t('plugins:llm.cloudCtxHelp')}>
+        {/* Name + Model side-by-side */}
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <FormField label={t('plugins:llm.name')}>
+            <Input
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value)
+                setNameDirty(e.target.value.trim().length > 0)
+              }}
+              placeholder="my-cloud-llm"
+            />
+          </FormField>
+
+          <FormField label={t('plugins:llm.model')}>
+            <Input
+              value={model}
+              onChange={(e) => {
+                setModel(e.target.value)
+                setModelDirty(true)
+              }}
+              className="font-mono text-sm"
+            />
+          </FormField>
+        </div>
+
+        {/* Endpoint */}
+        <div className="space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <label className="text-sm font-medium text-foreground">
+              {t('plugins:llm.endpoint')}
+            </label>
+            {protocol === 'anthropic' && (
+              <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                {t('plugins:llm.cloudEndpointAutoV1', { defaultValue: '/v1 auto' })}
+              </span>
+            )}
+          </div>
           <Input
-            value={ctx}
-            onChange={(e) => setCtx(e.target.value)}
-            placeholder="16384"
-            inputMode="numeric"
+            value={endpoint}
+            onChange={(e) => {
+              setEndpoint(e.target.value)
+              setEndpointDirty(true)
+            }}
+            placeholder="https://…"
+            className="font-mono text-sm"
           />
-        </FormField>
-        <FormField label={t('plugins:llm.endpoint')}>
-          <Input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://…" />
-        </FormField>
+        </div>
 
-        <FormField label={t('plugins:llm.model')}>
-          <Input value={model} onChange={(e) => setModel(e.target.value)} />
-        </FormField>
-
-        <FormField label={t('plugins:llm.apiKey')} helpText={t('plugins:llm.apiKeyHelp')}>
+        {/* API Key */}
+        <FormField label={t('plugins:llm.apiKey')}>
           <PasswordInput
             value={apiKey}
             onChange={(e) => setApiKey(e.target.value)}
-            placeholder={editing && editing.api_key_configured ? t('plugins:llm.apiKeyKeepHint') : undefined}
+            placeholder={
+              editing && editing.api_key_configured
+                ? t('plugins:llm.apiKeyKeepHint')
+                : 'sk-…'
+            }
           />
         </FormField>
+
+        {/* Collapsible Advanced: Context window override */}
+        <div className="overflow-hidden rounded-lg border border-border bg-background">
+          <button
+            type="button"
+            aria-expanded={advancedOpen}
+            onClick={() => setAdvancedOpen((prev) => !prev)}
+            className="flex w-full items-center justify-between px-3 py-2.5 text-left text-xs font-medium text-foreground transition-colors hover:bg-muted-30"
+          >
+            <span className="flex items-center gap-1.5">
+              {advancedOpen ? (
+                <ChevronDown className="h-3.5 w-3.5 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="h-3.5 w-3.5 text-muted-foreground" />
+              )}
+              <span>{t('plugins:llm.cloudAdvanced', { defaultValue: 'Advanced' })}</span>
+            </span>
+            <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+              {ctxBadgeLabel}
+            </span>
+          </button>
+
+          {advancedOpen && (
+            <div className="space-y-1.5 border-t border-border bg-muted-30 px-3 py-3">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-medium text-foreground">
+                  {t('plugins:llm.cloudCtx')}
+                </label>
+                {ctx.trim() !== '' && (
+                  <button
+                    type="button"
+                    onClick={() => setCtx('')}
+                    className="text-[11px] font-medium text-muted-foreground transition-colors hover:text-foreground"
+                  >
+                    {t('plugins:llm.cloudCtxAuto', { defaultValue: 'Auto' })}
+                  </button>
+                )}
+              </div>
+              <Input
+                data-testid="cloud-ctx-input"
+                value={ctx}
+                onChange={(e) => setCtx(e.target.value)}
+                placeholder={t('plugins:llm.cloudCtxPlaceholder', { defaultValue: 'Auto' })}
+                inputMode="numeric"
+                className="h-8 font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                {t('plugins:llm.cloudCtxHelp')}
+              </p>
+            </div>
+          )}
+        </div>
       </div>
     </UnifiedFormDialog>
   )

@@ -192,10 +192,18 @@ impl LlmRuntime for CloudRuntime {
     }
 
     fn max_context_length(&self) -> usize {
-        // Explicit per-endpoint override wins (CloudConfig field / stored
-        // instance settings) — provider tables are guesses.
+        // Explicit per-endpoint override wins (CloudConfig field, saved instance
+        // capabilities, then model_registry lookup) — provider tables are guesses.
         if let Some(max) = self.config.max_context {
             return max;
+        }
+        if let Some(ref caps) = self.capabilities_override {
+            if caps.max_context > 0 {
+                return caps.max_context;
+            }
+        }
+        if let Some(tokens) = neomind_core::llm::registry::lookup_max_input_tokens(&self.model) {
+            return tokens;
         }
         match self.config.provider {
             CloudProvider::OpenAI => 128000,
@@ -205,7 +213,7 @@ impl LlmRuntime for CloudRuntime {
             CloudProvider::Qwen => 128000,
             CloudProvider::DeepSeek => 128000,
             CloudProvider::GLM => 128000,
-            CloudProvider::MiniMax => 512000,
+            CloudProvider::MiniMax => 200000,
             // 32k floor: virtually every model served behind a custom
             // OpenAI-compatible endpoint today is >=32k, and under-guessing
             // truncates conversation history to nothing (the Custom=4096 bug
@@ -234,7 +242,7 @@ impl LlmRuntime for CloudRuntime {
                     caps.supports_multimodal,
                     caps.supports_tools,
                     caps.supports_thinking,
-                    caps.max_context,
+                    self.max_context_length(),
                 )
             } else {
                 // Fall back to name-based heuristics
