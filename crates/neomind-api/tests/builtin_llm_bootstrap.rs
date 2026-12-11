@@ -237,12 +237,12 @@ async fn bootstrap_full_chain_spawns_registers_activates() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     require_fake_server!();
     let port = pick_free_port();
-    let model_path = "/tmp/whatever/minicpm5-2b-q4_k_m.gguf";
+    let model_path = "/tmp/whatever/sparkx2.6-1.7b-q4_k_m.gguf";
     let fx = Fixture::new(port, model_path);
     fx.seed_model(
-        "minicpm5-2b",
-        "minicpm5-2b-q4_k_m.gguf",
-        "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+        "sparkx2.6-1.7b",
+        "sparkx2.6-1.7b-q4_k_m.gguf",
+        "7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7",
     );
 
     let saved_path = std::env::var("PATH").unwrap_or_default();
@@ -269,7 +269,7 @@ async fn bootstrap_full_chain_spawns_registers_activates() {
         Some(format!("http://127.0.0.1:{}", port).as_str())
     );
     assert!(inst.is_builtin);
-    assert_eq!(inst.model, "minicpm5-2b");
+    assert_eq!(inst.model, "sparkx2.6-1.7b");
     // The instance stamps the healthy server's /props n_ctx VERBATIM: the
     // fake reports n_ctx=32768 with total_slots=2, and that value IS the
     // server's per-request truth. (1.2.1 removed the divide-by-slots
@@ -323,9 +323,9 @@ async fn port_squatted_by_foreign_server_is_rejected() {
 
     let fx = Fixture::new(port, foreign_model.to_str().unwrap());
     fx.seed_model(
-        "minicpm5-2b",
-        "minicpm5-2b-q4_k_m.gguf",
-        "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+        "sparkx2.6-1.7b",
+        "sparkx2.6-1.7b-q4_k_m.gguf",
+        "7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7",
     );
 
     // Start the foreign server manually (same fake, port pre-bound).
@@ -385,12 +385,12 @@ async fn already_running_refresh_honors_ctx_override() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     require_fake_server!();
     let port = pick_free_port();
-    let model_path = "/tmp/x/minicpm5-2b-q4_k_m.gguf";
+    let model_path = "/tmp/x/sparkx2.6-1.7b-q4_k_m.gguf";
     let fx = Fixture::new(port, model_path);
     fx.seed_model(
-        "minicpm5-2b",
-        "minicpm5-2b-q4_k_m.gguf",
-        "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+        "sparkx2.6-1.7b",
+        "sparkx2.6-1.7b-q4_k_m.gguf",
+        "7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7",
     );
 
     // Pre-register the instance (previous run) with the WRONG ctx.
@@ -400,7 +400,7 @@ async fn already_running_refresh_honors_ctx_override() {
         neomind_storage::LlmBackendType::LlamaCpp,
     );
     inst.is_builtin = true;
-    inst.model = "minicpm5-2b".to_string();
+    inst.model = "sparkx2.6-1.7b".to_string();
     inst.capabilities.max_context = 4096;
     fx.manager.upsert_instance(inst).await.unwrap();
 
@@ -450,8 +450,8 @@ async fn already_running_refresh_honors_ctx_override() {
         "healthy + instance record must short-circuit, got {outcome:?}"
     );
     let inst = fx.manager.get_instance(BUILTIN_INSTANCE_ID).unwrap();
-    let def = neomind_core::builtin_llm::manifest::model_def("minicpm5-2b")
-        .expect("minicpm5-2b is a registry model");
+    let def = neomind_core::builtin_llm::manifest::model_def("sparkx2.6-1.7b")
+        .expect("sparkx2.6-1.7b is a registry model");
     let expected = neomind_api::builtin_llm::handlers::guarded_ctx_quiet(
         &cfg,
         port,
@@ -480,30 +480,30 @@ async fn bootstrap_spawns_with_mmproj_and_stamps_vision() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     require_fake_server!();
     let port = pick_free_port();
-    let model_path = "/tmp/x/gemma-4-E2B_q4_0-it.qat.gguf";
+    let model_path = "/tmp/x/qwen3.5-4b-q4_k_m.gguf";
     let fx = Fixture::new(port, model_path);
     // The fake /props reports modalities.vision=true only when planted.
     std::fs::write(fx.bin_dir.path().join("REPORT_VISION"), "1").unwrap();
     fx.seed_model(
-        "gemma4-e2b",
-        "gemma-4-E2B_q4_0-it.qat.gguf",
-        "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+        "qwen3.5-4b",
+        "qwen3.5-4b-q4_k_m.gguf",
+        "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     );
     // Projector file + a manifest that records it (seed_model's manifest
     // has no mmproj — overwrite with the vision shape).
-    let mdir = fx.data_dir.path().join("models").join("gemma4-e2b");
+    let mdir = fx.data_dir.path().join("models").join("qwen3.5-4b");
     std::fs::write(
-        mdir.join("gemma-4-E2B-it-mmproj.gguf"),
+        mdir.join("qwen3.5-4b-mmproj-f16.gguf"),
         b"fake-mmproj-bytes",
     )
     .unwrap();
     let manifest = serde_json::json!({
-        "id": "gemma4-e2b", "version": "1.0",
-        "file_name": "gemma-4-E2B_q4_0-it.qat.gguf",
-        "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
-        "quant": "qat_q4_0",
-        "mmproj": {"file_name": "gemma-4-E2B-it-mmproj.gguf",
-                    "sha256": "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"}
+        "id": "qwen3.5-4b", "version": "1.0",
+        "file_name": "qwen3.5-4b-q4_k_m.gguf",
+        "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        "quant": "q4_k_m",
+        "mmproj": {"file_name": "qwen3.5-4b-mmproj-f16.gguf",
+                    "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6abee02b9f7ce925a00d12891f864"}
     });
     std::fs::write(
         mdir.join("manifest.json"),
@@ -533,7 +533,7 @@ async fn bootstrap_spawns_with_mmproj_and_stamps_vision() {
     let args = std::fs::read_to_string(&marker).unwrap();
     assert!(args.contains("--mmproj"), "args: {args}");
     assert!(
-        args.contains("gemma-4-E2B-it-mmproj.gguf"),
+        args.contains("qwen3.5-4b-mmproj-f16.gguf"),
         "projector path must be the argv value, args: {args}"
     );
 
@@ -559,7 +559,7 @@ async fn missing_mmproj_file_degrades_to_text_only() {
     let _env = ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
     require_fake_server!();
     let port = pick_free_port();
-    let model_path = "/tmp/x/gemma-4-E2B_q4_0-it.qat.gguf";
+    let model_path = "/tmp/x/qwen3.5-4b-q4_k_m.gguf";
     let fx = Fixture::new(port, model_path);
     // /props claims vision — the stamp must still be false because the
     // projector never reached argv... the server LIES here on purpose:
@@ -568,18 +568,18 @@ async fn missing_mmproj_file_degrades_to_text_only() {
     // /props is exactly what the spawn-time probe trusts by design.
     std::fs::write(fx.bin_dir.path().join("REPORT_VISION"), "1").unwrap();
     fx.seed_model(
-        "gemma4-e2b",
-        "gemma-4-E2B_q4_0-it.qat.gguf",
-        "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
+        "qwen3.5-4b",
+        "qwen3.5-4b-q4_k_m.gguf",
+        "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
     );
     // Manifest records a projector whose file does NOT exist.
-    let mdir = fx.data_dir.path().join("models").join("gemma4-e2b");
+    let mdir = fx.data_dir.path().join("models").join("qwen3.5-4b");
     let manifest = serde_json::json!({
-        "id": "gemma4-e2b", "version": "1.0",
-        "file_name": "gemma-4-E2B_q4_0-it.qat.gguf",
-        "sha256": "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634",
-        "quant": "qat_q4_0",
-        "mmproj": {"file_name": "gemma-4-E2B-it-mmproj.gguf", "sha256": "021059cc"}
+        "id": "qwen3.5-4b", "version": "1.0",
+        "file_name": "qwen3.5-4b-q4_k_m.gguf",
+        "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+        "quant": "q4_k_m",
+        "mmproj": {"file_name": "qwen3.5-4b-mmproj-f16.gguf", "sha256": "cd88edcf"}
     });
     std::fs::write(
         mdir.join("manifest.json"),
@@ -647,14 +647,14 @@ async fn bootstrap_spawns_vision_companion_alongside_main() {
     require_fake_server!();
     let main_port = pick_free_port();
     let vlm_port = pick_free_port();
-    let fx = Fixture::new(main_port, "/tmp/x/minicpm5-2b-q4_k_m.gguf");
+    let fx = Fixture::new(main_port, "/tmp/x/sparkx2.6-1.7b-q4_k_m.gguf");
     // /props reports vision for both spawns (same script + env) — fine: the
     // assertions below only read the COMPANION's capability stamp.
     std::fs::write(fx.bin_dir.path().join("REPORT_VISION"), "1").unwrap();
     fx.seed_model(
-        "minicpm5-2b",
-        "minicpm5-2b-q4_k_m.gguf",
-        "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+        "sparkx2.6-1.7b",
+        "sparkx2.6-1.7b-q4_k_m.gguf",
+        "7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7",
     );
     seed_companion(&fx);
 
@@ -729,11 +729,11 @@ async fn vlm_disabled_skips_companion_main_unaffected() {
     require_fake_server!();
     let main_port = pick_free_port();
     let vlm_port = pick_free_port();
-    let fx = Fixture::new(main_port, "/tmp/x/minicpm5-2b-q4_k_m.gguf");
+    let fx = Fixture::new(main_port, "/tmp/x/sparkx2.6-1.7b-q4_k_m.gguf");
     fx.seed_model(
-        "minicpm5-2b",
-        "minicpm5-2b-q4_k_m.gguf",
-        "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd",
+        "sparkx2.6-1.7b",
+        "sparkx2.6-1.7b-q4_k_m.gguf",
+        "7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7",
     );
     seed_companion(&fx);
 

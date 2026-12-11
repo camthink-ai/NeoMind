@@ -5557,13 +5557,18 @@ mod quant_override_tests {
     }
 
     fn minicpm_def() -> super::super::catalog::CatalogModel {
-        let def = model_def("minicpm5-2b").expect("registry entry");
-        builtin_to_catalog(def)
+        let mut c = stale_catalog_entry("minicpm5-2b");
+        c.hf_repo = "openbmb/MiniCPM5-2B-GGUF".to_string();
+        c.hf_file = "MiniCPM5-2B-Q4_K_M.gguf".to_string();
+        c
     }
 
     fn lfm_def() -> super::super::catalog::CatalogModel {
-        let def = model_def("lfm25-2.6b").expect("registry entry");
-        builtin_to_catalog(def)
+        let mut c = stale_catalog_entry("lfm25-2.6b");
+        c.quant = "qad_q4_0".to_string();
+        c.hf_repo = "LiquidAI/LFM2.5-2.6B-GGUF".to_string();
+        c.hf_file = "LFM2.5-2.6B-QAD-Q4_0.gguf".to_string();
+        c
     }
 
     /// QAD on the MiniCPM default used to sail through resolve_quant and
@@ -5617,8 +5622,8 @@ mod quant_override_tests {
 
     // ---- mmproj (vision projector) source resolution ----
 
-    fn gemma_def() -> super::super::catalog::CatalogModel {
-        let def = model_def("gemma4-e2b").expect("registry entry");
+    fn qwen_def() -> super::super::catalog::CatalogModel {
+        let def = model_def("qwen3.5-4b").expect("registry entry");
         builtin_to_catalog(def)
     }
 
@@ -5628,22 +5633,24 @@ mod quant_override_tests {
     /// path to drift onto), unlike the text weights above.
     #[test]
     fn mmproj_source_pins_repo_sha_and_local_name() {
-        let (url, sha, file) = resolve_mmproj_source(&gemma_def()).expect("gemma mmproj");
+        let (url, sha, file) = resolve_mmproj_source(&qwen_def()).expect("qwen mmproj");
         assert_eq!(
             url,
-            "https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/main/gemma-4-E2B-it-mmproj.gguf"
+            "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf"
         );
         assert_eq!(
             sha,
-            "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
+            "cd88edcf8d031894960bb0c9c5b9b7e1fea6abee02b9f7ce925a00d12891f864"
         );
-        assert_eq!(file, "gemma-4-E2B-it-mmproj.gguf");
+        assert_eq!(file, "qwen3.5-4b-mmproj-f16.gguf");
     }
 
     #[test]
     fn mmproj_source_none_for_text_models() {
-        assert!(resolve_mmproj_source(&lfm_def()).is_none());
-        assert!(resolve_mmproj_source(&minicpm_def()).is_none());
+        let spark = builtin_to_catalog(model_def("sparkx2.6-1.7b").expect("sparkx2.6-1.7b"));
+        let lfm3 = builtin_to_catalog(model_def("lfm3-1.7b").expect("lfm3-1.7b"));
+        assert!(resolve_mmproj_source(&spark).is_none());
+        assert!(resolve_mmproj_source(&lfm3).is_none());
     }
 
     fn stale_catalog_entry(id: &str) -> super::super::catalog::CatalogModel {
@@ -5683,7 +5690,7 @@ mod quant_override_tests {
     #[test]
     fn stale_catalog_inherits_registry_mmproj_for_display() {
         let mut base = vec![
-            stale_catalog_entry("gemma4-e2b"),
+            stale_catalog_entry("qwen3.5-4b"),
             stale_catalog_entry("some-catalog-only-id"),
         ];
         inherit_registry_mmproj(&mut base);
@@ -5716,7 +5723,8 @@ mod quant_override_tests {
     #[test]
     fn vlm_role_resolves_from_registry_and_not_from_main_models() {
         assert!(is_vlm_model("minicpm-v-4.7-1b"), "registry companion entry");
-        for id in ["minicpm5-2b", "lfm25-2.6b", "gemma4-e2b"] {
+        assert!(is_vlm_model("lfm3-vl-2b"), "registry companion entry");
+        for id in ["sparkx2.6-1.7b", "sparkx2.6-4b", "lfm3-1.7b", "qwen3.5-4b"] {
             assert!(!is_vlm_model(id), "{id} is a main model");
         }
     }

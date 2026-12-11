@@ -296,65 +296,6 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
     vec![
         BuiltinModelDef {
             manifest: ModelManifest {
-                id: "minicpm5-2b".to_string(),
-                version: "1.0".to_string(),
-                file_name: "minicpm5-2b-q4_k_m.gguf".to_string(),
-                // Official openbmb LFS oid (captured 2026-09-14 via the
-                // repo's LFS pointer). NOTE: the previous pin pointed at a
-                // THIRD-PARTY mirror (Abiray) whose bytes differ (2080-byte
-                // size delta — a repack); switching sources means switching
-                // hashes. Already-downloaded installs keep their file: the
-                // sha only gates NEW downloads.
-                sha256: "ec2d5801640099e97d8d7e8003ad4d81f336e757811f03a26173dddf386602fd"
-                    .to_string(),
-                quant: "q4_k_m".to_string(),
-            format: MODEL_FORMAT_GGUF.to_string(),
-                mmproj: None,
-                files: None,
-                device_id: None,
-            },
-            display_name: "MiniCPM5-2B",
-            // Official openbmb card (2026-10 official-first policy):
-            // temperature=1.0, top_p=0.95, min_p=0.0, repetition_penalty
-            // 1.05. The card + OpenBMB issue #374 warn llama.cpp's default
-            // min_p=0.05 causes repetition loops on this model — min_p=0
-            // and rep 1.05 are REQUIRED parts of the official point, not
-            // optional extras. No top_k on the card; 40 = llama.cpp
-            // default. The prior focused sampler (0.6/0.85/40, no
-            // min_p/rep overrides) is what the 2026-09 eval's 81% tool
-            // accuracy was measured at.
-            temperature: Some(1.0),
-            top_p: Some(0.95),
-            top_k: Some(40),
-            min_p: Some(0.0),
-            repeat_penalty: Some(1.05),
-            // Official model-author repo — the previous third-party mirror
-            // (Abiray) served a byte-different repack and personal repos
-            // vanish; openbmb is the durable, authoritative source.
-            hf_repo: "openbmb/MiniCPM5-2B-GGUF",
-            hf_file: "MiniCPM5-2B-Q4_K_M.gguf",
-            size_bytes: 1_561_320_448,
-            // 32K default (2026-11 v1.4.0 4-point sweep): pass rate plateaus at
-            // 32K (50% @32K == 50% @128K, 0 FalseSuccess across 40 runs) while
-            // 128K doubles RSS from 2.29 GiB → 4.41 GiB due to dense 42L KV
-            // (43,008 B/token f16). Users on 16GB+ hosts can still raise up to
-            // max_ctx = 128K in UI/env.
-            default_ctx: 32_768,
-            max_ctx: 131072,
-            kv_bytes_per_token: Some(43_008),
-            kv_const_bytes: Some(0),
-            // Default-flipped out 2026-10-10 in favor of LFM (user's
-            // production testing); the harness-eval pick on record.
-            notes: "2026-09 评测首选 — 工具命中 81%、全窗口最稳、Apache-2.0 可分发",
-            recommended: false,
-            default_thinking: true,
-            thinking_is_integral: false,
-            min_ram_mb: 3_072,
-            mmproj: None,
-            role: None,
-        },
-        BuiltinModelDef {
-            manifest: ModelManifest {
                 id: "sparkx2.6-1.7b".to_string(),
                 version: "1.0".to_string(),
                 file_name: "sparkx2.6-1.7b-q4_k_m.gguf".to_string(),
@@ -396,39 +337,65 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
         },
         BuiltinModelDef {
             manifest: ModelManifest {
-                id: "lfm25-2.6b".to_string(),
+                id: "sparkx2.6-4b".to_string(),
                 version: "1.0".to_string(),
-                file_name: "lfm25-2.6b-qad_q4_0.gguf".to_string(),
-                sha256: "a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03"
+                file_name: "sparkx2.6-4b-q4_k_m.gguf".to_string(),
+                sha256: "91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9"
                     .to_string(),
-                quant: "qad_q4_0".to_string(),
+                quant: "q4_k_m".to_string(),
                 format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
                 files: None,
                 device_id: None,
             },
-            display_name: "LFM2.5-2.6B",
-            // Official card (2026-10 official-first policy):
-            // generation_config temperature=0.1, top_k=50,
-            // repetition_penalty=1.1 (top_p unset → 1.0 = off). The
-            // superseded measured-best 0.6/0.85/20 scored 58% vs official
-            // 55% on the 154-case A/B — inside the ~7pp noise floor.
+            display_name: "Spark-X2.6-4B",
+            temperature: Some(1.0),
+            top_p: Some(0.95),
+            top_k: Some(0),
+            min_p: None,
+            repeat_penalty: Some(1.0),
+            hf_repo: "XHToken/Spark-X2.6-4B-GGUF",
+            hf_file: "Spark-X2.6-4B-Q4_K_M.gguf",
+            size_bytes: 3_543_441_312,
+            default_ctx: 131_072,
+            max_ctx: 1_048_576,
+            kv_bytes_per_token: None,
+            kv_const_bytes: None,
+            notes: "Apache-2.0 · Bilingual · Hybrid-attention 1M ctx · Thinking budget",
+            recommended: false,
+            default_thinking: true,
+            thinking_is_integral: false,
+            min_ram_mb: 6_144,
+            mmproj: None,
+            role: None,
+        },
+        BuiltinModelDef {
+            manifest: ModelManifest {
+                id: "lfm3-1.7b".to_string(),
+                version: "1.0".to_string(),
+                file_name: "lfm3-1.7b-q4_k_m.gguf".to_string(),
+                sha256: "3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"
+                    .to_string(),
+                quant: "q4_k_m".to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
+                mmproj: None,
+                files: None,
+                device_id: None,
+            },
+            display_name: "LFM3-1.7B",
             temperature: Some(0.1),
             top_p: Some(1.0),
             top_k: Some(50),
-            min_p: None,
+            min_p: Some(0.0),
             repeat_penalty: Some(1.1),
-            hf_repo: "LiquidAI/LFM2.5-2.6B-GGUF",
-            hf_file: "LFM2.5-2.6B-QAD-Q4_0.gguf",
-            size_bytes: 1_500_000_000,
-            default_ctx: 131072,
-            max_ctx: 131072,
-            // Hybrid: 10 full-attn L × 8kv × 64hd × 2 × 2B (head_dim not in
-            // the config; 64 is the LFM2 family value) → 20,480 B/token;
-            // 20 conv layers hold fixed recurrence state (~1 MB, ignored).
-            kv_bytes_per_token: Some(20_480),
-            kv_const_bytes: Some(0),
-            notes: "默认模型(2026-10 实测首选) — 原生 128K 上下文(hybrid KV 很省),thinking 常开;2026-09 评测 67% 工具命中",
+            hf_repo: "LiquidAI/LFM3-1.7B-GGUF",
+            hf_file: "LFM3-1.7B-Q4_K_M.gguf",
+            size_bytes: 1_099_627_808,
+            default_ctx: 131_072,
+            max_ctx: 131_072,
+            kv_bytes_per_token: None,
+            kv_const_bytes: None,
+            notes: "LiquidAI next-gen · Thinking-first + tool calling · Runtime >= b11960",
             recommended: false,
             default_thinking: true,
             thinking_is_integral: true,
@@ -444,7 +411,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 sha256: "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"
                     .to_string(),
                 quant: "q4_k_m".to_string(),
-            format: MODEL_FORMAT_GGUF.to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
                 files: None,
                 device_id: None,
@@ -489,101 +456,6 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
         },
         BuiltinModelDef {
             manifest: ModelManifest {
-                id: "gemma4-e2b".to_string(),
-                version: "1.0".to_string(),
-                file_name: "gemma-4-E2B_q4_0-it.qat.gguf".to_string(),
-                sha256: "fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"
-                    .to_string(),
-                quant: "qat_q4_0".to_string(),
-                format: MODEL_FORMAT_GGUF.to_string(),
-                mmproj: None,
-                files: None,
-                device_id: None,
-            },
-            display_name: "Gemma4-E2B",
-            // Official Gemma 4 model card (uniform across the family).
-            temperature: Some(1.0),
-            top_p: Some(0.95),
-            top_k: Some(64),
-            min_p: None,
-            repeat_penalty: None,
-            hf_repo: "google/gemma-4-E2B-it-qat-q4_0-gguf",
-            hf_file: "gemma-4-E2B_q4_0-it.gguf",
-            size_bytes: 3_100_000_000,
-            // 128K default (2026-10-10): 5:1 sliding-window arch — 28
-            // local layers pin at window 512 (28L × 512 × 1kv × 256hd × 2
-            // × 2B ≈ 14 MB const), 7 global L × 1kv × 512 global_hd × 2 ×
-            // 2B = 14,336 B/token → only ~1.9 GB KV at 128K. Cheapest big
-            // window in the registry.
-            default_ctx: 131072,
-            max_ctx: 131072,
-            kv_bytes_per_token: Some(14_336),
-            kv_const_bytes: Some(14_680_064),
-            notes: "Google 官方 QAT 量化 — 自带视觉(mmproj 随模型下载)",
-            recommended: false,
-            default_thinking: true,
-            thinking_is_integral: false,
-            // 4608 (model alone) + ~987 MB projector.
-            min_ram_mb: 5_632,
-            mmproj: Some(MmprojSource {
-                file_name: "gemma-4-E2B-it-mmproj.gguf".to_string(),
-                sha256: "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
-                    .to_string(),
-                hf_repo: "google/gemma-4-E2B-it-qat-q4_0-gguf".to_string(),
-                hf_file: "gemma-4-E2B-it-mmproj.gguf".to_string(),
-                size_bytes: 986_833_664,
-            }),
-            role: None,
-        },
-        BuiltinModelDef {
-            manifest: ModelManifest {
-                id: "ling30-tiny".to_string(),
-                version: "1.0".to_string(),
-                file_name: "ling-3.0-tiny-q4_k_m.gguf".to_string(),
-                sha256: "9842cce7c1a07ad4adefd2b79a1035710ff196576d89128eade29351b79c8e68"
-                    .to_string(),
-                quant: "q4_k_m".to_string(),
-            format: MODEL_FORMAT_GGUF.to_string(),
-                mmproj: None,
-                files: None,
-                device_id: None,
-            },
-            display_name: "Ling-3.0-tiny",
-            // Official inclusionAI card (thinking enabled by default).
-            temperature: Some(1.0),
-            top_p: Some(0.95),
-            top_k: Some(20),
-            min_p: None,
-            repeat_penalty: None,
-            hf_repo: "inclusionAI/Ling-3.0-tiny-GGUF",
-            hf_file: "Ling-3.0-tiny-Q4_K_M.gguf",
-            size_bytes: 4_823_894_880,
-            // 128K default (2026-10-10 product decision, overriding the
-            // 2026-09 eval: scores cliff past 8K, 62→48 @16K — long
-            // sessions WILL degrade; the user accepted this after the
-            // other models went 128K). Arch: bailing_hybrid, 3:1 KDA/MLA
-            // blocks (config 24L → ~18 linear + 6 MLA), MoE 7.9B/1.3B
-            // active. KV guard cost = WORST-CASE uncompressed MLA (6L ×
-            // 16kv × 128hd × 2 × 2B = 49,152 B/token → 6.4 GB @128K);
-            // llama.cpp may store the compressed latent (≈0.9 GB) — the
-            // guard then over-derates small hosts, which is the safe
-            // direction. KDA recurrence state ~1 MB/layer → 16 MiB const.
-            // Official ceiling: 128K native, 256K via YaRN (needs
-            // --rope-scaling, which we don't pass → max_ctx stays native).
-            default_ctx: 131072,
-            max_ctx: 131072,
-            kv_bytes_per_token: Some(49_152),
-            kv_const_bytes: Some(16_777_216),
-            notes: "高速 MoE(1.3B 激活) — 默认 128K;注意 2026-09 评测 16K+ 有质量滑坡,长会话需观察;需 llama.cpp ≥ b10545",
-            recommended: false,
-            default_thinking: true,
-            thinking_is_integral: true,
-            min_ram_mb: 6_144,
-            mmproj: None,
-            role: None,
-        },
-        BuiltinModelDef {
-            manifest: ModelManifest {
                 id: "minicpm-v-4.7-1b".to_string(),
                 version: "1.0".to_string(),
                 file_name: "minicpm-v-4.7-1b-q4_k_m.gguf".to_string(),
@@ -595,7 +467,7 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 sha256: "f18f594747e5317ab490cff9c06339c9cfb89acbe2f02ebc48a4e167bc23576d"
                     .to_string(),
                 quant: "q4_k_m".to_string(),
-            format: MODEL_FORMAT_GGUF.to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
                 mmproj: None,
                 files: None,
                 device_id: None,
@@ -635,6 +507,47 @@ pub static BUILTIN_MODELS: LazyLock<Vec<BuiltinModelDef>> = LazyLock::new(|| {
                 hf_repo: "openbmb/MiniCPM-V-4.7-1B-GGUF".to_string(),
                 hf_file: "mmproj-model-f16-4x.gguf".to_string(),
                 size_bytes: 901_033_888,
+            }),
+            role: Some("vlm"),
+        },
+        BuiltinModelDef {
+            manifest: ModelManifest {
+                id: "lfm3-vl-2b".to_string(),
+                version: "1.0".to_string(),
+                file_name: "lfm3-vl-2b-q4_k_m.gguf".to_string(),
+                sha256: "56dac2e192ff0d9ab8507f4f1aeb4aed0463449bbbefaac79497f041c95f21eb"
+                    .to_string(),
+                quant: "q4_k_m".to_string(),
+                format: MODEL_FORMAT_GGUF.to_string(),
+                mmproj: None,
+                files: None,
+                device_id: None,
+            },
+            display_name: "LFM3-VL-2B",
+            temperature: Some(0.1),
+            top_p: Some(1.0),
+            top_k: Some(50),
+            min_p: Some(0.0),
+            repeat_penalty: Some(1.1),
+            hf_repo: "LiquidAI/LFM3-VL-2B-GGUF",
+            hf_file: "LFM3-VL-2B-Q4_K_M.gguf",
+            size_bytes: 1_099_627_808,
+            default_ctx: 32_768,
+            max_ctx: 32_768,
+            kv_bytes_per_token: None,
+            kv_const_bytes: None,
+            notes: "Vision companion (VLM) · Thinking-first · Q8 mmproj 203MB · >= b11960",
+            recommended: false,
+            default_thinking: true,
+            thinking_is_integral: false,
+            min_ram_mb: 3_072,
+            mmproj: Some(MmprojSource {
+                file_name: "mmproj-lfm3-vl-2b-q8_0.gguf".to_string(),
+                sha256: "c5c5b58d544a18da919172d2d0368090ea1a4a351b6feb7f8a326a264a5918ab"
+                    .to_string(),
+                hf_repo: "LiquidAI/LFM3-VL-2B-GGUF".to_string(),
+                hf_file: "mmproj-LFM3-VL-2B-Q8_0.gguf".to_string(),
+                size_bytes: 203_031_872,
             }),
             role: Some("vlm"),
         },
@@ -714,39 +627,35 @@ mod tests {
                 .find(|d| d.manifest.id == id)
                 .unwrap_or_else(|| panic!("{id} missing from registry"))
         };
-        let minicpm = by_id("minicpm5-2b");
+        assert_eq!(BUILTIN_MODELS.len(), 6);
+        let spark1 = by_id("sparkx2.6-1.7b");
         assert_eq!(
-            (minicpm.temperature, minicpm.top_p, minicpm.top_k),
-            (Some(1.0), Some(0.95), Some(40))
+            (spark1.temperature, spark1.top_p, spark1.top_k),
+            (Some(1.0), Some(0.95), Some(0))
         );
-        // The anti-repetition pair is a REQUIRED part of MiniCPM5's
-        // official point (OpenBMB issue #374) — lock it separately so a
-        // refactor can't drop the fields silently.
+        assert_eq!(spark1.repeat_penalty, Some(1.0));
+        assert!(spark1.recommended);
+        let spark4 = by_id("sparkx2.6-4b");
         assert_eq!(
-            (minicpm.min_p, minicpm.repeat_penalty),
-            (Some(0.0), Some(1.05))
+            (spark4.temperature, spark4.top_p, spark4.top_k),
+            (Some(1.0), Some(0.95), Some(0))
         );
-        let lfm = by_id("lfm25-2.6b");
+        let lfm3 = by_id("lfm3-1.7b");
         assert_eq!(
-            (lfm.temperature, lfm.top_p, lfm.top_k),
+            (lfm3.temperature, lfm3.top_p, lfm3.top_k),
             (Some(0.1), Some(1.0), Some(50))
         );
-        assert_eq!(lfm.repeat_penalty, Some(1.1));
-        assert_eq!(lfm.min_p, None);
+        assert_eq!(lfm3.min_p, Some(0.0));
+        assert_eq!(lfm3.repeat_penalty, Some(1.1));
         let qwen = by_id("qwen3.5-4b");
         assert_eq!(
             (qwen.temperature, qwen.top_p, qwen.top_k),
             (Some(0.7), Some(0.8), Some(20))
         );
-        let gemma = by_id("gemma4-e2b");
+        let lfm3_vl = by_id("lfm3-vl-2b");
         assert_eq!(
-            (gemma.temperature, gemma.top_p, gemma.top_k),
-            (Some(1.0), Some(0.95), Some(64))
-        );
-        let ling = by_id("ling30-tiny");
-        assert_eq!(
-            (ling.temperature, ling.top_p, ling.top_k),
-            (Some(1.0), Some(0.95), Some(20))
+            (lfm3_vl.temperature, lfm3_vl.top_p, lfm3_vl.top_k),
+            (Some(0.1), Some(1.0), Some(50))
         );
     }
 
@@ -844,15 +753,6 @@ mod tests {
                 .find(|d| d.manifest.id == id)
                 .unwrap_or_else(|| panic!("{id} missing from registry"))
         };
-        let gemma = by_id("gemma4-e2b").mmproj.as_ref().expect("gemma mmproj");
-        assert_eq!(gemma.file_name, "gemma-4-E2B-it-mmproj.gguf");
-        assert_eq!(gemma.hf_file, "gemma-4-E2B-it-mmproj.gguf");
-        assert_eq!(gemma.hf_repo, "google/gemma-4-E2B-it-qat-q4_0-gguf");
-        assert_eq!(gemma.size_bytes, 986_833_664);
-        assert_eq!(
-            gemma.sha256,
-            "021059cce659fe7f9170d5599761d7bbaf644b798dab9503aca30dc43e6beb14"
-        );
         let qwen = by_id("qwen3.5-4b").mmproj.as_ref().expect("qwen mmproj");
         assert_eq!(qwen.file_name, "qwen3.5-4b-mmproj-f16.gguf");
         assert_eq!(qwen.hf_file, "mmproj-F16.gguf");
@@ -862,9 +762,7 @@ mod tests {
             qwen.sha256,
             "cd88edcf8d031894960bb0c9c5b9b7e1fea6abee02b9f7ce925a00d12891f864"
         );
-        // The vision companion: main + projector pins (openbmb official,
-        // recaptured 2026-10-30 via the HF API tree after the 2026-10-26
-        // upstream re-upload).
+        // The vision companions: main + projector pins.
         let vlm = by_id("minicpm-v-4.7-1b");
         assert_eq!(
             vlm.role,
@@ -887,21 +785,30 @@ mod tests {
             vlm.min_ram_mb >= 1_782,
             "floor must cover weights + projector"
         );
+        let lfm_vlm = by_id("lfm3-vl-2b");
+        assert_eq!(
+            lfm_vlm.role,
+            Some("vlm"),
+            "lfm3-vl-2b entry must carry the vlm role"
+        );
+        let lvmm = lfm_vlm.mmproj.as_ref().expect("lfm3-vl-2b mmproj");
+        assert_eq!(lvmm.file_name, "mmproj-lfm3-vl-2b-q8_0.gguf");
+        assert_eq!(lvmm.size_bytes, 203_031_872);
         // Text-only entries stay text-only.
-        for id in ["minicpm5-2b", "lfm25-2.6b", "ling30-tiny"] {
+        for id in ["sparkx2.6-1.7b", "sparkx2.6-4b", "lfm3-1.7b"] {
             assert!(by_id(id).mmproj.is_none(), "{id} must stay text-only");
         }
-        // Role discipline: exactly one vlm, everything else is a main model.
+        // Role discipline: two vlm companions (minicpm-v-4.7-1b, lfm3-vl-2b),
+        // everything else is a main model.
         assert_eq!(
             BUILTIN_MODELS
                 .iter()
                 .filter(|d| d.role == Some("vlm"))
                 .count(),
-            1
+            2
         );
         // Vision entries' RAM floor must include the projector — a floor that
         // ignores ~1 GB of resident weights green-lights OOM installs.
-        assert!(by_id("gemma4-e2b").min_ram_mb >= 4_608 + 900);
         assert!(by_id("qwen3.5-4b").min_ram_mb >= 4_096 + 600);
     }
 
