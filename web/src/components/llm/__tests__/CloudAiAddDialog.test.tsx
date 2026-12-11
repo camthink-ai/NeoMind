@@ -5,6 +5,14 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, waitFor } from '@testing-library/react'
 import { CloudAiAddDialog, type CloudAiEditTarget } from '../CloudAiAddDialog'
 
+vi.mock('@/lib/api', () => ({
+  api: {
+    lookupModelCapabilities: vi.fn(),
+  },
+}))
+
+import { api } from '@/lib/api'
+
 function makeTarget(overrides: Partial<CloudAiEditTarget> = {}): CloudAiEditTarget {
   return {
     id: 'backend-1',
@@ -26,6 +34,15 @@ describe('CloudAiAddDialog', () => {
     onOpenChange.mockReset()
     onSubmit.mockReset()
     onSubmit.mockResolvedValue(undefined)
+    vi.mocked(api.lookupModelCapabilities).mockReset()
+    vi.mocked(api.lookupModelCapabilities).mockResolvedValue({
+      model: 'gpt-4.1-mini',
+      matched_registry: true,
+      max_context: 1_047_576,
+      supports_multimodal: true,
+      supports_thinking: false,
+      supports_tools: true,
+    })
   })
 
   it('populates max_context in edit mode and clears it when editing a target without max_context', () => {
@@ -208,5 +225,35 @@ describe('CloudAiAddDialog', () => {
       expect(onSubmit).toHaveBeenCalledTimes(1)
     })
     expect(onSubmit.mock.calls[0][0]).not.toHaveProperty('max_context')
+  })
+
+  it('displays debounced live model capabilities and context window preview', async () => {
+    vi.mocked(api.lookupModelCapabilities).mockImplementation(async (m) => ({
+      model: m,
+      matched_registry: true,
+      max_context: 991_808,
+      supports_multimodal: true,
+      supports_thinking: true,
+      supports_tools: true,
+    }))
+
+    render(
+      <CloudAiAddDialog
+        open
+        onOpenChange={onOpenChange}
+        onSubmit={onSubmit}
+        editing={null}
+      />,
+    )
+
+    fireEvent.click(screen.getByRole('button', { name: 'Qwen' }))
+
+    await waitFor(() => {
+      expect(api.lookupModelCapabilities).toHaveBeenCalledWith('qwen3.5-plus', 'openai')
+    })
+
+    const preview = await screen.findByTestId('cloud-model-preview')
+    expect(preview.textContent).toContain('992K')
+    expect(screen.getByText(/992K/)).toBeTruthy()
   })
 })

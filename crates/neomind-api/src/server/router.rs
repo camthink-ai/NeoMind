@@ -411,6 +411,10 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/llm-backends/stats",
             get(llm_backends::get_backend_stats_handler),
         )
+        .route(
+            "/api/llm-backends/model-capabilities",
+            get(llm_backends::lookup_model_capabilities_handler),
+        )
         // === Messages Channels (moved from public - expose config) ===
         .route(
             "/api/messages/channels",

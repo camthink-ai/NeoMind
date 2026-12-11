@@ -100,6 +100,25 @@ export const llmApi = {
   },
 
   /**
+   * Look up static/registry capabilities and context window for a model name.
+   * GET /api/llm-backends/model-capabilities?model=qwen3.5-plus&backend_type=openai
+   */
+  lookupModelCapabilities: (model: string, backendType?: string) => {
+    const params = new URLSearchParams({ model })
+    if (backendType) params.set('backend_type', backendType)
+    return fetchAPI<{
+      model: string
+      matched_registry: boolean
+      max_context: number
+      supports_multimodal: boolean
+      supports_thinking: boolean
+      supports_tools: boolean
+    }>(`/llm-backends/model-capabilities?${params.toString()}`, {
+      skipErrorToast: true,
+    })
+  },
+
+  /**
    * Set or clear the user override on a backend's multimodal/vision capability.
    * PATCH /api/llm-backends/:id/capabilities
    *

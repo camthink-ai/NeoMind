@@ -411,6 +411,11 @@ pub static ROUTES: &[RouteDoc] = &[
     },
     RouteDoc {
         method: "GET",
+        path: "/api/llm-backends/model-capabilities",
+        auth: "jwt-or-api-key",
+    },
+    RouteDoc {
+        method: "GET",
         path: "/api/llm-backends/ollama/models",
         auth: "jwt-or-api-key",
     },

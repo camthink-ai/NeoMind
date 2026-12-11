@@ -7,7 +7,7 @@
  * fill templates (hidden in edit mode).
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, Cloud } from 'lucide-react'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
@@ -15,6 +15,7 @@ import { FormField } from '@/components/ui/field'
 import { Input } from '@/components/ui/input'
 import { PasswordInput } from '@/components/ui/password-input'
 import { API_KEY_MASK } from '@/components/plugins/UniversalPluginConfigDialog'
+import { api } from '@/lib/api'
 import { cn } from '@/lib/utils'
 import type { CreateLlmBackendRequest } from '@/types'
 
@@ -157,6 +158,27 @@ function formatCtxValue(raw: string): string | null {
   return String(n)
 }
 
+function formatCompactContext(tokens: number): string {
+  if (tokens >= 1_000_000) {
+    const m = tokens / 1_000_000
+    if (tokens === 1_048_576 || tokens === 1_047_576 || Math.abs(m - Math.round(m)) < 0.05) {
+      return `${Math.round(m)}M`
+    }
+    return `${m.toFixed(1)}M`
+  }
+  if (tokens >= 1000) return `${Math.round(tokens / 1000)}K`
+  return String(tokens)
+}
+
+interface ModelCapabilityPreview {
+  model: string
+  matched_registry: boolean
+  max_context: number
+  supports_multimodal: boolean
+  supports_thinking: boolean
+  supports_tools: boolean
+}
+
 export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Props) {
   const { t } = useTranslation(['plugins'])
   const [selectedPresetId, setSelectedPresetId] = useState<string>('openai')
@@ -176,6 +198,39 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
 
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const [preview, setPreview] = useState<ModelCapabilityPreview | null>(null)
+  const lookupSeqRef = useRef(0)
+
+  useEffect(() => {
+    if (!open) {
+      lookupSeqRef.current += 1
+      setPreview(null)
+      return
+    }
+    const trimmed = model.trim()
+    if (!trimmed) {
+      lookupSeqRef.current += 1
+      setPreview(null)
+      return
+    }
+    const reqId = ++lookupSeqRef.current
+    const timer = window.setTimeout(() => {
+      const promise = api.lookupModelCapabilities?.(trimmed, protocol)
+      if (!promise) return
+      promise
+        .then((res) => {
+          if (reqId === lookupSeqRef.current) {
+            setPreview(res ?? null)
+          }
+        })
+        .catch(() => {
+          if (reqId === lookupSeqRef.current) {
+            setPreview(null)
+          }
+        })
+    }, 220)
+    return () => window.clearTimeout(timer)
+  }, [open, model, protocol])
 
   useEffect(() => {
     if (!open) return
@@ -285,13 +340,19 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
     }
   }
 
+  const activePreview = preview && preview.model === model.trim() ? preview : null
   const ctxFormatted = formatCtxValue(ctx)
   const ctxBadgeLabel = ctxFormatted
     ? t('plugins:llm.cloudCtxBadgeCustom', {
         defaultValue: 'Context: {{value}}',
         value: ctxFormatted,
       })
-    : t('plugins:llm.cloudCtxBadgeAuto', { defaultValue: 'Context: Auto' })
+    : activePreview
+      ? t('plugins:llm.cloudCtxBadgeAutoDetected', {
+          defaultValue: 'Context: Auto ({{value}})',
+          value: formatCompactContext(activePreview.max_context),
+        })
+      : t('plugins:llm.cloudCtxBadgeAuto', { defaultValue: 'Context: Auto' })
 
   return (
     <UnifiedFormDialog
@@ -391,28 +452,52 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
         </div>
 
         {/* Name + Model side-by-side */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <FormField label={t('plugins:llm.name')}>
-            <Input
-              value={name}
-              onChange={(e) => {
-                setName(e.target.value)
-                setNameDirty(e.target.value.trim().length > 0)
-              }}
-              placeholder="my-cloud-llm"
-            />
-          </FormField>
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormField label={t('plugins:llm.name')}>
+              <Input
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  setNameDirty(e.target.value.trim().length > 0)
+                }}
+                placeholder="my-cloud-llm"
+              />
+            </FormField>
 
-          <FormField label={t('plugins:llm.model')}>
-            <Input
-              value={model}
-              onChange={(e) => {
-                setModel(e.target.value)
-                setModelDirty(true)
-              }}
-              className="font-mono text-sm"
-            />
-          </FormField>
+            <FormField label={t('plugins:llm.model')}>
+              <Input
+                value={model}
+                onChange={(e) => {
+                  setModel(e.target.value)
+                  setModelDirty(true)
+                }}
+                className="font-mono text-sm"
+              />
+            </FormField>
+          </div>
+          {activePreview && (
+            <p
+              data-testid="cloud-model-preview"
+              className="truncate font-mono text-[11px] text-muted-foreground"
+            >
+              {[
+                t('plugins:llm.cloudDetectedPrefix', { defaultValue: 'Detected' }),
+                formatCompactContext(activePreview.max_context),
+                activePreview.supports_multimodal
+                  ? t('plugins:llm.capabilityVision', { defaultValue: 'Vision' })
+                  : null,
+                activePreview.supports_thinking
+                  ? t('plugins:llm.capabilityThinking', { defaultValue: 'Thinking' })
+                  : null,
+                activePreview.supports_tools
+                  ? t('plugins:llm.capabilityTools', { defaultValue: 'Tools' })
+                  : null,
+              ]
+                .filter(Boolean)
+                .join(' · ')}
+            </p>
+          )}
         </div>
 
         {/* Endpoint */}

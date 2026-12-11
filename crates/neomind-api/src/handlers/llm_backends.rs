@@ -2160,9 +2160,79 @@ pub async fn list_llamacpp_server_info_handler(
     ok(json!(response))
 }
 
+/// Query parameters for static model capability lookup
+#[derive(Debug, Deserialize)]
+pub struct ModelCapabilitiesQuery {
+    pub model: String,
+    #[serde(default)]
+    pub backend_type: Option<String>,
+}
+
+/// Look up static/registry capabilities and context window for a model name.
+///
+/// GET /api/llm-backends/model-capabilities?model=qwen3.5-plus&backend_type=openai
+pub async fn lookup_model_capabilities_handler(
+    Query(query): Query<ModelCapabilitiesQuery>,
+) -> HandlerResult<serde_json::Value> {
+    let model = query.model.trim();
+    if model.is_empty() {
+        return Err(ErrorResponse::bad_request("Model name is required"));
+    }
+
+    let backend_type = query
+        .backend_type
+        .as_deref()
+        .and_then(parse_backend_type)
+        .unwrap_or(LlmBackendType::OpenAi);
+
+    let mut caps = get_default_capabilities(&backend_type);
+    adjust_capabilities_for_model(model, &mut caps);
+
+    let matched_registry = neomind_core::llm::registry::lookup_max_input_tokens(model).is_some()
+        || neomind_core::llm::registry::lookup_vision(model).is_some()
+        || neomind_core::llm::registry::lookup_reasoning(model).is_some()
+        || neomind_core::llm::registry::lookup_function_calling(model).is_some();
+
+    ok(json!({
+        "model": model,
+        "matched_registry": matched_registry,
+        "max_context": caps.max_context,
+        "supports_multimodal": caps.supports_multimodal,
+        "supports_thinking": caps.supports_thinking,
+        "supports_tools": caps.supports_tools,
+    }))
+}
+
 #[cfg(test)]
 mod cloud_context_tests {
-    use super::detect_model_context;
+    use super::{detect_model_context, lookup_model_capabilities_handler, ModelCapabilitiesQuery};
+    use axum::extract::Query;
+
+    #[tokio::test]
+    async fn lookup_model_capabilities_handler_returns_registry_specs_and_rejects_empty() {
+        let axum::Json(ok_resp) = lookup_model_capabilities_handler(Query(ModelCapabilitiesQuery {
+            model: "qwen3.5-plus".to_string(),
+            backend_type: Some("openai".to_string()),
+        }))
+        .await
+        .expect("handler succeeds");
+
+        let data = ok_resp.data.expect("response data");
+        assert_eq!(data["model"], "qwen3.5-plus");
+        assert_eq!(data["matched_registry"], true);
+        assert_eq!(data["max_context"], 991_808);
+        assert_eq!(data["supports_multimodal"], true);
+        assert_eq!(data["supports_thinking"], true);
+        assert_eq!(data["supports_tools"], true);
+
+        let err = lookup_model_capabilities_handler(Query(ModelCapabilitiesQuery {
+            model: "   ".to_string(),
+            backend_type: None,
+        }))
+        .await
+        .expect_err("empty model must return 400");
+        assert_eq!(err.status, axum::http::StatusCode::BAD_REQUEST);
+    }
 
     #[test]
     fn detect_model_context_uses_registry_for_cloud_models() {

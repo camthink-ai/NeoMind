@@ -486,8 +486,19 @@ export function InlineMentionEditor({
         className,
       )}
       style={{ minHeight: `${minHeight}px`, maxHeight: `${maxHeight}px` }}
-      onClick={() => {
-        if (!disabled) editor.commands.focus("end")
+      onClick={(e) => {
+        if (disabled) return
+        // Clicks inside the ProseMirror surface handle focus, caret placement,
+        // and text selection natively; only focus("end") when clicking empty
+        // outer padding outside `.ProseMirror`.
+        if (e.target instanceof Node && editor.view.dom.contains(e.target)) {
+          return
+        }
+        // Do not collapse a drag-selection that finished over the outer wrapper.
+        if (!editor.state.selection.empty || window.getSelection()?.toString()) {
+          return
+        }
+        editor.commands.focus("end")
       }}
     >
       <EditorContent editor={editor} />
