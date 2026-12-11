@@ -84,12 +84,12 @@ pub const LINUX_CUDA_RUNTIME_VERSION: &str = "b12977";
 /// (`neomind-rkllm-server`, CamThink NeoMind RKNN3 Runtime License; dynamically
 /// linking the device's `librknn3_api.so`). Targets Rockchip RKNPU3 hosts
 /// (e.g. RK3572 + RK1828 coprocessor).
-pub const RKNN3_RUNTIME_VERSION: &str = "v0.5.2";
+pub const RKNN3_RUNTIME_VERSION: &str = "v0.5.4";
 
-/// SHA-256 of the clean-room `neomind-rkllm-server-v0.5.2-linux-aarch64-rknn3.tar.gz`
+/// SHA-256 of the clean-room `neomind-rkllm-server-v0.5.4-linux-aarch64-rknn3.tar.gz`
 /// archive (binary + CamThink Runtime License + notices only; zero Rockchip proprietary `.so`s).
 pub const RKNN3_RUNTIME_SHA256: &str =
-    "a9fc84a546a1b42426f3a70594648f6412837a4c8a0fe6183bd7999861a9b757";
+    "765f2f86a731a41e349de87c89f038445d0adcb37bcfe9235b5e78f57e9f1327";
 
 /// Asset filename for the RKNN3 runtime at a given semver tag (`v0.2.0`).
 pub fn rknn3_runtime_asset(tag: &str) -> String {
