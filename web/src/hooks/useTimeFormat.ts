@@ -44,16 +44,23 @@ export function useTimeFormat(): UseTimeFormatReturn {
     setPreferences(loadTimePreferences())
   }
 
-  // Listen for storage changes from other tabs
+  // Listen for storage changes from other tabs and same-tab preference saves
   useEffect(() => {
     const handleStorageChange = (e: StorageEvent) => {
       if (e.key === "neomind_preferences" && e.newValue) {
         refresh()
       }
     }
+    const handlePreferencesChanged = () => {
+      refresh()
+    }
 
     window.addEventListener("storage", handleStorageChange)
-    return () => window.removeEventListener("storage", handleStorageChange)
+    window.addEventListener("neomind:preferences-changed", handlePreferencesChanged)
+    return () => {
+      window.removeEventListener("storage", handleStorageChange)
+      window.removeEventListener("neomind:preferences-changed", handlePreferencesChanged)
+    }
   }, [])
 
   return {

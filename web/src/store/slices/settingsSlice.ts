@@ -14,11 +14,22 @@ export interface SettingsSlice extends SettingsState {
   // Dialog actions
   openSettings: (section?: SettingsSection) => void
   closeSettings: () => void
+  openOnboarding: () => void
+  closeOnboarding: () => void
 
   // System Config actions
   exportConfig: () => Promise<{ config: Record<string, unknown> }>
   importConfig: (config: Record<string, unknown>, merge?: boolean) => Promise<{ imported: number; skipped?: number; errors?: Array<{ error: string }> }>
   validateConfig: (config: Record<string, unknown>) => Promise<{ valid: boolean; errors?: string[] }>
+}
+
+export type CanonicalSettingsSection = Exclude<SettingsSection, 'preferences'>
+
+export function normalizeSettingsSection(
+  section?: SettingsSection,
+): CanonicalSettingsSection {
+  if (!section || section === 'preferences') return 'general'
+  return section
 }
 
 export const createSettingsSlice: StateCreator<
@@ -29,7 +40,8 @@ export const createSettingsSlice: StateCreator<
 > = (set) => ({
   // Initial state
   settingsDialogOpen: false,
-  settingsSection: "preferences",
+  settingsSection: 'general',
+  onboardingDialogOpen: false,
 
   // Dialog actions — openSettings(section?) opens the settings dialog on the
   // given section (falls back to current/last). Any page can call it; the
@@ -37,9 +49,18 @@ export const createSettingsSlice: StateCreator<
   openSettings: (section) =>
     set((state) => ({
       settingsDialogOpen: true,
-      settingsSection: section ?? state.settingsSection,
+      onboardingDialogOpen: false,
+      settingsSection: section
+        ? normalizeSettingsSection(section)
+        : normalizeSettingsSection(state.settingsSection),
     })),
   closeSettings: () => set({ settingsDialogOpen: false }),
+  openOnboarding: () =>
+    set({
+      onboardingDialogOpen: true,
+      settingsDialogOpen: false,
+    }),
+  closeOnboarding: () => set({ onboardingDialogOpen: false }),
 
   // System Config - Export
   exportConfig: async () => {

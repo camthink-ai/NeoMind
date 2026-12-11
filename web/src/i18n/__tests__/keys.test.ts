@@ -283,7 +283,8 @@ describe('translation keys referenced from source', () => {
     // 239 -> 223 (1.4.6 i18n copy audit): added missing EN/ZH keys for dataPush,
     // MemoryPanel, MemorySettingsSection, AboutTab, MobileNav, ToolsPanel,
     // RulesList, data-explorer, and devices — ratchet down.
-    const FROZEN = 223
+    // 223 -> 213 (1.4.9 IM Sessions consolidation): removed ImSessionsTab.tsx.
+    const FROZEN = 213
     const soft = [...referenced.values()].filter(
       (r) => r.bare.length === 0 && resolve(bundleOf('en', r.ns) ?? {}, r.key) === undefined,
     )

@@ -571,7 +571,7 @@ impl AgentDefaults {
     }
 }
 
-/// Device defaults (configurable via /api/settings/device).
+/// Device defaults (configurable via /api/settings/device and /api/devices/drafts/config).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceDefaults {
     /// Global default offline timeout in seconds (fallback for all devices).
@@ -580,6 +580,12 @@ pub struct DeviceDefaults {
     /// Whether unknown MQTT devices are auto-onboarded.
     #[serde(default = "default_device_auto_onboard")]
     pub auto_onboard_enabled: bool,
+    /// Max samples collected per unknown device before type inference (1-100).
+    #[serde(default = "default_device_auto_onboard_max_samples")]
+    pub auto_onboard_max_samples: usize,
+    /// Draft retention duration in seconds before expiration (3600-604800).
+    #[serde(default = "default_device_auto_onboard_retention_secs")]
+    pub auto_onboard_draft_retention_secs: u64,
 }
 
 fn default_device_offline_timeout() -> u64 {
@@ -588,12 +594,20 @@ fn default_device_offline_timeout() -> u64 {
 fn default_device_auto_onboard() -> bool {
     true
 }
+fn default_device_auto_onboard_max_samples() -> usize {
+    10
+}
+fn default_device_auto_onboard_retention_secs() -> u64 {
+    86400
+}
 
 impl Default for DeviceDefaults {
     fn default() -> Self {
         Self {
             default_offline_timeout_secs: default_device_offline_timeout(),
             auto_onboard_enabled: default_device_auto_onboard(),
+            auto_onboard_max_samples: default_device_auto_onboard_max_samples(),
+            auto_onboard_draft_retention_secs: default_device_auto_onboard_retention_secs(),
         }
     }
 }

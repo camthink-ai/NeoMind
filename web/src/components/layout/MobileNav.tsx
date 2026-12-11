@@ -59,7 +59,6 @@ import {
   SheetContent,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { OnboardingDialog } from "@/components/onboarding/OnboardingDialog"
 import { useOnboarding } from "@/hooks/useOnboarding"
 
 interface NavEntry {
@@ -94,6 +93,7 @@ export function MobileNav() {
   const navigate = useNavigate()
   const { pages: extensionPages } = useExtensionPagesHook()
   const openSettings = useStore((state) => state.openSettings)
+  const openOnboarding = useStore((state) => state.openOnboarding)
   const location = useLocation()
   const user = useStore((s) => s.user)
   const PRIMARY = useMemo(
@@ -119,8 +119,7 @@ export function MobileNav() {
     }
   }, [open])
 
-  const [onboardingOpen, setOnboardingOpen] = useState(false)
-  const { status: onboardingStatus, dismiss: dismissOnboarding, fetchStatus: fetchOnboardingStatus } = useOnboarding()
+  const { status: onboardingStatus } = useOnboarding()
 
   const { theme, setTheme } = useTheme()
 
@@ -316,7 +315,7 @@ export function MobileNav() {
               type="button"
               onClick={() => {
                 setOpen(false)
-                setOnboardingOpen(true)
+                openOnboarding()
               }}
               className={cn(
                 "group relative flex w-full items-center gap-3 rounded-lg p-3 text-left transition-all hover:bg-muted-50",
@@ -346,7 +345,7 @@ export function MobileNav() {
                 type="button"
                 onClick={() => {
                   setOpen(false)
-                  openSettings("preferences")
+                  openSettings("general")
                 }}
                 className="flex min-w-0 flex-1 items-center gap-3 rounded-lg p-1 text-left transition-all hover:bg-muted-50"
               >
@@ -382,18 +381,6 @@ export function MobileNav() {
         {/* Safe-bottom spacer */}
         <div className="safe-bottom shrink-0" />
       </SheetContent>
-
-      {/* Dialogs opened from inside the drawer. Rendered outside SheetContent
-          so their portals aren't clipped by the drawer's stacking context. */}
-      <OnboardingDialog
-        open={onboardingOpen}
-        onOpenChange={(o) => {
-          setOnboardingOpen(o)
-          if (!o) fetchOnboardingStatus()
-        }}
-        status={onboardingStatus}
-        onDismiss={dismissOnboarding}
-      />
     </Sheet>
   )
 }

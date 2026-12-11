@@ -1295,12 +1295,25 @@ pub async fn update_onboard_config(
         config.enabled = enabled;
     }
     if let Some(max_samples) = patch.max_samples {
-        config.max_samples = max_samples;
+        config.max_samples = max_samples.clamp(1, 100);
     }
     if let Some(retention) = patch.draft_retention_secs {
-        config.draft_retention_secs = retention;
+        config.draft_retention_secs = retention.clamp(3600, 604800);
     }
-    manager.update_config(config).await;
+    manager.update_config(config.clone()).await;
+
+    // Persist alongside DeviceDefaults so settings survive restarts and stay
+    // aligned with /api/settings/device.
+    if let Ok(settings_store) = neomind_storage::SettingsStore::open_default() {
+        let mut defaults = settings_store.get_device_defaults();
+        defaults.auto_onboard_enabled = config.enabled;
+        defaults.auto_onboard_max_samples = config.max_samples;
+        defaults.auto_onboard_draft_retention_secs = config.draft_retention_secs;
+        if let Err(e) = settings_store.save_device_defaults(&defaults) {
+            tracing::warn!(error = %e, "Failed to persist auto-onboard config to DeviceDefaults");
+        }
+    }
+
     ok(SuccessResponse {
         message: "Configuration updated".to_string(),
     })

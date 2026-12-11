@@ -19,7 +19,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "reac
 import { useTranslation } from "react-i18next"
 import { useLocation, useNavigate } from "react-router-dom"
 import { startTransition } from "react"
-import { Rocket, Settings, Sun, Languages, Info, LogOut, PanelLeftClose } from "lucide-react"
+import { Rocket, Server, Settings, Sun, Languages, Info, LogOut, PanelLeftClose } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { isTauriEnv } from "@/lib/api"
 import { getCurrentWindow } from "@tauri-apps/api/window"
@@ -55,10 +55,7 @@ import {
   type NavItem,
 } from "./navItems"
 import { useExtensionPages } from "@/hooks/useExtensionPages"
-import { InstanceSelector } from "./InstanceSelector"
-import { OnboardingDialog } from "@/components/onboarding/OnboardingDialog"
 import { useOnboarding } from "@/hooks/useOnboarding"
-import { InstanceManagerDialog } from "@/components/instances/InstanceManagerDialog"
 
 // Compact rail; the titlebar inset keeps its logo below the macOS traffic lights.
 const SIDEBAR_WIDTH_PX = 64
@@ -76,7 +73,7 @@ const handleDragMouseDown = (e: React.MouseEvent) => {
 }
 
 export function AppSidebar() {
-  const { t, i18n } = useTranslation("common")
+  const { t, i18n } = useTranslation(["common", "instances"])
   const location = useLocation()
   const navigate = useNavigate()
   const { pages: extensionPages } = useExtensionPages()
@@ -85,19 +82,27 @@ export function AppSidebar() {
     [extensionPages],
   )
   const openSettings = useStore((s) => s.openSettings)
+  const openOnboarding = useStore((s) => s.openOnboarding)
+  const instances = useStore((s) => s.instances)
+  const currentInstanceId = useStore((s) => s.currentInstanceId)
+  const wsConnected = useStore((s) => s.wsConnected)
+  const fetchInstances = useStore((s) => s.fetchInstances)
   const user = useStore((s) => s.user)
   const logout = useStore((s) => s.logout)
   const { theme, setTheme } = useTheme()
-  const [instanceManagerOpen, setInstanceManagerOpen] = useState(false)
-  const [onboardingOpen, setOnboardingOpen] = useState(false)
   // Logo click expands/collapses the rail (labels appear when expanded).
   // Always starts COLLAPSED — expansion is an explicit per-session choice,
   // never restored from a previous session.
   const [expanded, setExpanded] = useState(false)
-  const { status: onboardingStatus, dismiss: dismissOnboarding, fetchStatus: fetchOnboardingStatus } = useOnboarding()
+  const { status: onboardingStatus, fetchStatus: fetchOnboardingStatus } = useOnboarding()
   useEffect(() => {
-    fetchOnboardingStatus()
+    void fetchOnboardingStatus()
   }, [fetchOnboardingStatus])
+  useEffect(() => {
+    void fetchInstances()
+  }, [fetchInstances])
+  const currentInstance = instances.find((i) => i.id === currentInstanceId)
+  const showInstanceAlert = currentInstanceId !== "local-default" || !wsConnected
   const onboardingIncomplete =
     !!onboardingStatus &&
     !onboardingStatus.dismissed &&
@@ -236,7 +241,7 @@ export function AppSidebar() {
           aria-label={user.username}
           className={cn(
             "h-10 font-normal no-press-scale",
-            expanded ? "w-full px-3 justify-start gap-3" : "w-10 px-0 justify-center"
+            expanded ? "w-full min-w-0 px-2 justify-start gap-2.5" : "w-10 px-0 justify-center"
           )}
         >
           <Avatar className="h-8 w-8 shrink-0 cursor-pointer rounded-full">
@@ -291,6 +296,21 @@ export function AppSidebar() {
           </DropdownMenuPortal>
         </DropdownMenuSub>
         <DropdownMenuSeparator />
+        <DropdownMenuItem onClick={() => openSettings("instances")}>
+          <Server className="h-4 w-4 mr-2 shrink-0" />
+          <span className="flex-1 truncate">{t("instances:title")}</span>
+          <span className="ml-2 inline-flex items-center gap-1.5 text-xs text-muted-foreground">
+            <span
+              className={cn(
+                "h-1.5 w-1.5 rounded-full shrink-0",
+                wsConnected ? "bg-success" : "bg-error",
+              )}
+            />
+            <span className="max-w-[76px] truncate">
+              {currentInstance?.name || t("instances:local")}
+            </span>
+          </span>
+        </DropdownMenuItem>
         <DropdownMenuItem onClick={() => openSettings()}>
           <Settings className="h-4 w-4 mr-2" />
           {t('nav.settings')}
@@ -368,50 +388,66 @@ export function AppSidebar() {
         <div className={cn(
           "flex w-full flex-col items-center gap-1 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]"
         )}>
-          {/* Instance selector — name pill when expanded, icon when collapsed */}
-          {expanded ? (
-            <div className="w-full px-2">
-              <InstanceSelector onManageInstances={() => setInstanceManagerOpen(true)} />
+          {/* Surface instance indicator only when connected remotely or offline */}
+          {showInstanceAlert &&
+            footerRow(
+              currentInstance?.name || t("instances:local"),
+              <span className="relative inline-flex items-center justify-center">
+                <Server className="h-[18px] w-[18px]" />
+                <span
+                  className={cn(
+                    "absolute -top-0.5 -right-0.5 h-2 w-2 rounded-full",
+                    wsConnected ? "bg-success" : "bg-error",
+                  )}
+                />
+              </span>,
+              () => openSettings("instances"),
+              false,
+              "instance-status",
+            )}
+          {onboardingIncomplete &&
+            footerRow(
+              t("onboarding.title"),
+              <Rocket className="h-5 w-5" />,
+              () => openOnboarding(),
+              true,
+              "onboarding",
+            )}
+          {expanded && user ? (
+            <div className="flex w-full items-center gap-1 px-2">
+              <div className="min-w-0 flex-1">{userEntry}</div>
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon"
+                    aria-label={t("nav.settings")}
+                    onClick={() => openSettings()}
+                    className="h-9 w-9 shrink-0 rounded-lg text-muted-foreground hover:bg-muted-50 hover:text-foreground no-press-scale sm:h-9 sm:w-9"
+                  >
+                    <Settings className="h-4 w-4" />
+                  </Button>
+                </TooltipTrigger>
+                <TooltipContent side="top" className="px-2 py-1 text-xs">
+                  {t("nav.settings")}
+                </TooltipContent>
+              </Tooltip>
             </div>
           ) : (
-            <Tooltip>
-              <TooltipTrigger asChild>
-                <InstanceSelector compact onManageInstances={() => setInstanceManagerOpen(true)} />
-              </TooltipTrigger>
-              <TooltipContent side="right" className="text-xs px-2 py-1">
-                {t("instances.title", { defaultValue: "Instances" })}
-              </TooltipContent>
-            </Tooltip>
+            <>
+              {footerRow(
+                t("nav.settings"),
+                <Settings className="h-5 w-5" />,
+                () => openSettings(),
+                false,
+                "settings",
+              )}
+              {userEntry}
+            </>
           )}
-          {footerRow(
-            t("onboarding.title"),
-            <Rocket className="h-5 w-5" />,
-            () => setOnboardingOpen(true),
-            onboardingIncomplete,
-            "onboarding"
-          )}
-          {footerRow(
-            t("nav.settings"),
-            <Settings className="h-5 w-5" />,
-            () => openSettings(),
-            false,
-            "settings"
-          )}
-          {userEntry}
         </div>
       </aside>
-
-      {/* Dialogs owned by the rail entries */}
-      <InstanceManagerDialog
-        open={instanceManagerOpen}
-        onOpenChange={setInstanceManagerOpen}
-      />
-      <OnboardingDialog
-        open={onboardingOpen}
-        onOpenChange={setOnboardingOpen}
-        status={onboardingStatus}
-        onDismiss={dismissOnboarding}
-      />
     </TooltipProvider>
   )
 }

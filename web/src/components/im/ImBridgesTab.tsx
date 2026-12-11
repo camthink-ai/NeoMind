@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
-import { Send, Plus, Trash2, Copy, QrCode, Check, X, MessageSquare, Settings, ExternalLink } from 'lucide-react'
+import { Send, Plus, Trash2, Copy, QrCode, Check, X, MessageSquare, Settings, ExternalLink, RotateCcw } from 'lucide-react'
 import { QRCodeSVG } from 'qrcode.react'
 import { Card, CardContent, CardDescription, CardTitle } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -12,9 +12,10 @@ import { EmptyState, LoadingState, ListToolbar } from '@/components/shared'
 import { confirm } from '@/hooks/use-confirm'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { notifySuccess, notifyError } from '@/lib/notify'
-import { api, type ImBridge, type ImInvite, type ImInviteCreated } from '@/lib/api'
+import { api, type ImBridge, type ImInvite, type ImInviteCreated, type ImSession } from '@/lib/api'
 import { useStore } from '@/store'
 import { cn } from '@/lib/utils'
+import { formatTimestamp } from '@/lib/utils/format'
 import { IM_PLATFORMS, getPlatformDef, type ImPlatformDef, type ImPlatformField } from './platforms'
 import { copyToClipboard } from '@/lib/clipboard'
 
@@ -83,8 +84,10 @@ export function ImBridgesTab() {
   // Detail-view data
   const [invites, setInvites] = useState<ImInvite[]>([])
   const [allowlist, setAllowlist] = useState<string[]>([])
+  const [sessions, setSessions] = useState<ImSession[]>([])
   const [detailLoading, setDetailLoading] = useState(false)
   const [lastInvite, setLastInvite] = useState<ImInviteCreated | null>(null)
+  const [resettingChatId, setResettingChatId] = useState<string | null>(null)
 
   // Add-flow state: select-platform → configure. The form field values live
   // inside <PlatformConfigForm/>; here we only track which platform was
@@ -123,12 +126,14 @@ export function ImBridgesTab() {
   const loadDetail = async (id: string) => {
     setDetailLoading(true)
     try {
-      const [invRes, allowRes] = await Promise.all([
+      const [invRes, allowRes, sessRes] = await Promise.all([
         api.listImInvites(id).catch(() => ({ invites: [] as ImInvite[] })),
         api.listImAllowlist(id).catch(() => ({ allowlist: [] as string[] })),
+        api.listImSessions(id).catch(() => ({ sessions: [] as ImSession[] })),
       ])
       setInvites(invRes.invites || [])
       setAllowlist(allowRes.allowlist || [])
+      setSessions(sessRes.sessions || [])
     } finally {
       setDetailLoading(false)
     }
@@ -241,8 +246,31 @@ export function ImBridgesTab() {
       await api.removeImAllowed(selectedBridge.id, chatId)
       notifySuccess(t('settings:im.chatRemoved'))
       setAllowlist(prev => prev.filter(c => c !== chatId))
+      setSessions(prev => prev.filter(s => s.chat_id !== chatId))
     } catch (error) {
       handleError(error, { operation: 'Remove allowed chat' })
+    }
+  }
+
+  const handleResetSession = async (chatId: string) => {
+    if (!selectedBridge) return
+    const confirmed = await confirm({
+      title: t('settings:im.resetSession'),
+      description: t('settings:im.confirmResetSession', { chatId }),
+      confirmText: t('settings:im.resetSession'),
+      cancelText: t('common:cancel', { defaultValue: 'Cancel' }),
+      variant: 'destructive',
+    })
+    if (!confirmed) return
+    setResettingChatId(chatId)
+    try {
+      await api.resetImSession(selectedBridge.id, chatId)
+      notifySuccess(t('settings:im.sessionReset'))
+      setSessions(prev => prev.filter(s => s.chat_id !== chatId))
+    } catch (error) {
+      handleError(error, { operation: 'Reset IM session' })
+    } finally {
+      setResettingChatId(null)
     }
   }
 
@@ -566,7 +594,7 @@ export function ImBridgesTab() {
           )}
         </section>
 
-        {/* Allowlist section */}
+        {/* Allowlist & active sessions section */}
         <section>
           <div className="mb-3">
             <h3 className="text-base font-semibold">{t('settings:im.allowlist')}</h3>
@@ -575,36 +603,93 @@ export function ImBridgesTab() {
 
           {detailLoading ? (
             <LoadingState variant="default" size="sm" text={t('common:loading', { defaultValue: 'Loading...' })} />
-          ) : allowlist.length === 0 ? (
-            <Card className="border-dashed">
-              <CardContent className="py-6">
-                <EmptyState
-                  title={t('settings:im.noAllowlist')}
-                  description={t('settings:im.noAllowlistDesc')}
-                />
-              </CardContent>
-            </Card>
-          ) : (
-            <div className="space-y-2">
-              {allowlist.map(chatId => (
-                <Card key={chatId}>
-                  <CardContent className="py-3">
-                    <div className="flex items-center justify-between gap-3">
-                      <code className="text-xs font-mono truncate min-w-0">{chatId}</code>
-                      <IconButton
-                        size="sm"
-                        aria-label={t('settings:im.remove', { defaultValue: 'Remove' })}
-                        className="hover:text-error hover:bg-error-light"
-                        onClick={() => handleRemoveAllowed(chatId)}
-                      >
-                        <X className="h-4 w-4" />
-                      </IconButton>
-                    </div>
+          ) : (() => {
+            const sessionByChat = new Map(sessions.map((s) => [s.chat_id, s]))
+            const allowSet = new Set(allowlist)
+            const mergedChatIds = Array.from(
+              new Set([...sessions.map((s) => s.chat_id), ...allowlist]),
+            )
+
+            if (mergedChatIds.length === 0) {
+              return (
+                <Card className="border-dashed">
+                  <CardContent className="py-6">
+                    <EmptyState
+                      title={t('settings:im.noAllowlist')}
+                      description={t('settings:im.noAllowlistDesc')}
+                    />
                   </CardContent>
                 </Card>
-              ))}
-            </div>
-          )}
+              )
+            }
+
+            return (
+              <div className="space-y-2">
+                {mergedChatIds.map((chatId) => {
+                  const session = sessionByChat.get(chatId)
+                  const inAllowlist = allowSet.has(chatId)
+                  return (
+                    <Card key={chatId}>
+                      <CardContent className="py-3">
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-2 min-w-0">
+                              <code className="text-xs font-mono truncate min-w-0">{chatId}</code>
+                              {session && (
+                                <Badge variant="secondary" className="text-[11px] shrink-0">
+                                  {t('settings:im.activeSession')}
+                                </Badge>
+                              )}
+                            </div>
+                            {session && (
+                              <div className="mt-1 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-muted-foreground">
+                                {session.bound_agent_id && (
+                                  <span className="truncate font-medium text-foreground">
+                                    {session.bound_agent_id}
+                                  </span>
+                                )}
+                                {session.bound_agent_id && <span>·</span>}
+                                <span className="shrink-0">
+                                  {t('settings:im.lastActive', {
+                                    time: formatTimestamp(session.last_active, false),
+                                  })}
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {session && (
+                              <IconButton
+                                size="sm"
+                                disabled={resettingChatId !== null}
+                                title={t('settings:im.resetSession')}
+                                aria-label={t('settings:im.resetSession')}
+                                className="hover:text-foreground hover:bg-muted"
+                                onClick={() => handleResetSession(chatId)}
+                              >
+                                <RotateCcw className={cn('h-4 w-4', resettingChatId === chatId && 'animate-spin')} />
+                              </IconButton>
+                            )}
+                            {inAllowlist && (
+                              <IconButton
+                                size="sm"
+                                title={t('settings:im.remove', { defaultValue: 'Remove' })}
+                                aria-label={t('settings:im.remove', { defaultValue: 'Remove' })}
+                                className="hover:text-error hover:bg-error-light"
+                                onClick={() => handleRemoveAllowed(chatId)}
+                              >
+                                <X className="h-4 w-4" />
+                              </IconButton>
+                            )}
+                          </div>
+                        </div>
+                      </CardContent>
+                    </Card>
+                  )
+                })}
+              </div>
+            )
+          })()}
         </section>
       </>
     )

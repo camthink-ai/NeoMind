@@ -1,13 +1,10 @@
-import { useEffect, useMemo, useState, type ReactNode } from "react"
+import { useEffect, useMemo, type ReactNode } from "react"
 import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { ChevronRight } from "lucide-react"
 import { useStore } from "@/store"
 import { version as appVersion } from "../../package.json"
 import { MobilePageHeader } from "@/components/layout/MobilePageHeader"
-import { InstanceManagerDialog } from "@/components/instances/InstanceManagerDialog"
-import { OnboardingDialog } from "@/components/onboarding/OnboardingDialog"
-import { useOnboarding } from "@/hooks/useOnboarding"
 import { useExtensionPages } from "@/hooks/useExtensionPages"
 import { useTheme } from "@/components/ui/theme"
 import { cn } from "@/lib/utils"
@@ -64,12 +61,10 @@ export default function SystemPage() {
   const fetchAlerts = useStore((s) => s.fetchAlerts)
   const wsConnected = useStore((s) => s.wsConnected)
   const openSettings = useStore((s) => s.openSettings)
+  const openOnboarding = useStore((s) => s.openOnboarding)
   const logout = useStore((s) => s.logout)
   const { pages: extensionPages } = useExtensionPages()
   const { theme, setTheme } = useTheme()
-  const { status: onboardingStatus, dismiss: dismissOnboarding } = useOnboarding()
-  const [instanceManagerOpen, setInstanceManagerOpen] = useState(false)
-  const [onboardingOpen, setOnboardingOpen] = useState(false)
 
   // Mobile primary nav lands here without AppSidebar (SystemHealthButton /
   // AlertsMenu), so hydrate the instance summary on first open.
@@ -98,7 +93,7 @@ export default function SystemPage() {
         <div className="mx-auto w-full max-w-2xl px-5 pb-[calc(6rem+env(safe-area-inset-bottom,0px))] pt-4">
           <button
             type="button"
-            onClick={() => setInstanceManagerOpen(true)}
+            onClick={() => openSettings("instances")}
             className="flex min-h-20 w-full items-center rounded-2xl border border-border bg-background px-4 py-4 text-left transition-transform active:scale-[0.99]"
           >
             <span className="min-w-0 flex-1">
@@ -137,7 +132,7 @@ export default function SystemPage() {
           <Section title={t("common:system.sectionSystem")}>
             <MoreRow title={t("common:nav.extensions")} description={t("common:system.cards.extensions")} onClick={() => navigate("/extensions")} />
             <MoreRow title={t("common:nav.settings")} description={t("common:system.cards.settings")} onClick={() => openSettings()} />
-            <MoreRow title={t("common:system.instanceManager")} description={t("common:system.cards.instance")} onClick={() => setInstanceManagerOpen(true)} />
+            <MoreRow title={t("common:system.instanceManager")} description={t("common:system.cards.instance")} onClick={() => openSettings("instances")} />
             {contributedPages.map((page) => (
               <MoreRow
                 key={`${page.extension_id}-${page.type}`}
@@ -154,7 +149,7 @@ export default function SystemPage() {
               <MoreRow
                 title={user.username}
                 description={user.role || t("common:system.account")}
-                onClick={() => openSettings("preferences")}
+                onClick={() => openSettings("general")}
               />
             )}
             <MoreRow
@@ -167,20 +162,12 @@ export default function SystemPage() {
               trailing={<span className="text-sm text-muted-foreground">{themeLabel}</span>}
               onClick={() => setTheme(nextTheme)}
             />
-            <MoreRow title={t("common:onboarding.title")} onClick={() => setOnboardingOpen(true)} />
+            <MoreRow title={t("common:onboarding.title")} onClick={() => openOnboarding()} />
             <MoreRow title={t("common:system.about")} description={t("common:system.version", { version: appVersion })} onClick={() => openSettings("about")} />
             <MoreRow title={t("logout")} destructive onClick={() => logout()} />
           </Section>
         </div>
       </div>
-
-      <InstanceManagerDialog open={instanceManagerOpen} onOpenChange={setInstanceManagerOpen} />
-      <OnboardingDialog
-        open={onboardingOpen}
-        onOpenChange={setOnboardingOpen}
-        status={onboardingStatus}
-        onDismiss={dismissOnboarding}
-      />
     </div>
   )
 }

@@ -786,7 +786,7 @@ export function DevicesPage() {
             label: t('devices:pending.config'),
             icon: <Settings className="h-4 w-4" />,
             variant: 'outline',
-            onClick: () => openSettings('preferences'),
+            onClick: () => openSettings('device-policy'),
           },
         ],
         secondary: [],

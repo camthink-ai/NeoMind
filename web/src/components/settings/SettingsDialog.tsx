@@ -1,19 +1,6 @@
 /**
- * SettingsDialog — full-bleed settings overlay (page-chrome / MobilePageHeader tokens).
- *
- * Replaces the old /settings page so settings no longer has to match the
- * standard PageLayout of every other menu. Opaque full-bleed `bg-background`
- * (matches MobilePageHeader), a back button (top-left, closes the dialog),
- * and centered content. The sidebar is a non-scrolling sibling of the
- * scrolling content area, so it stays put while only content scrolls.
- *
- * Open state is GLOBAL (store: settingsDialogOpen / settingsSection) so any
- * page can call openSettings(tab); the dialog is mounted once at the app
- * root. Nested dialogs opened from within the tabs (LLM editor, broker/webhook
- * config) use z-110 to stack above this z-100 overlay.
- *
- * Mobile uses a fixed bottom tab bar (PageTabsBottomNav) for section
- * switching instead of the desktop sidebar.
+ * SettingsDialog — full-bleed settings overlay with categorized navigation,
+ * quick search, and modular domain tabs.
  */
 import { useEffect, useState } from "react"
 import { createPortal } from "react-dom"
@@ -22,50 +9,65 @@ import { ChevronLeft } from "lucide-react"
 import { useStore } from "@/store"
 import { useIsMobile } from "@/hooks/useMobile"
 import { useBodyScrollLock } from "@/hooks/useBodyScrollLock"
-import { cn } from "@/lib/utils"
 import { MobileTabStrip } from "@/components/shared/MobileTabStrip"
 import { AboutTab } from "@/pages/settings/AboutTab"
-import { PreferencesTab } from "@/pages/settings/PreferencesTab"
+import { GeneralSettingsTab } from "@/pages/settings/GeneralSettingsTab"
+import { AiMemorySettingsTab } from "@/pages/settings/AiMemorySettingsTab"
+import { DevicePolicySettingsTab } from "@/pages/settings/DevicePolicySettingsTab"
+import { WebSearchSettingsSection } from "@/pages/settings/WebSearchSettingsSection"
+import { DataOpsSettingsTab } from "@/pages/settings/DataOpsSettingsTab"
+import { InstancesSettingsTab } from "@/pages/settings/InstancesSettingsTab"
 import { UnifiedLLMBackendsTab } from "@/components/llm/UnifiedLLMBackendsTab"
 import { UnifiedDeviceConnectionsTab } from "@/components/connections"
 import { ImBridgesTab } from "@/components/im/ImBridgesTab"
-import { SettingsNav, getSettingsSections } from "@/pages/settings/SettingsNav"
-import type { SettingsSection } from "@/store/types"
+import {
+  SettingsNav,
+  getSettingsNavGroups,
+  getSettingsSections,
+  type CanonicalSettingsSection,
+} from "@/pages/settings/SettingsNav"
+import { normalizeSettingsSection } from "@/store/slices/settingsSlice"
 
 export function SettingsDialog() {
-  const { t } = useTranslation(["common", "settings", "extensions"])
+  const { t } = useTranslation(["common", "settings", "extensions", "devices", "agents", "instances"])
   const isMobile = useIsMobile()
+  const user = useStore((s) => s.user)
+  const isAdmin = !user || user.role === "admin"
 
   const open = useStore((s) => s.settingsDialogOpen)
   const initialSection = useStore((s) => s.settingsSection)
   const closeSettings = useStore((s) => s.closeSettings)
 
-  // LLM Backend actions from store
   const createBackend = useStore((state) => state.createBackend)
   const updateBackend = useStore((state) => state.updateBackend)
   const deleteBackend = useStore((state) => state.deleteBackend)
   const testBackend = useStore((state) => state.testBackend)
 
-  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
+  const [activeSection, setActiveSection] = useState<CanonicalSettingsSection>(() =>
+    normalizeSettingsSection(initialSection),
+  )
 
-  // ThemeColorSync already keeps theme-color on --background. Settings uses
-  // the same token as MobilePageHeader, so no overlay override is needed.
-
-  // Sync the active section to the store's requested section each time the
-  // dialog opens (openSettings(tab) sets both atomically).
+  // Sync the active section when opened from anywhere via openSettings(section).
   useEffect(() => {
-    if (open) setActiveSection(initialSection)
-  }, [open, initialSection])
+    if (open) {
+      const next = normalizeSettingsSection(initialSection)
+      setActiveSection(!isAdmin && next === "web-search" ? "general" : next)
+    }
+  }, [open, initialSection, isAdmin])
 
-  // Esc to close + lock body scroll while open.
   useBodyScrollLock(open, { mobileOnly: true })
   useEffect(() => {
     if (!open) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
-        e.preventDefault()
-        closeSettings()
-      }
+      if (e.key !== "Escape" || e.defaultPrevented) return
+      const hasNestedOverlay = Boolean(
+        document.querySelector(
+          '[role="alertdialog"], [role="dialog"]:not([data-settings-dialog]), [data-radix-popper-content-wrapper]',
+        ),
+      )
+      if (hasNestedOverlay) return
+      e.preventDefault()
+      closeSettings()
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -73,7 +75,11 @@ export function SettingsDialog() {
 
   if (!open) return null
 
-  const sections = getSettingsSections(t)
+  const groups = getSettingsNavGroups(t, { isAdmin })
+  const sections = getSettingsSections(t, { isAdmin })
+  const effectiveSection: CanonicalSettingsSection =
+    !isAdmin && activeSection === "web-search" ? "general" : activeSection
+  const activeMeta = sections.find((s) => s.value === effectiveSection)
 
   const dialogRoot =
     typeof document !== "undefined"
@@ -85,87 +91,105 @@ export function SettingsDialog() {
     <div
       role="dialog"
       aria-modal="true"
+      data-settings-dialog="true"
       aria-label={t("common:nav.settings")}
       className="fixed inset-0 z-[100] flex flex-col bg-background animate-fade-in"
-      style={
-        // Desktop: shell owns the macOS titlebar inset. Mobile: the header
-        // owns safe-top (MobilePageHeader contract) so the notch strip is
-        // painted by the header token, not a second transparent pad.
-        !isMobile
-          ? { paddingTop: "calc(env(safe-area-inset-top, 0px) + var(--titlebar-inset, 0px))" }
-          : undefined
-      }
     >
-      <div className="flex-1 min-h-0 flex">
-        <div className="w-full min-h-0 flex flex-col px-6 md:px-8 md:pt-12">
-          {/* Mobile header owns safe-top + bg-background — same contract as
-              MobilePageHeader / chat mobile chrome. */}
-          <div
-            className={cn(
-              "relative -mx-6 flex items-center bg-background px-3 md:hidden",
-              "safe-top",
-            )}
-            style={{
-              height: "calc(4rem + env(safe-area-inset-top, 0px) + var(--titlebar-inset, 0px))",
-            }}
-          >
-            <button
-              type="button"
-              onClick={closeSettings}
-              className="flex h-11 w-11 items-center justify-center rounded-full text-foreground active:bg-muted"
-              aria-label={t("common:back", { defaultValue: "Back" })}
+      <div className="flex flex-1 min-h-0 flex-col md:flex-row">
+        {/* Mobile header + horizontal tab strip */}
+        {isMobile && (
+          <div className="shrink-0">
+            <div
+              className="relative flex items-center bg-background px-3 safe-top"
+              style={{
+                height: "calc(4rem + env(safe-area-inset-top, 0px) + var(--titlebar-inset, 0px))",
+              }}
             >
-              <ChevronLeft className="h-5 w-5" />
-            </button>
-            <h1 className="pointer-events-none absolute inset-x-16 truncate text-center text-base font-semibold">
-              {t("common:nav.settings")}
-            </h1>
-          </div>
-
-          {isMobile && (
+              <button
+                type="button"
+                onClick={closeSettings}
+                className="flex h-11 w-11 items-center justify-center rounded-full text-foreground active:bg-muted"
+                aria-label={t("common:back", { defaultValue: "Back" })}
+              >
+                <ChevronLeft className="h-5 w-5" />
+              </button>
+              <h1 className="pointer-events-none absolute inset-x-16 truncate text-center text-base font-semibold">
+                {t("common:nav.settings")}
+              </h1>
+            </div>
             <MobileTabStrip
               items={sections}
-              value={activeSection}
+              value={effectiveSection}
               onValueChange={setActiveSection}
               ariaLabel={t("common:nav.settings")}
-              className="-mx-6 mb-4 px-4"
+              className="mb-2 px-4"
             />
-          )}
-
-          {/* Fixed sidebar (desktop) + independently scrolling content */}
-          <div className="flex flex-1 min-h-0 gap-8">
-            <SettingsNav
-              sections={sections}
-              activeSection={activeSection}
-              onSectionChange={(s) => setActiveSection(s)}
-              onBack={closeSettings}
-            />
-            <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-none">
-              <div className="mx-auto max-w-6xl min-w-0">
-                {activeSection !== "about" && (
-                  <h2 className="mb-5 hidden text-lg font-semibold tracking-tight sm:text-2xl md:block">
-                    {sections.find((s) => s.value === activeSection)?.label}
-                  </h2>
-                )}
-                {activeSection === "llm" && (
-                  <UnifiedLLMBackendsTab
-                    onCreateBackend={createBackend}
-                    onUpdateBackend={updateBackend}
-                    onDeleteBackend={deleteBackend}
-                    onTestBackend={testBackend}
-                  />
-                )}
-                {activeSection === "connections" && <UnifiedDeviceConnectionsTab />}
-                {activeSection === "im" && <ImBridgesTab />}
-                {activeSection === "preferences" && <PreferencesTab />}
-                {activeSection === "about" && <AboutTab />}
-              </div>
-            </main>
           </div>
-        </div>
-      </div>
+        )}
 
+        {/* Fixed desktop navigation rail */}
+        <SettingsNav
+          groups={groups}
+          activeSection={effectiveSection}
+          onSectionChange={setActiveSection}
+          onBack={closeSettings}
+        />
+
+        {/* Independently scrolling content pane */}
+        <main className="min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto scrollbar-none">
+          <div
+            className="mx-auto w-full max-w-4xl min-w-0 px-5 py-6 md:px-10 md:pb-8"
+            style={
+              !isMobile
+                ? {
+                    paddingTop:
+                      "calc(2rem + env(safe-area-inset-top, 0px) + var(--titlebar-inset, 0px))",
+                  }
+                : undefined
+            }
+          >
+            {effectiveSection !== "about" && activeMeta && (
+              <header className="mb-6 hidden md:flex items-start justify-between gap-4">
+                <div className="min-w-0">
+                  <h2 className="text-xl font-semibold tracking-tight text-foreground">
+                    {activeMeta.label}
+                  </h2>
+                  {activeMeta.subtitle && (
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      {activeMeta.subtitle}
+                    </p>
+                  )}
+                </div>
+                {activeMeta.autoSave && (
+                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-muted px-2.5 py-1 text-xs text-muted-foreground">
+                    <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                    <span>{t("settings:autoSaveBadge")}</span>
+                  </span>
+                )}
+              </header>
+            )}
+
+            {effectiveSection === "general" && <GeneralSettingsTab />}
+            {effectiveSection === "instances" && <InstancesSettingsTab />}
+            {effectiveSection === "llm" && (
+              <UnifiedLLMBackendsTab
+                onCreateBackend={createBackend}
+                onUpdateBackend={updateBackend}
+                onDeleteBackend={deleteBackend}
+                onTestBackend={testBackend}
+              />
+            )}
+            {effectiveSection === "ai-memory" && <AiMemorySettingsTab />}
+            {effectiveSection === "web-search" && <WebSearchSettingsSection standalone />}
+            {effectiveSection === "connections" && <UnifiedDeviceConnectionsTab />}
+            {effectiveSection === "device-policy" && <DevicePolicySettingsTab />}
+            {effectiveSection === "im" && <ImBridgesTab />}
+            {effectiveSection === "data-ops" && <DataOpsSettingsTab />}
+            {effectiveSection === "about" && <AboutTab />}
+          </div>
+        </main>
+      </div>
     </div>,
-    dialogRoot
+    dialogRoot,
   )
 }

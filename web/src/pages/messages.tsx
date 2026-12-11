@@ -8,7 +8,6 @@ import { PageLayout } from '@/components/layout/PageLayout'
 import { PageTabsBar, PageTabsContent, Pagination, ResponsiveTable, EmptyState, EmptyStateCard } from '@/components/shared'
 import { MessageSquare, Network, Settings, Filter as FilterIcon, Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
-import { useStore } from '@/store'
 import { useDataVersion } from '@/hooks/useDataVersion'
 import { useLiveMessageRefresh } from '@/hooks/useLiveMessageRefresh'
 import { useToast } from '@/hooks/use-toast'
@@ -75,12 +74,11 @@ import {
 } from 'lucide-react'
 import { CreateMessageDialog } from '@/components/messages/CreateMessageDialog'
 import { ChannelEditorDialog } from '@/components/messages/ChannelEditorDialog'
-import { ImSessionsTab } from '@/components/im/ImSessionsTab'
 import { formatTimestamp } from '@/lib/utils/format'
 import { cn } from '@/lib/utils'
 import { textNano, textMini } from "@/design-system/tokens/typography"
 
-type TabValue = 'messages' | 'channels' | 'im'
+type TabValue = 'messages' | 'channels'
 
 // Get tab from URL path
 const getTabFromPath = (pathname: string): TabValue => {
@@ -88,9 +86,6 @@ const getTabFromPath = (pathname: string): TabValue => {
   const lastSegment = pathSegments[pathSegments.length - 1]
   if (lastSegment === 'channels') {
     return 'channels'
-  }
-  if (lastSegment === 'im') {
-    return 'im'
   }
   return 'messages'
 }
@@ -130,7 +125,6 @@ const getCategoryConfig = (category: string) => {
 
 export default function MessagesPage() {
   const { t } = useTranslation()
-  const openSettings = useStore((s) => s.openSettings)
   const { handleError } = useErrorHandler()
   const navigate = useNavigate()
   const location = useLocation()
@@ -437,8 +431,6 @@ export default function MessagesPage() {
     setActiveTab(tab)
     if (tab === 'channels') {
       navigate('/messages/channels')
-    } else if (tab === 'im') {
-      navigate('/messages/im')
     } else {
       navigate('/messages')
     }
@@ -529,14 +521,13 @@ export default function MessagesPage() {
   }, [selectedSeverities, selectedStatuses, selectedCategories])
 
   // Fetch on mount and when page/filters change
-  const dataVersion = useDataVersion('messages', 'message-channels', 'im-bridges')
+  const dataVersion = useDataVersion('messages', 'message-channels')
   useEffect(() => {
     if (activeTab === 'messages') {
       fetchMessages()
     } else if (activeTab === 'channels') {
       fetchChannels()
     }
-    // 'im' tab manages its own data lifecycle via ImSessionsTab
   }, [activeTab, fetchMessages, fetchChannels, dataVersion])
 
   // Live updates: the backend publishes MessageCreated on the event bus and
@@ -627,7 +618,6 @@ export default function MessagesPage() {
   const tabs = [
     { value: 'messages' as TabValue, label: t('messages.tabs.messages'), icon: <MessageSquare className="h-4 w-4" /> },
     { value: 'channels' as TabValue, label: t('messages.tabs.channels'), icon: <Network className="h-4 w-4" /> },
-    { value: 'im' as TabValue, label: t('messages.tabs.im', 'IM Sessions'), icon: <Send className="h-4 w-4" /> },
   ]
 
   const actions = [
@@ -637,15 +627,12 @@ export default function MessagesPage() {
     ...(activeTab === 'channels' ? [
       { label: t('messages.channels.create', 'Add Channel'), icon: <Plus className="h-4 w-4" />, onClick: () => { setEditingChannel(null); setChannelEditorOpen(true) } },
     ] : []),
-    ...(activeTab === 'im' ? [
-      { label: t('messages.im.goToSettings', 'Configure IM bridge'), icon: <Settings className="h-4 w-4" />, onClick: () => openSettings('im') },
-    ] : []),
-    ...(activeTab !== 'im' ? [{
+    {
       label: t('refresh'),
       variant: 'outline' as const,
       onClick: activeTab === 'messages' ? fetchMessages : fetchChannels,
       disabled: loading,
-    }] : []),
+    },
   ]
 
   // Filter dropdown for actionsExtra
@@ -1395,11 +1382,6 @@ export default function MessagesPage() {
             }
           />
           )}
-        </PageTabsContent>
-
-        {/* IM Sessions Tab */}
-        <PageTabsContent value="im" activeTab={activeTab}>
-          <ImSessionsTab />
         </PageTabsContent>
       </PageLayout>
 

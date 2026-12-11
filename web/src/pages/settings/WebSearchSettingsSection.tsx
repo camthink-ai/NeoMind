@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { Check, Loader2, Search, X } from "lucide-react"
+import { Check, ChevronDown, ChevronRight, Loader2, Search, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -42,6 +42,8 @@ interface WebSearchTestResponse {
   error: string | null
 }
 
+type ProviderRowId = "bocha" | "tavily" | "brave" | "searxng"
+
 function extractErrorMessage(err: unknown, fallback: string): string {
   if (err instanceof Error && err.message) return err.message
   if (typeof err === "object" && err !== null && "message" in err) {
@@ -51,7 +53,7 @@ function extractErrorMessage(err: unknown, fallback: string): string {
   return fallback
 }
 
-export function WebSearchSettingsSection() {
+export function WebSearchSettingsSection({ standalone = false }: { standalone?: boolean }) {
   const { t } = useTranslation(["common", "settings"])
   const { toast } = useToast()
   const isAdmin = useStore((s) => s.user?.role === "admin")
@@ -64,6 +66,7 @@ export function WebSearchSettingsSection() {
   const [testResult, setTestResult] = useState<WebSearchTestResponse | null>(null)
 
   const [provider, setProvider] = useState("auto")
+  const [expandedProvider, setExpandedProvider] = useState<ProviderRowId | null>("bocha")
   const [searxngUrl, setSearxngUrl] = useState("")
   const [bochaKey, setBochaKey] = useState("")
   const [tavilyKey, setTavilyKey] = useState("")
@@ -81,7 +84,16 @@ export function WebSearchSettingsSection() {
     (data: WebSearchConfigResponse) => {
       invalidateTest()
       setConfig(data)
-      setProvider(data.provider || "auto")
+      const nextProvider = data.provider || "auto"
+      setProvider(nextProvider)
+      if (
+        nextProvider === "bocha" ||
+        nextProvider === "tavily" ||
+        nextProvider === "brave" ||
+        nextProvider === "searxng"
+      ) {
+        setExpandedProvider(nextProvider)
+      }
       setSearxngUrl(data.searxng_url ?? "")
       setBochaKey("")
       setTavilyKey("")
@@ -121,14 +133,14 @@ export function WebSearchSettingsSection() {
 
   if (!isAdmin) return null
   if (loading) {
-    return <div className="h-32 w-full animate-pulse rounded-md bg-muted" />
+    return <div className="h-44 w-full animate-pulse rounded-xl bg-muted" />
   }
   if (!config || loadError) {
     return (
       <section>
-        <h3 className={settingsSectionTitle}>
-          {t("settings:webSearchTitle")}
-        </h3>
+        {!standalone && (
+          <h3 className={settingsSectionTitle}>{t("settings:webSearchTitle")}</h3>
+        )}
         <div className={cn(settingsGroup, "flex items-center justify-between gap-3 p-4 text-sm")}>
           <span className="text-destructive">{loadError || t("common:failed")}</span>
           <Button type="button" variant="outline" size="sm" onClick={fetchConfig}>
@@ -231,89 +243,61 @@ export function WebSearchSettingsSection() {
     { value: "disabled", label: t("settings:webSearchProviderDisabled") },
   ]
 
-  const renderKeyInput = (
-    label: string,
-    description: string,
-    hasSaved: boolean,
-    hint: string | null,
-    value: string,
-    setValue: (v: string) => void,
-    clearing: boolean,
-    setClearing: (v: boolean) => void,
-    placeholder: string,
-  ) => (
-    <SettingsRow
-      className="sm:flex-col sm:items-stretch"
-      controlClassName="sm:w-full"
-      label={label}
-      description={description}
-    >
-      <div className="flex w-full flex-col gap-1.5">
-        <div className="flex items-center gap-2">
-          <Input
-            type="password"
-            value={value}
-            onChange={(e) => {
-              invalidateTest()
-              setValue(e.target.value)
-              if (e.target.value.trim()) setClearing(false)
-            }}
-            placeholder={
-              hasSaved && !clearing
-                ? t("settings:webSearchKeyConfigured", { hint: hint ?? "••••" })
-                : placeholder
-            }
-            className="w-full font-mono text-xs"
-            autoComplete="off"
-            spellCheck={false}
-          />
-          {hasSaved && !clearing && (
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={() => {
-                invalidateTest()
-                setValue("")
-                setClearing(true)
-              }}
-            >
-              {t("common:clear")}
-            </Button>
-          )}
-          {clearing && (
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={() => {
-                invalidateTest()
-                setClearing(false)
-              }}
-            >
-              {t("settings:webSearchUndoClear")}
-            </Button>
-          )}
-        </div>
-        {hasSaved && !clearing && !value && (
-          <span className="text-xs text-muted-foreground">
-            {t("settings:webSearchKeyKeepHint", { hint: hint ?? "••••" })}
-          </span>
-        )}
-        {clearing && (
-          <span className="text-xs text-warning">
-            {t("settings:webSearchKeyWillClear")}
-          </span>
-        )}
-      </div>
-    </SettingsRow>
-  )
+  const keyProviders: Array<{
+    id: Exclude<ProviderRowId, "searxng">
+    title: string
+    description: string
+    hasSaved: boolean
+    hint: string | null
+    value: string
+    setValue: (v: string) => void
+    clearing: boolean
+    setClearing: (v: boolean) => void
+    placeholder: string
+  }> = [
+    {
+      id: "bocha",
+      title: t("settings:webSearchBochaKey"),
+      description: t("settings:webSearchBochaKeyDesc"),
+      hasSaved: config.has_bocha_key,
+      hint: config.bocha_key_hint,
+      value: bochaKey,
+      setValue: setBochaKey,
+      clearing: clearBocha,
+      setClearing: setClearBocha,
+      placeholder: "sk-...",
+    },
+    {
+      id: "tavily",
+      title: t("settings:webSearchTavilyKey"),
+      description: t("settings:webSearchTavilyKeyDesc"),
+      hasSaved: config.has_tavily_key,
+      hint: config.tavily_key_hint,
+      value: tavilyKey,
+      setValue: setTavilyKey,
+      clearing: clearTavily,
+      setClearing: setClearTavily,
+      placeholder: "tvly-...",
+    },
+    {
+      id: "brave",
+      title: t("settings:webSearchBraveKey"),
+      description: t("settings:webSearchBraveKeyDesc"),
+      hasSaved: config.has_brave_key,
+      hint: config.brave_key_hint,
+      value: braveKey,
+      setValue: setBraveKey,
+      clearing: clearBrave,
+      setClearing: setClearBrave,
+      placeholder: "BSA...",
+    },
+  ]
 
   return (
-    <section>
-      <h3 className={settingsSectionTitle}>
-        {t("settings:webSearchTitle")}
-      </h3>
+    <section className="pb-8">
+      {!standalone && (
+        <h3 className={settingsSectionTitle}>{t("settings:webSearchTitle")}</h3>
+      )}
       <div className={settingsGroup}>
         <SettingsRow
           label={t("settings:webSearchProvider")}
@@ -324,6 +308,9 @@ export function WebSearchSettingsSection() {
             onValueChange={(v) => {
               invalidateTest()
               setProvider(v)
+              if (v === "bocha" || v === "tavily" || v === "brave" || v === "searxng") {
+                setExpandedProvider(v)
+              }
             }}
           >
             <SelectTrigger className="w-full">
@@ -339,59 +326,189 @@ export function WebSearchSettingsSection() {
           </Select>
         </SettingsRow>
 
-        <SettingsRow
-          className="sm:flex-col sm:items-stretch"
-          controlClassName="sm:w-full"
-          label={t("settings:webSearchSearxngUrl")}
-          description={t("settings:webSearchSearxngUrlDesc")}
-        >
-          <Input
-            value={searxngUrl}
-            onChange={(e) => {
-              invalidateTest()
-              setSearxngUrl(e.target.value)
-            }}
-            placeholder="http://127.0.0.1:8080"
-            className="w-full font-mono text-xs"
-            spellCheck={false}
-          />
-        </SettingsRow>
+        {/* Collapsible API-key provider rows */}
+        {keyProviders.map((item) => {
+          const isOpen = expandedProvider === item.id
+          const hasDraft = item.value.trim().length > 0
+          return (
+            <div key={item.id} className="-mx-4 sm:-mx-5 border-t border-glass-border">
+              <button
+                type="button"
+                aria-expanded={isOpen}
+                onClick={() =>
+                  setExpandedProvider((cur) => (cur === item.id ? null : item.id))
+                }
+                className={cn(
+                  "flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors sm:px-5",
+                  isOpen ? "bg-muted-30" : "hover:bg-muted-30",
+                )}
+              >
+                <span className="flex min-w-0 items-center gap-2.5">
+                  {isOpen ? (
+                    <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  ) : (
+                    <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0">
+                    <span className="block truncate text-sm font-medium text-foreground">
+                      {item.title}
+                    </span>
+                    <span className="block truncate text-xs text-muted-foreground">
+                      {item.description}
+                    </span>
+                  </span>
+                </span>
 
-        {renderKeyInput(
-          t("settings:webSearchBochaKey"),
-          t("settings:webSearchBochaKeyDesc"),
-          config.has_bocha_key,
-          config.bocha_key_hint,
-          bochaKey,
-          setBochaKey,
-          clearBocha,
-          setClearBocha,
-          "sk-...",
-        )}
+                <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] font-mono text-muted-foreground">
+                  {item.clearing ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                      <span>{t("settings:webSearchStatusWillClear")}</span>
+                    </>
+                  ) : hasDraft ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-foreground" />
+                      <span>{t("settings:webSearchStatusUnsaved")}</span>
+                    </>
+                  ) : item.hasSaved ? (
+                    <>
+                      <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                      <span className="text-foreground">
+                        {item.hint || t("settings:im.configured")}
+                      </span>
+                    </>
+                  ) : (
+                    <span className="font-sans">{t("settings:im.notConfigured")}</span>
+                  )}
+                </span>
+              </button>
 
-        {renderKeyInput(
-          t("settings:webSearchTavilyKey"),
-          t("settings:webSearchTavilyKeyDesc"),
-          config.has_tavily_key,
-          config.tavily_key_hint,
-          tavilyKey,
-          setTavilyKey,
-          clearTavily,
-          setClearTavily,
-          "tvly-...",
-        )}
+              {isOpen && (
+                <div className="bg-muted-30 px-4 pb-4 pt-1 sm:px-5 space-y-2">
+                  <div className="flex items-center gap-2">
+                    <Input
+                      type="password"
+                      value={item.value}
+                      onChange={(e) => {
+                        invalidateTest()
+                        item.setValue(e.target.value)
+                        if (e.target.value.trim()) item.setClearing(false)
+                      }}
+                      placeholder={
+                        item.hasSaved && !item.clearing
+                          ? t("settings:webSearchKeyConfigured", {
+                              hint: item.hint ?? "••••",
+                            })
+                          : item.placeholder
+                      }
+                      className="w-full font-mono text-xs"
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                    {item.hasSaved && !item.clearing && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        onClick={() => {
+                          invalidateTest()
+                          item.setValue("")
+                          item.setClearing(true)
+                        }}
+                      >
+                        {t("common:clear")}
+                      </Button>
+                    )}
+                    {item.clearing && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() => {
+                          invalidateTest()
+                          item.setClearing(false)
+                        }}
+                      >
+                        {t("settings:webSearchUndoClear")}
+                      </Button>
+                    )}
+                  </div>
+                  {item.hasSaved && !item.clearing && !item.value && (
+                    <span className="block text-xs text-muted-foreground">
+                      {t("settings:webSearchKeyKeepHint", {
+                        hint: item.hint ?? "••••",
+                      })}
+                    </span>
+                  )}
+                  {item.clearing && (
+                    <span className="block text-xs text-warning">
+                      {t("settings:webSearchKeyWillClear")}
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+          )
+        })}
 
-        {renderKeyInput(
-          t("settings:webSearchBraveKey"),
-          t("settings:webSearchBraveKeyDesc"),
-          config.has_brave_key,
-          config.brave_key_hint,
-          braveKey,
-          setBraveKey,
-          clearBrave,
-          setClearBrave,
-          "BSA...",
-        )}
+        {/* Collapsible SearXNG URL row */}
+        <div className="-mx-4 sm:-mx-5 border-t border-glass-border">
+          <button
+            type="button"
+            aria-expanded={expandedProvider === "searxng"}
+            onClick={() =>
+              setExpandedProvider((cur) => (cur === "searxng" ? null : "searxng"))
+            }
+            className={cn(
+              "flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors sm:px-5",
+              expandedProvider === "searxng" ? "bg-muted-30" : "hover:bg-muted-30",
+            )}
+          >
+            <span className="flex min-w-0 items-center gap-2.5">
+              {expandedProvider === "searxng" ? (
+                <ChevronDown className="h-4 w-4 shrink-0 text-muted-foreground" />
+              ) : (
+                <ChevronRight className="h-4 w-4 shrink-0 text-muted-foreground" />
+              )}
+              <span className="min-w-0">
+                <span className="block truncate text-sm font-medium text-foreground">
+                  {t("settings:webSearchSearxngUrl")}
+                </span>
+                <span className="block truncate text-xs text-muted-foreground">
+                  {t("settings:webSearchSearxngUrlDesc")}
+                </span>
+              </span>
+            </span>
+
+            <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-border bg-background px-2.5 py-0.5 text-[11px] font-mono text-muted-foreground">
+              {searxngUrl.trim() ? (
+                <>
+                  <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                  <span className="max-w-[140px] truncate text-foreground">
+                    {searxngUrl.trim()}
+                  </span>
+                </>
+              ) : (
+                <span className="font-sans">{t("settings:im.notConfigured")}</span>
+              )}
+            </span>
+          </button>
+
+          {expandedProvider === "searxng" && (
+            <div className="bg-muted-30 px-4 pb-4 pt-1 sm:px-5">
+              <Input
+                value={searxngUrl}
+                onChange={(e) => {
+                  invalidateTest()
+                  setSearxngUrl(e.target.value)
+                }}
+                placeholder="http://127.0.0.1:8080"
+                className="w-full font-mono text-xs"
+                spellCheck={false}
+              />
+            </div>
+          )}
+        </div>
 
         <div className={cn(settingsFooter, "flex flex-col gap-3")}>
           <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
@@ -430,19 +547,19 @@ export function WebSearchSettingsSection() {
               role="status"
               aria-live="polite"
               className={cn(
-                "rounded-md border px-3 py-2 text-xs",
+                "rounded-md border px-3 py-2 text-xs break-words",
                 testResult.ok
                   ? "border-border bg-muted-30 text-foreground"
                   : "border-destructive bg-destructive-light text-destructive",
               )}
             >
-              <div className="flex items-center gap-1.5 font-medium">
+              <div className="flex items-start gap-1.5 font-medium">
                 {testResult.ok ? (
-                  <Check className="h-3.5 w-3.5 text-success" />
+                  <Check className="mt-0.5 h-3.5 w-3.5 shrink-0 text-success" />
                 ) : (
-                  <X className="h-3.5 w-3.5 text-destructive" />
+                  <X className="mt-0.5 h-3.5 w-3.5 shrink-0 text-destructive" />
                 )}
-                <span>
+                <span className="min-w-0 break-words">
                   {testResult.ok
                     ? t("settings:webSearchTestPass", {
                         engine: testResult.engine,

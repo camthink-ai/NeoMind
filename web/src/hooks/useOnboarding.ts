@@ -3,6 +3,13 @@ import { fetchAPI, tokenManager } from "@/lib/api"
 import { useStore } from "@/store"
 
 const VIEWER_ONBOARDING_DISMISSED_KEY = "neomind_viewer_onboarding_dismissed"
+const ONBOARDING_CHANGED_EVENT = "neomind:onboarding-changed"
+
+export function notifyOnboardingChanged() {
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new Event(ONBOARDING_CHANGED_EVENT))
+  }
+}
 
 function getViewerDismissed(): boolean {
   try {
@@ -75,16 +82,29 @@ export function useOnboarding() {
     return () => clearInterval(id)
   }, [effectiveStatus, fetchStatus])
 
+  useEffect(() => {
+    const onChanged = () => {
+      if (isViewer) {
+        setViewerDismissedState(getViewerDismissed())
+      }
+      void fetchStatus()
+    }
+    window.addEventListener(ONBOARDING_CHANGED_EVENT, onChanged)
+    return () => window.removeEventListener(ONBOARDING_CHANGED_EVENT, onChanged)
+  }, [isViewer, fetchStatus])
+
   const dismiss = useCallback(async () => {
     if (isViewer) {
       setViewerDismissed(true)
       setViewerDismissedState(true)
       setStatus((prev) => (prev ? { ...prev, dismissed: true } : prev))
+      notifyOnboardingChanged()
       return
     }
     try {
       await fetchAPI("/onboarding/dismiss", { method: "POST" })
       setStatus((prev) => (prev ? { ...prev, dismissed: true } : prev))
+      notifyOnboardingChanged()
     } catch {
       // Silently fail
     }
@@ -95,11 +115,13 @@ export function useOnboarding() {
       setViewerDismissed(false)
       setViewerDismissedState(false)
       setStatus((prev) => (prev ? { ...prev, dismissed: false } : prev))
+      notifyOnboardingChanged()
       return
     }
     try {
       await fetchAPI("/onboarding/reset", { method: "POST" })
       setStatus((prev) => (prev ? { ...prev, dismissed: false } : prev))
+      notifyOnboardingChanged()
     } catch {
       // Silently fail
     }

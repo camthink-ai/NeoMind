@@ -425,10 +425,24 @@ pub async fn remove_allowlist_handler(
     State(state): State<ServerState>,
     Path((id, chat_id)): Path<(String, String)>,
 ) -> HandlerResult<serde_json::Value> {
-    let _platform = validate_platform(&id)?;
+    let platform = validate_platform(&id)?;
     let router = read_router(&state).await?;
 
     router.store().allow_remove(&chat_id)?;
+    // Drop the chat's active session mapping alongside allowlist removal so
+    // an uninvited/removed chat does not leave an orphan session entry behind.
+    let session_key = SessionKey {
+        platform: platform.as_str().into(),
+        chat_id: chat_id.clone(),
+    };
+    if let Err(e) = router.store().reset(&session_key) {
+        tracing::warn!(
+            error = %e,
+            platform = %platform.as_str(),
+            chat_id = %chat_id,
+            "failed to reset IM session on allowlist removal"
+        );
+    }
     // Rebuild runtime set from the persisted store so the removed chat_id
     // drops out of enforcement without a restart.
     let rebuilt: HashSet<String> = router.store().allow_list()?.into_iter().collect();
@@ -462,30 +476,46 @@ pub async fn list_sessions_handler(
     let router = read_router(&state).await?;
 
     let prefix = format!("{}:", platform.as_str());
-    let sessions: Vec<serde_json::Value> = router
-        .store()
-        .list_sessions()?
+    let mut rows: Vec<(String, neomind_messages::im_bridge::session_store::ImSessionRecord)> =
+        router
+            .store()
+            .list_sessions()?
+            .into_iter()
+            .filter_map(|(composite, rec)| {
+                // Keep only this platform's sessions (composite key = `<platform>:<chat_id>`).
+                if !composite.starts_with(&prefix) {
+                    return None;
+                }
+                // strip the `<platform>:` prefix to recover the bare chat_id.
+                // split_once on the first colon preserves any colons inside the
+                // chat_id itself (chat ids are platform-defined and may contain ':').
+                let chat_id = composite
+                    .split_once(':')
+                    .map(|x| x.1)
+                    .unwrap_or("")
+                    .to_string();
+                Some((chat_id, rec))
+            })
+            .collect();
+
+    // Sort most recently active chats first (deterministic chat_id tie-break).
+    rows.sort_by(|(a_id, a_rec), (b_id, b_rec)| {
+        b_rec
+            .last_active
+            .cmp(&a_rec.last_active)
+            .then_with(|| a_id.cmp(b_id))
+    });
+
+    let sessions: Vec<serde_json::Value> = rows
         .into_iter()
-        .filter_map(|(composite, rec)| {
-            // Keep only this platform's sessions (composite key = `<platform>:<chat_id>`).
-            if !composite.starts_with(&prefix) {
-                return None;
-            }
-            // strip the `<platform>:` prefix to recover the bare chat_id.
-            // split_once on the first colon preserves any colons inside the
-            // chat_id itself (chat ids are platform-defined and may contain ':').
-            let chat_id = composite
-                .split_once(':')
-                .map(|x| x.1)
-                .unwrap_or("")
-                .to_string();
-            Some(json!({
+        .map(|(chat_id, rec)| {
+            json!({
                 "chat_id": chat_id,
                 "bound_agent_id": rec.bound_agent_id,
                 "neo_session_id": rec.neo_session_id,
                 "last_active": rec.last_active,
                 "created_at": rec.created_at,
-            }))
+            })
         })
         .collect();
 
@@ -1286,9 +1316,20 @@ mod tests {
     async fn remove_allowlist_drops_from_store_and_rebuilds_runtime() {
         let (state, _) = state_with_router(vec![ImPlatform::Telegram]).await;
         let store = store_from_state(&state).await;
-        // Seed two entries; the handler will remove chat-a and rebuild.
+        // Seed two entries + matching sessions; removing chat-a must drop both
+        // its allowlist entry and its active session mapping.
         store.allow_add("chat-a").unwrap();
         store.allow_add("chat-b").unwrap();
+        let key_a = SessionKey {
+            platform: "telegram".into(),
+            chat_id: "chat-a".into(),
+        };
+        let key_b = SessionKey {
+            platform: "telegram".into(),
+            chat_id: "chat-b".into(),
+        };
+        store.get_or_create(&key_a, "neo-a", "agent-1").unwrap();
+        store.get_or_create(&key_b, "neo-b", "agent-1").unwrap();
 
         let resp = remove_allowlist_handler(
             State(state.clone()),
@@ -1300,10 +1341,12 @@ mod tests {
         assert_eq!(data.get("chat_id").and_then(|v| v.as_str()), Some("chat-a"));
         assert_eq!(data.get("removed").and_then(|v| v.as_bool()), Some(true));
 
-        // Persisted store no longer has chat-a; chat-b remains.
+        // Persisted store no longer has chat-a or its session; chat-b remains.
         let mut remaining = store.allow_list().unwrap();
         remaining.sort();
         assert_eq!(remaining, vec!["chat-b".to_string()]);
+        assert!(store.get(&key_a).unwrap().is_none());
+        assert!(store.get(&key_b).unwrap().is_some());
 
         // Runtime allowlist rebuild: the handler re-reads the store and calls
         // set_allowlist(Some(remaining)). We can't read the private runtime

@@ -415,9 +415,10 @@ pub struct AgentDefaultsRequest {
     pub default_temperature: Option<f32>,
     #[serde(default)]
     pub default_top_p: Option<f32>,
-    /// Absent => keep; Some(None) not used here — send explicit bool to set.
-    #[serde(default)]
-    pub default_thinking_enabled: Option<bool>,
+    /// Outer None = field not sent, keep existing; Some(None) = auto (follow
+    /// model default); Some(Some(bool)) = explicit override.
+    #[serde(default, deserialize_with = "double_option")]
+    pub default_thinking_enabled: Option<Option<bool>>,
     /// Chat history depth in turns (5-200)
     pub chat_history_depth: Option<usize>,
     /// Wall-clock budget for one interactive chat turn, seconds (60-7200)
@@ -498,10 +499,9 @@ fn apply_agent_defaults_patch(
             .default_top_p
             .map(|v| v.clamp(0.0, 1.0))
             .unwrap_or(existing.default_top_p),
-        default_thinking_enabled: match req.default_thinking_enabled {
-            Some(v) => Some(v),
-            None => existing.default_thinking_enabled,
-        },
+        default_thinking_enabled: req
+            .default_thinking_enabled
+            .unwrap_or(existing.default_thinking_enabled),
         chat_history_depth: req
             .chat_history_depth
             .map(|d| d.clamp(5, 200))
@@ -564,15 +564,35 @@ pub async fn update_agent_defaults(
         "default_thinking_enabled": config.default_thinking_enabled,
         "chat_history_depth": config.chat_history_depth,
         "chat_turn_timeout_secs": config.chat_turn_timeout_secs,
+        "summary_instance_id": config.summary_instance_id,
     }))
 }
 
 #[derive(utoipa::ToSchema, Debug, serde::Deserialize)]
 pub struct DeviceDefaultsRequest {
     #[serde(default)]
-    pub default_offline_timeout_secs: u64,
+    pub default_offline_timeout_secs: Option<u64>,
     #[serde(default)]
-    pub auto_onboard_enabled: bool,
+    pub auto_onboard_enabled: Option<bool>,
+}
+
+/// Apply a partial [`DeviceDefaultsRequest`] onto existing defaults, preserving
+/// omitted fields (including auto-onboard tuning fields) and clamping timeout.
+fn apply_device_defaults_patch(
+    existing: &neomind_storage::DeviceDefaults,
+    req: DeviceDefaultsRequest,
+) -> neomind_storage::DeviceDefaults {
+    neomind_storage::DeviceDefaults {
+        default_offline_timeout_secs: req
+            .default_offline_timeout_secs
+            .map(|v| v.max(10))
+            .unwrap_or(existing.default_offline_timeout_secs),
+        auto_onboard_enabled: req
+            .auto_onboard_enabled
+            .unwrap_or(existing.auto_onboard_enabled),
+        auto_onboard_max_samples: existing.auto_onboard_max_samples,
+        auto_onboard_draft_retention_secs: existing.auto_onboard_draft_retention_secs,
+    }
 }
 
 /// Get device defaults (offline timeout, auto-onboarding).
@@ -599,7 +619,7 @@ pub async fn get_device_defaults(
     }))
 }
 
-/// Update device defaults. offline_timeout is live; auto_onboard applies on next restart.
+/// Update device defaults. Applies live to offline fallback and initialized AutoOnboardManager.
 #[utoipa::path(
     put,
     path = "/api/settings/device",
@@ -610,21 +630,28 @@ pub async fn get_device_defaults(
     )
 )]
 pub async fn update_device_defaults(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
     Json(req): Json<DeviceDefaultsRequest>,
 ) -> HandlerResult<serde_json::Value> {
     use neomind_storage::SettingsStore;
 
-    let config = neomind_storage::DeviceDefaults {
-        default_offline_timeout_secs: req.default_offline_timeout_secs.max(10),
-        auto_onboard_enabled: req.auto_onboard_enabled,
-    };
-
     let settings_store = SettingsStore::open_default()
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+    let existing = settings_store.get_device_defaults();
+    let sync_auto_onboard = req.auto_onboard_enabled.is_some();
+    let config = apply_device_defaults_patch(&existing, req);
+
     settings_store
         .save_device_defaults(&config)
         .map_err(|e| ErrorResponse::internal(format!("Failed to save device defaults: {}", e)))?;
+
+    if sync_auto_onboard {
+        if let Some(mgr) = state.auto_onboard_manager.read().await.as_ref().cloned() {
+            let mut mgr_cfg = mgr.get_config().await;
+            mgr_cfg.enabled = config.auto_onboard_enabled;
+            mgr.update_config(mgr_cfg).await;
+        }
+    }
 
     tracing::info!(
         offline_timeout = config.default_offline_timeout_secs,
@@ -1469,14 +1496,37 @@ mod s2_4_tests {
             Some("llm-summary-1")
         );
 
-        // Explicit null clears `summary_instance_id` without resetting other fields.
-        let clear_req: AgentDefaultsRequest =
-            serde_json::from_value(json!({ "summary_instance_id": null }))
-                .expect("clear deserialize");
+        // Explicit null clears `summary_instance_id` and `default_thinking_enabled`
+        // without resetting other fields.
+        let clear_req: AgentDefaultsRequest = serde_json::from_value(json!({
+            "summary_instance_id": null,
+            "default_thinking_enabled": null,
+        }))
+        .expect("clear deserialize");
         let cleared = apply_agent_defaults_patch(&patched, clear_req);
         assert_eq!(cleared.max_rounds, 12);
         assert_eq!(cleared.execution_timeout_secs, 600);
         assert_eq!(cleared.summary_instance_id, None);
+        assert_eq!(cleared.default_thinking_enabled, None);
+    }
+
+    #[test]
+    fn device_defaults_partial_put_preserves_omitted_fields() {
+        let existing = neomind_storage::DeviceDefaults {
+            default_offline_timeout_secs: 300,
+            auto_onboard_enabled: false,
+            auto_onboard_max_samples: 25,
+            auto_onboard_draft_retention_secs: 259200,
+        };
+
+        let req: DeviceDefaultsRequest =
+            serde_json::from_value(json!({ "default_offline_timeout_secs": 5 }))
+                .expect("partial deserialize");
+        let patched = apply_device_defaults_patch(&existing, req);
+        assert_eq!(patched.default_offline_timeout_secs, 10);
+        assert!(!patched.auto_onboard_enabled);
+        assert_eq!(patched.auto_onboard_max_samples, 25);
+        assert_eq!(patched.auto_onboard_draft_retention_secs, 259200);
     }
 
     #[tokio::test]

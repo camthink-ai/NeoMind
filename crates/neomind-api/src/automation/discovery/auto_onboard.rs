@@ -128,10 +128,11 @@ pub struct AutoOnboardConfig {
 
 impl Default for AutoOnboardConfig {
     fn default() -> Self {
+        let defaults = neomind_storage::DeviceDefaults::get();
         Self {
-            enabled: neomind_storage::DeviceDefaults::get().auto_onboard_enabled,
-            max_samples: 10,             // Collect 10 samples max
-            draft_retention_secs: 86400, // 24 hours
+            enabled: defaults.auto_onboard_enabled,
+            max_samples: defaults.auto_onboard_max_samples.clamp(1, 100),
+            draft_retention_secs: defaults.auto_onboard_draft_retention_secs.clamp(3600, 604800),
         }
     }
 }

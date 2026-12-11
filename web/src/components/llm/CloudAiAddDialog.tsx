@@ -477,26 +477,32 @@ export function CloudAiAddDialog({ open, onOpenChange, onSubmit, editing }: Prop
             </FormField>
           </div>
           {activePreview && (
-            <p
+            <div
               data-testid="cloud-model-preview"
-              className="truncate font-mono text-[11px] text-muted-foreground"
+              className="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px] text-muted-foreground"
             >
-              {[
-                t('plugins:llm.cloudDetectedPrefix', { defaultValue: 'Detected' }),
-                formatCompactContext(activePreview.max_context),
-                activePreview.supports_multimodal
-                  ? t('plugins:llm.capabilityVision', { defaultValue: 'Vision' })
-                  : null,
-                activePreview.supports_thinking
-                  ? t('plugins:llm.capabilityThinking', { defaultValue: 'Thinking' })
-                  : null,
-                activePreview.supports_tools
-                  ? t('plugins:llm.capabilityTools', { defaultValue: 'Tools' })
-                  : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-            </p>
+              <span>
+                {t('plugins:llm.cloudDetectedPrefix', { defaultValue: 'Detected' })}
+              </span>
+              <span className="rounded border border-border bg-muted px-1.5 py-0.5 font-mono font-medium leading-none text-foreground">
+                {formatCompactContext(activePreview.max_context)}
+              </span>
+              {activePreview.supports_multimodal && (
+                <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                  {t('plugins:llm.cloudCapVision', { defaultValue: 'Vision' })}
+                </span>
+              )}
+              {activePreview.supports_thinking && (
+                <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                  {t('plugins:llm.cloudCapThinking', { defaultValue: 'Thinking' })}
+                </span>
+              )}
+              {activePreview.supports_tools && (
+                <span className="rounded bg-muted px-1.5 py-0.5 leading-none text-muted-foreground">
+                  {t('plugins:llm.cloudCapTools', { defaultValue: 'Tools' })}
+                </span>
+              )}
+            </div>
           )}
         </div>
 

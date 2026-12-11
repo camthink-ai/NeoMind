@@ -253,7 +253,12 @@ describe('CloudAiAddDialog', () => {
     })
 
     const preview = await screen.findByTestId('cloud-model-preview')
+    expect(preview.className).toContain('flex-wrap')
+    expect(preview.className).not.toContain('truncate')
     expect(preview.textContent).toContain('992K')
+    expect(preview.textContent).toContain('Vision')
+    expect(preview.textContent).toContain('Thinking')
+    expect(preview.textContent).toContain('Tools')
     expect(screen.getByText(/992K/)).toBeTruthy()
   })
 })

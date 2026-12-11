@@ -39,6 +39,8 @@ import { BackendUnavailableOverlay } from "@/components/BackendUnavailableOverla
 // first load — defeating the route-level lazy() above.
 const SettingsDialog = lazy(() =>
   import("@/components/settings/SettingsDialog").then(m => ({ default: m.SettingsDialog })))
+const GlobalOnboardingDialog = lazy(() =>
+  import("@/components/onboarding/GlobalOnboardingDialog").then(m => ({ default: m.GlobalOnboardingDialog })))
 const LoginPage = lazy(() => import('@/pages/login').then(m => ({ default: m.LoginPage })))
 const SetupPage = lazy(() => import('@/pages/setup').then(m => ({ default: m.SetupPage })))
 const ChatPage = lazy(() => import('@/pages/chat').then(m => ({ default: m.ChatPage })))
@@ -677,7 +679,7 @@ function App() {
                       {/* Messages with tab routes */}
                       <Route path="/messages" element={<MessagesPage />} />
                       <Route path="/messages/channels" element={<MessagesPage />} />
-                      <Route path="/messages/im" element={<MessagesPage />} />
+                      <Route path="/messages/im" element={<Navigate to="/messages" replace />} />
                       {/* Extensions */}
                       <Route path="/extensions" element={<ExtensionsPage />} />
                       <Route path="/plugins" element={<Navigate to="/extensions" replace />} />
@@ -715,6 +717,7 @@ function App() {
                   </main>
                   <Suspense fallback={null}>
                     <SettingsDialog />
+                    <GlobalOnboardingDialog />
                   </Suspense>
                   <SwipeNavigation />
                   {/* Wide screens: the chat FAB docks as an in-flow right
