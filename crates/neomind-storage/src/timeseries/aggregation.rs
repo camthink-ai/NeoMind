@@ -18,9 +18,12 @@ impl TimeSeriesStore {
         // blocking a tokio worker per call.
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
-        tokio::task::spawn_blocking(move || Self::aggregate_range_impl(&db, &src, &met, start, end))
-            .await
-            .map_err(|e| Error::Storage(format!("aggregate_range join error: {}", e)))?
+        tokio::task::spawn_blocking(move || {
+            let db_guard = db.read();
+            Self::aggregate_range_impl(&db_guard, &src, &met, start, end)
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("aggregate_range join error: {}", e)))?
     }
 }
 impl TimeSeriesStore {

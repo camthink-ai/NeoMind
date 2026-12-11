@@ -24,7 +24,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            Self::query_range_impl(&db, &src, &met, start, end, limit)
+            let db_guard = db.read();
+            Self::query_range_impl(&db_guard, &src, &met, start, end, limit)
         })
         .await
         .map_err(|e| Error::Storage(format!("query_range join error: {}", e)))?
@@ -138,7 +139,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            Self::query_range_rev_impl(&db, &src, &met, start, end, limit, offset)
+            let db_guard = db.read();
+            Self::query_range_rev_impl(&db_guard, &src, &met, start, end, limit, offset)
         })
         .await
         .map_err(|e| Error::Storage(format!("query_range_rev join error: {}", e)))?
@@ -159,7 +161,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || -> Result<Vec<DataPoint>, Error> {
-            let read_txn = db.begin_read()?;
+            let db_guard = db.read();
+            let read_txn = db_guard.begin_read()?;
             let table = match read_txn.open_table(TIMESERIES_TABLE) {
                 Ok(t) => t,
                 Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -258,7 +261,7 @@ impl TimeSeriesStore {
 impl TimeSeriesStore {
     /// Query a single metric - helper for parallel batch queries.
     async fn query_single_metric(
-        db: Arc<Database>,
+        db: Arc<parking_lot::RwLock<Database>>,
         source_id: &str,
         metric: &str,
         start: i64,
@@ -279,14 +282,15 @@ impl TimeSeriesStore {
     }
 
     fn query_single_metric_blocking(
-        db: Arc<Database>,
+        db: Arc<parking_lot::RwLock<Database>>,
         source_id: &str,
         metric: &str,
         start: i64,
         end: i64,
         limit: Option<usize>,
     ) -> Result<TimeSeriesResult, Error> {
-        let read_txn = db.begin_read()?;
+        let db_guard = db.read();
+        let read_txn = db_guard.begin_read()?;
         let table = match read_txn.open_table(TIMESERIES_TABLE) {
             Ok(t) => t,
             Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -372,34 +376,9 @@ impl TimeSeriesStore {
             return Ok(std::collections::HashMap::new());
         }
 
-        // Check if table exists first
-        let read_txn = self.db.begin_read()?;
-        let table_exists = read_txn.open_table(TIMESERIES_TABLE).is_ok();
-        drop(read_txn);
-
-        if !table_exists {
-            tracing::debug!(
-                "query_range_batch: table 'timeseries' does not exist yet, returning empty results for source_id={}, metrics={:?}",
-                source_id,
-                metrics
-            );
-            // Return empty results for all metrics
-            let mut results = std::collections::HashMap::new();
-            for &metric in metrics {
-                results.insert(
-                    metric.to_string(),
-                    TimeSeriesResult {
-                        source_id: source_id.to_string(),
-                        metric: metric.to_string(),
-                        points: Vec::new(),
-                        total_count: None,
-                    },
-                );
-            }
-            return Ok(results);
-        }
-
-        // Create parallel query tasks for each metric
+        // Create parallel query tasks for each metric (each worker handles
+        // TableDoesNotExist on the blocking pool without touching self.db on
+        // the async executor thread while compact() holds the write lock).
         let db = Arc::clone(&self.db);
         let source_id = source_id.to_string();
         let metrics: Vec<String> = metrics.iter().map(|s| s.to_string()).collect();
@@ -474,7 +453,8 @@ impl TimeSeriesStore {
         let met = metric.to_string();
         let latest: Option<DataPoint> =
             tokio::task::spawn_blocking(move || -> Result<Option<DataPoint>, Error> {
-                let read_txn = db.begin_read()?;
+                let db_guard = db.read();
+                let read_txn = db_guard.begin_read()?;
                 let table = match read_txn.open_table(TIMESERIES_TABLE) {
                     Ok(t) => t,
                     Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -533,9 +513,12 @@ impl TimeSeriesStore {
         // [fake-async fix] see query_range.
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
-        tokio::task::spawn_blocking(move || Self::query_latest_uncached_impl(&db, &src, &met))
-            .await
-            .map_err(|e| Error::Storage(format!("query_latest_uncached join error: {}", e)))?
+        tokio::task::spawn_blocking(move || {
+            let db_guard = db.read();
+            Self::query_latest_uncached_impl(&db_guard, &src, &met)
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("query_latest_uncached join error: {}", e)))?
     }
 }
 impl TimeSeriesStore {
@@ -606,7 +589,8 @@ impl TimeSeriesStore {
             let miss_list: Vec<String> = misses.iter().map(|m| m.to_string()).collect();
             let from_db: std::collections::HashMap<String, DataPoint> =
                 tokio::task::spawn_blocking(move || -> Result<_, Error> {
-                    let read_txn = db.begin_read()?;
+                    let db_guard = db.read();
+                    let read_txn = db_guard.begin_read()?;
                     let table = match read_txn.open_table(TIMESERIES_TABLE) {
                         Ok(t) => t,
                         Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -689,7 +673,8 @@ impl TimeSeriesStore {
                 // remove them, commit. Re-scanning from `start` each loop is
                 // correct because already-deleted keys no longer appear in the
                 // range iterator (redb collapses empty B-tree nodes on commit).
-                let write_txn = db.begin_write()?;
+                let db_guard = db.read();
+                let write_txn = db_guard.begin_write()?;
                 let mut batch_count = 0usize;
 
                 {
@@ -760,7 +745,8 @@ impl TimeSeriesStore {
     pub async fn list_series_scan(&self) -> Result<Vec<(String, String)>, Error> {
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || {
-            let read_txn = db.begin_read()?;
+            let db_guard = db.read();
+            let read_txn = db_guard.begin_read()?;
             let table = match read_txn.open_table(TIMESERIES_TABLE) {
                 Ok(t) => t,
                 Err(redb::TableError::TableDoesNotExist(_)) => return Ok(Vec::new()),
@@ -800,7 +786,8 @@ impl TimeSeriesStore {
                 move || -> Result<std::collections::HashSet<String>, Error> {
                     use std::ops::Bound;
 
-                    let read_txn = db.begin_read()?;
+                    let db_guard = db.read();
+                    let read_txn = db_guard.begin_read()?;
                     let mut found = std::collections::HashSet::new();
                     match read_txn.open_table(TIMESERIES_TABLE) {
                         Ok(table) => {
@@ -944,7 +931,8 @@ impl TimeSeriesStore {
         ) = tokio::task::spawn_blocking(move || -> Result<_, Error> {
             use std::ops::Bound;
 
-            let read_txn = db.begin_read()?;
+            let db_guard = db.read();
+            let read_txn = db_guard.begin_read()?;
             let table = match read_txn.open_table(TIMESERIES_TABLE) {
                 Ok(t) => t,
                 Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -1059,7 +1047,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            Self::query_range_bucketed_impl(&db, &src, &met, start, end, target_count)
+            let db_guard = db.read();
+            Self::query_range_bucketed_impl(&db_guard, &src, &met, start, end, target_count)
         })
         .await
         .map_err(|e| Error::Storage(format!("query_range_bucketed join error: {}", e)))?

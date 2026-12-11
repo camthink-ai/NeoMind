@@ -228,6 +228,9 @@ pub struct LlamaCppCapabilities {
     /// `max_context` above is the server's per-request truth (`slot_n_ctx`)
     /// and is reported verbatim; the platform budgets from it directly.
     pub total_slots: Option<usize>,
+    /// True when `/props` reported at least one concrete non-placeholder model
+    /// identifier (`model_alias`, `model_path`, or `default_generation_settings.model`).
+    pub has_concrete_model_name: bool,
 }
 
 /// Per-slot context a single request can claim on a PARTITIONED server
@@ -292,6 +295,7 @@ impl LlamaCppRuntime {
             supports_tools,
             max_context,
             total_slots: None,
+            has_concrete_model_name: !self.config.model.trim().is_empty(),
         });
         self
     }
@@ -422,18 +426,11 @@ impl LlamaCppRuntime {
             .map(|c| c.supports_tools)
             .unwrap_or(true);
 
-        // Thinking support: detect from model name or chat template
-        let model_name = props
-            .model_alias
-            .as_deref()
-            .or(props.model_path.as_deref())
-            .unwrap_or("");
-        // Use the unified thinking detector (covers qwen3 / deepseek-r1 /
-        // qwq / glm-z1 / gpt-oss / "thinking"-suffixed models). The old
-        // inline rule only matched a subset and missed e.g. qwq-32b, so a
-        // thinking model could be misdetected as non-thinking and the UI
-        // would hide the thinking control entirely.
-        let supports_thinking = neomind_core::llm::detect_thinking(model_name);
+        // Thinking support: check all non-placeholder /props model candidates
+        // (and their basename stems without `.gguf`) before falling back to
+        // configured `self.config.model`.
+        let (model_name, has_concrete_model_name, supports_thinking) =
+            resolve_props_thinking_detection(&props, &self.config.model);
 
         tracing::info!(
             model = model_name,
@@ -442,6 +439,7 @@ impl LlamaCppRuntime {
             supports_multimodal,
             supports_tools,
             supports_thinking,
+            has_concrete_model_name,
             "Detected llama.cpp capabilities from /props"
         );
 
@@ -451,6 +449,7 @@ impl LlamaCppRuntime {
             supports_tools,
             max_context: n_ctx,
             total_slots: props.total_slots,
+            has_concrete_model_name,
         })
     }
 
@@ -1686,6 +1685,69 @@ pub struct GenerationSettings {
     /// Context size
     #[serde(default)]
     pub n_ctx: Option<usize>,
+}
+
+fn is_placeholder_model_name(name: &str) -> bool {
+    let trimmed = name.trim();
+    trimmed.is_empty()
+        || trimmed.eq_ignore_ascii_case("unknown")
+        || trimmed.eq_ignore_ascii_case("default")
+        || trimmed.eq_ignore_ascii_case("gpt-3.5-turbo")
+}
+
+/// Extract basename without `.gguf`/`.bin` extension so GGUF paths like
+/// `/models/Qwen3.5-4B-Q4_K_M.gguf` match family prefixes cleanly.
+fn model_stem(raw: &str) -> &str {
+    let base = raw.trim().rsplit(['/', '\\']).next().unwrap_or(raw.trim());
+    for ext in [".gguf", ".GGUF", ".bin", ".BIN"] {
+        if let Some(stripped) = base.strip_suffix(ext) {
+            return stripped;
+        }
+    }
+    base
+}
+
+fn candidate_supports_thinking(candidate: &str) -> bool {
+    let stem = model_stem(candidate);
+    neomind_core::llm::detect_thinking(candidate)
+        || (!stem.is_empty() && stem != candidate && neomind_core::llm::detect_thinking(stem))
+}
+
+/// Resolve the display model identifier and thinking capability from llama.cpp `/props`.
+/// Evaluates all non-placeholder `/props` model candidates (allowing custom `--alias`
+/// deployments whose underlying GGUF path identifies a thinking model) before falling
+/// back to `fallback_model` only when `/props` omitted any concrete model name.
+fn resolve_props_thinking_detection<'a>(
+    props: &'a LlamaCppProps,
+    fallback_model: &'a str,
+) -> (&'a str, bool, bool) {
+    let concrete: Vec<&'a str> = [
+        props.model_alias.as_deref(),
+        props.model_path.as_deref(),
+        props
+            .default_generation_settings
+            .as_ref()
+            .and_then(|s| s.model.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    .map(str::trim)
+    .filter(|candidate| !is_placeholder_model_name(candidate))
+    .collect();
+
+    if concrete.is_empty() {
+        let fb = fallback_model.trim();
+        return (fb, false, !fb.is_empty() && candidate_supports_thinking(fb));
+    }
+
+    let thinking = concrete.iter().any(|c| candidate_supports_thinking(c));
+    (concrete[0], true, thinking)
+}
+
+#[cfg(test)]
+#[allow(dead_code)]
+fn resolve_props_model_name<'a>(props: &'a LlamaCppProps, fallback_model: &'a str) -> &'a str {
+    resolve_props_thinking_detection(props, fallback_model).0
 }
 
 #[derive(Debug, Serialize)]
@@ -3031,5 +3093,72 @@ mod kv_cache_hit_telemetry_tests {
         assert!(events
             .iter()
             .any(|e| matches!(e, Ok(StreamEvent::Finish(FinishReason::ToolCalls)))));
+    }
+
+    #[test]
+    fn resolve_props_model_name_skips_empty_and_placeholder_aliases() {
+        let with_blank_alias = LlamaCppProps {
+            default_generation_settings: Some(GenerationSettings {
+                model: Some("/models/Qwen3-4B-Thinking.gguf".into()),
+                n_ctx: Some(32768),
+            }),
+            total_slots: Some(1),
+            version: None,
+            model_alias: Some("   ".into()),
+            model_path: Some("default".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert_eq!(
+            resolve_props_model_name(&with_blank_alias, "sparkx2.6-1.7b"),
+            "/models/Qwen3-4B-Thinking.gguf"
+        );
+
+        let all_placeholders = LlamaCppProps {
+            default_generation_settings: Some(GenerationSettings {
+                model: Some("unknown".into()),
+                n_ctx: Some(32768),
+            }),
+            total_slots: Some(1),
+            version: None,
+            model_alias: Some("gpt-3.5-turbo".into()),
+            model_path: Some("".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        assert_eq!(
+            resolve_props_model_name(&all_placeholders, "sparkx2.6-1.7b"),
+            "sparkx2.6-1.7b"
+        );
+
+        // Bare GGUF path without '-' or "thinking" still resolves Qwen3.5 stem,
+        // and custom alias does not hide underlying thinking GGUF path.
+        let custom_alias_gguf = LlamaCppProps {
+            default_generation_settings: None,
+            total_slots: Some(1),
+            version: None,
+            model_alias: Some("local-llm".into()),
+            model_path: Some("/models/Qwen3.5_4B.gguf".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        let (_, has_concrete, thinking) =
+            resolve_props_thinking_detection(&custom_alias_gguf, "local-llm");
+        assert!(has_concrete);
+        assert!(thinking);
+
+        let non_thinking_gguf = LlamaCppProps {
+            default_generation_settings: None,
+            total_slots: Some(1),
+            version: None,
+            model_alias: Some("/models/Llama-3.1-8B-Instruct.gguf".into()),
+            model_path: Some("/models/Llama-3.1-8B-Instruct.gguf".into()),
+            modalities: None,
+            chat_template_caps: None,
+        };
+        let (_, has_concrete_llama, thinking_llama) =
+            resolve_props_thinking_detection(&non_thinking_gguf, "sparkx2.6-1.7b");
+        assert!(has_concrete_llama);
+        assert!(!thinking_llama);
     }
 }

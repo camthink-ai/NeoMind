@@ -74,6 +74,11 @@ pub async fn cleanup_resources(state: &ServerState) {
     // watchdogs, and the TLS proxy are signalled to terminate.
     state.shutdown_token.cancel();
 
+    // Immediately pre-mark all isolated extensions as stopping before slower
+    // shutdown stages run, so a group SIGTERM from systemd never logs false
+    // crash reports or triggers death_monitor restarts mid-shutdown.
+    state.extensions.runtime.mark_all_stopping().await;
+
     // 0. Stop the clean-slate Cron/Interval ticker (in-flight submits finish
     // under their own timeout; there is no separate event-task abort map).
     if let Some(rt) = state.agents.clean_slate.read().await.as_ref() {
@@ -170,19 +175,36 @@ pub async fn cleanup_resources(state: &ServerState) {
     // placeholder store that actually holds the buffered points undrained.
     // state.devices.telemetry always addresses the store currently receiving
     // writes (placeholder or persistent), whichever won the race.
-    match state.devices.telemetry.flush() {
-        Ok(()) => {
+    let flush_telemetry = state.devices.telemetry.clone();
+    match tokio::time::timeout(
+        Duration::from_secs(5),
+        tokio::task::spawn_blocking(move || flush_telemetry.flush()),
+    )
+    .await
+    {
+        Ok(Ok(Ok(()))) => {
             tracing::info!("Telemetry write buffer flushed");
         }
-        Err(e) => {
+        Ok(Ok(Err(e))) => {
             tracing::warn!(error = %e, "Telemetry final flush failed");
             // Fallback for paths that bypass the wrapper (tests, embedded use).
-            if let Ok(ts) = neomind_storage::TimeSeriesStore::open(neomind_core::paths::store_path(
-                "telemetry.redb",
-            )) {
-                ts.shutdown();
-                tracing::info!("Telemetry write buffer flushed (singleton fallback)");
-            }
+            let path = neomind_core::paths::store_path("telemetry.redb");
+            let _ = tokio::time::timeout(
+                Duration::from_secs(3),
+                tokio::task::spawn_blocking(move || {
+                    if let Ok(ts) = neomind_storage::TimeSeriesStore::open(path) {
+                        ts.shutdown();
+                        tracing::info!("Telemetry write buffer flushed (singleton fallback)");
+                    }
+                }),
+            )
+            .await;
+        }
+        Ok(Err(e)) => {
+            tracing::warn!(error = %e, "Telemetry flush task panicked");
+        }
+        Err(_) => {
+            tracing::warn!("Telemetry final flush timed out after 5s (compaction may be active)");
         }
     }
 

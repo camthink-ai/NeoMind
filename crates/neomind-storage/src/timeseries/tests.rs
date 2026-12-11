@@ -1557,3 +1557,33 @@ async fn skip_scan_lists_all_distinct_metrics_and_serializes_cold_start() {
         900
     );
 }
+
+#[tokio::test]
+async fn compact_reclaims_deleted_series_and_keeps_live_points() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("telemetry.redb");
+    let store = TimeSeriesStore::open(&db_path).unwrap();
+
+    for i in 0..200_i64 {
+        store
+            .write("device:d1", "temp", DataPoint::new(1_000 + i, i as f64))
+            .await
+            .unwrap();
+    }
+    store.flush().unwrap();
+
+    let deleted = store
+        .delete_range("device:d1", "temp", 1_000, 1_149)
+        .await
+        .unwrap();
+    assert_eq!(deleted, 150);
+
+    let _compacted = store.compact().await.unwrap();
+
+    let remaining = store
+        .query_range("device:d1", "temp", 0, 10_000, None)
+        .await
+        .unwrap();
+    assert_eq!(remaining.points.len(), 50);
+    assert_eq!(remaining.points.first().unwrap().timestamp, 1_150);
+}

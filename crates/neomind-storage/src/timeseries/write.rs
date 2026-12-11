@@ -219,7 +219,8 @@ impl TimeSeriesStore {
         &self,
         groups: &std::collections::HashMap<(String, String), Vec<DataPoint>>,
     ) -> Result<(), Error> {
-        let write_txn = self.db.begin_write()?;
+        let db_guard = self.db.read();
+        let write_txn = db_guard.begin_write()?;
         {
             let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
             for ((source_id, metric), points) in groups.iter() {
@@ -231,6 +232,7 @@ impl TimeSeriesStore {
             }
         }
         write_txn.commit()?;
+        drop(db_guard);
 
         // Update metrics info for every group (mirrors write_batch_sync).
         for ((source_id, metric), points) in groups.iter() {
@@ -261,7 +263,8 @@ impl TimeSeriesStore {
         metric: &str,
         points: &[DataPoint],
     ) -> Result<(), Error> {
-        let write_txn = self.db.begin_write()?;
+        let db_guard = self.db.read();
+        let write_txn = db_guard.begin_write()?;
         {
             let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
             for point in points {
@@ -271,6 +274,7 @@ impl TimeSeriesStore {
             }
         }
         write_txn.commit()?;
+        drop(db_guard);
 
         // Update metrics info
         let metric_key = format!("{}:{}", source_id, metric);
@@ -345,7 +349,8 @@ impl TimeSeriesStore {
         let (src, met) = (source_id.to_string(), metric.to_string());
         let db = self.db.clone();
         tokio::task::spawn_blocking(move || -> Result<(), Error> {
-            let write_txn = db.begin_write()?;
+            let db_guard = db.read();
+            let write_txn = db_guard.begin_write()?;
             {
                 let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
                 for point in &points {

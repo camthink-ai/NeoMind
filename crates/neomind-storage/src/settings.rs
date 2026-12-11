@@ -22,6 +22,7 @@ pub const KEY_RETENTION_CONFIG: &str = "retention_config";
 pub const KEY_AGENT_DEFAULTS: &str = "agent_defaults";
 pub const KEY_DEVICE_DEFAULTS: &str = "device_defaults";
 pub const KEY_BACKUP_CONFIG: &str = "backup_config";
+pub const KEY_WEB_SEARCH_CONFIG: &str = "web_search_config";
 
 /// Default global timezone (IANA format)
 pub const DEFAULT_GLOBAL_TIMEZONE: &str = "Asia/Shanghai";
@@ -337,6 +338,10 @@ pub struct BackupConfig {
     /// How many newest backups to keep.
     #[serde(default = "default_backup_keep")]
     pub keep: usize,
+    /// Whether to include `telemetry.redb` in backups (default `false` so
+    /// multi-GB live telemetry does not slow down backups or cause torn reads).
+    #[serde(default)]
+    pub include_telemetry: bool,
 }
 
 fn default_backup_enabled() -> bool {
@@ -355,6 +360,7 @@ impl Default for BackupConfig {
             enabled: default_backup_enabled(),
             interval_secs: default_backup_interval_secs(),
             keep: default_backup_keep(),
+            include_telemetry: false,
         }
     }
 }
@@ -362,8 +368,10 @@ impl Default for BackupConfig {
 impl BackupConfig {
     /// Factory default seeded from the environment: `NEOMIND_BACKUP_INTERVAL_SECS=0`
     /// starts disabled (until enabled in the UI), any other value sets the
-    /// interval; `NEOMIND_BACKUP_KEEP` overrides retention. Used when nothing
-    /// has been saved to the settings store yet.
+    /// interval; `NEOMIND_BACKUP_KEEP` overrides retention;
+    /// `NEOMIND_BACKUP_INCLUDE_TELEMETRY=1|true|yes` enables backing up
+    /// `telemetry.redb`. Used when nothing has been saved to the settings
+    /// store yet.
     pub fn from_env_or_default() -> Self {
         let mut config = Self::default();
         if let Ok(v) = std::env::var("NEOMIND_BACKUP_INTERVAL_SECS") {
@@ -380,7 +388,63 @@ impl BackupConfig {
                 config.keep = keep.clamp(1, 50);
             }
         }
+        if let Ok(v) = std::env::var("NEOMIND_BACKUP_INCLUDE_TELEMETRY") {
+            let trimmed = v.trim().to_ascii_lowercase();
+            config.include_telemetry = matches!(trimmed.as_str(), "1" | "true" | "yes");
+        }
         config
+    }
+}
+
+fn default_web_search_provider() -> String {
+    "auto".to_string()
+}
+
+/// Persistent web search provider configuration (Settings → Preferences).
+/// API keys are sealed at rest with `CryptoService` via `SettingsStore`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct WebSearchConfig {
+    /// Active provider mode: "auto", "searxng", "bocha", "tavily", "brave", or "disabled".
+    #[serde(default = "default_web_search_provider")]
+    pub provider: String,
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+    #[serde(default)]
+    pub bocha_api_key: Option<String>,
+    #[serde(default)]
+    pub tavily_api_key: Option<String>,
+    #[serde(default)]
+    pub brave_api_key: Option<String>,
+}
+
+impl Default for WebSearchConfig {
+    fn default() -> Self {
+        Self {
+            provider: default_web_search_provider(),
+            searxng_url: None,
+            bocha_api_key: None,
+            tavily_api_key: None,
+            brave_api_key: None,
+        }
+    }
+}
+
+impl WebSearchConfig {
+    /// Seed from environment variables when nothing has been saved in `settings.redb` yet.
+    pub fn from_env_or_default() -> Self {
+        let non_empty_env = |name: &str| {
+            std::env::var(name)
+                .ok()
+                .map(|v| v.trim().to_string())
+                .filter(|v| !v.is_empty())
+        };
+        Self {
+            provider: default_web_search_provider(),
+            searxng_url: non_empty_env("NEOMIND_SEARXNG_URL"),
+            bocha_api_key: non_empty_env("BOCHA_API_KEY"),
+            tavily_api_key: non_empty_env("TAVILY_API_KEY"),
+            brave_api_key: non_empty_env("BRAVE_API_KEY"),
+        }
     }
 }
 
@@ -1401,6 +1465,43 @@ impl SettingsStore {
         }
     }
 
+    /// Save web search provider configuration (API keys sealed at rest).
+    pub fn save_web_search_config(&self, config: &WebSearchConfig) -> Result<(), Error> {
+        let mut sealed = config.clone();
+        sealed.bocha_api_key = crate::secret::seal(&self.crypto, &config.bocha_api_key);
+        sealed.tavily_api_key = crate::secret::seal(&self.crypto, &config.tavily_api_key);
+        sealed.brave_api_key = crate::secret::seal(&self.crypto, &config.brave_api_key);
+
+        let write_txn = self.db.begin_write()?;
+        {
+            let mut table = write_txn.open_table(SETTINGS_TABLE)?;
+            let value =
+                serde_json::to_vec(&sealed).map_err(|e| Error::Serialization(e.to_string()))?;
+            table.insert(KEY_WEB_SEARCH_CONFIG, value.as_slice())?;
+        }
+        write_txn.commit()?;
+        Ok(())
+    }
+
+    /// Load web search provider configuration (None = never saved; callers fall
+    /// back to [`WebSearchConfig::from_env_or_default`]).
+    pub fn load_web_search_config(&self) -> Result<Option<WebSearchConfig>, Error> {
+        let read_txn = self.db.begin_read()?;
+        let table = read_txn.open_table(SETTINGS_TABLE)?;
+
+        if let Some(data) = table.get(KEY_WEB_SEARCH_CONFIG)? {
+            let mut config: WebSearchConfig = serde_json::from_slice(data.value())
+                .map_err(|e| Error::Serialization(e.to_string()))?;
+            config.bocha_api_key = crate::secret::unseal(&self.crypto, config.bocha_api_key.take());
+            config.tavily_api_key =
+                crate::secret::unseal(&self.crypto, config.tavily_api_key.take());
+            config.brave_api_key = crate::secret::unseal(&self.crypto, config.brave_api_key.take());
+            Ok(Some(config))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// Get retention configuration, returning defaults if not set.
     pub fn get_retention_config(&self) -> RetentionConfig {
         self.load_retention_config()
@@ -1716,6 +1817,33 @@ mod tests {
                 "config history leaked plaintext api_key: {rendered}"
             );
         }
+    }
+
+    #[test]
+    fn test_web_search_config_keys_sealed_at_rest() {
+        let tmp = tempfile::tempdir().unwrap();
+        let store = SettingsStore::open(tmp.path().join("settings.redb")).unwrap();
+
+        let cfg = WebSearchConfig {
+            provider: "bocha".to_string(),
+            searxng_url: Some("http://127.0.0.1:8080".to_string()),
+            bocha_api_key: Some("sk-bocha-secret-1234".to_string()),
+            tavily_api_key: Some("tvly-secret-5678".to_string()),
+            brave_api_key: Some("BSA-secret-9999".to_string()),
+        };
+        store.save_web_search_config(&cfg).unwrap();
+
+        let read_txn = store.db.begin_read().unwrap();
+        let table = read_txn.open_table(SETTINGS_TABLE).unwrap();
+        let raw = table.get(KEY_WEB_SEARCH_CONFIG).unwrap().unwrap();
+        let raw_str = String::from_utf8_lossy(raw.value()).to_string();
+        assert!(!raw_str.contains("sk-bocha-secret-1234"));
+        assert!(!raw_str.contains("tvly-secret-5678"));
+        assert!(!raw_str.contains("BSA-secret-9999"));
+        assert!(raw_str.contains("enc1:"));
+
+        let loaded = store.load_web_search_config().unwrap().unwrap();
+        assert_eq!(loaded, cfg);
     }
 }
 

@@ -302,27 +302,76 @@ impl AutoOnboardManager {
         mqtt_identity_field: Option<String>,
         association_exception: Option<AssociationExceptionDraft>,
     ) -> Result<bool> {
-        // Check if device is blocked (spam detected)
+        {
+            let config = self.config.read().await;
+            if !config.enabled {
+                return Ok(false);
+            }
+        }
+
+        // Real waiting/terminal drafts continue publishing telemetry while awaiting
+        // user approval — skip repeat messages cleanly before rate-limiting so they
+        // are not repeatedly flagged as spam every hour.
+        {
+            let drafts = self.drafts.read().await;
+            if let Some(draft) = drafts.get(device_id) {
+                let accepts_samples = matches!(
+                    draft.status,
+                    DraftDeviceStatus::Collecting
+                        | DraftDeviceStatus::WaitingProcessing
+                        | DraftDeviceStatus::Analyzing
+                        | DraftDeviceStatus::Failed
+                );
+                if !accepts_samples || draft.samples.len() >= draft.max_samples {
+                    tracing::debug!(
+                        device_id = %device_id,
+                        status = ?draft.status,
+                        samples = draft.samples.len(),
+                        max_samples = draft.max_samples,
+                        "Ignoring repeat message for saturated/terminal draft"
+                    );
+                    return Ok(false);
+                }
+            }
+        }
+
+        // Check if device is blocked (spam detected) with double-checked locking on unblock.
+        let mut maybe_expired = false;
         {
             let blocked = self.blocked_devices.read().await;
             if let Some((blocked_at, reason)) = blocked.get(device_id) {
                 let elapsed = blocked_at.elapsed();
-                // Block for 1 hour, then allow retry
                 if elapsed < Duration::from_secs(3600) {
-                    tracing::warn!(
+                    tracing::debug!(
                         "Rejected message from blocked device '{}' ({}s remaining): {}",
                         device_id,
                         3600 - elapsed.as_secs(),
                         reason
                     );
                     return Ok(false);
-                } else {
-                    // Unblock after timeout
-                    drop(blocked);
-                    let mut blocked = self.blocked_devices.write().await;
-                    blocked.remove(device_id);
-                    tracing::info!("Unblocked device '{}' after timeout", device_id);
                 }
+                maybe_expired = true;
+            }
+        }
+        if maybe_expired {
+            let unblocked = {
+                let mut blocked = self.blocked_devices.write().await;
+                if blocked
+                    .get(device_id)
+                    .is_some_and(|(t, _)| t.elapsed() >= Duration::from_secs(3600))
+                {
+                    // Clear stale rate limiter while still holding `blocked_devices` write lock
+                    // so a concurrent message cannot observe the device unblocked with old counts.
+                    self.rate_limiters.write().await.remove(device_id);
+                    blocked.remove(device_id).is_some()
+                } else {
+                    false
+                }
+            };
+            if unblocked {
+                tracing::info!("Unblocked device '{}' after timeout", device_id);
+            } else {
+                return Ok(false);
             }
         }
 
@@ -359,12 +408,6 @@ impl AutoOnboardManager {
             }
             return Ok(false);
         }
-
-        let config = self.config.read().await;
-        if !config.enabled {
-            return Ok(false);
-        }
-        drop(config);
 
         let drafts = self.drafts.read().await;
 
@@ -1916,5 +1959,116 @@ mod tests {
         let event_bus = Arc::new(EventBus::new());
 
         AutoOnboardManager::new(llm, event_bus)
+    }
+
+    #[tokio::test]
+    async fn disabled_auto_onboard_short_circuits_before_rate_limiter() {
+        let mgr = create_test_manager();
+        mgr.update_config(AutoOnboardConfig {
+            enabled: false,
+            ..Default::default()
+        })
+        .await;
+
+        let ok = mgr
+            .process_unknown_device(
+                "status",
+                "mqtt",
+                &serde_json::json!({"offline": true}),
+                false,
+            )
+            .await
+            .unwrap();
+        assert!(!ok);
+        assert!(mgr.rate_limiters.read().await.is_empty());
+        assert!(mgr.blocked_devices.read().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn unblocking_expired_device_resets_stale_rate_limiter() {
+        let mgr = create_test_manager();
+        mgr.update_config(AutoOnboardConfig {
+            enabled: true,
+            ..Default::default()
+        })
+        .await;
+
+        let stale_limiter = MessageRateLimiter::new();
+        for _ in 0..5 {
+            let _ = stale_limiter.check_rate_limit().await;
+        }
+        mgr.rate_limiters
+            .write()
+            .await
+            .insert("expired-dev".to_string(), stale_limiter);
+        mgr.blocked_devices.write().await.insert(
+            "expired-dev".to_string(),
+            (
+                Instant::now() - Duration::from_secs(3601),
+                "Rate limit exceeded".to_string(),
+            ),
+        );
+
+        let _ = mgr
+            .process_unknown_device(
+                "expired-dev",
+                "mqtt",
+                &serde_json::json!({"temp": 22}),
+                false,
+            )
+            .await;
+
+        assert!(!mgr.blocked_devices.read().await.contains_key("expired-dev"));
+        let new_count = mgr
+            .rate_limiters
+            .read()
+            .await
+            .get("expired-dev")
+            .expect("fresh limiter recreated")
+            .total_count()
+            .await;
+        assert_eq!(new_count, 1);
+    }
+
+    #[tokio::test]
+    async fn saturated_waiting_draft_does_not_trip_rate_limiter() {
+        let mgr = create_test_manager();
+        let cfg = AutoOnboardConfig {
+            enabled: true,
+            max_samples: 2,
+            ..Default::default()
+        };
+        mgr.update_config(cfg).await;
+
+        let mut draft = DraftDevice::new("pending-cam".to_string(), "mqtt".to_string(), 2);
+        draft.status = DraftDeviceStatus::WaitingProcessing;
+        draft.add_sample(DeviceSample::from_json(
+            serde_json::json!({"temp": 20}),
+            "mqtt",
+        ));
+        draft.add_sample(DeviceSample::from_json(
+            serde_json::json!({"temp": 21}),
+            "mqtt",
+        ));
+        mgr.drafts
+            .write()
+            .await
+            .insert("pending-cam".to_string(), draft);
+
+        for _ in 0..30 {
+            let processed = mgr
+                .process_unknown_device(
+                    "pending-cam",
+                    "mqtt",
+                    &serde_json::json!({"temp": 21}),
+                    false,
+                )
+                .await
+                .unwrap();
+            assert!(!processed);
+        }
+
+        assert!(mgr.blocked_devices.read().await.is_empty());
+        assert!(!mgr.rate_limiters.read().await.contains_key("pending-cam"));
     }
 }

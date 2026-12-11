@@ -1434,6 +1434,19 @@ pub fn create_router_with_state(state: ServerState) -> Router {
             "/api/settings/llm-sources",
             put(settings::update_llm_sources_handler),
         )
+        // Web search provider configuration & connectivity probe (admin only).
+        .route(
+            "/api/settings/web-search",
+            get(settings::get_web_search_config),
+        )
+        .route(
+            "/api/settings/web-search",
+            put(settings::update_web_search_config),
+        )
+        .route(
+            "/api/settings/web-search/test",
+            post(settings::test_web_search_config),
+        )
         // Standalone llama.cpp runtime management (admin only for the
         // mutating endpoints — they download and swap executables, the same
         // sensitivity class as the self-upgrade above; the read-only

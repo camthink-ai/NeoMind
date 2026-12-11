@@ -283,14 +283,44 @@ pub(crate) fn lookup_topic_device_id<'a>(
 
 /// Weak fallback: the second topic segment. Generic (a gateway forwarding
 /// every device on `gateway/data` yields `"data"` for all), so only used
-/// after the payload identity check.
+/// after the payload identity check, and reserved generic/lifecycle words
+/// are rejected.
 pub(crate) fn extract_device_id_from_topic_weak(topic: &str) -> Option<String> {
+    const RESERVED_WEAK_SEGMENTS: &[&str] = &[
+        "status",
+        "online",
+        "offline",
+        "telemetry",
+        "data",
+        "state",
+        "events",
+        "lwt",
+        "will",
+        "availability",
+        "heartbeat",
+        "health",
+        "info",
+        "config",
+        "cmd",
+        "command",
+        "control",
+        "ack",
+        "response",
+        "up",
+        "down",
+        "uplink",
+        "downlink",
+    ];
     let parts: Vec<&str> = topic.split('/').collect();
-    if parts.len() >= 2 {
-        Some(parts[1].to_string())
-    } else {
-        None
+    let seg = parts.get(1)?.trim();
+    if seg.is_empty()
+        || RESERVED_WEAK_SEGMENTS
+            .iter()
+            .any(|r| seg.eq_ignore_ascii_case(r))
+    {
+        return None;
     }
+    Some(seg.to_string())
 }
 
 /// Wrapper keys gateways commonly nest telemetry under. Identity lookup
@@ -443,4 +473,33 @@ pub(crate) fn extract_device_type_from_topic(topic: &str) -> Option<String> {
 #[allow(dead_code)]
 pub(crate) fn looks_like_non_telemetry_topic(topic: &str) -> bool {
     topic.starts_with("$SYS")
+}
+
+/// Lifecycle/LWT/presence topics that must NOT trigger `auto_onboard`
+/// unknown-device discovery when no registered device route matched.
+pub(crate) fn is_auto_onboard_lifecycle_noise_topic(topic: &str) -> bool {
+    const LEAF_NOISE_SEGMENTS: &[&str] = &[
+        "offline",
+        "online",
+        "lwt",
+        "will",
+        "availability",
+        "available",
+        "heartbeat",
+        "birth",
+    ];
+    let segs: Vec<String> = topic
+        .split('/')
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .collect();
+    if segs.is_empty() {
+        return false;
+    }
+    if segs.iter().any(|s| s == "lwt" || s == "availability") {
+        return true;
+    }
+    segs.last()
+        .is_some_and(|last| LEAF_NOISE_SEGMENTS.contains(&last.as_str()))
 }

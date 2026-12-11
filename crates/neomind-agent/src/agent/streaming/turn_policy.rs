@@ -88,6 +88,7 @@ pub(crate) struct NoToolObservation {
     pub reply_chars: usize,
     pub conclusion_redirect_prompt: Option<String>,
     pub onboarding_redirect_prompt: Option<String>,
+    pub search_breaker_tripped: bool,
 }
 
 /// Round-end observation right after executing tool calls.
@@ -304,6 +305,7 @@ pub(crate) fn decide_no_tool(
 
     let behavioral_nudge_allowed = policy.behavioral_guards
         && !policy.guards_disabled
+        && !obs.search_breaker_tripped
         && should_nudge_narration(
             needs_action_retry,
             budget.narration_nudges,
@@ -313,7 +315,8 @@ pub(crate) fn decide_no_tool(
             wall_clock_left,
         );
 
-    let has_tool_failure = task.any_failed_tool_call || task.failed_tool_calls > 0;
+    let has_tool_failure =
+        task.any_failed_tool_call || task.failed_tool_calls > 0 || obs.search_breaker_tripped;
     let repeated_failure_substantive_reply = !unfinished_signal
         && !obs.is_repetitive_loop
         && task.failed_tool_calls >= 2
@@ -327,6 +330,7 @@ pub(crate) fn decide_no_tool(
     };
     let foreshadow_continue_allowed = !policy.behavioral_guards
         && !policy.guards_disabled
+        && !obs.search_breaker_tripped
         && shared_continue_budget_left
         && !repeated_failure_substantive_reply
         && !post_failure_retry_exhausted
@@ -355,7 +359,9 @@ pub(crate) fn decide_no_tool(
                 "plan_only",
             )
         } else if !policy.behavioral_guards {
-            let reason = if repeated_failure_substantive_reply {
+            let reason = if obs.search_breaker_tripped {
+                "search_breaker_tripped"
+            } else if repeated_failure_substantive_reply {
                 "repeated_tool_failures"
             } else if post_failure_retry_exhausted {
                 "post_failure_budget_exhausted"
@@ -373,6 +379,12 @@ pub(crate) fn decide_no_tool(
                 "wall_clock"
             };
             (GuardKind::ForeshadowContinue, GuardOutcome::Skipped, reason)
+        } else if obs.search_breaker_tripped {
+            (
+                GuardKind::NarrationNudge,
+                GuardOutcome::Skipped,
+                "search_breaker_tripped",
+            )
         } else if budget.narration_nudges >= budget.max_narration_nudges {
             (
                 GuardKind::NarrationNudge,
@@ -548,6 +560,7 @@ mod tests {
             reply_chars: 0,
             conclusion_redirect_prompt: None,
             onboarding_redirect_prompt: None,
+            search_breaker_tripped: false,
         }
     }
 
@@ -909,6 +922,45 @@ mod tests {
             *k == GuardKind::ForeshadowContinue
                 && *o == GuardOutcome::Skipped
                 && *r == "repeated_tool_failures"
+        }));
+    }
+
+    #[test]
+    fn search_breaker_tripped_deescalates_foreshadow_continue() {
+        let mut obs = no_tool_obs();
+        obs.is_narration_reply = true;
+        obs.search_breaker_tripped = true;
+        let decision = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &TaskStateView::default(),
+            &default_policy(),
+            "帮我查下今天的最新新闻",
+            "",
+        );
+        assert_eq!(decision.action, NextAction::Complete);
+        assert!(decision.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::ForeshadowContinue
+                && *o == GuardOutcome::Skipped
+                && *r == "search_breaker_tripped"
+        }));
+
+        // Same de-escalation when opt-in behavioral_guards is active.
+        let mut behavioral_policy = default_policy();
+        behavioral_policy.behavioral_guards = true;
+        let decision_bg = decide_no_tool(
+            &obs,
+            &default_budget(),
+            &TaskStateView::default(),
+            &behavioral_policy,
+            "帮我查下今天的最新新闻",
+            "",
+        );
+        assert_eq!(decision_bg.action, NextAction::Complete);
+        assert!(decision_bg.ledger_events.iter().any(|(k, o, r)| {
+            *k == GuardKind::NarrationNudge
+                && *o == GuardOutcome::Skipped
+                && *r == "search_breaker_tripped"
         }));
     }
 }

@@ -668,7 +668,7 @@ impl WriteBuffer {
 
 /// Time series storage using redb.
 pub struct TimeSeriesStore {
-    db: Arc<Database>,
+    db: Arc<parking_lot::RwLock<Database>>,
     /// Metrics info: (source_id:metric) -> MetricInfo - using DashMap for concurrent access
     metrics_info: DashMap<String, MetricInfo>,
     /// Latest value cache: (source_id, metric) -> CacheEntry - using moka for LRU eviction
@@ -794,7 +794,7 @@ impl TimeSeriesStore {
             .map_err(|e| Error::Storage(format!("schema version: {e}")))?;
 
         let store = Arc::new(TimeSeriesStore {
-            db: Arc::new(db),
+            db: Arc::new(parking_lot::RwLock::new(db)),
             metrics_info: DashMap::with_capacity(64), // Pre-allocate for typical metrics
             // BYTE-weighted, not entry-counted: a count cap of N entries
             // held up to N IMAGE values (multi-MB base64 each) — potential
@@ -844,7 +844,8 @@ impl TimeSeriesStore {
     ///
     /// Returns the number of migrated keys.
     pub fn migrate_device_prefix(&self) -> Result<u64, Error> {
-        let write_txn = self.db.begin_write()?;
+        let db_guard = self.db.read();
+        let write_txn = db_guard.begin_write()?;
         let migrated;
 
         {
@@ -984,6 +985,30 @@ impl TimeSeriesStore {
     }
 }
 impl TimeSeriesStore {
+    /// Compact the underlying `redb` telemetry database to reclaim free pages
+    /// left behind by retention deletions.
+    ///
+    /// Acquires the exclusive write lock on `self.db` so no concurrent read or
+    /// write transactions are active while `Database::compact` rewrites pages.
+    pub async fn compact(&self) -> Result<bool, Error> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || -> Result<bool, Error> {
+            tracing::info!(category = "storage", "Starting telemetry redb compaction");
+            let mut db_guard = db.write();
+            let compacted = db_guard
+                .compact()
+                .map_err(|e| Error::Storage(format!("Failed to compact telemetry store: {e}")))?;
+            tracing::info!(
+                category = "storage",
+                compacted,
+                "Completed telemetry redb compaction"
+            );
+            Ok(compacted)
+        })
+        .await
+        .map_err(|e| Error::Storage(format!("compact join error: {e}")))?
+    }
+
     /// Flush all buffered writes to disk, then sync redb.
     pub fn flush(&self) -> Result<(), Error> {
         self.flush_buffer();

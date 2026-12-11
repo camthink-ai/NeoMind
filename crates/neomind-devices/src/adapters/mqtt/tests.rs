@@ -3921,3 +3921,44 @@ async fn chunked_image_unregistered_emits_single_lightweight_discovery_on_comple
     }
     assert!(rx.try_recv().is_err());
 }
+
+#[test]
+fn auto_onboard_lifecycle_noise_filter_and_weak_reserved_words() {
+    for noisy in [
+        "aicam/status/offline",
+        "aicam/status/online",
+        "sensor/lwt",
+        "gateway/availability",
+        "node/heartbeat",
+        "device/birth",
+        "camera/will",
+    ] {
+        assert!(
+            is_auto_onboard_lifecycle_noise_topic(noisy),
+            "expected {noisy} to be filtered from auto-onboarding"
+        );
+    }
+
+    for valid in [
+        "plant/status/metrics",
+        "gateway/downlink/telemetry",
+        "line1/offline/report",
+        "shellies/shelly1-abc/status",
+        "ne302/2819FD/uplink",
+    ] {
+        assert!(
+            !is_auto_onboard_lifecycle_noise_topic(valid),
+            "expected {valid} to remain auto-onboardable"
+        );
+    }
+
+    assert_eq!(
+        extract_device_id_from_topic_weak("aicam/status/offline"),
+        None
+    );
+    assert_eq!(extract_device_id_from_topic_weak("gateway/data"), None);
+    assert_eq!(
+        extract_device_id_from_topic_weak("ne302/2819FD/uplink").as_deref(),
+        Some("2819FD")
+    );
+}

@@ -1539,8 +1539,7 @@ export function ChatComposer({
       )}
       <div className={cn(
         "rounded-lg border border-input bg-card shadow-sm transition-colors",
-        isMobile && "rounded-[1.4rem] border-glass-border bg-card p-1.5 shadow-[0_-1px_2px_oklch(0_0_0/4%),0_2px_8px_-2px_oklch(0_0_0/10%)]",
-        isMobile && mobileExpanded ? "flex flex-col" : isMobile ? "flex flex-wrap items-center gap-0.5" : "",
+        isMobile && "flex flex-col rounded-[1.4rem] border-glass-border bg-card p-1.5 shadow-[0_-1px_2px_oklch(0_0_0/4%),0_2px_8px_-2px_oklch(0_0_0/10%)]",
       )}
       data-chat-composer-surface
       onClick={(event) => {
@@ -1576,7 +1575,7 @@ export function ChatComposer({
       }}>
         {/* Selected /slash skill pill */}
         {selectedSkill && canSlashSkill && (
-          <div className={cn("flex items-center gap-1.5", isMobile && !mobileExpanded ? "order-[-2] w-full basis-full px-2.5 pt-1.5 pb-0.5" : "px-3 pt-2.5")}>
+          <div className="flex items-center gap-1.5 px-3 pt-2.5">
             <span
               data-testid="selected-skill-pill"
               className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-border bg-muted-30 px-2 py-1 text-xs font-medium text-foreground"
@@ -1648,8 +1647,7 @@ export function ChatComposer({
               setMobileExpanded(true)
             }}
             className={cn(
-              isMobile && mobileExpanded && "min-w-0 px-3 pb-1.5 pt-2.5",
-              isMobile && !mobileExpanded && "min-w-0 flex-1 px-2 py-2.5",
+              isMobile && "min-w-0 px-3 pb-1.5 pt-2.5",
             )}
           />
         ) : (
@@ -1682,8 +1680,8 @@ export function ChatComposer({
             disabled={inputDisabled}
             className={cn(
               "block w-full resize-none bg-transparent px-4 pb-1 pt-3 text-base leading-5 sm:text-sm",
-              isMobile && mobileExpanded && "min-w-0 px-3 pb-1.5 pt-2.5",
-              isMobile && !mobileExpanded && "min-w-0 flex-1 overflow-hidden px-2 py-2.5",
+              isMobile && "min-w-0 px-3 pb-1.5 pt-2.5",
+              isMobile && !mobileExpanded && "overflow-hidden",
               "placeholder:text-muted-foreground",
               "cursor-text caret-foreground focus:outline-none",
               "scroll-mb-32",
@@ -1701,14 +1699,15 @@ export function ChatComposer({
         {/* Bottom toolbar — left: image + model + context, right: send */}
         <div
           className={isMobile
-            ? (mobileExpanded ? "flex w-full items-center gap-0.5 px-0.5 pb-0.5" : "contents")
+            ? "flex w-full items-center gap-0.5 px-0.5 pb-0.5"
             : "flex items-center gap-1 px-2 pb-2"
           }
           onPointerDown={(event) => {
             // Keep the editor focused while tapping actions so the expanded
             // layout does not collapse between pointerdown and click.
-            if (!isMobile || !mobileExpanded) return
+            if (!isMobile) return
             const target = event.target as HTMLElement
+            if (!event.currentTarget.contains(target)) return
             if (target.closest("button, [role='button'], input, label")) {
               event.preventDefault()
             }
@@ -2038,7 +2037,7 @@ export function ChatComposer({
             )
           })()}
 
-          <div className={cn("flex-1", isMobile && !mobileExpanded && "hidden")} />
+          <div className="flex-1" />
 
           {/* Send or Cancel button — size=icon-sm so default px/sm:h don't ovalize h-8 w-8 */}
           {isStreaming ? (

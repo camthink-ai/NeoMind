@@ -34,6 +34,22 @@ pub(crate) fn resolve_probed_max_context(
     }
 }
 
+/// Update thinking support from `/props` without letting an empty/placeholder
+/// `/props` response erase a configured `supports_thinking = true`. When `/props`
+/// reports a concrete non-placeholder model name, its detection is authoritative
+/// so swapping a server GGUF to a non-thinking model updates cleanly.
+pub(crate) fn resolve_llamacpp_thinking_support(
+    stored_supports_thinking: bool,
+    probed_supports_thinking: bool,
+    probed_model_known: bool,
+) -> bool {
+    if probed_model_known {
+        probed_supports_thinking
+    } else {
+        stored_supports_thinking || probed_supports_thinking
+    }
+}
+
 /// Builtin `llama-server` / `neomind-rkllm-server` instances are managed by NeoMind
 /// itself, so live `/props` `n_ctx` is authoritative and heals any stale cold-catalog
 /// fallback (`32_768`) left in storage. External backends retain explicit smaller budgets.
@@ -254,6 +270,7 @@ impl LlmBackendInstanceManager {
         &self,
         instance: &LlmBackendInstance,
     ) -> Result<Arc<dyn LlmRuntime>, LlmError> {
+        let mut instance = instance.clone();
         // Build config based on backend type
         let runtime: Arc<dyn LlmRuntime> = if matches!(
             instance.backend_type,
@@ -332,7 +349,8 @@ impl LlmBackendInstanceManager {
                                 "Failed to persist updated instance capabilities; in-memory value is current but will revert on restart"
                             );
                         }
-                        self.instances.insert(instance.id.clone(), updated);
+                        self.instances.insert(instance.id.clone(), updated.clone());
+                        instance = updated;
                     }
                     // For runtime override: if user has override, use their value;
                     // otherwise use the /api/show value.
@@ -418,9 +436,15 @@ impl LlmBackendInstanceManager {
                             caps.max_context,
                             cap,
                         );
+                        let resolved_thinking = resolve_llamacpp_thinking_support(
+                            instance.capabilities.supports_thinking,
+                            caps.supports_thinking,
+                            caps.has_concrete_model_name,
+                        );
                         let multimodal_changed = old_multimodal != caps.supports_multimodal;
                         let other_changed = instance.capabilities.max_context != effective_ctx
-                            || instance.capabilities.supports_tools != caps.supports_tools;
+                            || instance.capabilities.supports_tools != caps.supports_tools
+                            || instance.capabilities.supports_thinking != resolved_thinking;
                         if multimodal_changed || other_changed {
                             tracing::info!(
                                 backend_id = %instance.id,
@@ -437,7 +461,7 @@ impl LlmBackendInstanceManager {
                                 updated.capabilities.multimodal_source =
                                     Some("runtime_api".to_string());
                             }
-                            updated.capabilities.supports_thinking = caps.supports_thinking;
+                            updated.capabilities.supports_thinking = resolved_thinking;
                             updated.capabilities.supports_tools = caps.supports_tools;
                             updated.capabilities.max_context = effective_ctx;
                             if let Err(e) = self.storage.save_instance(&updated) {
@@ -447,12 +471,13 @@ impl LlmBackendInstanceManager {
                                     "Failed to persist updated instance capabilities; in-memory value is current but will revert on restart"
                                 );
                             }
-                            self.instances.insert(instance.id.clone(), updated);
+                            self.instances.insert(instance.id.clone(), updated.clone());
+                            instance = updated;
                         }
                         let runtime_multimodal = user_override.unwrap_or(caps.supports_multimodal);
                         (
                             runtime_multimodal,
-                            caps.supports_thinking,
+                            resolved_thinking,
                             caps.supports_tools,
                             effective_ctx,
                         )
@@ -887,9 +912,15 @@ impl LlmBackendInstanceManager {
                     caps.max_context,
                     cap,
                 );
+                let resolved_thinking = resolve_llamacpp_thinking_support(
+                    instance.capabilities.supports_thinking,
+                    caps.supports_thinking,
+                    caps.has_concrete_model_name,
+                );
                 let changed = instance.capabilities.supports_multimodal != caps.supports_multimodal
                     || instance.capabilities.max_context != effective_ctx
-                    || instance.capabilities.supports_tools != caps.supports_tools;
+                    || instance.capabilities.supports_tools != caps.supports_tools
+                    || instance.capabilities.supports_thinking != resolved_thinking;
                 if changed {
                     tracing::info!(
                         backend_id = %instance.id,
@@ -902,7 +933,7 @@ impl LlmBackendInstanceManager {
                     );
                     let mut updated = instance.clone();
                     updated.capabilities.supports_multimodal = caps.supports_multimodal;
-                    updated.capabilities.supports_thinking = caps.supports_thinking;
+                    updated.capabilities.supports_thinking = resolved_thinking;
                     updated.capabilities.supports_tools = caps.supports_tools;
                     updated.capabilities.max_context = effective_ctx;
                     if let Err(e) = self.storage.save_instance(&updated) {
@@ -1927,5 +1958,17 @@ mod tests {
             resolve_llamacpp_probed_max_context(false, 32_768, 131_072, usize::MAX),
             32_768
         );
+    }
+
+    #[test]
+    fn resolve_llamacpp_thinking_support_never_clobbers_stored_true() {
+        // Unknown/placeholder /props model preserves stored true
+        assert!(resolve_llamacpp_thinking_support(true, false, false));
+        assert!(resolve_llamacpp_thinking_support(true, true, false));
+        assert!(resolve_llamacpp_thinking_support(false, true, false));
+        assert!(!resolve_llamacpp_thinking_support(false, false, false));
+        // Concrete /props model allows model swap update (e.g. Qwen3 -> Llama-3.1)
+        assert!(!resolve_llamacpp_thinking_support(true, false, true));
+        assert!(resolve_llamacpp_thinking_support(false, true, true));
     }
 }

@@ -480,6 +480,13 @@ pub struct IsolatedExtension {
     start_time: Mutex<Option<SystemTime>>,
     /// Running state (shared with background receiver thread)
     running: Arc<AtomicBool>,
+    /// Intended shutdown flag: prevents IPC EOF during stop()/unload() from
+    /// being misclassified as a crash.
+    stopping: Arc<AtomicBool>,
+    /// Ensures each process exit/hang increments `consecutive_crashes` at most once.
+    crash_recorded: Arc<AtomicBool>,
+    /// Ensures `death_tx` fires at most once per unexpected process death.
+    death_notified: Arc<AtomicBool>,
     /// Process ID for resource monitoring
     process_id: Mutex<Option<u32>>,
     /// Active request counter for concurrency limiting
@@ -506,12 +513,12 @@ pub struct IsolatedExtension {
     /// Optional manifest-declared capability allowlist (None = unrestricted)
     allowed_capabilities: Arc<std::sync::RwLock<Option<HashSet<String>>>>,
     /// Crash loop detection: consecutive crash count
-    consecutive_crashes: AtomicU32,
+    consecutive_crashes: Arc<AtomicU32>,
     /// Human-readable reason for the most recent crash (exited/signal/IPC
     /// failure) — surfaced through the API so "Stopped" can become "Crashed".
-    last_crash_reason: tokio::sync::Mutex<Option<String>>,
+    last_crash_reason: Arc<tokio::sync::Mutex<Option<String>>>,
     /// Crash loop detection: timestamp of last crash
-    last_crash_time: Mutex<Option<Instant>>,
+    last_crash_time: Arc<Mutex<Option<Instant>>>,
     /// Ring buffer capturing stderr output as structured log entries
     log_buffer: Arc<LogBuffer>,
 }
@@ -536,6 +543,9 @@ impl IsolatedExtension {
             descriptor: Mutex::new(None),
             config,
             running: Arc::new(AtomicBool::new(false)),
+            stopping: Arc::new(AtomicBool::new(false)),
+            crash_recorded: Arc::new(AtomicBool::new(false)),
+            death_notified: Arc::new(AtomicBool::new(false)),
             process_id: Mutex::new(None),
             active_requests: Arc::new(AtomicUsize::new(0)),
             last_resource_check: Mutex::new(None),
@@ -549,9 +559,9 @@ impl IsolatedExtension {
             allowed_capabilities: Arc::new(std::sync::RwLock::new(None)),
             start_time: Mutex::new(None),
             // Crash loop detection
-            consecutive_crashes: AtomicU32::new(0),
-            last_crash_reason: tokio::sync::Mutex::new(None),
-            last_crash_time: Mutex::new(None),
+            consecutive_crashes: Arc::new(AtomicU32::new(0)),
+            last_crash_reason: Arc::new(tokio::sync::Mutex::new(None)),
+            last_crash_time: Arc::new(Mutex::new(None)),
             log_buffer: Arc::new(LogBuffer::new()),
         }
     }
@@ -840,6 +850,9 @@ impl IsolatedExtension {
 
         *process_guard = Some(child);
         *self.process_id.lock().await = Some(pid);
+        self.stopping.store(false, Ordering::SeqCst);
+        self.crash_recorded.store(false, Ordering::SeqCst);
+        self.death_notified.store(false, Ordering::SeqCst);
         self.running.store(true, Ordering::SeqCst);
         *self.start_time.lock().await = Some(SystemTime::now());
 
@@ -1004,11 +1017,11 @@ impl IsolatedExtension {
                 Ok(())
             }
             IpcResponse::Error { error, .. } => {
-                self.kill_internal(&mut process_guard).await;
+                self.kill_internal(&mut process_guard, false).await;
                 Err(IsolatedExtensionError::SpawnFailed(error))
             }
             _ => {
-                self.kill_internal(&mut process_guard).await;
+                self.kill_internal(&mut process_guard, false).await;
                 Err(IsolatedExtensionError::InvalidResponse(
                     "Expected Ready response".to_string(),
                 ))
@@ -1030,7 +1043,14 @@ impl IsolatedExtension {
         let extension_id = self.extension_id.clone();
         let in_flight = self.in_flight.clone();
         let running = self.running.clone();
+        let stopping = self.stopping.clone();
+        let crash_recorded = self.crash_recorded.clone();
+        let death_notified = self.death_notified.clone();
         let process = self.process.clone();
+        let log_buffer = self.log_buffer.clone();
+        let consecutive_crashes = self.consecutive_crashes.clone();
+        let last_crash_reason = self.last_crash_reason.clone();
+        let last_crash_time = self.last_crash_time.clone();
         // ✨ FIX: Pass buffer pool to receiver thread
         let ipc_buffer_pool = self.ipc_buffer_pool.clone();
         // Push output channel for forwarding PushOutput messages
@@ -1065,6 +1085,14 @@ impl IsolatedExtension {
                 // Read length prefix (4 bytes) - this is blocking but that's OK in a dedicated thread
                 let mut len_bytes = [0u8; 4];
                 if let Err(e) = stdout.read_exact(&mut len_bytes) {
+                    if is_graceful_shutdown(&stopping) {
+                        debug!(
+                            extension_id = %extension_id,
+                            error_kind = ?e.kind(),
+                            "IPC stdout closed during graceful shutdown"
+                        );
+                        break 'recv_loop;
+                    }
                     let crash_event = if e.kind() == std::io::ErrorKind::UnexpectedEof {
                         CrashEvent::UnexpectedExit {
                             exit_code: None,
@@ -1095,6 +1123,14 @@ impl IsolatedExtension {
                     while remaining > 0 {
                         let to_read = remaining.min(drain_buf.len());
                         if let Err(e) = stdout.read_exact(&mut drain_buf[..to_read]) {
+                            if is_graceful_shutdown(&stopping) {
+                                debug!(
+                                    extension_id = %extension_id,
+                                    error_kind = ?e.kind(),
+                                    "IPC stdout closed while draining during graceful shutdown"
+                                );
+                                break 'recv_loop;
+                            }
                             error!(extension_id = %extension_id, error = %e, "Failed to drain oversized response");
                             let crash_event = if e.kind() == std::io::ErrorKind::UnexpectedEof {
                                 CrashEvent::UnexpectedExit {
@@ -1120,6 +1156,14 @@ impl IsolatedExtension {
                 payload.as_mut().resize(len, 0);
 
                 if let Err(e) = stdout.read_exact(payload.as_mut()) {
+                    if is_graceful_shutdown(&stopping) {
+                        debug!(
+                            extension_id = %extension_id,
+                            error_kind = ?e.kind(),
+                            "IPC payload read ended during graceful shutdown"
+                        );
+                        break 'recv_loop;
+                    }
                     error!(extension_id = %extension_id, error = %e, "Failed to read response payload");
                     let crash_event = if e.kind() == std::io::ErrorKind::UnexpectedEof {
                         CrashEvent::UnexpectedExit {
@@ -1353,23 +1397,24 @@ impl IsolatedExtension {
                 debug!(extension_id = %extension_id, count, "Cancelled pending requests");
             }
 
-            if let Some((crash_event, io_err)) = exit_crash {
-                warn!(
-                    extension_id = %extension_id,
-                    crash_event = %crash_event.description(),
-                    error_kind = ?io_err.kind(),
-                    error = %io_err,
-                    "Extension process crashed"
-                );
-
-                // Reap the child process cross-platform to prevent zombies.
-                // Use try_lock so we never contend with stop()/start()/kill_internal().
+            if let Some((mut crash_event, io_err)) = exit_crash {
+                // Reap the child process FIRST so we can report exact
+                // exit_code / signal alongside stderr diagnostics, while
+                // preventing zombies across platforms.
                 let mut reaped = false;
+                let mut observed_exit_code: Option<i32> = None;
+                let mut observed_signal: Option<i32> = None;
                 if let Ok(mut guard) = process.try_lock() {
                     if let Some(mut child) = guard.take() {
                         for _ in 0..10 {
                             match child.try_wait() {
                                 Ok(Some(status)) => {
+                                    observed_exit_code = status.code();
+                                    #[cfg(unix)]
+                                    {
+                                        use std::os::unix::process::ExitStatusExt;
+                                        observed_signal = status.signal();
+                                    }
                                     debug!(
                                         extension_id = %extension_id,
                                         pid = child_pid,
@@ -1401,7 +1446,14 @@ impl IsolatedExtension {
                                 "Extension process still alive after stdout EOF/error, force killing to reap"
                             );
                             let _ = child.kill();
-                            let _ = child.wait();
+                            if let Ok(status) = child.wait() {
+                                observed_exit_code = status.code();
+                                #[cfg(unix)]
+                                {
+                                    use std::os::unix::process::ExitStatusExt;
+                                    observed_signal = status.signal();
+                                }
+                            }
                             reaped = true;
                         }
                     }
@@ -1413,19 +1465,66 @@ impl IsolatedExtension {
                         let mut status: libc::c_int = 0;
                         let ret = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
                         if ret > 0 {
+                            if libc::WIFEXITED(status) {
+                                observed_exit_code = Some(libc::WEXITSTATUS(status));
+                            } else if libc::WIFSIGNALED(status) {
+                                observed_signal = Some(libc::WTERMSIG(status));
+                            }
                             debug!(
                                 extension_id = %extension_id,
                                 pid = child_pid,
+                                exit_code = ?observed_exit_code,
+                                signal = ?observed_signal,
                                 "Reaped crashed extension process (waitpid)"
                             );
                         }
                     }
                 }
 
-                // Send death notification to manager
-                let tx_guard = death_tx.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(sender) = tx_guard.as_ref() {
-                    let _ = sender.send(());
+                if matches!(crash_event, CrashEvent::UnexpectedExit { .. })
+                    && (observed_exit_code.is_some() || observed_signal.is_some())
+                {
+                    crash_event = CrashEvent::UnexpectedExit {
+                        exit_code: observed_exit_code,
+                        signal: observed_signal,
+                    };
+                }
+
+                let stderr_tail = format_stderr_tail(&log_buffer, 10);
+                if !stopping.load(Ordering::Acquire) {
+                    if crash_recorded
+                        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+                        .is_ok()
+                    {
+                        let crash_summary = if stderr_tail.is_empty() {
+                            crash_event.description()
+                        } else {
+                            format!("{} | stderr: {}", crash_event.description(), stderr_tail)
+                        };
+                        consecutive_crashes.fetch_add(1, Ordering::SeqCst);
+                        *last_crash_reason.blocking_lock() = Some(crash_summary);
+                        *last_crash_time.blocking_lock() = Some(Instant::now());
+                    }
+                    warn!(
+                        extension_id = %extension_id,
+                        crash_event = %crash_event.description(),
+                        exit_code = ?observed_exit_code,
+                        signal = ?observed_signal,
+                        error_kind = ?io_err.kind(),
+                        error = %io_err,
+                        stderr_tail = %stderr_tail,
+                        "Extension process crashed"
+                    );
+
+                    // Send death notification to manager only for unexpected deaths.
+                    notify_death_once(&death_tx, &death_notified, &stopping);
+                } else {
+                    debug!(
+                        extension_id = %extension_id,
+                        exit_code = ?observed_exit_code,
+                        signal = ?observed_signal,
+                        "Extension process exited while stopping"
+                    );
                 }
             }
 
@@ -1435,6 +1534,9 @@ impl IsolatedExtension {
 
     /// Stop the extension process
     pub async fn stop(&self) -> IsolatedResult<()> {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
+
         let mut process_guard = self.process.lock().await;
 
         if process_guard.is_none() {
@@ -1515,7 +1617,15 @@ impl IsolatedExtension {
                             tokio::time::sleep(std::time::Duration::from_millis(100)).await;
                         }
                         Err(e) => {
-                            warn!(extension_id = %self.extension_id, error = %e, "Error waiting for process");
+                            #[cfg(unix)]
+                            let is_already_reaped = e.raw_os_error() == Some(libc::ECHILD);
+                            #[cfg(not(unix))]
+                            let is_already_reaped = false;
+                            if is_already_reaped {
+                                debug!(extension_id = %self.extension_id, error = %e, "Extension child already reaped during stop");
+                            } else {
+                                warn!(extension_id = %self.extension_id, error = %e, "Error waiting for process");
+                            }
                             let _ = child.kill();
                             let _ = child.wait();
                             break;
@@ -1629,9 +1739,11 @@ impl IsolatedExtension {
                     timeout_ms = ms,
                     "Command timed out, killing stuck extension process for restart"
                 );
+                self.record_crash(format!("command '{}' timed out after {}ms", command, ms))
+                    .await;
                 let mut process_guard = self.process.lock().await;
                 if process_guard.is_some() {
-                    self.kill_internal(&mut process_guard).await;
+                    self.kill_internal(&mut process_guard, true).await;
                 }
                 return Err(IsolatedExtensionError::Timeout(ms));
             }
@@ -1957,7 +2069,13 @@ impl IsolatedExtension {
             extension_id = %self.extension_id,
             "Marking extension as stopping (to prevent death monitor restart)"
         );
+        self.stopping.store(true, Ordering::SeqCst);
         self.running.store(false, Ordering::SeqCst);
+    }
+
+    /// Returns `true` when the extension is undergoing an intentional stop/unload.
+    pub fn is_stopping(&self) -> bool {
+        self.stopping.load(Ordering::Acquire)
     }
 
     /// Check extension health via IPC
@@ -2782,7 +2900,7 @@ impl IsolatedExtension {
         .await
     }
 
-    async fn kill_internal(&self, process_guard: &mut Option<Child>) {
+    async fn kill_internal(&self, process_guard: &mut Option<Child>, notify_death: bool) {
         // Send shutdown signal to receiver thread
         if let Some(tx) = self.shutdown_tx.lock().await.take() {
             let _ = tx.send(());
@@ -2810,6 +2928,11 @@ impl IsolatedExtension {
                 cancelled_count,
                 "Cancelled in-flight requests on process kill"
             );
+        }
+
+        // Notify death monitor only when requested (after crash metadata is recorded).
+        if notify_death {
+            notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
         }
     }
 
@@ -2849,11 +2972,12 @@ impl IsolatedExtension {
                             signal = status.signal(),
                             "Extension process exited unexpectedly"
                         );
-                        self.kill_internal(&mut process_guard).await;
+                        self.kill_internal(&mut process_guard, false).await;
                         drop(process_guard);
-                        // Record crash for crash loop detection
+                        // Record crash BEFORE waking death_monitor so crash_info() is visible
                         self.record_crash(format!("process exited with status: {:?}", status))
                             .await;
+                        notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
                         return Err(IsolatedExtensionError::Crashed(format!(
                             "Process exited with status: {:?}",
                             status
@@ -2880,11 +3004,12 @@ impl IsolatedExtension {
                             exit_code = status.code(),
                             "Extension process exited unexpectedly"
                         );
-                        self.kill_internal(&mut process_guard).await;
+                        self.kill_internal(&mut process_guard, false).await;
                         drop(process_guard);
-                        // Record crash for crash loop detection
+                        // Record crash BEFORE waking death_monitor so crash_info() is visible
                         self.record_crash(format!("process exited with code: {:?}", status.code()))
                             .await;
+                        notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
                         return Err(IsolatedExtensionError::Crashed(format!(
                             "Process exited with code: {:?}",
                             status.code()
@@ -2915,24 +3040,24 @@ impl IsolatedExtension {
                     );
 
                     let mut process_guard = self.process.lock().await;
-                    self.kill_internal(&mut process_guard).await;
+                    self.kill_internal(&mut process_guard, false).await;
                     drop(process_guard);
 
-                    // Record crash for crash loop detection
-                    self.record_crash("IPC failure while starting extension")
-                        .await;
+                    let reason = format!(
+                        "Memory limit exceeded: {}MB > {}MB",
+                        memory_mb, self.config.max_memory_mb
+                    );
+                    self.record_crash(&reason).await;
 
-                    // Attempt restart with crash loop detection
+                    // Self-restart inline without racing death_monitor; notify only if self-restart disabled.
                     if self.config.restart_on_crash {
                         if let Err(e) = self.should_allow_restart().await {
                             return Err(e);
                         }
                         return self.start().await;
                     }
-                    return Err(IsolatedExtensionError::Crashed(format!(
-                        "Memory limit exceeded: {}MB > {}MB",
-                        memory_mb, self.config.max_memory_mb
-                    )));
+                    notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
+                    return Err(IsolatedExtensionError::Crashed(reason));
                 } else if memory_mb > (self.config.max_memory_mb as u64 * 80 / 100) {
                     // WARNING: Memory at 80%, trigger GC
                     warn!(
@@ -2964,23 +3089,24 @@ impl IsolatedExtension {
                     );
 
                     let mut process_guard = self.process.lock().await;
-                    self.kill_internal(&mut process_guard).await;
+                    self.kill_internal(&mut process_guard, false).await;
                     drop(process_guard);
 
-                    // Record crash for crash loop detection
-                    self.record_crash("IPC failure during health check").await;
+                    let reason = format!(
+                        "Memory limit exceeded: {}MB > {}MB",
+                        memory_mb, self.config.max_memory_mb
+                    );
+                    self.record_crash(&reason).await;
 
-                    // Attempt restart with crash loop detection
+                    // Self-restart inline without racing death_monitor; notify only if self-restart disabled.
                     if self.config.restart_on_crash {
                         if let Err(e) = self.should_allow_restart().await {
                             return Err(e);
                         }
                         return self.start().await;
                     }
-                    return Err(IsolatedExtensionError::Crashed(format!(
-                        "Memory limit exceeded: {}MB > {}MB",
-                        memory_mb, self.config.max_memory_mb
-                    )));
+                    notify_death_once(&self.death_tx, &self.death_notified, &self.stopping);
+                    return Err(IsolatedExtensionError::Crashed(reason));
                 } else if memory_mb > (self.config.max_memory_mb as u64 * 80 / 100) {
                     // WARNING: Memory at 80%, trigger GC
                     warn!(
@@ -3137,6 +3263,13 @@ impl IsolatedExtension {
 
     /// Record a crash for crash loop detection
     pub async fn record_crash(&self, reason: impl Into<String>) {
+        if self
+            .crash_recorded
+            .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+            .is_err()
+        {
+            return;
+        }
         let consecutive = self.consecutive_crashes.fetch_add(1, Ordering::SeqCst);
         let reason = reason.into();
         *self.last_crash_reason.lock().await = Some(reason.clone());
@@ -3266,7 +3399,7 @@ impl IsolatedExtension {
                                 .await;
                             let mut process_guard = this.process.lock().await;
                             if process_guard.is_some() {
-                                this.kill_internal(&mut process_guard).await;
+                                this.kill_internal(&mut process_guard, true).await;
                             }
                             return;
                         }
@@ -3296,8 +3429,8 @@ fn infer_log_level(line: &str) -> &'static str {
     // First, try to match tracing compact format: "LEVEL " after timestamp
     // e.g. "2026-06-05T05:16:34.378080Z  WARN Failed to..."
     // Look for the log level keyword that appears right after the timestamp (after 'Z ' or at start)
-    if let Some(pos) = lower.find("z  ") {
-        let after_ts = &lower[pos + 3..];
+    if let Some(pos) = lower.find("z ") {
+        let after_ts = lower[pos + 2..].trim_start();
         if after_ts.starts_with("error") {
             return "error";
         }
@@ -3329,6 +3462,39 @@ fn infer_log_level(line: &str) -> &'static str {
     } else {
         "info"
     }
+}
+
+fn is_graceful_shutdown(stopping: &AtomicBool) -> bool {
+    stopping.load(Ordering::Acquire)
+}
+
+fn notify_death_once(
+    death_tx: &Arc<std::sync::Mutex<Option<broadcast::Sender<()>>>>,
+    death_notified: &AtomicBool,
+    stopping: &AtomicBool,
+) {
+    if stopping.load(Ordering::Acquire) {
+        return;
+    }
+    if death_notified
+        .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
+        .is_ok()
+    {
+        let tx_guard = death_tx.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(sender) = tx_guard.as_ref() {
+            let _ = sender.send(());
+        }
+    }
+}
+
+fn format_stderr_tail(log_buffer: &LogBuffer, max_lines: usize) -> String {
+    let entries = log_buffer.snapshot();
+    let start = entries.len().saturating_sub(max_lines);
+    entries[start..]
+        .iter()
+        .map(|entry| entry.message.as_str())
+        .collect::<Vec<_>>()
+        .join(" | ")
 }
 
 /// Continuously read stderr lines from `reader` into `log_buffer`.
@@ -3366,7 +3532,7 @@ fn capture_stderr_loop<R: std::io::BufRead>(
                     "ERROR" | "error" => {
                         tracing::error!(extension_id = %extension_id, "{}", line);
                     }
-                    "WARN" | "warning" => {
+                    "WARN" | "warn" | "warning" => {
                         tracing::warn!(extension_id = %extension_id, "{}", line);
                     }
                     _ => {
@@ -3396,6 +3562,8 @@ fn capture_stderr_loop<R: std::io::BufRead>(
 
 impl Drop for IsolatedExtension {
     fn drop(&mut self) {
+        self.stopping.store(true, Ordering::SeqCst);
+        self.running.store(false, Ordering::SeqCst);
         // Close stdin writer channel so the OS writer thread closes the child's stdin
         // (signaling graceful EOF) and exits cleanly.
         if let Ok(mut guard) = self.stdin_tx.write() {
@@ -3804,5 +3972,55 @@ mod tests {
             "expected Timeout on full stdin queue, got {:?}",
             result
         );
+    }
+
+    #[test]
+    fn graceful_shutdown_flag_and_stderr_tail_work() {
+        let stopping = AtomicBool::new(false);
+        assert!(!is_graceful_shutdown(&stopping));
+
+        stopping.store(true, Ordering::SeqCst);
+        assert!(is_graceful_shutdown(&stopping));
+
+        // kill_internal() must notify death monitor once when stopping==false
+        // even if shutdown_tx has already been signaled, and remain silent when stopping==true.
+        let (tx, mut rx) = broadcast::channel::<()>(4);
+        let death_tx = Arc::new(std::sync::Mutex::new(Some(tx)));
+        let notified = AtomicBool::new(false);
+        notify_death_once(&death_tx, &notified, &AtomicBool::new(false));
+        notify_death_once(&death_tx, &notified, &AtomicBool::new(false));
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+
+        let notified_stopping = AtomicBool::new(false);
+        notify_death_once(&death_tx, &notified_stopping, &AtomicBool::new(true));
+        assert!(rx.try_recv().is_err());
+
+        let buf = LogBuffer::new();
+        for i in 1..=15 {
+            buf.push(ExtensionLogEntry {
+                timestamp: i,
+                level: "warn".to_string(),
+                message: format!("line-{}", i),
+            });
+        }
+        let tail = format_stderr_tail(&buf, 10);
+        assert!(!tail.contains("line-5"));
+        assert!(tail.contains("line-6"));
+        assert!(tail.contains("line-15"));
+    }
+
+    #[test]
+    fn capture_stderr_loop_recognizes_lowercase_warn_level() {
+        let buf = Arc::new(LogBuffer::new());
+        let input = b"2026-12-10T10:00:00Z  WARN cache cold\n2026-12-10T10:00:01Z ERROR fatal init\n2026-12-10T10:00:02Z DEBUG probe detail\nwarn lowercase line\nerror boom\n";
+        capture_stderr_loop(&input[..], "ext-test".to_string(), buf.clone());
+        let entries = buf.snapshot();
+        assert_eq!(entries.len(), 5);
+        assert_eq!(entries[0].level, "warn");
+        assert_eq!(entries[1].level, "error");
+        assert_eq!(entries[2].level, "debug");
+        assert_eq!(entries[3].level, "warn");
+        assert_eq!(entries[4].level, "error");
     }
 }

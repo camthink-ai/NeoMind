@@ -130,6 +130,9 @@ pub struct IsolatedExtensionManager {
     /// Per-extension loading locks to prevent race conditions during concurrent loads
     /// Maps extension ID to a mutex that must be held during loading
     loading_locks: AsyncRwLock<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Set when the host runtime begins shutting down so concurrent SIGTERM/EOF
+    /// signals on child extensions do not trigger crash logs or auto-restarts.
+    shutting_down: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl IsolatedExtensionManager {
@@ -160,6 +163,7 @@ impl IsolatedExtensionManager {
             on_crash_recovery_restart: std::sync::RwLock::new(None),
             on_crash_recovery_failed: std::sync::RwLock::new(None),
             on_extension_died: std::sync::RwLock::new(None),
+            shutting_down: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         }
     }
 
@@ -408,13 +412,22 @@ impl IsolatedExtensionManager {
             loop {
                 match rx.recv().await {
                     Ok(_) => {
+                        if self
+                            .shutting_down
+                            .load(std::sync::atomic::Ordering::Acquire)
+                        {
+                            tracing::debug!(
+                                "Ignoring extension death notification during shutdown"
+                            );
+                            break;
+                        }
                         // An extension died - check all extensions and restart dead ones
                         tracing::warn!("Received extension death notification, checking for dead extensions...");
 
                         let extensions = self.extensions.read().await;
                         let dead_extensions: Vec<String> = extensions
                             .iter()
-                            .filter(|(_, ext)| !ext.is_alive())
+                            .filter(|(_, ext)| !ext.is_alive() && !ext.is_stopping())
                             .map(|(id, _)| id.clone())
                             .collect();
                         drop(extensions);
@@ -526,10 +539,14 @@ impl IsolatedExtensionManager {
                                 .await;
 
                                 // Re-verify the extension was not unloaded or already restarted while sleeping
-                                if !self.info_cache.read().contains_key(&ext_id) {
+                                if self
+                                    .shutting_down
+                                    .load(std::sync::atomic::Ordering::Acquire)
+                                    || !self.info_cache.read().contains_key(&ext_id)
+                                {
                                     tracing::debug!(
                                         extension_id = %ext_id,
-                                        "Extension unloaded during restart cooldown, cancelling auto-restart"
+                                        "Extension unloaded or shutting down during restart cooldown, cancelling auto-restart"
                                     );
                                     continue;
                                 }
@@ -1243,11 +1260,26 @@ impl IsolatedExtensionManager {
         self.extensions.read().await.get(id).cloned()
     }
 
+    /// Pre-mark all loaded extensions as intentionally stopping before other
+    /// shutdown phases wait on external I/O so systemd cgroup SIGTERM cannot
+    /// misclassify child exits as crashes or trigger shutdown-time restarts.
+    pub async fn mark_all_stopping(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let extensions = self.extensions.read().await;
+        for isolated in extensions.values() {
+            isolated.mark_stopping();
+        }
+    }
+
     /// Stop all extensions
     pub async fn stop_all(&self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         let mut extensions = self.extensions.write().await;
 
         for (id, isolated) in extensions.iter() {
+            isolated.mark_stopping();
             if let Err(e) = isolated.stop().await {
                 tracing::warn!(
                     extension_id = %id,
@@ -1271,6 +1303,8 @@ impl IsolatedExtensionManager {
 
 impl Drop for IsolatedExtensionManager {
     fn drop(&mut self) {
+        self.shutting_down
+            .store(true, std::sync::atomic::Ordering::SeqCst);
         // Attempt to stop all extensions on drop
         // Note: This is a best-effort cleanup
         if let Ok(extensions) = self.extensions.try_read() {
@@ -1284,6 +1318,7 @@ impl Drop for IsolatedExtensionManager {
             drop(extensions); // Release read lock
 
             for (id, isolated) in to_stop {
+                isolated.mark_stopping();
                 tracing::warn!(
                     extension_id = %id,
                     "Extension still running during drop, stopping"

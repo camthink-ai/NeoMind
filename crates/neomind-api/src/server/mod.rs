@@ -422,11 +422,15 @@ pub async fn run_with_shutdown(
     {
         let session_store = state.agents.session_manager.session_store();
         let agent_store = state.agents.agent_store.clone();
+        let telemetry_storage = state.devices.telemetry.clone();
         tokio::spawn(async move {
-            use neomind_storage::{SettingsStore, TimeSeriesStore};
+            use neomind_storage::SettingsStore;
 
-            // Wait for server to initialize
+            // Wait for server to initialize and for deferred persistent
+            // telemetry.redb load to resolve so retention shares the singleton
+            // TimeSeriesStore handle instead of racing redb's exclusive lock.
             tokio::time::sleep(Duration::from_secs(10)).await;
+            telemetry_storage.wait_for_storage_load().await;
 
             loop {
                 // Load config on each cycle so runtime changes take effect.
@@ -447,23 +451,7 @@ pub async fn run_with_shutdown(
 
                 if config.enabled {
                     let policy = config.to_retention_policy();
-                    let ts_store = match TimeSeriesStore::open(neomind_core::paths::store_path(
-                        "telemetry.redb",
-                    )) {
-                        Ok(store) => store,
-                        Err(e) => {
-                            tracing::warn!(
-                                category = "storage",
-                                error = %e,
-                                "Retention: telemetry store unavailable — skipping this cycle"
-                            );
-                            tokio::time::sleep(std::time::Duration::from_secs(
-                                interval_secs.max(3600),
-                            ))
-                            .await;
-                            continue;
-                        }
-                    };
+                    let ts_store = telemetry_storage.inner_store();
                     {
                         ts_store.set_retention_policy(policy).await;
                         match ts_store.apply_retention().await {
@@ -1293,8 +1281,13 @@ fn spawn_backup_scheduler(
 
             let dir = data_dir.clone();
             let keep = config.keep;
+            let include_telemetry = config.include_telemetry;
             let result = tokio::task::spawn_blocking(move || {
-                match neomind_storage::backup::create_backup(&dir, env!("CARGO_PKG_VERSION")) {
+                match neomind_storage::backup::create_backup_with_options(
+                    &dir,
+                    env!("CARGO_PKG_VERSION"),
+                    neomind_storage::backup::BackupOptions { include_telemetry },
+                ) {
                     Ok(manifest) => {
                         let pruned = neomind_storage::backup::prune_backups(&dir, keep);
                         Ok((manifest, pruned))

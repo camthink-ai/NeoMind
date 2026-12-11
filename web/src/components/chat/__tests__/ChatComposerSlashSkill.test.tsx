@@ -277,7 +277,7 @@ describe('ChatComposer slash skill workflow', () => {
     }
   })
 
-  it('orders selected skill pill before + image button when mobile composer is collapsed', () => {
+  it('renders selected skill pill above editor inside mobile flex-col stack and keeps + image first in bottom toolbar', () => {
     const previousWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
     try {
@@ -294,8 +294,9 @@ describe('ChatComposer slash skill workflow', () => {
         />,
       )
       const pill = screen.getByTestId('selected-skill-pill')
-      expect(pill.parentElement?.className).toContain('order-[-2]')
-      expect(pill.parentElement?.className).toContain('basis-full')
+      const surface = pill.closest('[data-chat-composer-surface]') as HTMLElement
+      expect(surface.className).toContain('flex-col')
+      expect(surface.firstElementChild).toBe(pill.parentElement)
       const addImageBtn = screen.getByTitle('chat:model.addImage')
       expect(addImageBtn.className).toContain('order-[-1]')
       expect(addImageBtn.className).not.toContain('order-first')

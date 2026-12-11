@@ -101,15 +101,34 @@ fn verify_redb_copy(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// Options controlling which databases are included in a backup archive.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct BackupOptions {
+    /// Whether to include the large `telemetry.redb` time-series store.
+    /// Defaults to `false` because multi-GB live telemetry slows backups and
+    /// is prone to torn reads while metrics stream concurrently.
+    pub include_telemetry: bool,
+}
+
 /// Secret files that must ride along for a backup to be restorable.
 const SECRET_FILES: &[&str] = &["encryption_key", ".jwt_secret"];
 
-/// Create a timestamped backup of every `*.redb` + secret file in `data_dir`
-/// into `data_dir/backups/backup-<YYYYMMDD-HHMMSS>/`.
+/// Create a timestamped backup of databases + secret files in `data_dir`
+/// into `data_dir/backups/backup-<YYYYMMDD-HHMMSSmmm>/`, excluding
+/// `telemetry.redb` by default (see [`create_backup_with_options`]).
+pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifest, BackupError> {
+    create_backup_with_options(data_dir, app_version, BackupOptions::default())
+}
+
+/// Create a timestamped backup with explicit [`BackupOptions`].
 ///
 /// Builds into a `…​.tmp` sibling first and renames on success, so a crashed
 /// backup never looks complete. Returns the manifest of the finished backup.
-pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifest, BackupError> {
+pub fn create_backup_with_options(
+    data_dir: &Path,
+    app_version: &str,
+    options: BackupOptions,
+) -> Result<BackupManifest, BackupError> {
     // Hold for the whole create: copies + verify + manifest + rename. The
     // scheduler and manual trigger both funnel through here.
     let _create_guard = CREATE_BACKUP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -140,6 +159,21 @@ pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifes
             .filter_map(|e| e.ok())
             .map(|e| e.path())
             .filter(|p| p.is_file() && p.extension().map(|x| x == "redb").unwrap_or(false))
+            .filter(|p| {
+                let is_telemetry = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n == "telemetry.redb");
+                if is_telemetry && !options.include_telemetry {
+                    tracing::info!(
+                        category = "backup",
+                        file = "telemetry.redb",
+                        "Skipping telemetry.redb in backup (include_telemetry=false)"
+                    );
+                    return false;
+                }
+                true
+            })
             .collect();
         db_files.sort();
 
@@ -148,6 +182,7 @@ pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifes
         }
 
         const MAX_COPY_ATTEMPTS: usize = 3;
+        let mut last_skipped_telemetry_err: Option<String> = None;
         for from in &db_files {
             let name = from
                 .file_name()
@@ -181,6 +216,17 @@ pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifes
                 }
             }
             if let Some(reason) = last_err {
+                if name == "telemetry.redb" {
+                    let _ = std::fs::remove_file(&to);
+                    tracing::warn!(
+                        category = "backup",
+                        file = %name,
+                        reason = %reason,
+                        "Telemetry database copy failed integrity verification during live writes — skipping telemetry.redb so remaining stores succeed"
+                    );
+                    last_skipped_telemetry_err = Some(reason);
+                    continue;
+                }
                 return Err(BackupError::VerificationFailed {
                     file: name.clone(),
                     reason,
@@ -193,6 +239,15 @@ pub fn create_backup(data_dir: &Path, app_version: &str) -> Result<BackupManifes
                 bytes,
                 verified: true,
             });
+        }
+        if db_count == 0 {
+            if let Some(reason) = last_skipped_telemetry_err {
+                return Err(BackupError::VerificationFailed {
+                    file: "telemetry.redb".to_string(),
+                    reason,
+                });
+            }
+            return Err(BackupError::NothingToBackup(data_dir.to_path_buf()));
         }
 
         // Secrets — restorability depends on them, but their absence (fresh
@@ -468,5 +523,60 @@ mod tests {
         let db_path = dir.path().join("valid.redb");
         make_db(&db_path);
         assert!(verify_redb_copy(&db_path).is_ok());
+    }
+
+    #[test]
+    fn default_backup_excludes_telemetry_redb() {
+        let dir = data_dir();
+        make_db(&dir.path().join("settings.redb"));
+        make_db(&dir.path().join("telemetry.redb"));
+
+        let default_manifest = create_backup(dir.path(), "test").unwrap();
+        let names: Vec<&str> = default_manifest
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(names, vec!["settings.redb"]);
+
+        let full_manifest = create_backup_with_options(
+            dir.path(),
+            "test",
+            BackupOptions {
+                include_telemetry: true,
+            },
+        )
+        .unwrap();
+        let full_names: Vec<&str> = full_manifest
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(full_names.contains(&"settings.redb"));
+        assert!(full_names.contains(&"telemetry.redb"));
+    }
+
+    #[test]
+    fn include_telemetry_skips_corrupt_telemetry_while_keeping_core_dbs() {
+        let dir = data_dir();
+        make_db(&dir.path().join("settings.redb"));
+        let telemetry_path = dir.path().join("telemetry.redb");
+        make_db(&telemetry_path);
+        let mut bytes = std::fs::read(&telemetry_path).unwrap();
+        for b in bytes.iter_mut() {
+            *b ^= 0xFF;
+        }
+        std::fs::write(&telemetry_path, &bytes).unwrap();
+
+        let manifest = create_backup_with_options(
+            dir.path(),
+            "test",
+            BackupOptions {
+                include_telemetry: true,
+            },
+        )
+        .unwrap();
+        let names: Vec<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, vec!["settings.redb"]);
     }
 }

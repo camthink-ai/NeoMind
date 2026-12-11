@@ -311,11 +311,11 @@ pub async fn list_timezones() -> HandlerResult<serde_json::Value> {
     )
 )]
 pub async fn get_retention_config(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
 ) -> HandlerResult<serde_json::Value> {
     use neomind_storage::SettingsStore;
 
-    let settings_store = SettingsStore::open_default()
+    let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
 
     let config = settings_store.get_retention_config();
@@ -353,7 +353,7 @@ pub async fn update_retention_config(
         ));
     }
 
-    let settings_store = SettingsStore::open_default()
+    let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
 
     let config = neomind_storage::settings::RetentionConfig {
@@ -374,11 +374,13 @@ pub async fn update_retention_config(
         .system_metrics
         .set_persistence_enabled(effective_policy.system_metrics_retention_hours != Some(0));
 
-    if let Ok(ts_store) =
-        neomind_storage::TimeSeriesStore::open(neomind_core::paths::store_path("telemetry.redb"))
-    {
-        ts_store.set_retention_policy(effective_policy).await;
-    }
+    state.devices.telemetry.wait_for_storage_load().await;
+    state
+        .devices
+        .telemetry
+        .inner_store()
+        .set_retention_policy(effective_policy)
+        .await;
 
     tracing::info!(
         enabled = config.enabled,
@@ -646,18 +648,18 @@ pub async fn update_device_defaults(
     )
 )]
 pub async fn trigger_retention_cleanup(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
 ) -> HandlerResult<serde_json::Value> {
-    use neomind_storage::{SettingsStore, TimeSeriesStore};
+    use neomind_storage::SettingsStore;
 
-    let settings_store = SettingsStore::open_default()
+    let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
 
     let config = settings_store.get_retention_config();
     let policy = config.to_retention_policy();
 
-    let ts_store = TimeSeriesStore::open(neomind_core::paths::store_path("telemetry.redb"))
-        .map_err(|e| ErrorResponse::internal(format!("Failed to open telemetry store: {}", e)))?;
+    state.devices.telemetry.wait_for_storage_load().await;
+    let ts_store = state.devices.telemetry.inner_store();
 
     // Apply the policy synchronously (cheap) so the config is live before
     // we trigger cleanup.
@@ -736,15 +738,19 @@ pub async fn create_backup_handler(
     // Settings path follows the SAME data dir being backed up (the
     // hardcoded "data/settings.redb" split config-read from backup-target
     // when NEOMIND_DATA_DIR points elsewhere — pre-release audit finding).
-    let keep: usize = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+    let backup_cfg = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
         .ok()
         .and_then(|s| s.load_backup_config().ok().flatten())
-        .unwrap_or_else(neomind_storage::settings::BackupConfig::from_env_or_default)
-        .keep;
+        .unwrap_or_else(neomind_storage::settings::BackupConfig::from_env_or_default);
+    let keep: usize = backup_cfg.keep;
+    let include_telemetry = backup_cfg.include_telemetry;
 
     let result = tokio::task::spawn_blocking(move || {
-        let manifest =
-            neomind_storage::backup::create_backup(&data_dir, env!("CARGO_PKG_VERSION"))?;
+        let manifest = neomind_storage::backup::create_backup_with_options(
+            &data_dir,
+            env!("CARGO_PKG_VERSION"),
+            neomind_storage::backup::BackupOptions { include_telemetry },
+        )?;
         let pruned = neomind_storage::backup::prune_backups(&data_dir, keep);
         Ok::<_, neomind_storage::backup::BackupError>((manifest, pruned))
     })
@@ -801,6 +807,8 @@ pub struct BackupConfigRequest {
     pub enabled: bool,
     pub interval_secs: u64,
     pub keep: usize,
+    #[serde(default)]
+    pub include_telemetry: Option<bool>,
 }
 
 /// Get the effective backup schedule configuration.
@@ -813,11 +821,11 @@ pub struct BackupConfigRequest {
     )
 )]
 pub async fn get_backup_config(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
 ) -> HandlerResult<serde_json::Value> {
     use neomind_storage::SettingsStore;
 
-    let settings_store = SettingsStore::open_default()
+    let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
     let config = settings_store
         .load_backup_config()
@@ -829,6 +837,7 @@ pub async fn get_backup_config(
         "enabled": config.enabled,
         "interval_secs": config.interval_secs,
         "keep": config.keep,
+        "include_telemetry": config.include_telemetry,
     }))
 }
 
@@ -844,7 +853,7 @@ pub async fn get_backup_config(
     )
 )]
 pub async fn update_backup_config(
-    State(_state): State<ServerState>,
+    State(state): State<ServerState>,
     Json(req): Json<BackupConfigRequest>,
 ) -> HandlerResult<serde_json::Value> {
     use neomind_storage::SettingsStore;
@@ -858,12 +867,18 @@ pub async fn update_backup_config(
         return Err(ErrorResponse::bad_request("keep must be between 1 and 50"));
     }
 
-    let settings_store = SettingsStore::open_default()
+    let settings_store = SettingsStore::open(state.data_dir.join("settings.redb"))
         .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+    let existing = settings_store
+        .load_backup_config()
+        .ok()
+        .flatten()
+        .unwrap_or_else(neomind_storage::settings::BackupConfig::from_env_or_default);
     let config = neomind_storage::settings::BackupConfig {
         enabled: req.enabled,
         interval_secs: req.interval_secs,
         keep: req.keep,
+        include_telemetry: req.include_telemetry.unwrap_or(existing.include_telemetry),
     };
     settings_store
         .save_backup_config(&config)
@@ -873,6 +888,7 @@ pub async fn update_backup_config(
         enabled = config.enabled,
         interval_secs = config.interval_secs,
         keep = config.keep,
+        include_telemetry = config.include_telemetry,
         "Backup schedule updated"
     );
 
@@ -880,6 +896,7 @@ pub async fn update_backup_config(
         "enabled": config.enabled,
         "interval_secs": config.interval_secs,
         "keep": config.keep,
+        "include_telemetry": config.include_telemetry,
     }))
 }
 
@@ -1053,6 +1070,307 @@ pub async fn update_llm_sources_handler(
     ok(json!({ "kind": req.kind, "url": effective }))
 }
 
+// ---------------------------------------------------------------------------
+// Web search configuration (admin)
+// ---------------------------------------------------------------------------
+
+#[derive(utoipa::ToSchema, Debug, serde::Deserialize)]
+pub struct WebSearchConfigRequest {
+    /// "auto" | "searxng" | "bocha" | "tavily" | "brave" | "disabled"
+    pub provider: String,
+    /// Self-hosted SearXNG base URL (empty string clears).
+    pub searxng_url: Option<String>,
+    /// None = keep existing, Some("") = clear, Some(val) = set new key.
+    pub bocha_api_key: Option<String>,
+    /// None = keep existing, Some("") = clear, Some(val) = set new key.
+    pub tavily_api_key: Option<String>,
+    /// None = keep existing, Some("") = clear, Some(val) = set new key.
+    pub brave_api_key: Option<String>,
+}
+
+#[derive(utoipa::ToSchema, Debug, Default, serde::Deserialize)]
+pub struct WebSearchTestRequest {
+    /// Optional query string (defaults to "NeoMind").
+    pub query: Option<String>,
+    /// Optional unsaved draft provider for non-destructive connectivity testing.
+    #[serde(default)]
+    pub provider: Option<String>,
+    /// Optional unsaved SearXNG base URL override ("" = clear).
+    #[serde(default)]
+    pub searxng_url: Option<String>,
+    /// Optional unsaved Bocha API key override (None = keep saved, "" = clear).
+    #[serde(default)]
+    pub bocha_api_key: Option<String>,
+    /// Optional unsaved Tavily API key override (None = keep saved, "" = clear).
+    #[serde(default)]
+    pub tavily_api_key: Option<String>,
+    /// Optional unsaved Brave API key override (None = keep saved, "" = clear).
+    #[serde(default)]
+    pub brave_api_key: Option<String>,
+}
+
+fn mask_key_hint(key: &Option<String>) -> Option<String> {
+    let trimmed = key.as_deref().map(str::trim).filter(|s| !s.is_empty())?;
+    let chars: Vec<char> = trimmed.chars().collect();
+    if chars.len() <= 4 {
+        Some("••••".to_string())
+    } else {
+        let tail: String = chars[chars.len() - 4..].iter().collect();
+        Some(format!("••••{tail}"))
+    }
+}
+
+fn web_search_config_response(cfg: &neomind_storage::WebSearchConfig) -> serde_json::Value {
+    let bocha_hint = mask_key_hint(&cfg.bocha_api_key);
+    let tavily_hint = mask_key_hint(&cfg.tavily_api_key);
+    let brave_hint = mask_key_hint(&cfg.brave_api_key);
+    json!({
+        "provider": cfg.provider,
+        "searxng_url": cfg.searxng_url,
+        "has_bocha_key": bocha_hint.is_some(),
+        "bocha_key_hint": bocha_hint,
+        "has_tavily_key": tavily_hint.is_some(),
+        "tavily_key_hint": tavily_hint,
+        "has_brave_key": brave_hint.is_some(),
+        "brave_key_hint": brave_hint,
+    })
+}
+
+fn patch_optional_secret(current: Option<String>, incoming: Option<String>) -> Option<String> {
+    match incoming {
+        None => current,
+        Some(v) => {
+            let trimmed = v.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+    }
+}
+
+/// GET /api/settings/web-search (admin): current web search provider configuration (API keys masked).
+#[utoipa::path(
+    get,
+    path = "/api/settings/web-search",
+    tag = "settings",
+    responses(
+        (status = 200, description = "Web search configuration (masked keys)"),
+    )
+)]
+pub async fn get_web_search_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let cfg = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .ok()
+        .and_then(|s| s.load_web_search_config().ok().flatten())
+        .unwrap_or_else(|| {
+            state
+                .web_search_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+    ok(web_search_config_response(&cfg))
+}
+
+/// PUT /api/settings/web-search (admin): update web search provider and encrypted API keys.
+#[utoipa::path(
+    put,
+    path = "/api/settings/web-search",
+    tag = "settings",
+    request_body = WebSearchConfigRequest,
+    responses(
+        (status = 200, description = "Web search configuration updated"),
+    )
+)]
+pub async fn update_web_search_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+    Json(req): Json<WebSearchConfigRequest>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let provider = req.provider.trim().to_ascii_lowercase();
+    if !matches!(
+        provider.as_str(),
+        "auto" | "searxng" | "bocha" | "tavily" | "brave" | "disabled"
+    ) {
+        return Err(ErrorResponse::bad_request(
+            "provider must be one of: auto, searxng, bocha, tavily, brave, disabled",
+        ));
+    }
+
+    let settings_store = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .map_err(|e| ErrorResponse::internal(format!("Failed to open settings store: {}", e)))?;
+
+    let existing = settings_store
+        .load_web_search_config()
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| {
+            state
+                .web_search_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+
+    let searxng_url = match req.searxng_url {
+        None => existing.searxng_url,
+        Some(raw) => {
+            let trimmed = raw.trim().trim_end_matches('/').to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                neomind_agent::toolkit::web_search::validate_searxng_url(&trimmed)
+                    .map_err(ErrorResponse::bad_request)?;
+                Some(trimmed)
+            }
+        }
+    };
+
+    let updated = neomind_storage::WebSearchConfig {
+        provider,
+        searxng_url,
+        bocha_api_key: patch_optional_secret(existing.bocha_api_key, req.bocha_api_key),
+        tavily_api_key: patch_optional_secret(existing.tavily_api_key, req.tavily_api_key),
+        brave_api_key: patch_optional_secret(existing.brave_api_key, req.brave_api_key),
+    };
+
+    match updated.provider.as_str() {
+        "searxng" if updated.searxng_url.is_none() => {
+            return Err(ErrorResponse::bad_request(
+                "searxng_url is required when provider is set to 'searxng'",
+            ));
+        }
+        "bocha" if updated.bocha_api_key.is_none() => {
+            return Err(ErrorResponse::bad_request(
+                "bocha_api_key is required when provider is set to 'bocha'",
+            ));
+        }
+        "tavily" if updated.tavily_api_key.is_none() => {
+            return Err(ErrorResponse::bad_request(
+                "tavily_api_key is required when provider is set to 'tavily'",
+            ));
+        }
+        "brave" if updated.brave_api_key.is_none() => {
+            return Err(ErrorResponse::bad_request(
+                "brave_api_key is required when provider is set to 'brave'",
+            ));
+        }
+        _ => {}
+    }
+
+    settings_store
+        .save_web_search_config(&updated)
+        .map_err(|e| ErrorResponse::internal(format!("Failed to save web search config: {}", e)))?;
+
+    {
+        let mut live = state
+            .web_search_config
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *live = updated.clone();
+    }
+
+    tracing::info!(
+        admin = %admin.username,
+        provider = %updated.provider,
+        has_searxng = updated.searxng_url.is_some(),
+        has_bocha = updated.bocha_api_key.is_some(),
+        has_tavily = updated.tavily_api_key.is_some(),
+        has_brave = updated.brave_api_key.is_some(),
+        "Web search configuration updated"
+    );
+
+    ok(web_search_config_response(&updated))
+}
+
+/// POST /api/settings/web-search/test (admin): probe live search connectivity with saved settings.
+#[utoipa::path(
+    post,
+    path = "/api/settings/web-search/test",
+    tag = "settings",
+    request_body = WebSearchTestRequest,
+    responses(
+        (status = 200, description = "Web search connectivity test result"),
+    )
+)]
+pub async fn test_web_search_config(
+    State(state): State<ServerState>,
+    axum::extract::Extension(admin): axum::extract::Extension<crate::auth_users::SessionInfo>,
+    Json(req): Json<WebSearchTestRequest>,
+) -> HandlerResult<serde_json::Value> {
+    if admin.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::forbidden("Admin access required"));
+    }
+
+    let saved = neomind_storage::SettingsStore::open(state.data_dir.join("settings.redb"))
+        .ok()
+        .and_then(|s| s.load_web_search_config().ok().flatten())
+        .unwrap_or_else(|| {
+            state
+                .web_search_config
+                .read()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+        });
+
+    let provider = match req.provider {
+        Some(p) => {
+            let normalized = p.trim().to_ascii_lowercase();
+            if !matches!(
+                normalized.as_str(),
+                "auto" | "searxng" | "bocha" | "tavily" | "brave" | "disabled"
+            ) {
+                return Err(ErrorResponse::bad_request(
+                    "provider must be one of: auto, searxng, bocha, tavily, brave, disabled",
+                ));
+            }
+            normalized
+        }
+        None => saved.provider.clone(),
+    };
+
+    let searxng_url = match req.searxng_url {
+        None => saved.searxng_url.clone(),
+        Some(raw) => {
+            let trimmed = raw.trim().trim_end_matches('/').to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                neomind_agent::toolkit::web_search::validate_searxng_url(&trimmed)
+                    .map_err(ErrorResponse::bad_request)?;
+                Some(trimmed)
+            }
+        }
+    };
+
+    let effective_cfg = neomind_storage::WebSearchConfig {
+        provider,
+        searxng_url,
+        bocha_api_key: patch_optional_secret(saved.bocha_api_key, req.bocha_api_key),
+        tavily_api_key: patch_optional_secret(saved.tavily_api_key, req.tavily_api_key),
+        brave_api_key: patch_optional_secret(saved.brave_api_key, req.brave_api_key),
+    };
+
+    let tool =
+        neomind_agent::toolkit::WebSearchTool::with_shared_config(state.web_search_config.clone());
+    let report = tool
+        .test_search_with_config(req.query.as_deref().unwrap_or("NeoMind"), &effective_cfg)
+        .await;
+    ok(serde_json::to_value(report).unwrap_or_else(|_| json!({ "ok": false })))
+}
+
 #[cfg(test)]
 mod s2_4_tests {
     use super::*;
@@ -1189,5 +1507,195 @@ mod s2_4_tests {
             .expect_err(&format!("must reject private URL: {bad_url}"));
             assert_eq!(err.status, StatusCode::BAD_REQUEST);
         }
+    }
+
+    #[tokio::test]
+    async fn web_search_settings_require_admin_and_mask_preserve_clear_keys() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let non_admin = non_admin_session();
+        let e1 = get_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(non_admin.clone()),
+        )
+        .await
+        .expect_err("get_web_search_config must reject non-admin");
+        assert_eq!(e1.status, StatusCode::FORBIDDEN);
+
+        let e2 = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(non_admin.clone()),
+            Json(WebSearchConfigRequest {
+                provider: "auto".to_string(),
+                searxng_url: None,
+                bocha_api_key: None,
+                tavily_api_key: None,
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .expect_err("update_web_search_config must reject non-admin");
+        assert_eq!(e2.status, StatusCode::FORBIDDEN);
+
+        let admin = crate::auth_users::SessionInfo {
+            user_id: "u-admin".to_string(),
+            username: "admin".to_string(),
+            role: crate::auth_users::UserRole::Admin,
+            created_at: 0,
+            expires_at: i64::MAX,
+        };
+
+        // SSRF / metadata URL and missing pinned provider credentials must be rejected with 400
+        let ssrf_err = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(WebSearchConfigRequest {
+                provider: "auto".to_string(),
+                searxng_url: Some("http://169.254.169.254/latest/meta-data/#".to_string()),
+                bocha_api_key: None,
+                tavily_api_key: None,
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .expect_err("metadata SSRF URL must be rejected");
+        assert_eq!(ssrf_err.status, StatusCode::BAD_REQUEST);
+
+        let missing_key_err = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(WebSearchConfigRequest {
+                provider: "tavily".to_string(),
+                searxng_url: None,
+                bocha_api_key: None,
+                tavily_api_key: None,
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .expect_err("pinning tavily without key must fail");
+        assert_eq!(missing_key_err.status, StatusCode::BAD_REQUEST);
+
+        // Save key + LAN SearXNG URL (localhost allowed for self-hosted SearXNG)
+        let saved = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(WebSearchConfigRequest {
+                provider: "bocha".to_string(),
+                searxng_url: Some("http://127.0.0.1:8080/".to_string()),
+                bocha_api_key: Some("sk-bocha-123456".to_string()),
+                tavily_api_key: None,
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(saved["provider"], "bocha");
+        assert_eq!(saved["searxng_url"], "http://127.0.0.1:8080");
+        assert_eq!(saved["has_bocha_key"], true);
+        assert_eq!(saved["bocha_key_hint"], "••••3456");
+        assert!(!saved.to_string().contains("sk-bocha-123456"));
+
+        // Partial update with None preserves key; empty string clears it
+        let partial = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(admin.clone()),
+            Json(WebSearchConfigRequest {
+                provider: "auto".to_string(),
+                searxng_url: None,
+                bocha_api_key: None,
+                tavily_api_key: Some("tvly-abcd".to_string()),
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(partial["has_bocha_key"], true);
+        assert_eq!(partial["has_tavily_key"], true);
+
+        let cleared = update_web_search_config(
+            State(state.clone()),
+            axum::extract::Extension(admin),
+            Json(WebSearchConfigRequest {
+                provider: "auto".to_string(),
+                searxng_url: Some("".to_string()),
+                bocha_api_key: Some("".to_string()),
+                tavily_api_key: None,
+                brave_api_key: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(cleared["searxng_url"], serde_json::Value::Null);
+        assert_eq!(cleared["has_bocha_key"], false);
+        assert_eq!(cleared["has_tavily_key"], true);
+    }
+
+    #[tokio::test]
+    async fn backup_config_returns_and_preserves_include_telemetry() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut state = ServerState::new_for_testing().await;
+        state.data_dir = tmp.path().to_path_buf();
+
+        let initial = get_backup_config(State(state.clone()))
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap();
+        assert_eq!(initial["include_telemetry"], false);
+
+        let enabled_res = update_backup_config(
+            State(state.clone()),
+            Json(BackupConfigRequest {
+                enabled: true,
+                interval_secs: 3600,
+                keep: 5,
+                include_telemetry: Some(true),
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(enabled_res["include_telemetry"], true);
+
+        // Omitting include_telemetry in a subsequent PUT must preserve true.
+        let omitted_res = update_backup_config(
+            State(state.clone()),
+            Json(BackupConfigRequest {
+                enabled: false,
+                interval_secs: 7200,
+                keep: 7,
+                include_telemetry: None,
+            }),
+        )
+        .await
+        .unwrap()
+        .0
+        .data
+        .unwrap();
+        assert_eq!(omitted_res["include_telemetry"], true);
+
+        let fetched = get_backup_config(State(state))
+            .await
+            .unwrap()
+            .0
+            .data
+            .unwrap();
+        assert_eq!(fetched["include_telemetry"], true);
+        assert_eq!(fetched["keep"], 7);
     }
 }

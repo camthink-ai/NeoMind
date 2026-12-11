@@ -158,6 +158,197 @@ pub(crate) fn similar_command_streak(
     }
 }
 
+pub(crate) const MAX_WEB_SEARCH_CALLS_PER_TURN: usize = 4;
+pub(crate) const MAX_CONSECUTIVE_WEB_SEARCH_FAILURES: usize = 2;
+const WEB_SEARCH_SIMILAR_MIN_PRIOR: usize = 2;
+const WEB_SEARCH_SIMILAR_JACCARD_THRESHOLD: f64 = 0.65;
+
+fn query_similarity_tokens(query: &str) -> std::collections::HashSet<String> {
+    let mut tokens = std::collections::HashSet::new();
+    let lower = query.trim().to_lowercase();
+    let mut ascii_buf = String::new();
+    let mut cjk_chars: Vec<char> = Vec::new();
+
+    for ch in lower.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if !cjk_chars.is_empty() {
+                flush_cjk_tokens(&mut cjk_chars, &mut tokens);
+            }
+            ascii_buf.push(ch);
+        } else {
+            if !ascii_buf.is_empty() {
+                tokens.insert(std::mem::take(&mut ascii_buf));
+            }
+            if !ch.is_whitespace() && !ch.is_ascii_punctuation() && ch.is_alphanumeric() {
+                cjk_chars.push(ch);
+            } else if !cjk_chars.is_empty() {
+                flush_cjk_tokens(&mut cjk_chars, &mut tokens);
+            }
+        }
+    }
+    if !ascii_buf.is_empty() {
+        tokens.insert(ascii_buf);
+    }
+    if !cjk_chars.is_empty() {
+        flush_cjk_tokens(&mut cjk_chars, &mut tokens);
+    }
+    tokens
+}
+
+fn flush_cjk_tokens(chars: &mut Vec<char>, tokens: &mut std::collections::HashSet<String>) {
+    if chars.len() == 1 {
+        tokens.insert(chars[0].to_string());
+    } else {
+        for win in chars.windows(2) {
+            let mut s = String::with_capacity(8);
+            s.push(win[0]);
+            s.push(win[1]);
+            tokens.insert(s);
+        }
+    }
+    chars.clear();
+}
+
+fn jaccard_similarity(
+    a: &std::collections::HashSet<String>,
+    b: &std::collections::HashSet<String>,
+) -> f64 {
+    if a.is_empty() && b.is_empty() {
+        return 1.0;
+    }
+    if a.is_empty() || b.is_empty() {
+        return 0.0;
+    }
+    let inter = a.iter().filter(|t| b.contains(*t)).count();
+    let union = a.len() + b.len() - inter;
+    if union == 0 {
+        0.0
+    } else {
+        inter as f64 / union as f64
+    }
+}
+
+/// Reason the per-turn `web_search` circuit breaker tripped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WebSearchTripReason {
+    ConsecutiveFailures(usize),
+    TurnLimit,
+    NearDuplicate,
+}
+
+/// Per-turn circuit breaker for `web_search` to prevent degraded search
+/// engines from triggering endless query-reformulation loops.
+#[derive(Debug, Default)]
+pub(crate) struct WebSearchTurnTracker {
+    pub total_calls: usize,
+    pub consecutive_failures: usize,
+    pub tripped: bool,
+    pub trip_reason: Option<WebSearchTripReason>,
+    prior_query_tokens: Vec<std::collections::HashSet<String>>,
+}
+
+impl WebSearchTurnTracker {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn format_trip_message(&self, prefers_chinese: bool) -> String {
+        match self.trip_reason {
+            Some(WebSearchTripReason::ConsecutiveFailures(n)) => {
+                if prefers_chinese {
+                    format!(
+                        "本轮 web_search 连续 {n} 次未获得有效结果，搜索熔断器已触发。请停止继续搜索或改写查询，直接基于已有结果回答，或如实向用户说明当前搜索结果不可用。"
+                    )
+                } else {
+                    format!(
+                        "web_search circuit breaker tripped after {n} consecutive failed/unusable searches this turn. Stop searching or rewriting queries and either answer from existing context or report honestly that search results are unavailable."
+                    )
+                }
+            }
+            Some(WebSearchTripReason::TurnLimit) => {
+                if prefers_chinese {
+                    format!(
+                        "本轮 web_search 调用已达上限（{} 次）。请停止继续搜索，直接整合已获取的结果回答，或说明缺失的信息。",
+                        MAX_WEB_SEARCH_CALLS_PER_TURN
+                    )
+                } else {
+                    format!(
+                        "Per-turn web_search limit ({}) reached. Stop calling web_search and summarize what was already retrieved or state what could not be verified.",
+                        MAX_WEB_SEARCH_CALLS_PER_TURN
+                    )
+                }
+            }
+            Some(WebSearchTripReason::NearDuplicate) => {
+                if prefers_chinese {
+                    "检测到连续发起高度相似的 web_search 查询，已阻断重复搜索。请直接使用现有上下文作答，或如实说明搜索未返回相关结果。".to_string()
+                } else {
+                    "Blocked near-duplicate web_search reformulation after multiple attempts this turn. Answer using the context already gathered or explain that relevant results were not found.".to_string()
+                }
+            }
+            None => {
+                if prefers_chinese {
+                    "本轮 web_search 熔断器已触发，请停止继续搜索并基于现有上下文作答。".to_string()
+                } else {
+                    "web_search circuit breaker tripped this turn. Stop searching and answer from existing context.".to_string()
+                }
+            }
+        }
+    }
+
+    /// Reserve one `web_search` execution slot for this turn or return a
+    /// circuit-breaker message telling the model to stop retrying searches.
+    pub fn check_and_reserve(&mut self, query: &str, prefers_chinese: bool) -> Result<(), String> {
+        if self.tripped {
+            return Err(self.format_trip_message(prefers_chinese));
+        }
+        if self.consecutive_failures >= MAX_CONSECUTIVE_WEB_SEARCH_FAILURES {
+            self.tripped = true;
+            self.trip_reason
+                .get_or_insert(WebSearchTripReason::ConsecutiveFailures(
+                    self.consecutive_failures,
+                ));
+            return Err(self.format_trip_message(prefers_chinese));
+        }
+        if self.total_calls >= MAX_WEB_SEARCH_CALLS_PER_TURN {
+            self.tripped = true;
+            self.trip_reason
+                .get_or_insert(WebSearchTripReason::TurnLimit);
+            return Err(self.format_trip_message(prefers_chinese));
+        }
+        let tokens = query_similarity_tokens(query);
+        if self.prior_query_tokens.len() >= WEB_SEARCH_SIMILAR_MIN_PRIOR
+            && self.prior_query_tokens.iter().any(|prev| {
+                jaccard_similarity(prev, &tokens) >= WEB_SEARCH_SIMILAR_JACCARD_THRESHOLD
+            })
+        {
+            self.tripped = true;
+            self.trip_reason
+                .get_or_insert(WebSearchTripReason::NearDuplicate);
+            return Err(self.format_trip_message(prefers_chinese));
+        }
+        self.total_calls += 1;
+        self.prior_query_tokens.push(tokens);
+        Ok(())
+    }
+
+    pub fn record_outcome(&mut self, usable_success: bool) {
+        if self.tripped {
+            return;
+        }
+        if usable_success {
+            self.consecutive_failures = 0;
+        } else {
+            self.consecutive_failures += 1;
+            if self.consecutive_failures >= MAX_CONSECUTIVE_WEB_SEARCH_FAILURES {
+                self.tripped = true;
+                self.trip_reason = Some(WebSearchTripReason::ConsecutiveFailures(
+                    self.consecutive_failures,
+                ));
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -309,5 +500,85 @@ mod invocation_evidence_tests {
                 vec![a, b]
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod web_search_tracker_tests {
+    use super::*;
+
+    #[test]
+    fn tracker_trips_after_two_consecutive_failures() {
+        let mut tracker = WebSearchTurnTracker::new();
+        assert!(tracker.check_and_reserve("query one", false).is_ok());
+        tracker.record_outcome(false);
+        assert!(!tracker.tripped);
+
+        assert!(tracker
+            .check_and_reserve("completely different two", false)
+            .is_ok());
+        tracker.record_outcome(false);
+        assert!(tracker.tripped);
+
+        let err = tracker.check_and_reserve("third query", true).unwrap_err();
+        assert!(err.contains("熔断器已触发"));
+    }
+
+    #[test]
+    fn tracker_blocks_similar_reformulations_after_two_prior_calls() {
+        let mut tracker = WebSearchTurnTracker::new();
+        assert!(tracker
+            .check_and_reserve("today top AI news 2026", false)
+            .is_ok());
+        tracker.record_outcome(true);
+        assert!(tracker
+            .check_and_reserve("latest semiconductor earnings", false)
+            .is_ok());
+        tracker.record_outcome(true);
+
+        let err = tracker
+            .check_and_reserve("today top AI news 2026 summary", false)
+            .unwrap_err();
+        assert!(err.contains("near-duplicate"));
+        assert!(tracker.tripped);
+    }
+
+    #[test]
+    fn tracker_enforces_hard_cap_for_distinct_queries() {
+        let mut tracker = WebSearchTurnTracker::new();
+        for q in [
+            "beijing weather",
+            "shanghai traffic",
+            "shenzhen flights",
+            "hangzhou hotels",
+        ] {
+            assert!(tracker.check_and_reserve(q, false).is_ok());
+            tracker.record_outcome(true);
+        }
+        let err = tracker
+            .check_and_reserve("guangzhou food", false)
+            .unwrap_err();
+        assert!(err.contains("Per-turn web_search limit"));
+        assert!(tracker.tripped);
+        // Repeated check after cap must keep reporting TurnLimit, never "0 consecutive failed".
+        let err_again = tracker
+            .check_and_reserve("hangzhou food", true)
+            .unwrap_err();
+        assert!(err_again.contains("已达上限"));
+        assert!(!err_again.contains("连续 0 次"));
+    }
+
+    #[test]
+    fn tracker_preserves_failure_reason_if_late_parallel_call_succeeds() {
+        let mut tracker = WebSearchTurnTracker::new();
+        assert!(tracker.check_and_reserve("alpha topic", false).is_ok());
+        assert!(tracker.check_and_reserve("beta topic", false).is_ok());
+        assert!(tracker.check_and_reserve("gamma topic", false).is_ok());
+        tracker.record_outcome(false);
+        tracker.record_outcome(false);
+        assert!(tracker.tripped);
+        tracker.record_outcome(true);
+        let msg = tracker.check_and_reserve("delta topic", false).unwrap_err();
+        assert!(msg.contains("after 2 consecutive"));
     }
 }

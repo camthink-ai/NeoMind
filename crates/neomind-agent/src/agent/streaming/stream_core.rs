@@ -895,6 +895,20 @@ pub(super) fn drive_react_stream(
         let failed_tool_signatures: std::sync::Arc<
             std::sync::Mutex<std::collections::HashMap<String, (u32, String)>>,
         > = std::sync::Arc::new(std::collections::HashMap::new().into());
+        let web_search_tracker: std::sync::Arc<
+            std::sync::Mutex<super::dedup::WebSearchTurnTracker>,
+        > = std::sync::Arc::new(super::dedup::WebSearchTurnTracker::new().into());
+        let session_prefers_chinese = {
+            let mem = internal_state.read().await;
+            let recent: Vec<&str> = mem
+                .memory
+                .iter()
+                .rev()
+                .filter(|m| m.role == "user")
+                .map(|m| m.content.as_ref())
+                .collect();
+            resolve_session_prefers_chinese(&user_message, &recent)
+        };
         // Track per-round thinking and content for persistence (round number → text)
         let mut round_thinking_map: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
         let mut round_contents_map: std::collections::HashMap<u32, String> = std::collections::HashMap::new();
@@ -1194,10 +1208,17 @@ pub(super) fn drive_react_stream(
                 } else if let Some(redirect) = device_onboarding_redirect_pending.take() {
                     redirect
                 } else if recently_executed.is_empty() {
-                    format!(
-                        "Round {} of processing. Call ALL needed tools in ONE batch using JSON array format. Give the final response if no more tools needed.",
-                        tool_iteration_count + 1
-                    )
+                    if session_prefers_chinese {
+                        format!(
+                            "第 {} 轮处理：请使用中文思考并回复。如需调用多个工具，请在一次 JSON 数组中批量调用；若无需更多工具，请直接给出最终回答。",
+                            tool_iteration_count + 1
+                        )
+                    } else {
+                        format!(
+                            "Round {} of processing. Call ALL needed tools in ONE batch using JSON array format. Give the final response if no more tools needed.",
+                            tool_iteration_count + 1
+                        )
+                    }
                 } else {
                     let executed_summary = if recently_executed_commands.is_empty() {
                         recently_executed.iter()
@@ -1374,21 +1395,38 @@ pub(super) fn drive_react_stream(
                         } else {
                             String::new()
                         };
-                        format!(
-                            "Round {} of processing.\n\n\
-                            Previously executed tools (results are in context above):\n{}\n\n\
-                            STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
-                            - If tools above already returned the data you need → give the final response NOW. Do NOT call them again.\n\
-                            - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
-                            - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
-                            - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
-                            - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}{}",
-                            tool_iteration_count + 1,
-                            executed_summary,
-                            failure_guard,
-                            action_exit_guard,
-                            tg_frontier_hint
-                        )
+                        if session_prefers_chinese {
+                            format!(
+                                "第 {} 轮处理（请保持与用户一致的中文回复；仅依据上方已有工具结果作答，若结果不足或搜索不可用请如实说明，切勿编造或重复无效搜索）。\n\n\
+                                已执行的工具（结果见上方上下文）：\n{}\n\n\
+                                请先判断：是否还需要更多工具，或已可直接回答？\n\
+                                - 若上方工具结果已包含所需信息 → 立即给出最终中文回复，不要再重复调用工具。\n\
+                                - 若缺少只有用户能提供的信息 → 在最终回复中简洁向用户确认一次，不要猜测或反复搜索。\n\
+                                - 若原始目标尚未端到端完成（预期数据未返回或资源尚未可读）→ 立即执行下一步工具调用，仅列计划不算完成。\n\
+                                - 若需要调用其他工具 → 在一次 JSON 数组中批量调用：[{{\"name\":\"tool\",\"arguments\":{{...}}}}]{}{}{}",
+                                tool_iteration_count + 1,
+                                executed_summary,
+                                failure_guard,
+                                action_exit_guard,
+                                tg_frontier_hint
+                            )
+                        } else {
+                            format!(
+                                "Round {} of processing.\n\n\
+                                Previously executed tools (results are in context above):\n{}\n\n\
+                                STOP AND THINK: Do you need MORE tools, or can you answer from the results above?\n\
+                                - If tools above already returned the data you need → give the final response NOW. Do NOT call them again.\n\
+                                - If information that ONLY the user can provide is missing → ask ONE concise clarifying question in your final answer; do not guess and do not keep calling tools to search for it.\n\
+                                - If the original goal is NOT yet verified end-to-end (expected data not returned, created resource not yet readable) → continue with the next tool call now — a plan alone is not a completed task.\n\
+                                - If you need different tools → call them in ONE batch using JSON array: [{{\"name\":\"tool\",\"arguments\":{{...}}}}]\n\
+                                - Repeat a read-only call only when fresh state is needed to verify progress; otherwise use the results already in context.{}{}{}",
+                                tool_iteration_count + 1,
+                                executed_summary,
+                                failure_guard,
+                                action_exit_guard,
+                                tg_frontier_hint
+                            )
+                        }
                     }
                 };
 
@@ -2462,6 +2500,7 @@ pub(super) fn drive_react_stream(
 
                 let reuse_map = executed_tool_signatures.clone();
                 let failed_map = failed_tool_signatures.clone();
+                let web_search_tracker_for_tools = web_search_tracker.clone();
                 let state_for_write_gate = internal_state.clone();
                 let stream_owner_for_tools = stream_owner.clone();
                 let call_site_turn_for_tools = call_site_turn;
@@ -2531,6 +2570,7 @@ pub(super) fn drive_react_stream(
                     let cache_clone = cache.clone();
                     let reuse_map = reuse_map.clone();
                     let failed_map = failed_map.clone();
+                    let ws_tracker = web_search_tracker_for_tools.clone();
                     let state_for_write_gate = state_for_write_gate.clone();
                     let stream_owner = stream_owner_for_tools.clone();
                     let call_site_turn = call_site_turn_for_tools;
@@ -2939,6 +2979,35 @@ pub(super) fn drive_react_stream(
                                 }
                             }
                         }
+                        if real_name == "web_search" {
+                            let ws_query = arguments
+                                .get("query")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if let Err(msg) = ws_tracker
+                                .lock()
+                                .unwrap()
+                                .check_and_reserve(ws_query, session_prefers_chinese)
+                            {
+                                tracing::warn!(
+                                    tool = %name,
+                                    query = %ws_query,
+                                    "web_search circuit breaker refused execution"
+                                );
+                                return (
+                                    i,
+                                    name.clone(),
+                                    ToolExecutionResult {
+                                        _name: name.clone(),
+                                        arguments: arguments.clone(),
+                                        result: Err(crate::toolkit::error::ToolError::Execution(
+                                            msg,
+                                        )),
+                                        operation_id: None,
+                                    },
+                                );
+                            }
+                        }
                         let mut exec_args = arguments.clone();
                         super::super::task_continuity::strip_new_operation_flag(
                             &mut exec_args,
@@ -2977,6 +3046,19 @@ pub(super) fn drive_react_stream(
 
                         // Strike bookkeeping on failure-circuit fingerprint:
                         // real failures accumulate; a success clears strikes.
+                        if real_name == "web_search" {
+                            let usable_ok = matches!(
+                                &result,
+                                Ok(out)
+                                    if crate::toolkit::tool::effective_success(&real_name, out)
+                                        && !out
+                                            .data
+                                            .get("results")
+                                            .and_then(|v| v.as_array())
+                                            .is_some_and(|a| a.is_empty())
+                            );
+                            ws_tracker.lock().unwrap().record_outcome(usable_ok);
+                        }
                         {
                             let failed_now: Option<String> = match &result {
                                 Ok(out)
@@ -4474,7 +4556,7 @@ pub(super) fn drive_react_stream(
                     no_execution_requested,
                     greeting_input,
                     native_tools,
-                    prefers_chinese: crate::agent::text_prefers_chinese(&user_message),
+                    prefers_chinese: session_prefers_chinese,
                     task_state_primary_signal: true,
                 };
                 let trimmed_reply = raw_response.trim();
@@ -4565,6 +4647,7 @@ pub(super) fn drive_react_stream(
                     reply_chars: trimmed_reply.chars().count(),
                     conclusion_redirect_prompt: redirect_prompt,
                     onboarding_redirect_prompt: onboarding_prompt,
+                    search_breaker_tripped: web_search_tracker.lock().unwrap().tripped,
                 };
                 let decision = super::turn_policy::decide_no_tool(
                     &no_tool_obs,
@@ -5749,6 +5832,34 @@ pub(crate) fn loop_break_message(failures: u32, last_err: &str) -> Option<String
     ))
 }
 
+fn has_substantial_latin(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_ascii_alphabetic()))
+        .count()
+        >= 2
+}
+
+/// Resolve whether this turn prefers Chinese responses from the current message
+/// first, falling back on short ambiguous inputs (`"继续"`, `"Why?"`) to the most
+/// recent history turn with an explicit language signal.
+fn resolve_session_prefers_chinese(current: &str, recent_user_messages_rev: &[&str]) -> bool {
+    if crate::agent::text_prefers_chinese(current) {
+        return true;
+    }
+    if has_substantial_latin(current) {
+        return false;
+    }
+    for msg in recent_user_messages_rev.iter().take(5) {
+        if crate::agent::text_prefers_chinese(msg) {
+            return true;
+        }
+        if has_substantial_latin(msg) {
+            return false;
+        }
+    }
+    false
+}
+
 #[cfg(test)]
 mod history_budget_tests {
     use super::*;
@@ -6160,5 +6271,26 @@ mod history_budget_tests {
         // message is appended and `turn_count` stays at `call_site_turn`.
         assert_eq!(continuation_source_turn_id(5, false), 5);
         assert_eq!(continuation_source_turn_id(1, false), 1);
+    }
+
+    #[test]
+    fn resolve_session_prefers_chinese_respects_most_recent_language_switch() {
+        assert!(resolve_session_prefers_chinese(
+            "继续",
+            &["你好，帮我查下设备"]
+        ));
+        // Switching to English must not be hijacked back to Chinese by an older turn.
+        assert!(!resolve_session_prefers_chinese(
+            "Why?",
+            &["Please explain MQTT", "你好"]
+        ));
+        assert!(resolve_session_prefers_chinese(
+            "Why?",
+            &["继续", "帮我查一下"]
+        ));
+        assert!(!resolve_session_prefers_chinese(
+            "Reply in English only",
+            &["帮我查一下"]
+        ));
     }
 }

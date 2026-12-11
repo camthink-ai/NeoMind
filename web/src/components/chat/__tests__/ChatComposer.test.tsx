@@ -85,51 +85,58 @@ describe('ChatComposer', () => {
     expect(preview.closest('.mb-1')?.nextElementSibling).toBe(box)
   })
 
-  it('moves mobile actions below the textarea only while composing', async () => {
+  it('keeps mobile two-line stacked layout consistent across collapsed and focused states', async () => {
     const previousWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
     const { unmount } = render(
       <ChatComposer value="" onChange={vi.fn()} onSend={vi.fn()} />,
     )
-    const textarea = screen.getByRole('textbox')
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
     const box = textarea.parentElement as HTMLElement
-    expect(box.classList.contains('flex-col')).toBe(false)
-    expect(box.classList.contains('items-center')).toBe(true)
+    const toolbar = box.lastElementChild as HTMLElement
+    expect(box.classList.contains('flex-col')).toBe(true)
+    expect(toolbar.classList.contains('contents')).toBe(false)
+    expect(toolbar.classList.contains('w-full')).toBe(true)
+    expect(textarea.style.minHeight).toBe('60px')
+    expect(textarea.style.maxHeight).toBe('60px')
 
     fireEvent.focus(textarea)
     expect(box.classList.contains('flex-col')).toBe(true)
+    expect(textarea.style.maxHeight).toBe('100px')
 
     fireEvent.blur(textarea, { relatedTarget: null })
-    // Collapse is deferred so a same-gesture toolbar tap can land first.
-    await waitFor(() => expect(box.classList.contains('flex-col')).toBe(false))
+    await waitFor(() => expect(textarea.style.maxHeight).toBe('60px'))
+    expect(box.classList.contains('flex-col')).toBe(true)
     unmount()
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
   })
 
   it('keeps expanded mobile action buttons clickable across a null-relatedTarget blur', async () => {
     // Mobile browsers often blur the input with relatedTarget=null when the
-    // finger lands on a toolbar button. Collapsing synchronously used to move
-    // the button out from under the tap before click fired.
+    // finger lands on a toolbar button. Keeping the stacked toolbar keeps
+    // buttons stationary while deferred collapse finishes after click.
     const previousWidth = window.innerWidth
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 })
     const onSend = vi.fn()
     const { unmount } = render(
       <ChatComposer value="go" onChange={vi.fn()} onSend={onSend} />,
     )
-    const textarea = screen.getByRole('textbox')
+    const textarea = screen.getByRole('textbox') as HTMLTextAreaElement
     const box = textarea.parentElement as HTMLElement
     fireEvent.focus(textarea)
     expect(box.classList.contains('flex-col')).toBe(true)
+    expect(textarea.style.maxHeight).toBe('100px')
 
     const sendBtn = screen.getAllByRole('button').find((b) =>
       b.querySelector('svg.lucide-arrow-up, svg'),
     )!
     fireEvent.blur(textarea, { relatedTarget: null })
     // Still expanded for the click that follows in the same gesture.
-    expect(box.classList.contains('flex-col')).toBe(true)
+    expect(textarea.style.maxHeight).toBe('100px')
     fireEvent.click(sendBtn)
     expect(onSend).toHaveBeenCalledTimes(1)
-    await waitFor(() => expect(box.classList.contains('flex-col')).toBe(false))
+    await waitFor(() => expect(textarea.style.maxHeight).toBe('60px'))
+    expect(box.classList.contains('flex-col')).toBe(true)
     unmount()
     Object.defineProperty(window, 'innerWidth', { configurable: true, value: previousWidth })
   })

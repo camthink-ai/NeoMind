@@ -53,23 +53,6 @@ impl TimeSeriesStore {
         let mut metrics_cleaned: std::collections::HashSet<String> =
             std::collections::HashSet::new();
 
-        let read_txn = self.db.begin_read()?;
-
-        // Handle case where table doesn't exist yet (no data has been written)
-        let table = match read_txn.open_table(TIMESERIES_TABLE) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => {
-                tracing::debug!(
-                    "apply_retention: table 'timeseries' does not exist yet, returning empty result"
-                );
-                return Ok(RetentionPolicyCleanupResult {
-                    points_removed: 0,
-                    metrics_cleaned: Vec::new(),
-                });
-            }
-            Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
-        };
-
         // Collect all (source_id, metric) pairs. [fake-async fix] the
         // full-table key scan is blocking redb work — on a ~1GB store it
         // stalled a tokio worker for seconds every retention cycle. The
@@ -78,7 +61,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let metric_pairs: std::collections::HashSet<(String, String)> =
             tokio::task::spawn_blocking(move || -> crate::Result<_> {
-                let read_txn = db.begin_read()?;
+                let db_guard = db.read();
+                let read_txn = db_guard.begin_read()?;
                 let table = match read_txn.open_table(TIMESERIES_TABLE) {
                     Ok(t) => t,
                     Err(redb::TableError::TableDoesNotExist(_)) => {
@@ -97,8 +81,13 @@ impl TimeSeriesStore {
             })
             .await
             .map_err(|e| Error::Storage(format!("retention scan join error: {}", e)))??;
-        drop(read_txn);
-        drop(table);
+        if metric_pairs.is_empty() {
+            tracing::debug!("apply_retention: no timeseries series found, returning empty result");
+            return Ok(RetentionPolicyCleanupResult {
+                points_removed: 0,
+                metrics_cleaned: Vec::new(),
+            });
+        }
 
         let now = Utc::now().timestamp();
 
@@ -189,9 +178,23 @@ impl TimeSeriesStore {
         }
 
         // Update stats
-        let mut stats = self.stats.write().await;
-        stats.cleanup_points_removed += total_removed;
-        stats.last_cleanup_timestamp = Some(now);
+        {
+            let mut stats = self.stats.write().await;
+            stats.cleanup_points_removed += total_removed;
+            stats.last_cleanup_timestamp = Some(now);
+        }
+
+        const AUTO_COMPACT_MIN_REMOVED: u64 = 10_000;
+        if total_removed >= AUTO_COMPACT_MIN_REMOVED {
+            if let Err(e) = self.compact().await {
+                tracing::warn!(
+                    category = "storage",
+                    points_removed = total_removed,
+                    error = %e,
+                    "Post-retention telemetry compaction failed"
+                );
+            }
+        }
 
         Ok(RetentionPolicyCleanupResult {
             points_removed: total_removed,
@@ -237,7 +240,8 @@ impl TimeSeriesStore {
         let db = self.db.clone();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            let read_txn = match db.begin_read() {
+            let db_guard = db.read();
+            let read_txn = match db_guard.begin_read() {
                 Ok(t) => t,
                 Err(_) => return false,
             };

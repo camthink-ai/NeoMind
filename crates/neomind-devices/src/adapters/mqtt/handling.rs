@@ -1128,6 +1128,13 @@ impl MqttAdapter {
                 }
 
                 // No formal route → discovery / association-exception candidate.
+                if is_auto_onboard_lifecycle_noise_topic(&topic) {
+                    debug!(
+                        topic = %topic,
+                        "Skipping auto-onboarding for MQTT lifecycle/status topic"
+                    );
+                    return;
+                }
                 // If the resolved identity is already registered (Conflict /
                 // Unverifiable learn gate, etc.), do NOT emit that registered id
                 // — the server listener would skip auto-onboarding and the

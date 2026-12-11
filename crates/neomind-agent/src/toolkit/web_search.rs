@@ -13,7 +13,7 @@
 
 use async_trait::async_trait;
 use serde_json::Value;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock, RwLock};
 use std::time::Instant;
 
 use neomind_core::tools::ToolCategory;
@@ -61,6 +61,14 @@ const MIN_REQUEST_INTERVAL: std::time::Duration = std::time::Duration::from_secs
 const USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) \
                          AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/// Wikimedia REST/Action APIs reject generic browser UAs with HTTP 429;
+/// Wikimedia robot policy requires an identifying project/version UA.
+const WIKI_USER_AGENT: &str = concat!(
+    "NeoMind/",
+    env!("CARGO_PKG_VERSION"),
+    " (https://github.com/camthink-ai/NeoMind; edge-ai-platform)"
+);
+
 static RE_ITEM: LazyLock<regex::Regex> =
     LazyLock::new(|| regex::Regex::new(r"(?s)<item>(.*?)</item>").unwrap());
 static RE_TITLE: LazyLock<regex::Regex> =
@@ -104,42 +112,173 @@ pub struct SearchResult {
     pub excerpt: Option<String>,
 }
 
+/// Result of an admin connectivity/health check via `/api/settings/web-search/test`.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct WebSearchTestReport {
+    pub ok: bool,
+    pub engine: String,
+    pub count: usize,
+    pub rejected_count: usize,
+    pub latency_ms: u64,
+    pub sample_titles: Vec<String>,
+    pub error: Option<String>,
+}
+
 /// Web search tool — returns structured results without any API key or
-/// configuration. The engine is fixed; the model only supplies a query, so
-/// there is no URL-shaped input anywhere in this tool (nothing for the model
-/// to probe the network with — keep it that way).
+/// configuration by default, or uses configured SearXNG/Bocha/Tavily/Brave
+/// providers via runtime settings / environment variables.
 pub struct WebSearchTool {
     client: reqwest::Client,
     fetcher: super::web_fetch::WebFetchTool,
+    config: Option<Arc<RwLock<neomind_storage::WebSearchConfig>>>,
 }
 
-fn active_provider_fingerprint() -> String {
-    let has_env = |name: &str| {
-        std::env::var(name)
-            .ok()
-            .is_some_and(|v| !v.trim().is_empty())
-    };
+fn secret_hash_tag(val: Option<&str>) -> String {
+    use sha2::{Digest, Sha256};
+    match val.map(str::trim).filter(|v| !v.is_empty()) {
+        Some(secret) => {
+            let digest = Sha256::digest(secret.as_bytes());
+            format!(
+                "{:02x}{:02x}{:02x}{:02x}",
+                digest[0], digest[1], digest[2], digest[3]
+            )
+        }
+        None => "0".to_string(),
+    }
+}
+
+fn active_provider_fingerprint_for(cfg: &neomind_storage::WebSearchConfig) -> String {
     format!(
-        "sx={}|bc={}|tv={}|br={}",
-        std::env::var("NEOMIND_SEARXNG_URL")
-            .unwrap_or_default()
-            .trim(),
-        usize::from(has_env("BOCHA_API_KEY")),
-        usize::from(has_env("TAVILY_API_KEY")),
-        usize::from(has_env("BRAVE_API_KEY")),
+        "p={}|sx={}|bc={}|tv={}|br={}",
+        cfg.provider.trim().to_ascii_lowercase(),
+        cfg.searxng_url.as_deref().unwrap_or_default().trim(),
+        secret_hash_tag(cfg.bocha_api_key.as_deref()),
+        secret_hash_tag(cfg.tavily_api_key.as_deref()),
+        secret_hash_tag(cfg.brave_api_key.as_deref()),
     )
 }
 
+#[cfg(test)]
 fn search_cache_key(query: &str, count: usize, read_top: usize) -> String {
+    search_cache_key_for(
+        &neomind_storage::WebSearchConfig::from_env_or_default(),
+        query,
+        count,
+        read_top,
+    )
+}
+
+fn search_cache_key_for(
+    cfg: &neomind_storage::WebSearchConfig,
+    query: &str,
+    count: usize,
+    read_top: usize,
+) -> String {
     format!(
         "{}::c{count}::r{read_top}::{}",
-        active_provider_fingerprint(),
+        active_provider_fingerprint_for(cfg),
         query.trim().to_lowercase()
     )
 }
 
+/// Validate a SearXNG base URL against SSRF, credential injection, and query/fragment hijacking.
+fn is_blocked_searxng_ip(ip: std::net::IpAddr) -> bool {
+    match ip {
+        std::net::IpAddr::V4(v4) => {
+            v4.is_link_local()
+                || v4.octets()[0] == 0
+                || v4.is_broadcast()
+                || v4.is_multicast()
+                || v4.octets()[0] >= 240
+                || v4 == std::net::Ipv4Addr::new(100, 100, 100, 200)
+        }
+        std::net::IpAddr::V6(v6) => {
+            let is_link_local_v6 = (v6.segments()[0] & 0xffc0) == 0xfe80;
+            let is_aws_ipv6_imds =
+                v6 == std::net::Ipv6Addr::new(0xfd00, 0x0ec2, 0, 0, 0, 0, 0, 0x0254);
+            let embedded_v4_blocked = v6
+                .to_ipv4()
+                .is_some_and(|v4| is_blocked_searxng_ip(std::net::IpAddr::V4(v4)));
+            v6.is_unspecified()
+                || v6.is_multicast()
+                || is_link_local_v6
+                || is_aws_ipv6_imds
+                || embedded_v4_blocked
+        }
+    }
+}
+
+/// Loopback / LAN hosts remain allowed for self-hosted instances, while cloud metadata endpoints,
+/// link-local, unspecified, broadcast, multicast, CGNAT IMDS, and 0.0.0.0/8 addresses are blocked.
+pub fn validate_searxng_url(raw: &str) -> std::result::Result<reqwest::Url, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("SearXNG URL cannot be empty".to_string());
+    }
+    let parsed = reqwest::Url::parse(trimmed).map_err(|e| format!("Invalid searxng_url: {e}"))?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("searxng_url must use http or https".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("searxng_url must not contain embedded credentials".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("searxng_url must not contain query parameters or fragments".to_string());
+    }
+    let host_str = parsed
+        .host_str()
+        .map(str::trim)
+        .filter(|h| !h.is_empty())
+        .ok_or_else(|| "searxng_url must include a host".to_string())?;
+    let host_lower = host_str.trim_end_matches('.').to_ascii_lowercase();
+    if matches!(
+        host_lower.as_str(),
+        "metadata.google.internal"
+            | "metadata.goog"
+            | "metadata.azure.com"
+            | "metadata.tencentyun.com"
+            | "instance-data"
+            | "instance-data.ec2.internal"
+            | "169.254.169.254"
+    ) {
+        return Err(format!(
+            "searxng_url host '{host_lower}' is blocked (cloud metadata endpoint)"
+        ));
+    }
+    let bare_host = host_lower.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = bare_host.parse::<std::net::IpAddr>() {
+        if is_blocked_searxng_ip(ip) {
+            return Err(format!(
+                "searxng_url IP address '{ip}' is blocked (link-local/unspecified/multicast/metadata)"
+            ));
+        }
+    }
+    Ok(parsed)
+}
+
+fn searxng_client() -> Result<&'static reqwest::Client> {
+    static SEARXNG_CLIENT: std::sync::OnceLock<std::result::Result<reqwest::Client, String>> =
+        std::sync::OnceLock::new();
+    let res = SEARXNG_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(|e| format!("Failed to build SearXNG client: {e}"))
+    });
+    res.as_ref().map_err(|e| ToolError::Execution(e.clone()))
+}
+
 impl WebSearchTool {
     pub fn new() -> Self {
+        Self::build(None)
+    }
+
+    /// Construct a `WebSearchTool` backed by live shared settings (`ServerState.web_search_config`).
+    pub fn with_shared_config(config: Arc<RwLock<neomind_storage::WebSearchConfig>>) -> Self {
+        Self::build(Some(config))
+    }
+
+    fn build(config: Option<Arc<RwLock<neomind_storage::WebSearchConfig>>>) -> Self {
         // Same defense-in-depth redirect policy as web_fetch: follow, but
         // never into a private address. The endpoint is engine-controlled,
         // but a redirected engine response should never land on the LAN.
@@ -168,6 +307,71 @@ impl WebSearchTool {
         Self {
             client,
             fetcher: super::web_fetch::WebFetchTool::new(),
+            config,
+        }
+    }
+
+    fn resolved_config(&self) -> neomind_storage::WebSearchConfig {
+        if let Some(shared) = &self.config {
+            return shared.read().unwrap_or_else(|e| e.into_inner()).clone();
+        }
+        neomind_storage::WebSearchConfig::from_env_or_default()
+    }
+
+    /// Run a live uncached search probe using the current resolved config.
+    pub async fn test_search(&self, query: &str) -> WebSearchTestReport {
+        let cfg = self.resolved_config();
+        self.test_search_with_config(query, &cfg).await
+    }
+
+    /// Run a live uncached search probe using an explicit (e.g. unsaved draft) configuration.
+    pub async fn test_search_with_config(
+        &self,
+        query: &str,
+        cfg: &neomind_storage::WebSearchConfig,
+    ) -> WebSearchTestReport {
+        let q = sanitize_search_query(query.trim());
+        let effective_q = if q.is_empty() {
+            "NeoMind".to_string()
+        } else {
+            q
+        };
+        let started_at = Instant::now();
+        let deadline = started_at + SEARCH_TOTAL_BUDGET;
+        match self
+            .run_provider_chain(cfg, &effective_q, 5, deadline)
+            .await
+        {
+            Ok((engine, results, rejected_count)) => {
+                let sample_titles = results
+                    .iter()
+                    .take(3)
+                    .map(|r| r.title.clone())
+                    .collect::<Vec<_>>();
+                let ok = !results.is_empty();
+                WebSearchTestReport {
+                    ok,
+                    engine,
+                    count: results.len(),
+                    rejected_count,
+                    latency_ms: started_at.elapsed().as_millis() as u64,
+                    sample_titles,
+                    error: if ok {
+                        None
+                    } else {
+                        Some("Search returned no usable results".to_string())
+                    },
+                }
+            }
+            Err(err) => WebSearchTestReport {
+                ok: false,
+                engine: cfg.provider.clone(),
+                count: 0,
+                rejected_count: 0,
+                latency_ms: started_at.elapsed().as_millis() as u64,
+                sample_titles: Vec::new(),
+                error: Some(err.to_string()),
+            },
         }
     }
 
@@ -285,11 +489,16 @@ impl WebSearchTool {
             let resp = self
                 .client
                 .get(&url)
-                .header("User-Agent", USER_AGENT)
+                .header("User-Agent", WIKI_USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| ToolError::Execution(format!("Wikipedia search failed: {e}")))?;
             if !resp.status().is_success() {
+                tracing::warn!(
+                    provider = "wikipedia",
+                    status = resp.status().as_u16(),
+                    "Wikipedia search returned non-2xx"
+                );
                 return Ok(Vec::new());
             }
             let body = Self::read_text_capped(resp).await?;
@@ -316,10 +525,23 @@ impl WebSearchTool {
                 .await
                 .map_err(|e| ToolError::Execution(format!("DDG search failed: {e}")))?;
             if !resp.status().is_success() {
+                tracing::warn!(
+                    provider = "duckduckgo",
+                    status = resp.status().as_u16(),
+                    "DuckDuckGo HTML search returned non-2xx"
+                );
                 return Ok(Vec::new());
             }
             let body = Self::read_text_capped(resp).await?;
-            Ok(parse_ddg_html(&body))
+            let items = parse_ddg_html(&body);
+            if items.is_empty() {
+                tracing::debug!(
+                    provider = "duckduckgo",
+                    body_len = body.len(),
+                    "DuckDuckGo HTML returned 0 usable items (likely bot/anomaly page)"
+                );
+            }
+            Ok(items)
         })
         .await
         .map_err(|_| ToolError::Timeout)?
@@ -332,68 +554,82 @@ impl WebSearchTool {
         query: &str,
         req_timeout: std::time::Duration,
     ) -> Result<Vec<SearchResult>> {
-        let parsed_base = reqwest::Url::parse(base_url.trim())
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid SearXNG URL: {e}")))?;
-        if !matches!(parsed_base.scheme(), "http" | "https") {
-            return Err(ToolError::InvalidArguments(
-                "NEOMIND_SEARXNG_URL must use http or https".into(),
-            ));
-        }
-        let configured_host = parsed_base
+        let mut url = validate_searxng_url(base_url).map_err(ToolError::InvalidArguments)?;
+        let host_raw = url
             .host_str()
-            .unwrap_or_default()
-            .trim_end_matches('.')
-            .to_ascii_lowercase();
-        let searx_client = reqwest::Client::builder()
-            .timeout(req_timeout)
-            .redirect(reqwest::redirect::Policy::custom(move |attempt| {
-                let url = attempt.url().clone();
-                let target_host = url
-                    .host_str()
-                    .unwrap_or_default()
-                    .trim_end_matches('.')
-                    .to_ascii_lowercase();
-                if neomind_core::net::is_private_host(&target_host)
-                    && target_host != configured_host
-                {
-                    return attempt.error(std::io::Error::new(
-                        std::io::ErrorKind::PermissionDenied,
-                        format!("Redirect to private address '{}' blocked", url),
-                    ));
+            .ok_or_else(|| ToolError::InvalidArguments("searxng_url missing host".to_string()))?
+            .to_string();
+        let host_bare = host_raw.trim_start_matches('[').trim_end_matches(']');
+        let pinned_client = if host_bare.parse::<std::net::IpAddr>().is_ok() {
+            None
+        } else {
+            let port = url.port_or_known_default().unwrap_or(80);
+            let addrs: Vec<std::net::SocketAddr> =
+                tokio::time::timeout(req_timeout, tokio::net::lookup_host((host_bare, port)))
+                    .await
+                    .map_err(|_| ToolError::Timeout)?
+                    .map_err(|e| ToolError::Execution(format!("SearXNG DNS lookup failed: {e}")))?
+                    .collect();
+            if addrs.is_empty() {
+                return Err(ToolError::Execution(format!(
+                    "SearXNG host '{host_bare}' did not resolve to any address"
+                )));
+            }
+            for addr in &addrs {
+                if is_blocked_searxng_ip(addr.ip()) {
+                    return Err(ToolError::InvalidArguments(format!(
+                        "searxng_url host '{host_bare}' resolved to blocked IP '{}'",
+                        addr.ip()
+                    )));
                 }
-                if attempt.previous().len() >= 5 {
-                    return attempt.error(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "Too many redirects",
-                    ));
-                }
-                attempt.follow()
-            }))
-            .build()
-            .map_err(|e| ToolError::Execution(format!("Failed to build SearXNG client: {e}")))?;
+            }
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .resolve_to_addrs(host_bare, &addrs)
+                .build()
+                .map_err(|e| {
+                    ToolError::Execution(format!("Failed to build SearXNG client: {e}"))
+                })?;
+            Some(client)
+        };
+        let searx_client = match pinned_client.as_ref() {
+            Some(c) => c,
+            None => searxng_client()?,
+        };
 
         let lang = if contains_cjk(query) {
             "zh-CN"
         } else {
             "en-US"
         };
-        let mut base = base_url.trim().trim_end_matches('/');
-        if let Some(stripped) = base.strip_suffix("/search") {
-            base = stripped.trim_end_matches('/');
+        {
+            let path = url.path().trim_end_matches('/');
+            let base_path = path.strip_suffix("/search").unwrap_or(path);
+            let search_path = if base_path.is_empty() {
+                "/search".to_string()
+            } else {
+                format!("{base_path}/search")
+            };
+            url.set_path(&search_path);
         }
-        let url = format!(
-            "{base}/search?q={}&format=json&language={lang}",
-            urlencode(query)
-        );
+        url.query_pairs_mut()
+            .append_pair("q", query)
+            .append_pair("format", "json")
+            .append_pair("language", lang);
+
         tokio::time::timeout(req_timeout, async {
             let resp = searx_client
-                .get(&url)
+                .get(url)
+                .timeout(req_timeout)
                 .header("User-Agent", USER_AGENT)
                 .send()
                 .await
                 .map_err(|e| ToolError::Execution(format!("SearXNG request failed: {e}")))?;
             if !resp.status().is_success() {
-                return Ok(Vec::new());
+                return Err(ToolError::Execution(format!(
+                    "SearXNG returned HTTP {}",
+                    resp.status().as_u16()
+                )));
             }
             let body = Self::read_text_capped(resp).await?;
             Ok(parse_searxng_json(&body))
@@ -425,7 +661,10 @@ impl WebSearchTool {
                 .await
                 .map_err(|e| ToolError::Execution(format!("Bocha request failed: {e}")))?;
             if !resp.status().is_success() {
-                return Ok(Vec::new());
+                return Err(ToolError::Execution(format!(
+                    "Bocha returned HTTP {}",
+                    resp.status().as_u16()
+                )));
             }
             let body = Self::read_text_capped(resp).await?;
             Ok(parse_bocha_json(&body))
@@ -457,7 +696,10 @@ impl WebSearchTool {
                 .await
                 .map_err(|e| ToolError::Execution(format!("Tavily request failed: {e}")))?;
             if !resp.status().is_success() {
-                return Ok(Vec::new());
+                return Err(ToolError::Execution(format!(
+                    "Tavily returned HTTP {}",
+                    resp.status().as_u16()
+                )));
             }
             let body = Self::read_text_capped(resp).await?;
             Ok(parse_tavily_json(&body))
@@ -489,7 +731,10 @@ impl WebSearchTool {
                 .await
                 .map_err(|e| ToolError::Execution(format!("Brave request failed: {e}")))?;
             if !resp.status().is_success() {
-                return Ok(Vec::new());
+                return Err(ToolError::Execution(format!(
+                    "Brave returned HTTP {}",
+                    resp.status().as_u16()
+                )));
             }
             let body = Self::read_text_capped(resp).await?;
             Ok(parse_brave_json(&body))
@@ -498,67 +743,124 @@ impl WebSearchTool {
         .map_err(|_| ToolError::Timeout)?
     }
 
-    /// Orchestrate configured provider or keyless multi-engine fallback chain within `deadline`.
-    async fn run_provider_chain(
+    async fn try_configured_provider(
         &self,
+        provider: &str,
+        credential: &str,
         query: &str,
         count: usize,
         deadline: Instant,
-    ) -> Result<(String, Vec<SearchResult>)> {
-        if let Ok(searx_url) = std::env::var("NEOMIND_SEARXNG_URL") {
-            if !searx_url.trim().is_empty() {
-                if let Some(budget) = Self::remaining_budget(deadline, CONFIGURED_PROVIDER_TIMEOUT)
-                {
-                    match self.search_searxng(&searx_url, query, budget).await {
-                        Ok(items) if !items.is_empty() => {
-                            return Ok(("searxng".to_string(), items))
-                        }
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(provider = "searxng", error = %e, "Configured search provider failed")
-                        }
-                    }
-                }
-            }
+    ) -> Result<Vec<SearchResult>> {
+        let Some(budget) = Self::remaining_budget(deadline, CONFIGURED_PROVIDER_TIMEOUT) else {
+            return Err(ToolError::Timeout);
+        };
+        match provider {
+            "searxng" => self.search_searxng(credential, query, budget).await,
+            "bocha" => self.search_bocha(credential, query, count, budget).await,
+            "tavily" => self.search_tavily(credential, query, count, budget).await,
+            "brave" => self.search_brave(credential, query, count, budget).await,
+            other => Err(ToolError::InvalidArguments(format!(
+                "Unknown search provider: {other}"
+            ))),
         }
-        if let Ok(key) = std::env::var("BOCHA_API_KEY") {
-            if !key.trim().is_empty() {
-                if let Some(budget) = Self::remaining_budget(deadline, CONFIGURED_PROVIDER_TIMEOUT)
-                {
-                    match self.search_bocha(&key, query, count, budget).await {
-                        Ok(items) if !items.is_empty() => return Ok(("bocha".to_string(), items)),
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(provider = "bocha", error = %e, "Configured search provider failed")
-                        }
-                    }
-                }
-            }
+    }
+
+    /// Orchestrate configured provider or keyless multi-engine fallback chain within `deadline`.
+    async fn run_provider_chain(
+        &self,
+        cfg: &neomind_storage::WebSearchConfig,
+        query: &str,
+        count: usize,
+        deadline: Instant,
+    ) -> Result<(String, Vec<SearchResult>, usize)> {
+        let mode = cfg.provider.trim().to_ascii_lowercase();
+        if mode == "disabled" {
+            return Err(ToolError::Execution(
+                "Web search is disabled by administrator settings".to_string(),
+            ));
         }
-        if let Ok(key) = std::env::var("TAVILY_API_KEY") {
-            if !key.trim().is_empty() {
-                if let Some(budget) = Self::remaining_budget(deadline, CONFIGURED_PROVIDER_TIMEOUT)
-                {
-                    match self.search_tavily(&key, query, count, budget).await {
-                        Ok(items) if !items.is_empty() => return Ok(("tavily".to_string(), items)),
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(provider = "tavily", error = %e, "Configured search provider failed")
-                        }
-                    }
-                }
+
+        // Explicit pinned provider mode: try only the selected provider.
+        match mode.as_str() {
+            "searxng" => {
+                let url = cfg
+                    .searxng_url
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArguments("SearXNG URL is not configured".to_string())
+                    })?;
+                let items = self
+                    .try_configured_provider("searxng", url, query, count, deadline)
+                    .await?;
+                return Ok(("searxng".to_string(), items, 0));
             }
+            "bocha" => {
+                let key = cfg
+                    .bocha_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArguments("Bocha API key is not configured".to_string())
+                    })?;
+                let items = self
+                    .try_configured_provider("bocha", key, query, count, deadline)
+                    .await?;
+                return Ok(("bocha".to_string(), items, 0));
+            }
+            "tavily" => {
+                let key = cfg
+                    .tavily_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArguments("Tavily API key is not configured".to_string())
+                    })?;
+                let items = self
+                    .try_configured_provider("tavily", key, query, count, deadline)
+                    .await?;
+                return Ok(("tavily".to_string(), items, 0));
+            }
+            "brave" => {
+                let key = cfg
+                    .brave_api_key
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| {
+                        ToolError::InvalidArguments("Brave API key is not configured".to_string())
+                    })?;
+                let items = self
+                    .try_configured_provider("brave", key, query, count, deadline)
+                    .await?;
+                return Ok(("brave".to_string(), items, 0));
+            }
+            _ => {}
         }
-        if let Ok(key) = std::env::var("BRAVE_API_KEY") {
-            if !key.trim().is_empty() {
-                if let Some(budget) = Self::remaining_budget(deadline, CONFIGURED_PROVIDER_TIMEOUT)
+
+        // Auto mode: try configured providers in order, then keyless fallback chain.
+        let mut rejected_count = 0usize;
+
+        for (provider, cred) in [
+            ("searxng", cfg.searxng_url.as_deref()),
+            ("bocha", cfg.bocha_api_key.as_deref()),
+            ("tavily", cfg.tavily_api_key.as_deref()),
+            ("brave", cfg.brave_api_key.as_deref()),
+        ] {
+            if let Some(val) = cred.map(str::trim).filter(|s| !s.is_empty()) {
+                match self
+                    .try_configured_provider(provider, val, query, count, deadline)
+                    .await
                 {
-                    match self.search_brave(&key, query, count, budget).await {
-                        Ok(items) if !items.is_empty() => return Ok(("brave".to_string(), items)),
-                        Ok(_) => {}
-                        Err(e) => {
-                            tracing::warn!(provider = "brave", error = %e, "Configured search provider failed")
-                        }
+                    Ok(items) if !items.is_empty() => {
+                        return Ok((provider.to_string(), items, 0));
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        tracing::warn!(provider = provider, error = %e, "Configured search provider failed");
                     }
                 }
             }
@@ -590,14 +892,29 @@ impl WebSearchTool {
                 last_err.get_or_insert(ToolError::Timeout);
                 break;
             };
+            let ep_tag = if *ep == BING_CN_RSS {
+                "bing-cn"
+            } else {
+                "bing"
+            };
             match self.search_bing_rss_endpoint(ep, query, budget).await {
                 Ok(items) if !items.is_empty() => {
-                    merged.extend(items);
-                    engine_tag = if *ep == BING_CN_RSS {
-                        "bing-cn"
-                    } else {
-                        "bing"
-                    };
+                    let raw_count = items.len();
+                    let (kept, dropped) = filter_relevant_results(query, items);
+                    rejected_count += dropped;
+                    if kept.is_empty() {
+                        tracing::warn!(
+                            provider = ep_tag,
+                            query = %query,
+                            raw_count,
+                            kept_count = 0,
+                            reason = "relevance_rejected",
+                            "Search provider results rejected by relevance gate"
+                        );
+                        continue;
+                    }
+                    merged.extend(kept);
+                    engine_tag = ep_tag;
                     break;
                 }
                 Ok(_) => {}
@@ -616,8 +933,22 @@ impl WebSearchTool {
                             .await
                         {
                             if !items.is_empty() {
-                                merged.extend(items);
-                                engine_tag = "bing-compact";
+                                let raw_count = items.len();
+                                let (kept, dropped) = filter_relevant_results(&compact_q, items);
+                                rejected_count += dropped;
+                                if kept.is_empty() {
+                                    tracing::warn!(
+                                        provider = "bing-compact",
+                                        query = %compact_q,
+                                        raw_count,
+                                        kept_count = 0,
+                                        reason = "relevance_rejected",
+                                        "Search provider results rejected by relevance gate"
+                                    );
+                                } else {
+                                    merged.extend(kept);
+                                    engine_tag = "bing-compact";
+                                }
                             }
                         }
                     }
@@ -625,15 +956,27 @@ impl WebSearchTool {
             }
         }
 
-        if merged.len() < 2 {
+        if merged.is_empty() {
             if let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY) {
-                let wiki_q = compact_fallback_query(query).unwrap_or_else(|| query.to_string());
+                let wiki_q = wikipedia_search_query(query);
                 if let Ok(wiki_items) = self.search_wikipedia(&wiki_q, budget).await {
                     if !wiki_items.is_empty() {
-                        if merged.is_empty() {
+                        let raw_count = wiki_items.len();
+                        let (kept, dropped) = filter_relevant_results(&wiki_q, wiki_items);
+                        rejected_count += dropped;
+                        if kept.is_empty() {
+                            tracing::warn!(
+                                provider = "wikipedia",
+                                query = %wiki_q,
+                                raw_count,
+                                kept_count = 0,
+                                reason = "relevance_rejected",
+                                "Wikipedia fallback results rejected by relevance gate"
+                            );
+                        } else {
                             engine_tag = "wikipedia";
+                            merged.extend(kept);
                         }
-                        merged.extend(wiki_items);
                     }
                 }
             }
@@ -643,8 +986,22 @@ impl WebSearchTool {
             if let Some(budget) = Self::remaining_budget(deadline, PROVIDER_TIMEOUT_SECONDARY) {
                 if let Ok(ddg_items) = self.search_ddg_html(query, budget).await {
                     if !ddg_items.is_empty() {
-                        engine_tag = "duckduckgo";
-                        merged.extend(ddg_items);
+                        let raw_count = ddg_items.len();
+                        let (kept, dropped) = filter_relevant_results(query, ddg_items);
+                        rejected_count += dropped;
+                        if kept.is_empty() {
+                            tracing::warn!(
+                                provider = "duckduckgo",
+                                query = %query,
+                                raw_count,
+                                kept_count = 0,
+                                reason = "relevance_rejected",
+                                "Search provider results rejected by relevance gate"
+                            );
+                        } else {
+                            engine_tag = "duckduckgo";
+                            merged.extend(kept);
+                        }
                     }
                 }
             }
@@ -656,7 +1013,11 @@ impl WebSearchTool {
             }
         }
 
-        Ok((engine_tag.to_string(), dedup_and_clean_results(merged)))
+        Ok((
+            engine_tag.to_string(),
+            dedup_and_clean_results(merged),
+            rejected_count,
+        ))
     }
 }
 
@@ -1151,6 +1512,410 @@ pub(crate) fn compact_fallback_query(query: &str) -> Option<String> {
     None
 }
 
+const CJK_BOILERPLATE: &[&str] = &[
+    "官方网站",
+    "官网",
+    "有什么",
+    "推荐",
+    "地址",
+    "附近",
+    "名单",
+    "列表",
+    "怎么",
+    "如何",
+    "什么",
+    "哪些",
+    "哪里",
+    "查询",
+    "汇总",
+    "大全",
+    "排行榜",
+    "排名",
+    "文档",
+    "教程",
+    "下载",
+    "参数",
+    "简介",
+    "介绍",
+    "详情",
+    "价格",
+];
+
+fn is_year_token(s: &str) -> bool {
+    s.len() == 4
+        && s.bytes().all(|b| b.is_ascii_digit())
+        && matches!(s.parse::<u16>(), Ok(2020..=2035))
+}
+
+/// Normalize a search query for Wikipedia MediaWiki CirrusSearch fallback by stripping
+/// CJK boilerplate phrases and (on CJK queries) bare year tokens / punctuation.
+pub(crate) fn wikipedia_search_query(query: &str) -> String {
+    let mut cleaned = query.to_string();
+    for bp in CJK_BOILERPLATE {
+        if cleaned.contains(bp) {
+            cleaned = cleaned.replace(bp, " ");
+        }
+    }
+    if contains_cjk(query) {
+        for punct in ['?', '？', '。', '，', ','] {
+            cleaned = cleaned.replace(punct, " ");
+        }
+        cleaned = cleaned
+            .split_whitespace()
+            .filter(|tok| !is_year_token(tok))
+            .collect::<Vec<_>>()
+            .join(" ");
+    } else {
+        cleaned = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    }
+    if cleaned.is_empty() {
+        cleaned = query.to_string();
+    }
+    compact_fallback_query(&cleaned).unwrap_or(cleaned)
+}
+
+/// Extract grouped concept facets (distinct ASCII tokens and cleaned CJK segments -> bigrams)
+/// from a search query so multi-concept SERP degradation can be detected per facet.
+pub(crate) fn extract_relevance_facets(query: &str) -> Vec<Vec<String>> {
+    const ASCII_STOPWORDS: &[&str] = &[
+        "the",
+        "a",
+        "an",
+        "of",
+        "for",
+        "to",
+        "in",
+        "on",
+        "at",
+        "by",
+        "with",
+        "from",
+        "what",
+        "how",
+        "why",
+        "when",
+        "where",
+        "who",
+        "which",
+        "is",
+        "are",
+        "was",
+        "were",
+        "be",
+        "been",
+        "and",
+        "or",
+        "not",
+        "no",
+        "latest",
+        "about",
+        "near",
+        "list",
+        "recommend",
+        "recommended",
+        "address",
+        "best",
+        "top",
+        "review",
+        "guide",
+    ];
+    const CJK_FILLER_CHARS: &[char] = &['的', '了', '吗', '呢', '与', '或'];
+
+    fn is_cjk_char(c: char) -> bool {
+        matches!(c,
+            '\u{3400}'..='\u{4DBF}'
+            | '\u{4E00}'..='\u{9FFF}'
+            | '\u{F900}'..='\u{FAFF}'
+            | '\u{3040}'..='\u{30FF}'
+            | '\u{AC00}'..='\u{D7AF}'
+        )
+    }
+
+    fn dotted_abbrev_at(chars: &[char], i: usize) -> Option<(&'static str, &'static str)> {
+        if i + 4 > chars.len() || chars[i + 1] != '.' || chars[i + 3] != '.' {
+            return None;
+        }
+        let left_ok = i == 0 || (!chars[i - 1].is_ascii_alphanumeric() && chars[i - 1] != '.');
+        let right_ok = i + 4 == chars.len() || !chars[i + 4].is_ascii_alphanumeric();
+        if !left_ok || !right_ok {
+            return None;
+        }
+        match (chars[i], chars[i + 2]) {
+            ('a', 'i') => Some(("ai", "a.i.")),
+            ('u', 's') => Some(("us", "u.s.")),
+            ('u', 'k') => Some(("uk", "u.k.")),
+            _ => None,
+        }
+    }
+
+    let mut facets: Vec<Vec<String>> = Vec::new();
+    let mut ascii_seen = std::collections::HashSet::new();
+
+    // 1. ASCII alphanumeric / tech tokens (e.g. a.i. / u.s. / u.k. with dotted aliases, c++ / c# preserved).
+    let lower_chars: Vec<char> = query.chars().map(|c| c.to_ascii_lowercase()).collect();
+    let mut i = 0usize;
+    let mut ascii_buf = String::new();
+    while i < lower_chars.len() {
+        let ch = lower_chars[i];
+        if ascii_buf.is_empty() {
+            if let Some((short, dotted)) = dotted_abbrev_at(&lower_chars, i) {
+                if ascii_seen.insert(short.to_string()) {
+                    facets.push(vec![short.to_string(), dotted.to_string()]);
+                }
+                i += 4;
+                continue;
+            }
+        }
+        if ch.is_ascii_alphanumeric() {
+            ascii_buf.push(ch);
+            // Keep tech suffixes like `c++` / `c#` attached to `c`.
+            if ascii_buf == "c" {
+                if i + 2 < lower_chars.len()
+                    && lower_chars[i + 1] == '+'
+                    && lower_chars[i + 2] == '+'
+                {
+                    if ascii_seen.insert("c++".to_string()) {
+                        facets.push(vec!["c++".to_string()]);
+                    }
+                    ascii_buf.clear();
+                    i += 3;
+                    continue;
+                }
+                if i + 1 < lower_chars.len() && lower_chars[i + 1] == '#' {
+                    if ascii_seen.insert("c#".to_string()) {
+                        facets.push(vec!["c#".to_string()]);
+                    }
+                    ascii_buf.clear();
+                    i += 2;
+                    continue;
+                }
+            }
+        } else if !ascii_buf.is_empty() {
+            if ascii_buf.len() >= 2
+                && !ASCII_STOPWORDS.contains(&ascii_buf.as_str())
+                && !is_year_token(&ascii_buf)
+            {
+                let tok = std::mem::take(&mut ascii_buf);
+                if ascii_seen.insert(tok.clone()) {
+                    facets.push(vec![tok]);
+                }
+            } else {
+                ascii_buf.clear();
+            }
+        }
+        i += 1;
+    }
+    if !ascii_buf.is_empty()
+        && ascii_buf.len() >= 2
+        && !ASCII_STOPWORDS.contains(&ascii_buf.as_str())
+        && !is_year_token(&ascii_buf)
+        && ascii_seen.insert(ascii_buf.clone())
+    {
+        facets.push(vec![ascii_buf]);
+    }
+
+    // 2. Contiguous CJK runs -> strip boilerplate -> 1 facet per cleaned segment (per-segment dedup).
+    let mut cjk_runs: Vec<String> = Vec::new();
+    let mut cur_run = String::new();
+    for ch in query.chars() {
+        if is_cjk_char(ch) && !CJK_FILLER_CHARS.contains(&ch) {
+            cur_run.push(ch);
+        } else if !cur_run.is_empty() {
+            cjk_runs.push(std::mem::take(&mut cur_run));
+        }
+    }
+    if !cur_run.is_empty() {
+        cjk_runs.push(cur_run);
+    }
+
+    let mut cjk_facet_keys = std::collections::HashSet::new();
+    for run in &cjk_runs {
+        let run_char_count = run.chars().count();
+        let mut cleaned = run.clone();
+        for bp in CJK_BOILERPLATE {
+            cleaned = cleaned.replace(bp, " ");
+        }
+        for seg in cleaned.split_whitespace() {
+            let chars: Vec<char> = seg.chars().collect();
+            if chars.len() == 1 && run_char_count >= 2 {
+                // Orphaned 1-char remnant after stripping boilerplate inside a multi-char run.
+                continue;
+            }
+            let mut seg_seen = std::collections::HashSet::new();
+            let mut facet_terms: Vec<String> = Vec::new();
+            if chars.len() == 1 {
+                let t = chars[0].to_string();
+                if seg_seen.insert(t.clone()) {
+                    facet_terms.push(t);
+                }
+            } else {
+                for w in chars.windows(2) {
+                    let t: String = w.iter().collect();
+                    if seg_seen.insert(t.clone()) {
+                        facet_terms.push(t);
+                    }
+                }
+            }
+            if !facet_terms.is_empty() && cjk_facet_keys.insert(facet_terms.join("\0")) {
+                facets.push(facet_terms);
+            }
+        }
+    }
+
+    // Fallback when query consisted solely of boilerplate words.
+    if facets.is_empty() {
+        let mut fallback_seen = std::collections::HashSet::new();
+        for raw_tok in query.split_whitespace() {
+            let low = raw_tok.to_lowercase();
+            if (low.chars().count() >= 2 || raw_tok.chars().any(is_cjk_char))
+                && fallback_seen.insert(low.clone())
+            {
+                facets.push(vec![low]);
+            }
+        }
+    }
+
+    facets
+}
+
+/// Extract distinctive ASCII tokens and CJK bigrams/terms from a search query,
+/// stripping generic boilerplate words that cause false matches on poisoned SERPs.
+#[allow(dead_code)]
+pub(crate) fn extract_relevance_terms(query: &str) -> Vec<String> {
+    extract_relevance_facets(query)
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// Match `term` against `haystack`, enforcing ASCII word boundaries for short
+/// (<= 3 char) ASCII terms like `"ai"` or `"go"` so they do not match inside
+/// unrelated poisoned strings such as `"email"` or `"google"`.
+fn haystack_matches_term(haystack: &str, term: &str) -> bool {
+    let is_dotted_abbrev = matches!(term, "a.i." | "u.s." | "u.k.");
+    let require_ascii_boundary = is_dotted_abbrev
+        || (term.is_ascii() && term.len() <= 3 && term.chars().all(|c| c.is_ascii_alphanumeric()));
+    if !require_ascii_boundary {
+        return haystack.contains(term);
+    }
+    let bytes = haystack.as_bytes();
+    let mut search_from = 0usize;
+    while let Some(rel) = haystack[search_from..].find(term) {
+        let start = search_from + rel;
+        let end = start + term.len();
+        let left_ok = start == 0
+            || (!bytes[start - 1].is_ascii_alphanumeric()
+                && (!is_dotted_abbrev || bytes[start - 1] != b'.'));
+        let right_ok = end >= bytes.len() || !bytes[end].is_ascii_alphanumeric();
+        if left_ok && right_ok {
+            return true;
+        }
+        search_from = start + 1;
+        while search_from < bytes.len() && !haystack.is_char_boundary(search_from) {
+            search_from += 1;
+        }
+    }
+    false
+}
+
+/// Filter scraped search results by lexical relevance to `query` and detect batch poisoning.
+/// Returns `(kept_results, rejected_count)`. When an entire batch appears poisoned (0 relevant
+/// results, or only 1 coincidental single-term match out of >= 5 raw results for a multi-term
+/// query), returns an empty `Vec` so the provider chain continues to fallback engines.
+pub(crate) fn filter_relevant_results(
+    query: &str,
+    items: Vec<SearchResult>,
+) -> (Vec<SearchResult>, usize) {
+    if items.is_empty() {
+        return (items, 0);
+    }
+    let facets = extract_relevance_facets(query);
+    if facets.is_empty() {
+        return (items, 0);
+    }
+    let mut flat_seen = std::collections::HashSet::new();
+    let flat_terms: Vec<&str> = facets
+        .iter()
+        .flatten()
+        .map(String::as_str)
+        .filter(|t| flat_seen.insert(*t))
+        .collect();
+    let has_ascii_facet = facets.iter().any(|f| f.iter().all(|t| t.is_ascii()));
+    let has_cjk_facet = facets.iter().any(|f| f.iter().any(|t| !t.is_ascii()));
+    let is_mixed_script = has_ascii_facet && has_cjk_facet;
+
+    let raw_count = items.len();
+    let mut scored: Vec<((usize, usize), SearchResult)> = Vec::new();
+    let mut best_facet_hits = 0usize;
+    let mut best_term_hits = 0usize;
+
+    for item in items {
+        let decoded_url = urldecode(&item.url);
+        let haystack = format!(
+            "{} {} {} {}",
+            item.title, item.snippet, item.url, decoded_url
+        )
+        .to_lowercase();
+        let facet_hits = facets
+            .iter()
+            .filter(|f| {
+                f.iter()
+                    .any(|t| haystack_matches_term(&haystack, t.as_str()))
+            })
+            .count();
+        let term_hits = flat_terms
+            .iter()
+            .filter(|&&t| haystack_matches_term(&haystack, t))
+            .count();
+        if facet_hits >= 1 {
+            best_facet_hits = best_facet_hits.max(facet_hits);
+            best_term_hits = best_term_hits.max(term_hits);
+            scored.push(((facet_hits, term_hits), item));
+        }
+    }
+
+    if scored.is_empty() {
+        return (Vec::new(), raw_count);
+    }
+
+    // Single coincidental 1-term hit inside a large (>= 5) otherwise completely unrelated batch
+    // on a multi-term query indicates SERP poisoning.
+    if raw_count >= 5 && scored.len() == 1 && flat_terms.len() >= 2 && best_term_hits == 1 {
+        return (Vec::new(), raw_count);
+    }
+
+    // Multi-concept SERP degradation: every returned page matches only a single facet
+    // (e.g. generic city pages when searching `"厦门 医院"` or `"厦门 三甲医院"`).
+    // Mixed-script queries (e.g. `"ESP32 数据手册"`) stay exempt so legitimate English
+    // official docs matching the ASCII entity facet are not dropped.
+    if !is_mixed_script && raw_count >= 3 && facets.len() >= 2 && best_facet_hits == 1 {
+        return (Vec::new(), raw_count);
+    }
+
+    // Unspaced compound CJK prefix-truncation: e.g. `"厦门三甲医院"` (5 bigrams) returning
+    // 5+ pages that only match the prefix bigram `"厦门"`.
+    if raw_count >= 5 && facets.len() == 1 && flat_terms.len() >= 4 && best_term_hits == 1 {
+        return (Vec::new(), raw_count);
+    }
+
+    // Stable-sort so multi-facet hits (and tie-broken higher term_hits) rank ahead of
+    // generic single-facet hits while preserving engine order on equal scores.
+    scored.sort_by_key(|a| (std::cmp::Reverse(a.0 .0), std::cmp::Reverse(a.0 .1)));
+
+    let kept: Vec<SearchResult> = scored.into_iter().map(|(_, item)| item).collect();
+    let rejected = raw_count.saturating_sub(kept.len());
+    (kept, rejected)
+}
+
+fn search_next_step(is_zh: bool, has_excerpt: bool) -> &'static str {
+    match (is_zh, has_excerpt) {
+        (true, true) => "已包含前排结果的网页摘录；如需查看其他链接或更多细节再调用 web_fetch(url, query=...)。",
+        (true, false) => "如需核实细节，请用 web_fetch(url, query=...) 打开最相关链接；若结果不足请直接向用户说明，不要重复相近搜索。",
+        (false, true) => "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details.",
+        (false, false) => "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions; if results are insufficient, inform the user instead of repeating similar searches.",
+    }
+}
+
 /// Normalize URL (strip utm_* & trailing slash), deduplicate, and demote login-wall domains.
 pub(crate) fn dedup_and_clean_results(results: Vec<SearchResult>) -> Vec<SearchResult> {
     let mut seen = std::collections::HashSet::new();
@@ -1321,9 +2086,12 @@ impl Tool for WebSearchTool {
             .map(|n| (n as usize).min(MAX_READ_TOP))
             .unwrap_or(DEFAULT_READ_TOP);
 
+        let started_at = Instant::now();
+        let is_zh = contains_cjk(&query);
         tracing::info!(query = %query, count = count, read_top = read_top, "Web search");
 
-        let cache_key = search_cache_key(&query, count, read_top);
+        let cfg = self.resolved_config();
+        let cache_key = search_cache_key_for(&cfg, &query, count, read_top);
         let cached = {
             let mut cache = SEARCH_CACHE.lock().await;
             cache.retain(|(_, ts, _, _)| ts.elapsed() < SEARCH_CACHE_TTL);
@@ -1332,18 +2100,36 @@ impl Tool for WebSearchTool {
                 .find(|(k, _, _, _)| k == &cache_key)
                 .map(|(_, _, eng, items)| (eng.clone(), items.clone()))
         };
+        let was_cached = cached.is_some();
 
         let deadline = Instant::now() + SEARCH_TOTAL_BUDGET;
-        let (engine, mut results) = if let Some((eng, items)) = cached {
-            (eng, items)
+        let (engine, mut results, rejected_count) = if let Some((eng, items)) = cached {
+            (eng, items, 0usize)
         } else {
-            let (eng, mut items) = match self.run_provider_chain(&query, count, deadline).await {
+            let (eng, mut items, rejected) = match self
+                .run_provider_chain(&cfg, &query, count, deadline)
+                .await
+            {
                 Ok(res) => res,
                 Err(err) => {
-                    return Ok(ToolOutput::error(format!(
-                        "Search failed across fallback engines for {:?}: {err}. This is a channel/network failure, NOT proof the information is missing. Retry once with shorter English keywords if needed, then report the gap honestly.",
-                        query
-                    )));
+                    tracing::warn!(
+                        query = %query,
+                        elapsed_ms = started_at.elapsed().as_millis() as u64,
+                        error = %err,
+                        "Web search failed across fallback engines"
+                    );
+                    let msg = if is_zh {
+                        format!(
+                            "联网搜索 {:?} 失败（{err}）。这是搜索引擎渠道或网络故障，并非信息不存在。请勿反复用相近关键词重试，直接诚实告知用户当前搜索渠道受限。",
+                            query
+                        )
+                    } else {
+                        format!(
+                            "Search failed across fallback engines for {:?}: {err}. This is a channel/network failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
+                            query
+                        )
+                    };
+                    return Ok(ToolOutput::error(msg));
                 }
             };
             items.truncate(count);
@@ -1397,16 +2183,31 @@ impl Tool for WebSearchTool {
                 }
                 cache.push((cache_key, Instant::now(), eng.clone(), items.clone()));
             }
-            (eng, items)
+            (eng, items, rejected)
         };
 
         if results.is_empty() {
+            tracing::warn!(
+                query = %query,
+                engine = %engine,
+                rejected_count,
+                elapsed_ms = started_at.elapsed().as_millis() as u64,
+                "Web search returned no usable results"
+            );
             // Loud failure: an empty list would read to the model as
             // "this information does not exist online".
-            return Ok(ToolOutput::error(format!(
-                "Search returned no usable results for {:?} across fallback engines. This is a channel/result failure, NOT proof the information is missing. Retry once with shorter English keywords, then report the gap honestly if it persists.",
-                query
-            )));
+            let msg = if is_zh {
+                format!(
+                    "联网搜索未获取到与 {:?} 相关的有效结果（搜索引擎渠道异常或被限流，并非信息不存在）。请勿反复用相近关键词重试，直接诚实告知用户当前搜索渠道受限。",
+                    query
+                )
+            } else {
+                format!(
+                    "Search returned no usable results for {:?} across fallback engines. This is a channel/result failure, NOT proof the information is missing. Do not repeat similar searches; report the search channel limitation honestly.",
+                    query
+                )
+            };
+            return Ok(ToolOutput::error(msg));
         }
 
         let has_excerpt = results.iter().take(count).any(|r| r.excerpt.is_some());
@@ -1430,11 +2231,17 @@ impl Tool for WebSearchTool {
             })
             .collect();
 
-        let next_step = if has_excerpt {
-            "Verified `excerpt` text from top result(s) is already included; call `web_fetch(url, query=...)` only if you need another link or more details."
-        } else {
-            "Open the most relevant URL(s) with `web_fetch(url, query=...)` to read the source before drawing conclusions."
-        };
+        tracing::info!(
+            query = %query,
+            engine = %engine,
+            count = json_results.len(),
+            rejected_count,
+            cached = was_cached,
+            elapsed_ms = started_at.elapsed().as_millis() as u64,
+            "Web search completed"
+        );
+
+        let next_step = search_next_step(is_zh, has_excerpt);
 
         Ok(ToolOutput::success(serde_json::json!({
             "query": query,
@@ -1746,5 +2553,373 @@ mod tests {
             canonical_result_url("https://Example.COM/Docs/CasePage/"),
             canonical_result_url("https://example.com/Docs/CasePage?utm_source=bing")
         );
+    }
+
+    #[test]
+    fn relevance_gate_rejects_poisoned_bing_serps_and_keeps_real_results() {
+        let poisoned_items = vec![
+            SearchResult {
+                title: "Instagram".into(),
+                url: "https://www.instagram.com/".into(),
+                snippet: "Create an account or log in to Instagram.".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "钉钉官网下载页面 - 钉钉，AI时代的工作方式".into(),
+                url: "https://www.dingtalk.com/download".into(),
+                snippet: "下载钉钉软件和APP。".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "如何评价曾经的奥比岛和现在的奥比岛？ - 知乎".into(),
+                url: "https://www.zhihu.com/question/62314556".into(),
+                snippet: "奥比岛的小岛民感觉都很热情友好".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "如何查看自己电脑的 IP 地址？ - 知乎".into(),
+                url: "https://www.zhihu.com/question/12345".into(),
+                snippet: "ipconfig 查看本地计算机的 IP 地址".into(),
+                published: None,
+                excerpt: None,
+            },
+        ];
+
+        let (kept, rejected) = filter_relevant_results(
+            "厦门 医院 名单 地址 门诊 精神科 心理科 2026",
+            poisoned_items,
+        );
+        assert!(
+            kept.is_empty(),
+            "poisoned batch must be rejected completely"
+        );
+        assert_eq!(rejected, 4);
+
+        let legitimate_zh = vec![
+            SearchResult {
+                title: "厦门市仙岳医院（厦门市精神卫生中心）官网".into(),
+                url: "https://www.xianyue.org/".into(),
+                snippet: "厦门市精神科、心理科专科医院门诊预约".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "Instagram".into(),
+                url: "https://www.instagram.com/".into(),
+                snippet: "Social media".into(),
+                published: None,
+                excerpt: None,
+            },
+        ];
+        let (kept_zh, rejected_zh) =
+            filter_relevant_results("厦门 精神科医院 地址 推荐", legitimate_zh);
+        assert_eq!(kept_zh.len(), 1);
+        assert_eq!(kept_zh[0].title, "厦门市仙岳医院（厦门市精神卫生中心）官网");
+        assert_eq!(rejected_zh, 1);
+
+        let poisoned_en = vec![
+            SearchResult {
+                title: "Outlook".into(),
+                url: "https://outlook.com/owa".into(),
+                snippet: "Free personal email and calendar from Microsoft".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "DSLR vs Mirrorless: Which Camera Is Right for You?".into(),
+                url: "https://digital-photography-school.com/dslr-vs-mirrorless".into(),
+                snippet: "Compare camera bodies and lenses".into(),
+                published: None,
+                excerpt: None,
+            },
+        ];
+        let (kept_en, _) = filter_relevant_results("rust programming language", poisoned_en);
+        assert!(kept_en.is_empty());
+
+        let legitimate_en = parse_rss_items(RSS_FIXTURE);
+        let (kept_rust, rejected_rust) =
+            filter_relevant_results("rust programming language", legitimate_en);
+        assert_eq!(kept_rust.len(), 2);
+        assert_eq!(rejected_rust, 0);
+    }
+
+    #[test]
+    fn next_step_follows_query_language() {
+        let zh = search_next_step(true, false);
+        assert!(contains_cjk(zh));
+        assert!(zh.contains("不要重复相近搜索"));
+
+        let en = search_next_step(false, false);
+        assert!(!contains_cjk(en));
+        assert!(en.contains("web_fetch"));
+    }
+
+    #[tokio::test]
+    async fn shared_config_fingerprint_hides_secrets_and_disabled_rejects() {
+        let cfg = neomind_storage::WebSearchConfig {
+            provider: "bocha".to_string(),
+            searxng_url: Some("http://127.0.0.1:8080".to_string()),
+            bocha_api_key: Some("sk-bocha-super-secret".to_string()),
+            tavily_api_key: Some("tvly-super-secret".to_string()),
+            brave_api_key: None,
+        };
+        let fp = active_provider_fingerprint_for(&cfg);
+        assert!(fp.contains("p=bocha"));
+        assert!(!fp.contains("sk-bocha-super-secret"));
+        assert!(!fp.contains("tvly-super-secret"));
+
+        let shared = Arc::new(RwLock::new(neomind_storage::WebSearchConfig {
+            provider: "disabled".to_string(),
+            ..Default::default()
+        }));
+        let tool = WebSearchTool::with_shared_config(shared);
+        let out = tool
+            .execute(serde_json::json!({ "query": "test" }))
+            .await
+            .unwrap();
+        assert!(!out.success);
+        assert!(out
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("disabled"));
+    }
+
+    #[test]
+    fn validate_searxng_url_blocks_imds_link_local_and_injection() {
+        for bad in [
+            "http://169.254.169.254/latest/meta-data/#",
+            "http://169.254.169.254/",
+            "http://[fe80::1]:8080/",
+            "http://[fd00:ec2::254]/latest/meta-data",
+            "http://100.100.100.200/latest/meta-data",
+            "http://[::169.254.169.254]/",
+            "http://0.0.0.0:8080",
+            "http://0.1.2.3:8080",
+            "http://metadata.google.internal/computeMetadata/v1/",
+            "http://metadata.tencentyun.com/latest/meta-data/",
+            "http://user:pass@127.0.0.1:8080",
+            "http://127.0.0.1:8080/search#frag",
+            "http://127.0.0.1:8080/search?q=override",
+            "file:///etc/passwd",
+        ] {
+            assert!(
+                validate_searxng_url(bad).is_err(),
+                "expected validate_searxng_url to reject {bad}"
+            );
+        }
+
+        for good in [
+            "http://127.0.0.1:8080",
+            "http://192.168.1.50:8888/searx",
+            "https://search.internal.example/search",
+        ] {
+            assert!(
+                validate_searxng_url(good).is_ok(),
+                "expected validate_searxng_url to allow {good}"
+            );
+        }
+    }
+
+    #[test]
+    fn short_ascii_relevance_terms_enforce_word_boundaries() {
+        let items = vec![
+            SearchResult {
+                title: "Free personal email & calendar".into(),
+                url: "https://outlook.live.com/mail".into(),
+                snippet: "Main domain portal".into(),
+                published: None,
+                excerpt: None,
+            },
+            SearchResult {
+                title: "OpenAI announces new AI model".into(),
+                url: "https://example.org/ai-update".into(),
+                snippet: "Latest artificial intelligence news".into(),
+                published: None,
+                excerpt: None,
+            },
+        ];
+        let (kept, rejected) = filter_relevant_results("AI news", items);
+        assert_eq!(rejected, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].url, "https://example.org/ai-update");
+    }
+
+    #[test]
+    fn multi_facet_and_compound_degradation_rejected_and_multi_facet_ranked_first() {
+        let mk = |title: &str, url: &str, snippet: &str| SearchResult {
+            title: title.into(),
+            url: url.into(),
+            snippet: snippet.into(),
+            published: None,
+            excerpt: None,
+        };
+
+        // 1. Bing-CN returning only generic city pages for spaced multi-facet queries.
+        let generic_city_3 = vec![
+            mk(
+                "厦门市_百度百科",
+                "https://baike.baidu.com/xiamen",
+                "福建省副省级城市",
+            ),
+            mk(
+                "厦门市人民政府门户网站",
+                "https://www.xm.gov.cn/",
+                "厦门政务服务",
+            ),
+            mk(
+                "2025厦门旅游全攻略",
+                "https://travel.example.com/xm",
+                "鼓浪屿美食景点",
+            ),
+        ];
+        let (kept_1, rej_1) = filter_relevant_results("厦门 医院", generic_city_3.clone());
+        assert!(kept_1.is_empty());
+        assert_eq!(rej_1, 3);
+
+        let (kept_2, rej_2) = filter_relevant_results("厦门 三甲医院", generic_city_3);
+        assert!(kept_2.is_empty());
+        assert_eq!(rej_2, 3);
+
+        // 2. Unspaced compound CJK prefix truncation (>= 5 pages matching only prefix bigram).
+        let generic_city_5 = vec![
+            mk("厦门市_百度百科", "https://baike.baidu.com/xiamen", "简介"),
+            mk("厦门市人民政府", "https://www.xm.gov.cn/", "门户"),
+            mk("厦门旅游攻略", "https://a.example.com", "景点"),
+            mk("厦门天气预报", "https://b.example.com", "气温"),
+            mk("厦门地铁线路", "https://c.example.com", "交通"),
+        ];
+        let (kept_cmp, rej_cmp) = filter_relevant_results("厦门三甲医院", generic_city_5);
+        assert!(kept_cmp.is_empty());
+        assert_eq!(rej_cmp, 5);
+
+        // 3. Single-facet 3-char CJK query stays allowed when partially matching.
+        let city_pages = vec![
+            mk("厦门简介", "https://example.com/1", "福建厦门概况"),
+            mk("鼓浪屿介绍", "https://example.com/2", "景区"),
+            mk("厦门历史", "https://example.com/3", "历史沿革"),
+        ];
+        let (kept_3c, rej_3c) = filter_relevant_results("厦门市", city_pages);
+        assert_eq!(kept_3c.len(), 2);
+        assert_eq!(rej_3c, 1);
+
+        // 4. Multi-facet results sort ahead of single-facet results.
+        let mixed_wiki = vec![
+            mk(
+                "厦门市",
+                "https://zh.wikipedia.org/wiki/厦门市",
+                "中国副省级城市",
+            ),
+            mk(
+                "厦门弘爱医院",
+                "https://zh.wikipedia.org/wiki/厦门弘爱医院",
+                "位于厦门的三级甲等综合医院",
+            ),
+            mk(
+                "厦门长庚医院",
+                "https://zh.wikipedia.org/wiki/厦门长庚医院",
+                "厦门市海沧区三甲综合医院",
+            ),
+        ];
+        let (ranked, rej_rank) = filter_relevant_results("厦门 三甲医院", mixed_wiki);
+        assert_eq!(rej_rank, 0);
+        assert_eq!(ranked.len(), 3);
+        assert_eq!(ranked[0].title, "厦门长庚医院");
+        assert_eq!(ranked[1].title, "厦门弘爱医院");
+        assert_eq!(ranked[2].title, "厦门市");
+
+        // 5. Wikipedia query normalization strips CJK boilerplate & CJK bare years, preserves ASCII years.
+        assert_eq!(
+            wikipedia_search_query("厦门 三甲医院 名单 2026"),
+            "厦门 三甲医院"
+        );
+        assert_eq!(
+            wikipedia_search_query("Rust 2024 edition"),
+            "Rust 2024 edition"
+        );
+        assert_eq!(
+            wikipedia_search_query("厦门 三甲医院 名单 2023"),
+            "厦门 三甲医院"
+        );
+        assert_eq!(
+            wikipedia_search_query("厦门 三甲医院 名单 2027"),
+            "厦门 三甲医院"
+        );
+        assert!(extract_relevance_terms("厦门 三甲医院").contains(&"医院".to_string()));
+
+        // Year 2023/2027 consistency in facets.
+        let f23 = extract_relevance_facets("厦门 三甲医院 2023");
+        let f27 = extract_relevance_facets("厦门 三甲医院 2027");
+        assert_eq!(f23, f27);
+        assert_eq!(f23.len(), 2);
+
+        // Dotted abbreviations match both "u.s." and "us" without corrupting domains like www.u.s.gov.
+        let us_items = vec![
+            mk(
+                "U.S. Economy Grows in Q4",
+                "https://example.com/1",
+                "Latest economic report",
+            ),
+            mk(
+                "Federal Portal",
+                "https://www.u.s.gov/home",
+                "Unrelated government links",
+            ),
+            mk(
+                "Eurozone Outlook",
+                "https://example.com/3",
+                "European market summary",
+            ),
+        ];
+        let (kept_us, rej_us) = filter_relevant_results("U.S. economy", us_items);
+        assert_eq!(kept_us.len(), 1);
+        assert_eq!(kept_us[0].title, "U.S. Economy Grows in Q4");
+        assert_eq!(rej_us, 2);
+        assert!(extract_relevance_facets("www.u.s.gov")
+            .iter()
+            .flatten()
+            .all(|t| t != "us" && t != "u.s."));
+
+        // Mixed-script queries ("ESP32 数据手册", "Rust 官网") do not drop legitimate English official pages.
+        let mixed_docs = vec![
+            mk(
+                "ESP32 Series Datasheet",
+                "https://espressif.com/esp32.pdf",
+                "Technical reference",
+            ),
+            mk(
+                "ESP32 Technical Manual",
+                "https://espressif.com/trm",
+                "Hardware architecture",
+            ),
+            mk(
+                "Espressif ESP32 Documentation",
+                "https://docs.espressif.com",
+                "Official SDK",
+            ),
+        ];
+        let (kept_esp, _) = filter_relevant_results("ESP32 数据手册", mixed_docs);
+        assert_eq!(kept_esp.len(), 3);
+
+        // "在线 翻译" keeps "在线" intact; "上海 上海市" allows "上海" to hit both facets.
+        assert_eq!(
+            extract_relevance_facets("在线 翻译"),
+            vec![vec!["在线".to_string()], vec!["翻译".to_string()]]
+        );
+        let sh_items = vec![
+            mk("上海天气与交通", "https://example.com/sh1", "上海城市服务"),
+            mk("上海简介", "https://example.com/sh2", "上海旅游指南"),
+            mk(
+                "上海市政府门户",
+                "https://example.com/sh3",
+                "上海市政务公开",
+            ),
+        ];
+        let (kept_sh, rej_sh) = filter_relevant_results("上海 上海市", sh_items);
+        assert_eq!(rej_sh, 0);
+        assert_eq!(kept_sh[0].title, "上海市政府门户");
     }
 }

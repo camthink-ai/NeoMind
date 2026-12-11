@@ -279,6 +279,9 @@ pub struct ServerState {
     /// single-flight lock, task status and the release-check cache.
     pub upgrade: Arc<crate::upgrade::service::UpgradeState>,
 
+    /// Shared live web search provider configuration (hot-updated via `/api/settings/web-search`).
+    pub web_search_config: Arc<std::sync::RwLock<neomind_storage::WebSearchConfig>>,
+
     /// Process-wide graceful shutdown token. Cancelled as soon as SIGTERM,
     /// SIGINT, or the test exit deadline triggers so WS/SSE streams, schedulers,
     /// watchdogs, IM router, and the TLS proxy terminate promptly.
@@ -829,13 +832,14 @@ impl ServerState {
         let telemetry_for_bg = time_series_storage.clone();
         let telemetry_path = neomind_core::paths::store_path("telemetry.redb");
         tokio::spawn(async move {
+            let open_path = telemetry_path.clone();
             let t = tokio::task::spawn_blocking(move || {
                 let start = std::time::Instant::now();
-                match TimeSeriesStorage::open(&telemetry_path) {
+                match TimeSeriesStorage::open(&open_path) {
                     Ok(s) => {
                         tracing::info!(
                             "Time series storage initialized at {:?} in {:.1}s",
-                            telemetry_path,
+                            open_path,
                             start.elapsed().as_secs_f64()
                         );
                         Some(s)
@@ -845,7 +849,7 @@ impl ServerState {
                             category = "storage",
                             error = %e,
                             "Failed to open telemetry storage at {:?}, keeping in-memory",
-                            telemetry_path
+                            open_path
                         );
                         None
                     }
@@ -873,15 +877,17 @@ impl ServerState {
                     }
                 }
 
-                match telemetry_for_bg.swap_store_with_drain(inner).await {
+                let swapped = match telemetry_for_bg.swap_store_with_drain(inner.clone()).await {
                     Ok(migrated) if migrated > 0 => {
                         tracing::info!(
                             migrated_points = migrated,
                             "Persistent telemetry storage swapped in (drained placeholder)"
                         );
+                        true
                     }
                     Ok(_) => {
                         tracing::info!("Persistent telemetry storage swapped in");
+                        true
                     }
                     Err(e) => {
                         tracing::error!(
@@ -890,6 +896,41 @@ impl ServerState {
                             "Drain into persistent telemetry failed — swapping anyway; data written before the swap is lost"
                         );
                         telemetry_for_bg.finalize_memory();
+                        false
+                    }
+                };
+
+                let compact_on_startup = std::env::var("NEOMIND_COMPACT_TELEMETRY_ON_STARTUP")
+                    .ok()
+                    .map(|v| {
+                        let t = v.trim().to_ascii_lowercase();
+                        matches!(t.as_str(), "1" | "true" | "yes")
+                    })
+                    .unwrap_or(false);
+                if swapped && compact_on_startup {
+                    let before_bytes = std::fs::metadata(&telemetry_path)
+                        .map(|m| m.len())
+                        .unwrap_or(0);
+                    match inner.compact().await {
+                        Ok(compacted) => {
+                            let after_bytes = std::fs::metadata(&telemetry_path)
+                                .map(|m| m.len())
+                                .unwrap_or(0);
+                            tracing::info!(
+                                category = "storage",
+                                compacted,
+                                before_bytes,
+                                after_bytes,
+                                "Startup telemetry redb compaction finished"
+                            );
+                        }
+                        Err(e) => {
+                            tracing::warn!(
+                                category = "storage",
+                                error = %e,
+                                "Startup telemetry redb compaction failed"
+                            );
+                        }
                     }
                 }
             } else {
@@ -1370,6 +1411,14 @@ impl ServerState {
             );
         }
 
+        let web_search_config = {
+            let cfg = neomind_storage::SettingsStore::open(data_dir.join("settings.redb"))
+                .ok()
+                .and_then(|s| s.load_web_search_config().ok().flatten())
+                .unwrap_or_else(neomind_storage::WebSearchConfig::from_env_or_default);
+            Arc::new(std::sync::RwLock::new(cfg))
+        };
+
         Self {
             core,
             devices,
@@ -1421,6 +1470,7 @@ impl ServerState {
             internal_proxy_secret: Arc::new(generate_internal_proxy_secret()),
             im_router: Arc::new(tokio::sync::RwLock::new(None)),
             upgrade: Arc::new(crate::upgrade::service::UpgradeState::new()),
+            web_search_config,
             shutdown_token: tokio_util::sync::CancellationToken::new(),
         }
     }
@@ -1691,6 +1741,9 @@ impl ServerState {
             internal_proxy_secret: Arc::new(generate_internal_proxy_secret()),
             im_router: Arc::new(tokio::sync::RwLock::new(None)),
             upgrade: Arc::new(crate::upgrade::service::UpgradeState::new()),
+            web_search_config: Arc::new(std::sync::RwLock::new(
+                neomind_storage::WebSearchConfig::default(),
+            )),
             shutdown_token: tokio_util::sync::CancellationToken::new(),
         }
     }
@@ -2276,8 +2329,12 @@ impl ServerState {
             }
         }
 
-        // Web search tool — keyless structured search (Bing RSS channel)
-        registry.register(Arc::new(neomind_agent::toolkit::WebSearchTool::new()));
+        // Web search tool — configured provider or keyless fallback
+        registry.register(Arc::new(
+            neomind_agent::toolkit::WebSearchTool::with_shared_config(
+                self.web_search_config.clone(),
+            ),
+        ));
         // Web fetch tool — retrieves URL content
         registry.register(Arc::new(neomind_agent::toolkit::WebFetchTool::new()));
         // File read tool — line-numbered reads + freshness snapshots
@@ -2381,7 +2438,11 @@ impl ServerState {
         // Re-register stateful chat tools (query_conclusion / run_now /
         // device_command) — previously dropped on extension refresh.
         // Re-register web/file tools
-        registry.register(Arc::new(neomind_agent::toolkit::WebSearchTool::new()));
+        registry.register(Arc::new(
+            neomind_agent::toolkit::WebSearchTool::with_shared_config(
+                self.web_search_config.clone(),
+            ),
+        ));
         registry.register(Arc::new(neomind_agent::toolkit::WebFetchTool::new()));
         registry.register(Arc::new(neomind_agent::toolkit::FileReadTool::new(
             self.data_dir.clone(),

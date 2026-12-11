@@ -84,7 +84,7 @@ pub use messages::{MessageStore, StoredMessage};
 
 pub use settings::{
     AgentDefaults, DeviceDefaults, ExternalBroker, LlmBackendType, LlmSettings, MqttSettings,
-    SecurityLevel, SettingsStore, DEFAULT_GLOBAL_TIMEZONE,
+    SecurityLevel, SettingsStore, WebSearchConfig, DEFAULT_GLOBAL_TIMEZONE,
 };
 
 pub use llm_backends::{

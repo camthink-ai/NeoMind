@@ -403,6 +403,11 @@ impl ExtensionRuntime {
         self.contains(id).await
     }
 
+    /// Pre-mark all isolated extensions as intentionally stopping at server shutdown start.
+    pub async fn mark_all_stopping(&self) {
+        self.isolated_manager.mark_all_stopping().await;
+    }
+
     /// Stop all extensions and clear proxy registrations.
     pub async fn stop_all(&self) {
         let proxy_ids: Vec<String> = self

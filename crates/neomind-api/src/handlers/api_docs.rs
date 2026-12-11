@@ -1981,6 +1981,21 @@ pub static ROUTES: &[RouteDoc] = &[
     },
     RouteDoc {
         method: "GET",
+        path: "/api/settings/web-search",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "PUT",
+        path: "/api/settings/web-search",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "POST",
+        path: "/api/settings/web-search/test",
+        auth: "jwt-only",
+    },
+    RouteDoc {
+        method: "GET",
         path: "/api/system/upgrade/check",
         auth: "jwt-only",
     },

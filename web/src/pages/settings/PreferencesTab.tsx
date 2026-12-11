@@ -6,6 +6,7 @@ import { logError } from "@/lib/errors"
 import { SettingsRow, settingsSectionTitle, settingsGroup, settingsFooter } from "./SettingsRow"
 import { MemorySettingsSection } from "./MemorySettingsSection"
 import { AutoOnboardSettings } from "./AutoOnboardSettings"
+import { WebSearchSettingsSection } from "./WebSearchSettingsSection"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import {
@@ -303,6 +304,9 @@ export function PreferencesTab() {
 
       {/* Backup schedule */}
       <BackupSettingsSection />
+
+      {/* Web Search provider */}
+      <WebSearchSettingsSection />
 
       {/* Extension marketplace source */}
       <MarketSourceSection />
@@ -886,6 +890,7 @@ function BackupSettingsSection() {
     enabled: boolean
     interval_secs: number
     keep: number
+    include_telemetry?: boolean
   } | null>(null)
   const [loading, setLoading] = useState(true)
   const [backing, setBacking] = useState(false)
@@ -1008,6 +1013,16 @@ function BackupSettingsSection() {
               ))}
             </SelectContent>
           </Select>
+        </SettingsRow>
+        <SettingsRow
+          inlineControl
+          label={t("settings:backupIncludeTelemetry")}
+          description={t("settings:backupIncludeTelemetryDesc")}
+        >
+          <Switch
+            checked={Boolean(config.include_telemetry)}
+            onCheckedChange={(v) => saveConfig({ include_telemetry: v })}
+          />
         </SettingsRow>
         <div className={cn(settingsFooter, "flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between")}>
           <span className="text-sm text-muted-foreground">
