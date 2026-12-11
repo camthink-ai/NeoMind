@@ -602,7 +602,10 @@ mod tests {
 
         // Newly synced models from the 2026-12-11 pruned registry snapshot
         assert_eq!(lookup_max_input_tokens("qwen3.6-plus"), Some(991_808));
-        assert_eq!(lookup_max_input_tokens("minimax-m3.1-flash"), Some(1_000_000));
+        assert_eq!(
+            lookup_max_input_tokens("minimax-m3.1-flash"),
+            Some(1_000_000)
+        );
         assert_eq!(lookup_max_input_tokens("grok-4.6-latest"), Some(500_000));
         assert_eq!(lookup_max_input_tokens("kimi-k3.1-pro"), Some(1_048_576));
 

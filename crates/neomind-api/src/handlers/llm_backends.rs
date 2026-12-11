@@ -2211,12 +2211,13 @@ mod cloud_context_tests {
 
     #[tokio::test]
     async fn lookup_model_capabilities_handler_returns_registry_specs_and_rejects_empty() {
-        let axum::Json(ok_resp) = lookup_model_capabilities_handler(Query(ModelCapabilitiesQuery {
-            model: "qwen3.5-plus".to_string(),
-            backend_type: Some("openai".to_string()),
-        }))
-        .await
-        .expect("handler succeeds");
+        let axum::Json(ok_resp) =
+            lookup_model_capabilities_handler(Query(ModelCapabilitiesQuery {
+                model: "qwen3.5-plus".to_string(),
+                backend_type: Some("openai".to_string()),
+            }))
+            .await
+            .expect("handler succeeds");
 
         let data = ok_resp.data.expect("response data");
         assert_eq!(data["model"], "qwen3.5-plus");

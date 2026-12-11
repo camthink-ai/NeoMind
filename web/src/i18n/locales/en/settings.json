@@ -375,6 +375,8 @@
     "chatsSummary": "{{chats}} chats · {{active}} active",
     "noChatsYet": "No bound chats yet",
     "noActiveSessionYet": "Authorized · no active session yet",
+    "adminOnlyTitle": "Administrator Access Required",
+    "adminOnlyDesc": "Only administrators can view and configure IM bridges.",
     "refresh": "Refresh"
   },
   "connections": {

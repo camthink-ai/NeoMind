@@ -353,6 +353,10 @@ export function SettingsNav({
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        // Don't steal focus from a nested dialog layered above Settings.
+        if (document.querySelector('[role="alertdialog"], [role="dialog"]:not([data-settings-dialog]):not(.hidden)')) {
+          return
+        }
         e.preventDefault()
         searchInputRef.current?.focus()
       }

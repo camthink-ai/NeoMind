@@ -2711,9 +2711,8 @@ python3 /Users/shenmingming/Library/Application Support/com.neomind.neomind/data
             "pseudo-execution reply pasting Python + '执行后我会查看...' must be caught"
         );
 
-        let tutorial_1 = format!(
-            "以下是 Python 示例：\n\n```python\n{padding}```\n\n你可以按需修改参数。"
-        );
+        let tutorial_1 =
+            format!("以下是 Python 示例：\n\n```python\n{padding}```\n\n你可以按需修改参数。");
         assert!(!is_narration_without_action(&tutorial_1));
 
         let tutorial_2 = format!(

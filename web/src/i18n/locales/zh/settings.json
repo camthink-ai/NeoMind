@@ -375,6 +375,8 @@
     "chatsSummary": "{{chats}} 个绑定 · {{active}} 个活跃",
     "noChatsYet": "暂无绑定会话",
     "noActiveSessionYet": "已授权 · 暂无活跃会话",
+    "adminOnlyTitle": "需要管理员权限",
+    "adminOnlyDesc": "仅管理员可查看和配置 IM 桥接。",
     "refresh": "刷新"
   },
   "connections": {

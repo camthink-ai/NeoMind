@@ -284,7 +284,9 @@ describe('translation keys referenced from source', () => {
     // MemoryPanel, MemorySettingsSection, AboutTab, MobileNav, ToolsPanel,
     // RulesList, data-explorer, and devices — ratchet down.
     // 223 -> 213 (1.4.9 IM Sessions consolidation): removed ImSessionsTab.tsx.
-    const FROZEN = 213
+    // 213 -> 211 (1.4.9 release review): settings:im.adminOnlyTitle/Desc added
+    // to both locales — ratchet down.
+    const FROZEN = 211
     const soft = [...referenced.values()].filter(
       (r) => r.bare.length === 0 && resolve(bundleOf('en', r.ns) ?? {}, r.key) === undefined,
     )

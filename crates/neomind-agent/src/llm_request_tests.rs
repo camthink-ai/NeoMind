@@ -2753,7 +2753,9 @@ async fn rknn3_react_followup_is_strictly_append_only_while_standard_llamacpp_ke
             .await;
         iface.set_tool_definitions(vec![tool("cli")]).await;
         iface
-            .set_task_state_prompt(Some("## Active Task State\n- Goal: list devices".to_string()))
+            .set_task_state_prompt(Some(
+                "## Active Task State\n- Goal: list devices".to_string(),
+            ))
             .await;
         (iface, requests)
     };

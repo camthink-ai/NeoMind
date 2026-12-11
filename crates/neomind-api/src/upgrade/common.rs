@@ -932,8 +932,11 @@ fn prune_old_backups(
     }
 }
 
-/// Pure-Rust atomic file install (`temp sibling` -> `chmod 0755` -> `rename`),
-/// avoiding external GNU `install`/`cp` flags on minimal BusyBox rootfs.
+/// Pure-Rust atomic file install (`temp sibling` -> `chmod 0755` -> `fsync`
+/// -> `rename` -> `fsync(parent)`), avoiding external GNU `install`/`cp` flags
+/// on minimal BusyBox rootfs. The fsyncs make the swap durable before the old
+/// server is signalled, so a power cut on eMMC/flash devices cannot leave an
+/// empty binary (and an empty backup) behind.
 pub fn copy_file_atomic(src: &Path, dst: &Path, mode: u32) -> Result<()> {
     let parent = dst
         .parent()
@@ -961,10 +964,20 @@ pub fn copy_file_atomic(src: &Path, dst: &Path, mode: u32) -> Result<()> {
     }
     #[cfg(not(unix))]
     let _ = mode;
+    if let Err(e) = std::fs::File::open(&tmp).and_then(|f| f.sync_all()) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e).with_context(|| format!("failed to fsync {}", tmp.display()));
+    }
     if let Err(e) = std::fs::rename(&tmp, dst) {
         let _ = std::fs::remove_file(&tmp);
         return Err(e)
             .with_context(|| format!("failed to rename {} -> {}", tmp.display(), dst.display()));
+    }
+    // Persist the directory entry for the rename. Best-effort: some
+    // filesystems reject fsync on directories, and the data is already synced.
+    #[cfg(unix)]
+    if let Ok(dir) = std::fs::File::open(parent) {
+        let _ = dir.sync_all();
     }
     Ok(())
 }

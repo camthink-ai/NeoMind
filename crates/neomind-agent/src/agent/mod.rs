@@ -723,7 +723,12 @@ impl Agent {
                             "LlamaCppRuntime capabilities resolved from /props"
                         );
                         runtime = runtime
-                            .with_capabilities_override(multimodal, thinking, d.supports_tools, max_ctx)
+                            .with_capabilities_override(
+                                multimodal,
+                                thinking,
+                                d.supports_tools,
+                                max_ctx,
+                            )
                             .with_rknn3(d.is_rknn3);
                     }
                     (None, Some(caps)) => {

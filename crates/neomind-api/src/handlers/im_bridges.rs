@@ -476,27 +476,29 @@ pub async fn list_sessions_handler(
     let router = read_router(&state).await?;
 
     let prefix = format!("{}:", platform.as_str());
-    let mut rows: Vec<(String, neomind_messages::im_bridge::session_store::ImSessionRecord)> =
-        router
-            .store()
-            .list_sessions()?
-            .into_iter()
-            .filter_map(|(composite, rec)| {
-                // Keep only this platform's sessions (composite key = `<platform>:<chat_id>`).
-                if !composite.starts_with(&prefix) {
-                    return None;
-                }
-                // strip the `<platform>:` prefix to recover the bare chat_id.
-                // split_once on the first colon preserves any colons inside the
-                // chat_id itself (chat ids are platform-defined and may contain ':').
-                let chat_id = composite
-                    .split_once(':')
-                    .map(|x| x.1)
-                    .unwrap_or("")
-                    .to_string();
-                Some((chat_id, rec))
-            })
-            .collect();
+    let mut rows: Vec<(
+        String,
+        neomind_messages::im_bridge::session_store::ImSessionRecord,
+    )> = router
+        .store()
+        .list_sessions()?
+        .into_iter()
+        .filter_map(|(composite, rec)| {
+            // Keep only this platform's sessions (composite key = `<platform>:<chat_id>`).
+            if !composite.starts_with(&prefix) {
+                return None;
+            }
+            // strip the `<platform>:` prefix to recover the bare chat_id.
+            // split_once on the first colon preserves any colons inside the
+            // chat_id itself (chat ids are platform-defined and may contain ':').
+            let chat_id = composite
+                .split_once(':')
+                .map(|x| x.1)
+                .unwrap_or("")
+                .to_string();
+            Some((chat_id, rec))
+        })
+        .collect();
 
     // Sort most recently active chats first (deterministic chat_id tie-break).
     rows.sort_by(|(a_id, a_rec), (b_id, b_rec)| {

@@ -961,9 +961,9 @@ fn restart_standalone_server(
                 rolled_pid
             );
             let _ = rolled_back.try_wait();
-            return Err(anyhow!(
+            Err(anyhow!(
                 "upgraded binary exited immediately ({status}) — rolled back to previous version"
-            ));
+            ))
         }
         Ok(None) => Ok(()),
         Err(e) => {

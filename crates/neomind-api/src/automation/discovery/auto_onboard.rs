@@ -132,7 +132,9 @@ impl Default for AutoOnboardConfig {
         Self {
             enabled: defaults.auto_onboard_enabled,
             max_samples: defaults.auto_onboard_max_samples.clamp(1, 100),
-            draft_retention_secs: defaults.auto_onboard_draft_retention_secs.clamp(3600, 604800),
+            draft_retention_secs: defaults
+                .auto_onboard_draft_retention_secs
+                .clamp(3600, 604800),
         }
     }
 }

@@ -1310,16 +1310,13 @@ fn cloud_runtime_max_context_length_precedence() {
     use neomind_core::llm::backend::LlmRuntime;
 
     // 1. Registry lookup beats broad provider default (Custom/Qwen/MiniMax)
-    let qwen_rt = CloudRuntime::new(
-        CloudConfig::qwen("sk-test").with_model("qwen3.5-plus"),
-    )
-    .expect("qwen runtime builds");
+    let qwen_rt = CloudRuntime::new(CloudConfig::qwen("sk-test").with_model("qwen3.5-plus"))
+        .expect("qwen runtime builds");
     assert_eq!(qwen_rt.max_context_length(), 991_808);
 
     // 2. capabilities_override beats registry lookup & provider table
     let caps_rt = CloudRuntime::new(
-        CloudConfig::custom("sk-test", "http://localhost:8080/v1")
-            .with_model("gpt-4o"),
+        CloudConfig::custom("sk-test", "http://localhost:8080/v1").with_model("gpt-4o"),
     )
     .expect("custom runtime builds")
     .with_capabilities_override(true, false, true, 65_536);
@@ -1337,11 +1334,9 @@ fn cloud_runtime_max_context_length_precedence() {
     assert_eq!(cfg_rt.capabilities().max_context, Some(262_144));
 
     // 4. capabilities_override with max_context == 0 still resolves via registry
-    let zero_caps_rt = CloudRuntime::new(
-        CloudConfig::qwen("sk-test").with_model("qwen3.5-plus"),
-    )
-    .expect("qwen zero-caps runtime builds")
-    .with_capabilities_override(true, false, true, 0);
+    let zero_caps_rt = CloudRuntime::new(CloudConfig::qwen("sk-test").with_model("qwen3.5-plus"))
+        .expect("qwen zero-caps runtime builds")
+        .with_capabilities_override(true, false, true, 0);
     assert_eq!(zero_caps_rt.max_context_length(), 991_808);
     assert_eq!(zero_caps_rt.capabilities().max_context, Some(991_808));
 }

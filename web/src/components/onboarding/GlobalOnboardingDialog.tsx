@@ -1,10 +1,18 @@
+import { useEffect } from "react"
 import { useStore } from "@/store"
 import { notifyOnboardingChanged, useOnboarding } from "@/hooks/useOnboarding"
 import { OnboardingDialog } from "@/components/onboarding/OnboardingDialog"
 
 function GlobalOnboardingDialogContent() {
   const closeOnboarding = useStore((s) => s.closeOnboarding)
-  const { status, dismiss } = useOnboarding()
+  const { status, loading, dismiss } = useOnboarding()
+
+  // If the status fetch failed (offline remote instance, network blip),
+  // OnboardingDialog renders nothing. Reset the open flag so the dialog isn't
+  // stuck "open but invisible" and the next "Open Guide" click works again.
+  useEffect(() => {
+    if (!loading && !status) closeOnboarding()
+  }, [loading, status, closeOnboarding])
 
   return (
     <OnboardingDialog

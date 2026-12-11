@@ -2041,11 +2041,7 @@ impl LlmInterface {
         }
     }
 
-    fn pinned_timestamp_ttl_secs(
-        backend_id: Option<&str>,
-        is_rknn3: bool,
-        max_ctx: usize,
-    ) -> i64 {
+    fn pinned_timestamp_ttl_secs(backend_id: Option<&str>, is_rknn3: bool, max_ctx: usize) -> i64 {
         if let Ok(raw) = std::env::var("NEOMIND_PINNED_TIMESTAMP_TTL_SECS") {
             if let Ok(v) = raw.trim().parse::<i64>() {
                 if v > 0 {
@@ -2053,7 +2049,11 @@ impl LlmInterface {
                 }
             }
         }
-        if is_rknn3 || (backend_id == Some("llamacpp") && max_ctx >= 65_536) {
+        // Only RKNN3 gets the long TTL: its prefix-sensitive KV reuse is what
+        // pays for it. Plain llama.cpp stays at 15 min so `## Current time`
+        // (and relative-time requests like "after 18:00") stays accurate.
+        let _ = (backend_id, max_ctx);
+        if is_rknn3 {
             3600
         } else {
             900
@@ -2061,7 +2061,7 @@ impl LlmInterface {
     }
 
     /// Pin the current UTC timestamp with a session-sticky TTL (`900s` default,
-    /// `3600s` for RKNN3 / 64K+ local backends) so consecutive turns and multi-round
+    /// `3600s` for RKNN3 backends) so consecutive turns and multi-round
     /// ReAct calls emit a byte-identical `## Current time` tail and preserve KV-prefix
     /// cache across multi-minute pauses.
     pub async fn pin_turn_timestamp(&self) {
@@ -4251,7 +4251,11 @@ impl LlmInterface {
             crate::agent::tokenizer::estimate_prompt_tokens_with_image_cost_and_replay(
                 &selected_history,
                 &system_prompt,
-                if drop_trailing_user { "" } else { &user_message },
+                if drop_trailing_user {
+                    ""
+                } else {
+                    &user_message
+                },
                 // Price images by the backend's REAL window: on an 8–16K
                 // model a 1024/image estimate under-counts 2K-token vision
                 // payloads 2×, exactly where two images eat a quarter of a
@@ -6111,7 +6115,7 @@ mod tests {
     }
 
     #[test]
-    fn pinned_timestamp_ttl_extends_for_rknn3_and_64k_local() {
+    fn pinned_timestamp_ttl_extends_for_rknn3_only() {
         assert_eq!(
             LlmInterface::pinned_timestamp_ttl_secs(Some("openai"), false, 128_000),
             900
@@ -6130,7 +6134,11 @@ mod tests {
         );
         assert_eq!(
             LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), false, 65_536),
-            3600
+            900
+        );
+        assert_eq!(
+            LlmInterface::pinned_timestamp_ttl_secs(Some("llamacpp"), false, 131_072),
+            900
         );
     }
 
