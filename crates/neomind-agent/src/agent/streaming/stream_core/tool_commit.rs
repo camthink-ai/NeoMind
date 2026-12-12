@@ -1,0 +1,1030 @@
+use super::super::thinking::cleanup_thinking_content;
+use crate::agent::tool_parser::remove_tool_calls_from_response;
+use crate::agent::types::{AgentEvent, AgentMessage, ToolCall};
+use futures::Stream;
+use neomind_llm_loop::result_sanitizer::sanitize_tool_result_for_prompt;
+use std::pin::Pin;
+
+use super::loop_guards::{
+    extract_last_device_image_url, failing_or_similar_shell_streak, image_failure_progress,
+    is_bulk_shell_list_command, shell_loop_hint_for_command, synthesize_device_control_mutation,
+};
+use super::state::*;
+use super::tool_batch::ToolBatchExecuted;
+use super::turn_prep::extract_tool_graph_observation;
+use super::*;
+
+pub(super) struct ToolLoopEndInfo {
+    pub(super) round_has_errors: bool,
+    pub(super) force_summary: bool,
+    pub(super) skill_exploration_exhausted: bool,
+}
+
+pub(super) enum ToolCommitOutcome {
+    ContinueLoop,
+    LoopEnded(ToolLoopEndInfo),
+}
+
+pub(super) fn run_tool_commit<'a>(
+    rt: &'a mut ReactTurnState,
+    batch: ToolBatchExecuted,
+) -> Pin<Box<dyn Stream<Item = PhaseItem<ToolCommitOutcome>> + Send + 'a>> {
+    Box::pin(async_stream::stream! {
+        let ToolBatchExecuted {
+            tool_calls_to_execute,
+            tool_results_executed,
+            pre_observed_indices,
+        } = batch;
+                let mut tool_calls_with_results: Vec<ToolCall> = Vec::new();
+                let mut tool_call_results: Vec<(String, String)> = Vec::new();
+                // Compare actual outcomes before advisory/cache-reference
+                // decoration; those annotations are not new information.
+                let mut round_progress_results: Vec<(String, String)> = Vec::new();
+                let mut round_has_errors = false;
+                let mut round_had_verified_success = false;
+                let mut round_had_recovery_success = false;
+                let mut round_other_progress = false;
+                let mut round_had_skill = false;
+                let mut round_had_help = false;
+                let mut round_had_successful_mutation = false;
+                let mut this_round_success_sigs: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                for (idx, name, execution) in tool_results_executed {
+                    // Use arguments from the execution result (preserves per-call arguments for same-name tools)
+                    // NM-247: strip host PreparedInvoke carriage before
+                    // model-visible tool-call persistence / history.
+                    let mut exec_arguments = execution.arguments.clone();
+                    crate::agent::task_continuity::strip_host_prepared_from_arguments(
+                        &mut exec_arguments,
+                    );
+                    // Unified canonical fingerprint shared across read-only
+                    // loop detection, duplicate advisory, and write ledger.
+                    let real_name = crate::tools::resolve_tool_name(&name);
+                    let canonical_sig = super::super::intent::canonical_tool_call_fingerprint(
+                        &name,
+                        &exec_arguments,
+                    );
+                    let is_new_call = rt.seen_tool_sigs.insert(canonical_sig.clone());
+                    if crate::tool_graph::is_enabled() && !pre_observed_indices.contains(&idx) {
+                        if let Err(crate::toolkit::error::ToolError::Execution(msg)) = &execution.result {
+                            if msg.contains("Catastrophic host reset/reboot") {
+                                rt.tool_graph_bb.pending_host_mutation_turn =
+                                    Some(u32::try_from(rt.call_site_turn).unwrap_or(u32::MAX));
+                            }
+                        }
+                        let (tg_ok, tg_stdout) =
+                            extract_tool_graph_observation(&real_name, &execution.result);
+                        rt.tool_graph_bb.observe_tool_result(&name, &exec_arguments, tg_ok, &tg_stdout);
+                    }
+                    yield PhaseItem::Event(AgentEvent::tool_call_start_round(&name, exec_arguments.clone(), rt.tool_iteration_count + 1));
+
+                    // Mutation-flavored SHELL commands that effectively
+                    // SUCCEEDED this turn, as raw strings — feeds the
+                    // turn-end completeness note.
+                    if real_name == "shell" {
+                        if let Some(cmd) =
+                            exec_arguments.get("command").and_then(|v| v.as_str())
+                        {
+                            if super::super::guard::is_shell_help_command(cmd) {
+                                round_had_help = true;
+                                rt.skill_exploration.observe_shell_command(cmd);
+                            }
+                            if matches!(
+                                &execution.result,
+                                Ok(out) if crate::toolkit::tool::effective_success("shell", out)
+                            ) {
+                                if super::super::intent::is_mutation_command(cmd) {
+                                    rt.successful_mutations.push(cmd.to_string());
+                                }
+                                for (domain, target) in
+                                    super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
+                                {
+                                    let seen = rt.turn_delete_targets.entry(domain).or_default();
+                                    if !target.is_empty() && !seen.contains(&target) {
+                                        seen.push(target);
+                                    }
+                                }
+                            }
+                        }
+                    } else if real_name == "device_command"
+                        && matches!(
+                            &execution.result,
+                            Ok(out) if crate::toolkit::tool::effective_success("device_command", out)
+                        )
+                    {
+                        // Structured device_command never entered
+                        // successful_mutations (shell-only), so turn-end
+                        // emitted a false Delivery mismatch when the
+                        // intended control already delivered.
+                        if let Some(synth) =
+                            synthesize_device_control_mutation(&exec_arguments)
+                        {
+                            rt.successful_mutations.push(synth);
+                        }
+                    }
+                    // Round 2: finalize Operation status + confirm steps.
+                    // PreferKnown resume skips finalize (already terminal).
+                    let resumed = matches!(
+                        &execution.result,
+                        Ok(out) if out.data.get("_operation_resume").and_then(|v| v.as_bool()) == Some(true)
+                    );
+                    {
+                        let mut state = rt.internal_state.write().await;
+                        if crate::tool_graph::is_enabled() {
+                            rt.tool_graph_bb.merge_persistent_into(&mut state.tool_graph_blackboard);
+                        }
+                        if let Some(op_id) = execution.operation_id.as_deref() {
+                            let in_progress = matches!(
+                                &execution.result,
+                                Ok(out) if out.data.get("_operation_in_progress").and_then(|v| v.as_bool()) == Some(true)
+                            );
+                            if !resumed && !in_progress {
+                                let mut cache =
+                                    std::mem::take(&mut state.large_data_cache);
+                                crate::agent::task_continuity::finalize_operation_from_tool_result(
+                                    &mut state.task_state,
+                                    &mut cache,
+                                    op_id,
+                                    &name,
+                                    &execution.result,
+                                );
+                                state.large_data_cache = cache;
+                                // Persist terminal Succeeded/Failed/Unknown
+                                // after the side-effect tool settles.
+                                state.persist_op_ledger_terminal_best_effort();
+                            }
+                        }
+                        if matches!(
+                            &execution.result,
+                            Ok(out) if crate::toolkit::tool::effective_success(
+                                &real_name, out
+                            )
+                        ) {
+                            let result_body = match &execution.result {
+                                Ok(out) => out.data.to_string(),
+                                Err(e) => e.to_string(),
+                            };
+                            let result_fp =
+                                crate::agent::task_continuity::result_fingerprint(&result_body);
+                            let target = crate::agent::task_continuity::extract_operation_target(
+                                &exec_arguments,
+                            );
+                            let summary =
+                                crate::agent::task_continuity::build_structured_summary(
+                                    &real_name,
+                                    "succeeded",
+                                    &result_body,
+                                    target.as_deref(),
+                                    None,
+                                );
+                            state.task_state.confirm_step_from_tool(
+                                &real_name,
+                                &canonical_sig,
+                                &result_fp,
+                                summary,
+                            );
+                            let is_identical_noop_write = real_name == "file_write"
+                                && execution.result.as_ref().is_ok_and(|out| {
+                                    out.data.get("identical").and_then(|v| v.as_bool())
+                                        == Some(true)
+                                });
+                            let is_host_mutating_shell = real_name == "shell"
+                                && exec_arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .is_some_and(|cmd| {
+                                        !cmd.trim_start().starts_with("neomind ")
+                                            && super::super::intent::is_mutation_command(&cmd.to_lowercase())
+                                    });
+                            if (matches!(real_name.as_str(), "file_write" | "file_edit")
+                                && !is_identical_noop_write)
+                                || is_host_mutating_shell
+                            {
+                                state.task_state.invalidate_failed_shell_operations();
+                            }
+                            if let Ok(out) = &execution.result {
+                                let op_id = execution.operation_id.clone();
+                                state.task_state.observe_tool_result_for_goal(
+                                    &real_name,
+                                    &exec_arguments,
+                                    &out.data,
+                                    op_id.as_deref(),
+                                );
+                                // P2-2: if `neomind operation get <op_id>` confirmed a previously
+                                // `Unknown` operation reached a terminal state (`succeeded`/`failed`),
+                                // reconcile TaskState, persist the ledger, and sync `_new_operation`
+                                // protocol exposure below.
+                                if state.task_state.reconcile_operation_lookup_tool_result(
+                                    &real_name,
+                                    &exec_arguments,
+                                    &out.data,
+                                ) {
+                                    state.persist_op_ledger_terminal_best_effort();
+                                }
+                            }
+                        }
+                    }
+                    // Drain any confirm-removed notices emitted by operation reconciliation.
+                    {
+                        let recon_notices = rt.internal_state
+                            .write()
+                            .await
+                            .task_state
+                            .drain_confirm_lifecycle_notices();
+                        for notice in recon_notices {
+                            match notice {
+                                crate::agent::task_continuity::ConfirmLifecycleNotice::Requested(
+                                    confirm,
+                                ) => {
+                                    yield PhaseItem::Event(AgentEvent::authorize_confirm_request(&confirm));
+                                }
+                                crate::agent::task_continuity::ConfirmLifecycleNotice::Removed {
+                                    request_id,
+                                    reason,
+                                } => {
+                                    yield PhaseItem::Event(AgentEvent::authorize_confirm_removed(request_id, reason));
+                                }
+                            }
+                        }
+                    }
+
+                    // Duplicate-call advisory (read-only layer, canonical fingerprint):
+                    // non-reusable tool, identical canonical signature, succeeded LAST
+                    // round. Tag the result value; execution already happened.
+                    let was_dup = !REUSABLE_TOOLS.contains(&real_name.as_str())
+                        && rt.last_round_success_sigs.contains(&canonical_sig);
+
+                    let outcome = match &execution.result {
+                        Ok(output) => serde_json::json!({
+                            "success": output.success,
+                            "data": output.data,
+                            "error": output.error,
+                        }).to_string(),
+                        Err(error) => error.to_string(),
+                    };
+                    let succeeded = execution.result.as_ref().is_ok_and(|output|
+                        crate::toolkit::tool::effective_success(
+                            &real_name, output,
+                        )
+                    );
+                    let is_skill_mutation = real_name == "skill"
+                        && matches!(
+                            exec_arguments.get("action").and_then(|v| v.as_str()),
+                            Some("create" | "update" | "delete")
+                        );
+                    round_had_skill |= real_name == "skill" && !is_skill_mutation;
+                    let is_identical_noop_write = real_name == "file_write"
+                        && execution.result.as_ref().is_ok_and(|out| {
+                            out.data.get("identical").and_then(|v| v.as_bool()) == Some(true)
+                        });
+                    let (
+                        mut edit_input_img,
+                        mut edit_stacked_same_turn,
+                        mut edit_stacked_any_edit,
+                        mut edit_orig_ref,
+                        mut edit_is_reused,
+                    ) = (String::new(), false, false, None::<String>, false);
+                    if succeeded {
+                        if !matches!(real_name.as_str(), "file_write" | "file_edit") {
+                            round_had_verified_success = true;
+                        }
+                        if !is_identical_noop_write
+                            && (real_name != "skill" || is_skill_mutation)
+                        {
+                            round_had_recovery_success = true;
+                        }
+                        if real_name == "image_edit" {
+                            if let Ok(output) = &execution.result {
+                                let is_reused = output
+                                    .data
+                                    .get("_reused")
+                                    .is_some_and(|v| !v.is_null());
+                                let input_img = exec_arguments
+                                    .get("image")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .trim()
+                                    .to_string();
+                                let stacked_same_turn = !is_reused
+                                    && !input_img.is_empty()
+                                    && rt.this_turn_edited_urls.contains(&input_img);
+                                let src_ref = output
+                                    .data
+                                    .get("source_image")
+                                    .and_then(|v| v.as_str())
+                                    .or_else(|| {
+                                        exec_arguments.get("image").and_then(|v| v.as_str())
+                                    });
+                                let mut state = rt.internal_state.write().await;
+                                let stacked_any_edit = stacked_same_turn
+                                    || (!is_reused
+                                        && !input_img.is_empty()
+                                        && state.large_data_cache.is_edited_image_ref(&input_img));
+                                if let Some(src) = src_ref {
+                                    state.large_data_cache.store_source_image_ref(src);
+                                }
+                                if let Some(url) = output.data.get("url").and_then(|v| v.as_str()) {
+                                    state.large_data_cache.store_latest_image_ref(url);
+                                }
+                                let orig_ref = state
+                                    .large_data_cache
+                                    .original_source_image_ref()
+                                    .map(str::to_string);
+                                drop(state);
+                                if !is_reused {
+                                    rt.successful_image_edits_this_turn += 1;
+                                    rt.consecutive_unverified_image_edits += 1;
+                                    if let Some(url) =
+                                        output.data.get("url").and_then(|v| v.as_str())
+                                    {
+                                        rt.this_turn_edited_urls.insert(url.to_string());
+                                        rt.last_turn_edited_url = Some(url.to_string());
+                                    }
+                                }
+                                edit_input_img = input_img;
+                                edit_stacked_same_turn = stacked_same_turn;
+                                edit_stacked_any_edit = stacked_any_edit;
+                                edit_orig_ref = orig_ref;
+                                edit_is_reused = is_reused;
+                            }
+                        } else if real_name == "vision" {
+                            rt.consecutive_unverified_image_edits = 0;
+                            if let Some(img_ref) =
+                                exec_arguments.get("image").and_then(|v| v.as_str())
+                            {
+                                rt.internal_state
+                                    .write()
+                                    .await
+                                    .large_data_cache
+                                    .store_source_image_ref(img_ref);
+                            }
+                        } else if real_name == "shell" {
+                            if let Ok(output) = &execution.result {
+                                let cmd = exec_arguments
+                                    .get("command")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("");
+                                if !is_bulk_shell_list_command(cmd) {
+                                    if let Some(dev_img) =
+                                        extract_last_device_image_url(&output.data)
+                                    {
+                                        rt.internal_state
+                                            .write()
+                                            .await
+                                            .large_data_cache
+                                            .store_source_image_ref(&dev_img);
+                                    }
+                                }
+                            }
+                        }
+                        if real_name == "skill" && !is_skill_mutation {
+                            round_had_skill = true;
+                            if let Ok(output) = &execution.result {
+                                rt.skill_exploration.observe(&exec_arguments, &output.data);
+                            }
+                        } else {
+                            let command = exec_arguments.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                            // Re-reading volatile host status does not supply
+                            // new vendor evidence; new telemetry/query results do.
+                            let progress_key = if real_name == "shell" && super::super::dedup::command_similarity_key(command) == "system info" {
+                                "host_system_info".to_string()
+                            } else {
+                                format!("{}|{}", canonical_sig, outcome)
+                            };
+                            round_other_progress |= rt.seen_non_skill_outcomes.insert(progress_key);
+                            round_had_successful_mutation |= (real_name == "shell" && super::super::intent::is_mutation_command(&command.to_lowercase()))
+                                || matches!(real_name.as_str(), "run_now" | "file_write" | "file_edit" | "image_edit")
+                                || is_skill_mutation;
+                        }
+                    }
+                    round_has_errors |= !succeeded;
+                    if !succeeded {
+                        rt.has_unrecovered_tool_failure = true;
+                        rt.recent_failed_tool_calls += 1;
+                    }
+                    let image_failure = image_failure_progress(&name, &exec_arguments, &execution.result);
+                    if is_new_call && image_failure.is_none() {
+                        rt.round_new_calls += 1;
+                    }
+                    round_progress_results.push(image_failure.unwrap_or((canonical_sig.clone(), outcome)));
+
+                    match execution.result {
+                        Ok(output) => {
+                            if crate::toolkit::tool::effective_success(&real_name, &output) {
+                                this_round_success_sigs.insert(canonical_sig.clone());
+                            }
+                            let mut result_value = output.prompt_value();
+                            if real_name == "image_edit" && succeeded && !edit_is_reused {
+                                if let Some(obj) = result_value.as_object_mut() {
+                                    if let Some(orig) = edit_orig_ref.as_deref() {
+                                        if !orig.is_empty() && orig != edit_input_img {
+                                            obj.insert(
+                                                "original_source_image".into(),
+                                                serde_json::json!(orig),
+                                            );
+                                        }
+                                    }
+                                    let note_text = if edit_stacked_same_turn {
+                                        match edit_orig_ref.as_deref() {
+                                            Some(orig) => format!(
+                                                "Warning: you passed this turn's already-edited output `{edit_input_img}` into `image_edit`, stacking duplicate overlays on top of earlier edits. To start clean from the original image, pass `original_source_image`: `{orig}` (call `vision(image=\"{orig}\", locate=\"<target>\")` first for exact pixel coordinates)."
+                                            ),
+                                            None => format!(
+                                                "Warning: you passed this turn's already-edited output `{edit_input_img}` into `image_edit`, stacking duplicate overlays on top of earlier edits. Call `vision` first to verify or restart from the clean original image."
+                                            ),
+                                        }
+                                    } else if edit_stacked_any_edit {
+                                        if let Some(orig) = edit_orig_ref.as_deref() {
+                                            format!(
+                                                "Note: `{edit_input_img}` is a previously edited image, NOT the original photo. Unless you intentionally meant to draw on top of that edit, redraw from the clean `original_source_image`: `{orig}` (and call `vision(image=\"{orig}\", locate=\"<target>\")` first if placing a detection box)."
+                                            )
+                                        } else {
+                                            "Note: input appears to be a previously edited image. Unless intentionally stacking onto that edit, start from an [ORIGINAL] image instead.".to_string()
+                                        }
+                                    } else if rt.successful_image_edits_this_turn >= 2 {
+                                        match (
+                                            output.data.get("url").and_then(|v| v.as_str()),
+                                            edit_orig_ref.as_deref(),
+                                        ) {
+                                            (Some(out_url), Some(orig)) => format!(
+                                                "This turn already produced {} edited images (latest: `{out_url}`). Do NOT blindly re-draw again — return `{out_url}` to the user, or call `vision` first to verify or locate coordinates. To redo from scratch, pass `original_source_image`: `{orig}`.",
+                                                rt.successful_image_edits_this_turn
+                                            ),
+                                            (_, Some(orig)) => format!(
+                                                "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it. To redo from scratch, pass `original_source_image`: `{orig}`.",
+                                                rt.successful_image_edits_this_turn
+                                            ),
+                                            (Some(out_url), None) => format!(
+                                                "This turn already produced {} edited images (latest: `{out_url}`). Do NOT blindly re-draw again — return `{out_url}` to the user, or call `vision` first to verify it.",
+                                                rt.successful_image_edits_this_turn
+                                            ),
+                                            (None, None) => format!(
+                                                "This turn already produced {} edited images. Do NOT blindly re-draw again — return the final output URL to the user, or call `vision` first to verify it.",
+                                                rt.successful_image_edits_this_turn
+                                            ),
+                                        }
+                                    } else {
+                                        String::new()
+                                    };
+                                    if !note_text.is_empty() {
+                                        obj.entry("_note").or_insert(serde_json::json!(note_text));
+                                    }
+                                }
+                            }
+                            if was_dup {
+                                let advisory = serde_json::json!(
+                                    "you made this EXACT call (same tool + arguments) last round and it already succeeded — if you are verifying a change, state what changed; otherwise do NOT repeat it again / 你上一轮已做过完全相同的调用且已成功；若在验证改动请说明差异，否则不要重复"
+                                );
+                                if let Some(obj) = result_value.as_object_mut() {
+                                    obj.insert("_duplicate".into(), advisory);
+                                } else {
+                                    result_value = serde_json::json!({
+                                        "data": result_value, "_duplicate": advisory,
+                                    });
+                                }
+                                tracing::info!(tool = %name, "Advisory: identical non-reusable call succeeded last round");
+                            }
+                            let result_str = result_value.to_string();
+
+                            // Slim large strings and oversized structured payloads using the
+                            // active context-window threshold: walk the JSON tree, store
+                            // large values / big JSON arrays into cache under deterministic
+                            // keys, and replace with `$cached:` ref + anomaly-first digest.
+                            let slimmed_str = {
+                                let max_context = rt.llm_interface.max_context_length().await;
+                                let mut state = rt.internal_state.write().await;
+                                match serde_json::from_str::<serde_json::Value>(&result_str) {
+                                    Ok(mut v) => {
+                                        let n = state.large_data_cache.slim_tool_result_for_context(
+                                            &mut v,
+                                            &name,
+                                            max_context,
+                                        );
+                                        if n > 0 {
+                                            tracing::debug!(
+                                                tool = %name,
+                                                max_context = max_context,
+                                                slimmed_values = n,
+                                                "Slimmed large tool payload into cache"
+                                            );
+                                        }
+                                        serde_json::to_string(&v)
+                                            .unwrap_or_else(|_| result_str.clone())
+                                    }
+                                    Err(_) => result_str.clone(),
+                                }
+                            };
+
+                            // [stored-value sanitize] Sanitize the value that is
+                            // STORED too, not just the display copy. Slimming only
+                            // engages >=64KB, so data URLs / base64 between ~4KB and
+                            // 64KB used to flow verbatim into every subsequent LLM
+                            // round and into sessions.redb. The sanitizer strips
+                            // data:image URLs and large base64 blobs to placeholders.
+                            let sanitized_str = sanitize_tool_result_for_prompt(&slimmed_str);
+                            let display_str = sanitized_str.clone();
+
+                            // The call record carries the same slimmed copy as
+                            // the tool message. It used to keep the raw
+                            // `result_value`: nothing reads more than a
+                            // 120-character preview of it, yet the whole body
+                            // went into sessions.redb, into the history the
+                            // browser loads, and back into memory every turn.
+                            // A 273.9KB `device history` output (already a
+                            // `$cached:` pointer in its tool message) left a
+                            // 309,819-character string here (T4 2026-11-23).
+                            // The sanitized text is normally the same JSON;
+                            // if sanitizing made it unparseable, keep the
+                            // slimmed value rather than fall back to raw.
+                            let stored_result = serde_json::from_str::<serde_json::Value>(
+                                &sanitized_str,
+                            )
+                            .or_else(|_| {
+                                serde_json::from_str::<serde_json::Value>(&slimmed_str)
+                            })
+                            .unwrap_or_else(|_| result_value.clone());
+                            tool_calls_with_results.push(ToolCall {
+                                name: name.clone(),
+                                id: String::new(),
+                                arguments: exec_arguments,
+                                result: Some(stored_result),
+                                round: Some(rt.tool_iteration_count + 1),
+                            });
+
+                            yield PhaseItem::Event(AgentEvent::tool_call_end_round(&name, &display_str, succeeded, rt.tool_iteration_count + 1));
+
+                            tool_call_results.push((name.clone(), sanitized_str));
+                        }
+                        Err(e) => {
+                            let mut error_msg = format!("Tool execution failed: {}", e);
+                            // Weak models sometimes emit a whole `neomind ...` command or a
+                            // CLI domain as the tool name. Redirect to `shell` so they recover
+                            // next round instead of looping. No-op for real tool names.
+                            if let Some(hint) =
+                                neomind_llm_loop::tool_parser::hallucinated_tool_hint(&name)
+                            {
+                                error_msg.push_str(&hint);
+                            }
+                            let error_value = serde_json::json!({"error": error_msg});
+
+                            tool_calls_with_results.push(ToolCall {
+                                name: name.clone(),
+                                id: String::new(),
+                                arguments: exec_arguments,
+                                result: Some(error_value.clone()),
+                                round: Some(rt.tool_iteration_count + 1),
+                            });
+
+                            yield PhaseItem::Event(AgentEvent::tool_call_end_round(&name, &error_msg, false, rt.tool_iteration_count + 1));
+                            tool_call_results.push((name.clone(), error_msg));
+                        }
+                    }
+                }
+
+                rt.last_round_success_sigs = this_round_success_sigs;
+                if !round_has_errors && round_had_recovery_success {
+                    rt.has_unrecovered_tool_failure = false;
+                    rt.recent_failed_tool_calls = 0;
+                }
+                // Update recently executed tools list (for multi-round context)
+                rt.all_round_tool_results.extend(tool_call_results.iter().cloned());
+                for (name, _result) in &tool_call_results {
+                    if !rt.recently_executed_tools.iter().any(|n| n == name) {
+                        rt.recently_executed_tools.push_back(name.clone());
+                        if rt.recently_executed_tools.len() > 10 {
+                            rt.recently_executed_tools.pop_front();
+                        }
+                        tracing::debug!("Added '{}' to recently executed tools (now: {:?})", name, rt.recently_executed_tools);
+                    }
+                }
+                // Track actual shell commands for list-only dead end detection
+                let shell_ran_this_round = tool_calls_to_execute
+                    .iter()
+                    .any(|tc| tc.name == "shell");
+                let mut round_shell_cmds: Vec<String> = Vec::new();
+                for tc in &tool_calls_to_execute {
+                    if tc.name == "shell" {
+                        if let Some(cmd) = tc.arguments.get("command").and_then(|v| v.as_str()) {
+                            round_shell_cmds.push(cmd.to_string());
+                            rt.recently_executed_commands.push_back(cmd.to_string());
+                            if rt.recently_executed_commands.len() > 20 {
+                                rt.recently_executed_commands.pop_front();
+                            }
+                        }
+                    }
+                }
+
+                // [loop-steering hint] Non-aborting nudge when the model keeps
+                // executing similar shell commands without converging (the
+                // 2026-08-17 full eval: 19/154 cases burned their whole budget
+                // circling at 9–15 consecutive similar commands). The hint is
+                // appended to this round's shell tool result, so the LLM sees it
+                // with the next prompt. Deliberately a HINT, not a stop — chat
+                // never force-aborts (by-design; hard brakes are for scheduled
+                // agents only). Fires at streak 4 and every +4 after that.
+                if shell_ran_this_round {
+                    if let Some((key, streak)) =
+                        failing_or_similar_shell_streak(&rt.recently_executed_commands, round_has_errors)
+                    {
+                        let is_neomind_cli = rt.recently_executed_commands
+                            .back()
+                            .is_some_and(|c| c.trim_start().starts_with("neomind "));
+                        if let Some(hint) = shell_loop_hint_for_command(
+                            &key,
+                            streak,
+                            round_has_errors,
+                            is_neomind_cli,
+                        ) {
+                            if let Some(last_shell) = tool_call_results
+                                .iter_mut()
+                                .rev()
+                                .find(|(n, _)| n == "shell")
+                            {
+                                last_shell.1.push_str(&hint);
+                                tracing::info!(
+                                    "[streaming] loop-steering hint injected (streak {} of '{}', errors={})",
+                                    streak, key, round_has_errors
+                                );
+                            }
+                        }
+                    }
+                }
+
+                // === STATED-INTENT MISMATCH (fires once per turn) ===
+                // Rounds 25-37 of the 2026-10-10 tomato-clock session
+                // each SAID "Let me use the neomind dashboard
+                // add-components command" while running file_write /
+                // skill load instead — every other guard passed (tools
+                // were called, they were not all read-only, narration
+                // was not tool-less). Compare this round's narration
+                // against this round's shell commands and queue the
+                // directive when repetition crosses the threshold.
+                {
+                    let narration = remove_tool_calls_from_response(&rt.content_before_tools);
+                    super::super::intent::promise_tracker_step(
+                        &narration,
+                        &round_shell_cmds,
+                        &mut rt.promised_cmd,
+                        &mut rt.promise_rounds,
+                    );
+                    if !rt.guards_disabled
+                        && super::super::guard::should_inject_promise_directive(
+                            rt.promise_rounds,
+                            rt.promise_directive_sent,
+                        )
+                    {
+                        if let Some(cmd) = rt.promised_cmd.clone() {
+                            rt.promise_directive_sent = true;
+                            rt.guard_ledger.record(
+                                super::super::guard::GuardKind::PromiseDirective,
+                                super::super::guard::GuardOutcome::Fired,
+                                rt.tool_iteration_count + 1,
+                                "repeated_promise",
+                            );
+                            tracing::warn!(
+                                promised = %cmd,
+                                rounds = rt.promise_rounds,
+                                "Stated-intent mismatch — same command promised without execution, injecting directive"
+                            );
+                            rt.promise_directive_pending = Some(
+                                super::super::intent::build_unkept_promise_directive(
+                                    &cmd,
+                                    rt.promise_rounds,
+                                    &narration,
+                                ),
+                            );
+                        }
+                    }
+                }
+
+                // === UNIFIED ReAct LOOP: Save results and continue ===
+                // Always save assistant+tool_calls and tool results to history,
+                // then let the LLM decide in the next round whether to call more tools
+                // or give the final answer.
+
+                // Check iteration limit, wall-clock budget and duplicate detection
+                let wall_clock_exhausted = rt.turn_started_at.elapsed() >= rt.turn_wall_clock_budget;
+                if wall_clock_exhausted {
+                    tracing::warn!(
+                        elapsed = ?rt.turn_started_at.elapsed(),
+                        budget_secs = rt.turn_wall_clock_budget.as_secs(),
+                        rounds = rt.tool_iteration_count + 1,
+                        "Turn wall-clock budget exhausted — exiting tool loop for the final summary"
+                    );
+                    yield PhaseItem::Event(AgentEvent::progress(
+                        "Time budget reached — generating final response...".to_string(),
+                        "summarizing",
+                        0,
+                    ));
+                }
+                // Loop signal: the SAME calls returning BYTE-IDENTICAL
+                // results across rounds. A verification poll whose result
+                // changed (online→offline, a new metric) or any new call
+                // resets the counter — exploration and verify-after-write
+                // are not loops. Only repeated no-op rounds are.
+                let identical_rounds = rt.loop_progress.observe(
+                    rt.round_new_calls, &round_progress_results,
+                );
+                // Round 3: status-poll with changing evidence gets a timed
+                // allow; identical no-progress still halts (≠ success).
+                let call_fps: Vec<String> = round_progress_results
+                    .iter()
+                    .map(|(sig, _)| sig.clone())
+                    .collect();
+                let results_changed = identical_rounds == 0;
+                if results_changed
+                    && call_fps
+                        .iter()
+                        .any(|fp| crate::agent::task_continuity::looks_like_status_poll(fp))
+                {
+                    rt.status_poll_progress_rounds =
+                        rt.status_poll_progress_rounds.saturating_add(1);
+                }
+                // Only the *current* Operation from THIS turn if it is Unknown — never
+                // let a stale Unknown from a prior turn halt every subsequent read-only turn.
+                let write_unknown_op = {
+                    let state = rt.internal_state.read().await;
+                    let cur = state.task_state.current_operation_id.clone();
+                    state
+                        .task_state
+                        .operation(&cur)
+                        .filter(|op| {
+                            op.origin_turn_id == rt.current_turn_id
+                                && op.status == crate::agent::task_continuity::OperationStatus::Unknown
+                        })
+                        .map(|op| op.operation_id.clone())
+                };
+                let progress_decision =
+                    crate::agent::task_continuity::progress_loop_decision(
+                        identical_rounds,
+                        CHAT_IDENTICAL_ROUNDS_LIMIT,
+                        &call_fps,
+                        results_changed,
+                        rt.status_poll_progress_rounds,
+                        write_unknown_op.as_deref(),
+                    );
+                let chat_repeating = matches!(
+                    progress_decision,
+                    crate::agent::task_continuity::ProgressDecision::HaltNoProgress { .. }
+                        | crate::agent::task_continuity::ProgressDecision::InquireUnknown { .. }
+                );
+                if chat_repeating {
+                    // G3 / Round-3 stop: write halt reason — never leave Active.
+                    {
+                        let mut state = rt.internal_state.write().await;
+                        let stopped = crate::agent::task_continuity::apply_progress_stop(
+                            &mut state.task_state,
+                            &progress_decision,
+                        );
+                        debug_assert!(stopped);
+                        debug_assert!(matches!(
+                            state.task_state.status,
+                            crate::agent::task_continuity::TaskStatus::Halted { .. }
+                        ));
+                    }
+                    tracing::warn!(
+                        rounds = rt.tool_iteration_count + 1,
+                        identical_rounds,
+                        new_calls = rt.round_new_calls,
+                        ?progress_decision,
+                        counts_as_task_success = false,
+                        "Chat tool loop / unknown-write stop — forcing final summary (halt ≠ success)"
+                    );
+                    let progress_msg = match progress_decision {
+                        crate::agent::task_continuity::ProgressDecision::InquireUnknown { .. } => {
+                            "An operation timed out with an unknown outcome — generating final response..."
+                                .to_string()
+                        }
+                        _ => "Repeated the same calls with no new information — generating final response..."
+                            .to_string(),
+                    };
+                    yield PhaseItem::Event(AgentEvent::progress(progress_msg, "summarizing", 0));
+                }
+                // Read-only streak force-end: the act-now directive was
+                // injected and the model STILL produced another all-
+                // read-only round (production 2026-11-02: 30-round
+                // list/skill cycles — advisory text does not stop a
+                // looping small model). End the turn instead of granting
+                // another round; the forced-summary path below produces
+                // the text reply, with the honesty directive attached.
+                let read_only_loop_terminated = rt.behavioral_guards
+                    && !rt.guards_disabled
+                    && rt.explore_recovery_nudged
+                    && rt.post_dead_end_read_only_rounds >= 3;
+                if read_only_loop_terminated {
+                    rt.guard_ledger.record(
+                        super::super::guard::GuardKind::ReadOnlyStreak,
+                        super::super::guard::GuardOutcome::Fired,
+                        rt.tool_iteration_count + 1,
+                        "directive_ignored_force_end",
+                    );
+                    tracing::warn!(
+                        consecutive_read_only = rt.post_dead_end_read_only_rounds,
+                        "Read-only loop ignored the act-now directive — forcing turn end"
+                    );
+                    yield PhaseItem::Event(AgentEvent::progress(
+                        "No new information after repeated read-only calls — generating final response..."
+                            .to_string(),
+                        "summarizing",
+                        0,
+                    ));
+                }
+                // Sync dynamic `_new_operation` schema exposure after this
+                // round's operations settled in TaskState (only tools with a
+                // terminal Succeeded/Failed/Unknown write expose it).
+                {
+                    let new_op_tools = rt.internal_state
+                        .read()
+                        .await
+                        .task_state
+                        .tools_needing_new_operation_protocol();
+                    rt.llm_interface
+                        .set_new_operation_protocol_tools(new_op_tools)
+                        .await;
+                }
+
+                // Tools in a batch execute concurrently. Decide progress only
+                // after ALL results, independent of their emission order.
+                rt.skill_exploration.observe_round_end(
+                    round_had_skill,
+                    round_had_help,
+                    round_had_successful_mutation,
+                );
+                if round_had_successful_mutation {
+                    rt.skill_exploration = super::super::guard::SkillExplorationBudget::default();
+                }
+                let guide_stalled = round_had_skill && !round_other_progress && rt.skill_exploration.exhausted();
+                let try_guide_recovery = guide_stalled && !rt.guide_recovery_used
+                    && !wall_clock_exhausted && !chat_repeating
+                    && rt.tool_iteration_count < MAX_TOOL_ITERATIONS - 1;
+                if try_guide_recovery {
+                    rt.guide_recovery_used = true;
+                    rt.guide_recovery_pending = true;
+                    rt.llm_interface.clear_skill_context().await;
+                    rt.guard_ledger.record(super::super::guard::GuardKind::SkillRecovery,
+                        super::super::guard::GuardOutcome::Fired, rt.tool_iteration_count + 1,
+                        "retry_without_repeated_guide_tool");
+                }
+                let skill_exploration_exhausted = guide_stalled && !try_guide_recovery;
+                if skill_exploration_exhausted {
+                    rt.guard_ledger.record(
+                        super::super::guard::GuardKind::SkillExploration,
+                        super::super::guard::GuardOutcome::Fired,
+                        rt.tool_iteration_count + 1,
+                        "workflow_guide_budget_exhausted",
+                    );
+                    yield PhaseItem::Event(AgentEvent::progress(
+                        "Workflow-guide exploration made no further progress — generating final response...".to_string(),
+                        "summarizing", 0,
+                    ));
+                }
+                let thrash_loop_terminated = rt.behavioral_guards
+                    && !rt.guards_disabled
+                    && rt.thrash_guard.observe_round(
+                        round_has_errors,
+                        round_had_verified_success,
+                    );
+                if thrash_loop_terminated {
+                    tracing::warn!(
+                        rounds = rt.tool_iteration_count + 1,
+                        consecutive_failed_rounds = rt.thrash_guard.consecutive_failed_rounds,
+                        unverified_failure_streak = rt.thrash_guard.unverified_failure_streak,
+                        "Repeated tool failures without verified progress — forcing turn end"
+                    );
+                    yield PhaseItem::Event(AgentEvent::progress(
+                        "Repeated tool failures without verified progress — generating final response..."
+                            .to_string(),
+                        "summarizing",
+                        0,
+                    ));
+                }
+                let post_obs = super::super::turn_policy::PostToolObservation {
+                    wall_clock_exhausted,
+                    chat_repeating,
+                    read_only_loop_terminated,
+                    try_guide_recovery,
+                    skill_exploration_exhausted,
+                    thrash_loop_terminated,
+                    iteration_at_cap: rt.tool_iteration_count >= MAX_TOOL_ITERATIONS - 1,
+                };
+                let post_decision = super::super::turn_policy::decide_post_tool(&post_obs);
+                let force_summary = matches!(
+                    post_decision,
+                    super::super::turn_policy::NextAction::FinalizeWithSummary { .. }
+                );
+                let should_continue = !force_summary;
+                // Pre-exhaustion action-exit hint: if the user asked for a
+                // concrete mutation and the matching domain guide is already
+                // in context, emit one lightweight reminder before the
+                // exploration budget exhausts (helps break `skill ↔ --help`
+                // stalls without modifying the system prompt).
+                if should_continue && !try_guide_recovery {
+                    if let Some(hint) = rt.skill_exploration.action_exit_hint(
+                        &rt.user_message,
+                        &rt.successful_mutations,
+                        rt.no_execution_requested,
+                    ) {
+                        rt.guard_ledger.record(
+                            super::super::guard::GuardKind::SkillActionExitHint,
+                            super::super::guard::GuardOutcome::Fired,
+                            rt.tool_iteration_count + 1,
+                            "guide_loaded_exit_to_action",
+                        );
+                        rt.skill_action_exit_hint_pending = Some(hint);
+                    }
+                }
+                // === Save assistant message with tool_calls BEFORE tool results ===
+                let response_to_save = if rt.content_before_tools.is_empty() {
+                    String::new()
+                } else {
+                    neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(
+                        &remove_tool_calls_from_response(&rt.content_before_tools),
+                    )
+                };
+                let initial_msg = if !rt.thinking_content.is_empty() {
+                    let cleaned_thinking = cleanup_thinking_content(&rt.thinking_content);
+                    AgentMessage::assistant_with_tools_and_thinking(
+                        &response_to_save,
+                        tool_calls_with_results.clone(),
+                        &cleaned_thinking,
+                    )
+                    .with_raw_thinking(&rt.thinking_content)
+                } else {
+                    AgentMessage::assistant_with_tools(&response_to_save, tool_calls_with_results.clone())
+                };
+                tracing::debug!("[streaming] Saving assistant message with {} tool_calls (round {})",
+                    initial_msg.tool_calls.as_ref().map_or(0, |c| c.len()), rt.tool_iteration_count + 1);
+                {
+                    let mut state = rt.internal_state.write().await;
+                    if let Some(prev) = rt.transient_guard_assistant.take() {
+                        state.pop_trailing_transient_assistant(&prev);
+                    }
+                    state.push_message(initial_msg);
+                }
+
+                // Save ALL tool results (including `skill`) as `tool` messages in
+                // conversation history. Mid-turn `skill(load)` no longer mutates
+                // the system prompt, keeping the KV-prefix cache byte-identical
+                // across ReAct rounds within a turn.
+                {
+                    let mut state = rt.internal_state.write().await;
+                    for (tool_name, result_str) in &tool_call_results {
+                        let tool_result_msg = AgentMessage::tool_result(tool_name, result_str);
+                        state.push_message(tool_result_msg);
+                    }
+                }
+
+                // NOTE: Mid-task compaction removed — build_context_window_with_config
+                // (called above at each round) already handles LLM context trimming
+                // without modifying the stored history. In-place compaction caused
+                // persisted history to shrink after session switch (messages permanently
+                // lost when compact_memory_mid_task modified state.memory).
+
+                // If we should continue the ReAct loop, save round state and loop back
+                if should_continue {
+                    rt.tool_iteration_count += 1;
+
+                    // Save per-round thinking and content for persistence
+                    let round_num = rt.tool_iteration_count as u32;
+                    if !rt.thinking_content.is_empty() {
+                        rt.round_thinking_map.insert(round_num, rt.thinking_content.clone());
+                        rt.all_rounds_thinking.push_str(&rt.thinking_content);
+                    }
+                    if !rt.content_before_tools.is_empty() {
+                        let cleaned = remove_tool_calls_from_response(&rt.content_before_tools);
+                        let cleaned = cleaned.trim()
+                            .trim_start_matches("```json").trim_start_matches("```")
+                            .trim();
+                        if !cleaned.is_empty() {
+                            let is_loop = neomind_llm_loop::narration_guard::is_repetitive_output_loop(cleaned);
+                            let sanitized = neomind_llm_loop::narration_guard::trim_repetitive_loop_tail(cleaned);
+                            if is_loop && sanitized != cleaned {
+                                yield PhaseItem::Event(AgentEvent::TransientIntermediateEnd);
+                                if !sanitized.trim().is_empty() {
+                                    yield PhaseItem::Event(AgentEvent::content(sanitized.clone()));
+                                }
+                            }
+                            if !sanitized.trim().is_empty() {
+                                rt.round_contents_map.insert(round_num, sanitized);
+                            }
+                        }
+                    }
+
+                    rt.tool_calls_detected = false;
+                    rt.tool_calls.clear();
+                    rt.content_before_tools.clear();
+                    rt.thinking_content.clear();
+                    rt.last_round_had_failed_tool_call = round_has_errors;
+
+                    yield PhaseItem::Event(AgentEvent::IntermediateEnd);
+                    yield PhaseItem::Done(ToolCommitOutcome::ContinueLoop);
+                    return;
+                }
+
+        yield PhaseItem::Done(ToolCommitOutcome::LoopEnded(ToolLoopEndInfo {
+            round_has_errors,
+            force_summary,
+            skill_exploration_exhausted,
+        }));
+    })
+}

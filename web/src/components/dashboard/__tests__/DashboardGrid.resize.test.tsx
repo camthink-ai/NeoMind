@@ -1,3 +1,4 @@
+import type React from 'react'
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { render, fireEvent } from '@testing-library/react'
 import { DashboardGrid } from '../DashboardGrid'
@@ -12,7 +13,26 @@ beforeAll(() => {
   }
 })
 
-let capturedRglProps: any = null
+interface MockRglLayoutItem {
+  i?: string
+  x?: number
+  y?: number
+  w?: number
+  h?: number
+  minW?: number
+  minH?: number
+  maxW?: number
+  maxH?: number
+}
+
+interface MockRglProps {
+  children?: React.ReactNode
+  layouts?: { lg?: MockRglLayoutItem[] }
+  resizeConfig?: { enabled?: boolean; handles?: string[] }
+  onResizeStop?: (layout: MockRglLayoutItem[], oldItem?: MockRglLayoutItem, newItem?: MockRglLayoutItem) => void
+}
+
+let capturedRglProps: MockRglProps | null = null
 
 vi.mock('@/hooks/useMobile', () => ({
   useIsMobile: () => false,
@@ -20,7 +40,7 @@ vi.mock('@/hooks/useMobile', () => ({
 
 vi.mock('react-grid-layout', () => {
   return {
-    ResponsiveGridLayout: (props: any) => {
+    ResponsiveGridLayout: (props: MockRglProps) => {
       capturedRglProps = props
       return (
         <div

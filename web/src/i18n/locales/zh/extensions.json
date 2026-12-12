@@ -116,7 +116,9 @@
     "timeRange": "时间范围",
     "noHistory": "暂无历史数据",
     "time": "时间",
-    "value": "数值"
+    "value": "数值",
+    "nonNumeric": "非数值数据 — 请查看下方原始数据",
+    "rawData": "原始数据"
   },
   "timeRange": "时间范围",
   "1hour": "1小时",
@@ -172,7 +174,8 @@
     "confirmDisableCmdDesc": "关闭后，Agent 将无法调用 \"{{cmd}}\" 指令。",
     "confirmDisableAction": "关闭",
     "enableMasterDone": "AI 工具已启用",
-    "disableMasterDone": "AI 工具已禁用"
+    "disableMasterDone": "AI 工具已禁用",
+    "authorHidden": "未向 AI 暴露（扩展声明）"
   },
   "card": {
     "stop": "停止",

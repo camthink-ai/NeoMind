@@ -1,5 +1,7 @@
 # Edge Model Deployment Guide — MiniCPM5-2B + Vision Dual-Model Recipe
 
+> **Historical (pre-v1.4.6).** This recipe recommends models that are no longer in the built-in catalog (`MiniCPM5-2B`, `LFM2.5-VL-3B`). For the current catalog (default `Spark-X2.6-1.7B`) see the README benchmark section and [model-eval-v1.4.2-20261130.md](model-eval-v1.4.2-20261130.md).
+
 NeoMind runs best on a single edge box with **two small models instead of one**:
 a text model that *acts* (drives the agent's tool calling) and a vision model
 that *sees* (describes images for the `vision` tool). The measured agent

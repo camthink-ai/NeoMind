@@ -45,7 +45,7 @@ export const createDashboardLayoutSlice: StateCreator<
 > = (set, get) => {
   function commitDashboard(
     components: DashboardComponent[],
-    extra?: Record<string, unknown>,
+    extra?: Partial<DashboardStore>,
     recordHistory: boolean = true,
   ): void {
     const { currentDashboard, dashboards, layoutHistory } = get() as DashboardStore & DashboardLayoutSlice
@@ -67,7 +67,7 @@ export const createDashboardLayoutSlice: StateCreator<
         canRedo: nextHistory.future.length > 0,
       } : {}),
       ...extra,
-    } as any)
+    })
     get().scheduleSync(updatedDashboard)
   }
 
@@ -91,7 +91,7 @@ export const createDashboardLayoutSlice: StateCreator<
         layoutHistory: nextHistory,
         canUndo: nextPast.length > 0,
         canRedo: nextFuture.length > 0,
-      } as any)
+      })
       get().scheduleSync(updatedDashboard)
     },
 
@@ -110,7 +110,7 @@ export const createDashboardLayoutSlice: StateCreator<
         layoutHistory: nextHistory,
         canUndo: nextPast.length > 0,
         canRedo: nextFuture.length > 0,
-      } as any)
+      })
       get().scheduleSync(updatedDashboard)
     },
 
@@ -119,7 +119,7 @@ export const createDashboardLayoutSlice: StateCreator<
         layoutHistory: { past: [], future: [] },
         canUndo: false,
         canRedo: false,
-      } as any)
+      })
     },
     addComponent(component) {
       const { currentDashboard } = get()
@@ -165,9 +165,11 @@ export const createDashboardLayoutSlice: StateCreator<
       cleanupAgentForComponent(removed)
       // Generic resource cleanup: components may store resource IDs in config
       if (removed) {
-        const compConfig = (removed as any).config as Record<string, unknown> | undefined
+        const compConfig = 'config' in removed ? (removed.config as Record<string, unknown> | undefined) : undefined
         if (compConfig?._transformId && typeof compConfig._transformId === 'string') {
-          const neomind = (window as any).neomind
+          const neomind = window.neomind as
+            | (typeof window.neomind & { deleteTransform?: (id: string) => Promise<unknown> })
+            | undefined
           if (neomind?.deleteTransform) {
             neomind.deleteTransform(compConfig._transformId).catch(() => {})
           }

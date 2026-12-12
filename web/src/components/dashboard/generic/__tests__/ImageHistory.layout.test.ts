@@ -4,7 +4,7 @@ import {
   imageHistoryFrameClass,
   imageHistoryObjectFitClass,
   normalizeDataSourceForImages,
-} from '../ImageHistory'
+} from '../imageHistoryHelpers'
 import type { DataSource } from '@/types/dashboard'
 
 describe('ImageHistory layout / fit helpers', () => {

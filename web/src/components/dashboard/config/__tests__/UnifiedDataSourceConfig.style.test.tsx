@@ -5,15 +5,15 @@ import { UnifiedDataSourceConfig } from '../UnifiedDataSourceConfig'
 const mockListUnifiedDataSources = vi.fn()
 
 const createInitialStoreState = () => ({
-  devices: [] as any[],
-  deviceTypes: [] as any[],
-  extensions: [] as any[],
-  extensionDataSources: [] as any[],
+  devices: [] as Array<Record<string, unknown>>,
+  deviceTypes: [] as Array<Record<string, unknown>>,
+  extensions: [] as Array<Record<string, unknown>>,
+  extensionDataSources: [] as Array<Record<string, unknown>>,
   extensionsLoading: false,
   fetchDevices: vi.fn(),
   fetchDeviceTypes: vi.fn(),
   fetchExtensions: vi.fn().mockResolvedValue(undefined),
-  setExtensionDataSources: vi.fn((sources: any[]) => {
+  setExtensionDataSources: vi.fn((sources: Array<Record<string, unknown>>) => {
     mockStoreState.extensionDataSources = sources
   }),
 })

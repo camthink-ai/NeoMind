@@ -151,7 +151,7 @@ export function useExtensionComponents(options?: {
     if (autoSync) {
       sync()
     }
-}, [autoSync])
+  }, [autoSync, sync])
 
   // Interval sync
   useEffect(() => {
@@ -162,7 +162,7 @@ export function useExtensionComponents(options?: {
     }, syncInterval)
 
     return () => clearInterval(interval)
-}, [syncInterval])
+  }, [syncInterval, sync])
 
   return {
     loading,
@@ -191,7 +191,7 @@ export function useExtensionComponentsByExtension(extensionId: string): {
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
-  const sync = async () => {
+  const sync = useCallback(async () => {
     setLoading(true)
     setError(null)
 
@@ -223,11 +223,11 @@ export function useExtensionComponentsByExtension(extensionId: string): {
     } finally {
       setLoading(false)
     }
-  }
+  }, [extensionId])
 
   useEffect(() => {
     sync()
-  }, [extensionId])
+  }, [sync])
 
   return {
     components,

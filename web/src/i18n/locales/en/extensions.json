@@ -116,7 +116,9 @@
     "timeRange": "Time Range",
     "noHistory": "No History",
     "time": "Time",
-    "value": "Value"
+    "value": "Value",
+    "nonNumeric": "Non-numeric values — see raw data below",
+    "rawData": "Raw data"
   },
   "timeRange": "Time Range",
   "1hour": "1H",
@@ -172,7 +174,8 @@
     "confirmDisableCmdDesc": "The agent will no longer be able to call the \"{{cmd}}\" command.",
     "confirmDisableAction": "Disable",
     "enableMasterDone": "AI tools enabled",
-    "disableMasterDone": "AI tools disabled"
+    "disableMasterDone": "AI tools disabled",
+    "authorHidden": "Not AI-exposed (declared by extension)"
   },
   "card": {
     "stop": "Stop",

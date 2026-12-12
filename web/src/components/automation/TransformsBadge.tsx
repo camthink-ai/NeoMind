@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef, useCallback } from 'react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Database } from 'lucide-react'
@@ -18,6 +18,8 @@ interface TransformsBadgeProps {
 
 export function TransformsBadge({ deviceId, deviceTypeId, count: countProp, onRefresh }: TransformsBadgeProps) {
   const { handleError } = useErrorHandler()
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
   const [localCount, setLocalCount] = useState(0)
   const [dialogOpen, setDialogOpen] = useState(false)
   const [loading, setLoading] = useState(false)
@@ -26,7 +28,7 @@ export function TransformsBadge({ deviceId, deviceTypeId, count: countProp, onRe
   // Only self-fetch when parent doesn't provide a count (standalone usage)
   const hasCountProp = countProp !== undefined
 
-  const fetchTransformCount = async () => {
+  const fetchTransformCount = useCallback(async () => {
     if (hasCountProp) return
 
     // Use shared cache key — all TransformsBadge instances share one endpoint
@@ -55,17 +57,17 @@ export function TransformsBadge({ deviceId, deviceTypeId, count: countProp, onRe
       fetchCache.markFetched(cacheKey)
     } catch (error) {
       fetchCache.invalidate('transforms-list')
-      handleError(error, { operation: 'Fetch transform count', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch transform count', showToast: false })
     } finally {
       if (mountedRef.current) setLoading(false)
     }
-  }
+  }, [deviceId, deviceTypeId, hasCountProp])
 
   useEffect(() => {
     mountedRef.current = true
     fetchTransformCount()
     return () => { mountedRef.current = false }
-  }, [deviceId, deviceTypeId, hasCountProp])
+  }, [fetchTransformCount])
 
   const handleRefresh = () => {
     onRefresh?.()

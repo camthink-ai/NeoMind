@@ -26,8 +26,7 @@ import type {
   PacingPolicy,
   TriggerSpec,
 } from '@/types'
-import { normalizeTrigger } from './defaults'
-import { normalizeNotify } from './NotifyPolicySection'
+import { normalizeNotify, normalizeTrigger } from './defaults'
 
 const INTERVAL_PRESETS_MINS = [1, 5, 15, 30, 60, 360] as const
 

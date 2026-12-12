@@ -40,7 +40,7 @@ export interface MarkdownDisplayProps {
 const markdownComponents: Components = {
   // Custom code block rendering
   pre: ({ node: _node, className, children, ...props }) => (
-    <pre className={cn("overflow-x-auto bg-muted p-2.5 rounded-lg my-2", className)} {...(props as any)}>
+    <pre className={cn("overflow-x-auto bg-muted p-2.5 rounded-lg my-2", className)} {...props}>
       {children}
     </pre>
   ),
@@ -50,13 +50,13 @@ const markdownComponents: Components = {
     const isBlock = !!className
     if (!isBlock) {
       return (
-        <code className={cn("bg-muted px-1 py-0.5 rounded text-xs font-mono text-foreground", className)} {...(props as any)}>
+        <code className={cn("bg-muted px-1 py-0.5 rounded text-xs font-mono text-foreground", className)} {...props}>
           {children}
         </code>
       )
     }
     return (
-      <code className={cn("text-xs font-mono text-foreground", className)} {...(props as any)}>
+      <code className={cn("text-xs font-mono text-foreground", className)} {...props}>
         {children}
       </code>
     )
@@ -64,7 +64,7 @@ const markdownComponents: Components = {
   // Responsive horizontally-scrollable GFM tables
   table: ({ node: _node, className, children, ...props }) => (
     <div className="my-2 w-full overflow-x-auto">
-      <table className={cn("w-full border-collapse", className)} {...(props as any)}>
+      <table className={cn("w-full border-collapse", className)} {...props}>
         {children}
       </table>
     </div>
@@ -81,7 +81,7 @@ const markdownComponents: Components = {
       href={href as string}
       target="_blank"
       rel="noopener noreferrer"
-      {...(props as any)}
+      {...props}
     >
       {children}
     </a>

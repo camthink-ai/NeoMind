@@ -179,7 +179,7 @@ export function DataExplorerPage() {
     } finally {
       if (!controller.signal.aborted) setLoading(false)
     }
-  }, [page, selectedSourceName, debouncedSearch, pageSize])
+  }, [page, selectedSourceName, debouncedSearch, pageSize, isMobile])
 
   // Fetch on mount and when filters/page change
   useEffect(() => {

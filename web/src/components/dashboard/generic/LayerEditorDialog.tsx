@@ -34,8 +34,17 @@ import { CustomLayer, type LayerBinding, type LayerItem } from './CustomLayer'
 import { useStore } from '@/store'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 
+import type { DataSource } from '@/types/dashboard'
+
 // Re-export types for convenience
 export type { LayerBinding, LayerItem }
+
+type LegacyDataSource = DataSource & { deviceId?: string }
+
+function getBindingDeviceId(ds: DataSource | undefined): string | undefined {
+  if (!ds) return undefined
+  return ds.sourceId || (ds as LegacyDataSource).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+}
 
 // Helper function to find metric value with fuzzy matching (handles nested paths like 'values.image')
 function findMetricValue(currentValues: Record<string, unknown> | undefined, metricId: string): unknown {
@@ -56,23 +65,28 @@ function findMetricValue(currentValues: Record<string, unknown> | undefined, met
 
   // 3. Try nested path like "values.image"
   const parts = metricId.split('.')
-  let nested: any = currentValues
+  let nested: unknown = currentValues
   for (const part of parts) {
-    if (nested && typeof nested === 'object' && part in nested) {
-      nested = nested[part]
-    } else {
-      // Try case-insensitive nested access
-      let found = false
-      for (const key of Object.keys(nested || {})) {
-        if (key.toLowerCase() === part.toLowerCase()) {
-          nested = nested[key]
-          found = true
-          break
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const record = nested as Record<string, unknown>
+      if (part in record) {
+        nested = record[part]
+      } else {
+        // Try case-insensitive nested access
+        let found = false
+        for (const key of Object.keys(record)) {
+          if (key.toLowerCase() === part.toLowerCase()) {
+            nested = record[key]
+            found = true
+            break
+          }
+        }
+        if (!found) {
+          return undefined
         }
       }
-      if (!found) {
-        return undefined
-      }
+    } else {
+      return undefined
     }
   }
   return nested
@@ -186,7 +200,7 @@ export function LayerEditorDialog({
         : binding.position
 
       const ds = binding.dataSource
-      const deviceId = ds.sourceId || (ds as any).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+      const deviceId = getBindingDeviceId(ds)
 
       const item: LayerItem = {
         id: binding.id,
@@ -221,14 +235,14 @@ export function LayerEditorDialog({
         item.deviceName = getDeviceName(deviceId || '')
         item.status = getDeviceStatus(deviceId || '')
       } else if (binding.type === 'text') {
-        item.value = (ds as any)?.text || ''
+        item.value = ds?.text || ''
       } else if (binding.type === 'icon') {
-        item.icon = (ds as any)?.icon || ''
+        item.icon = ds?.icon || ''
       }
 
       return item
     })
-  }, [bindings, devices])
+  }, [bindings, devices, deviceTelemetry])
 
   // Handle removing a binding
   const handleRemoveBinding = useCallback((id: string) => {
@@ -258,7 +272,7 @@ export function LayerEditorDialog({
   const handleTextChange = useCallback((id: string, text: string) => {
     setBindings(prev => prev.map(b => {
       if (b.id === id && b.type === 'text') {
-        return { ...b, dataSource: { ...(b.dataSource as any), text } }
+        return { ...b, dataSource: { ...b.dataSource, text } }
       }
       return b
     }))
@@ -268,7 +282,7 @@ export function LayerEditorDialog({
   const handleIconChange = useCallback((id: string, icon: string) => {
     setBindings(prev => prev.map(b => {
       if (b.id === id && b.type === 'icon') {
-        return { ...b, dataSource: { ...(b.dataSource as any), icon } }
+        return { ...b, dataSource: { ...b.dataSource, icon } }
       }
       return b
     }))
@@ -312,7 +326,7 @@ export function LayerEditorDialog({
     const isSelected = selectedBinding === binding.id
     const isEditingText = editingTextBinding === binding.id
     const isEditingIcon = editingIconBinding === binding.id
-    const ds = binding.dataSource as any
+    const ds = binding.dataSource
 
     return (
       <div

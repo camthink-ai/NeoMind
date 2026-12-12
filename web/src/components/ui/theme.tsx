@@ -1,7 +1,6 @@
-import { createContext, useContext, useEffect, useState } from "react"
+import { useEffect, useState } from "react"
 import { isTauriEnv } from "@/lib/api"
-
-type Theme = "dark" | "light" | "system"
+import { ThemeContext, type Theme } from "./themeContext"
 
 // Fresh-install default. Desktop defaults dark: the product is
 // dark-first (dashboards/monitoring), and WKWebView's
@@ -9,14 +8,6 @@ type Theme = "dark" | "light" | "system"
 // explicitly set (see main.rs set_theme). Browsers detect correctly,
 // so they keep following the system.
 const defaultTheme: Theme = isTauriEnv() ? "dark" : "system"
-
-interface ThemeContextType {
-  theme: Theme
-  setTheme: (theme: Theme) => void
-  resolvedTheme: "dark" | "light"
-}
-
-const ThemeContext = createContext<ThemeContextType | undefined>(undefined)
 
 export function ThemeProvider({ children }: { children: React.ReactNode }) {
   const [theme, setTheme] = useState<Theme>(defaultTheme)
@@ -92,12 +83,4 @@ export function ThemeProvider({ children }: { children: React.ReactNode }) {
       {children}
     </ThemeContext.Provider>
   )
-}
-
-export function useTheme() {
-  const context = useContext(ThemeContext)
-  if (context === undefined) {
-    throw new Error("useTheme must be used within ThemeProvider")
-  }
-  return context
 }

@@ -23,7 +23,7 @@ import {
 import { cn } from '@/lib/utils'
 import { resolveImageSrc } from '@/lib/imageUtils'
 import { useDataSource } from '@/hooks/useDataSource'
-import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { useShareMode } from '@/components/dashboard/shareMode'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { dashboardCardBase } from '@/design-system/tokens/size'
@@ -36,6 +36,7 @@ import { AnalystConfigPanel } from './ai-analyst/AnalystConfigPanel'
 import { useAnalystSession } from './ai-analyst/useAnalystSession'
 import type { AiAnalystConfig } from './ai-analyst/types'
 import { DEFAULT_SYSTEM_PROMPT } from './ai-analyst/types'
+import type { DataSource, DataSourceOrList } from '@/types/dashboard'
 
 // ---------------------------------------------------------------------------
 // Props
@@ -46,7 +47,7 @@ interface AiAnalystProps {
   editMode?: boolean
   agentId?: string
   sessionId?: string
-  dataSource?: any
+  dataSource?: DataSourceOrList
   /** Display title from dashboard component config */
   title?: string
   modelId?: string
@@ -54,7 +55,7 @@ interface AiAnalystProps {
   systemPrompt?: string
   contextWindowSize?: number
   /** Persist config changes back to dashboard component (survives refresh) */
-  onConfigChange?: (config: Record<string, any>) => void
+  onConfigChange?: (config: Record<string, unknown>) => void
 }
 
 // ---------------------------------------------------------------------------
@@ -89,9 +90,8 @@ export function AiAnalyst({
   /** Get a display label for the data source (handles both single and multi-source) */
   const dataSourceLabel = useMemo(() => {
     if (!dataSourceProp) return undefined
-    const ds = dataSourceProp as any
-    if (Array.isArray(ds)) {
-      const labels = ds.map((s: any) =>
+    if (Array.isArray(dataSourceProp)) {
+      const labels = dataSourceProp.map((s: DataSource) =>
         s.extensionMetric?.replace('produce:', '')
         || s.metricId
         || s.property
@@ -99,11 +99,11 @@ export function AiAnalyst({
       ).filter(Boolean)
       return labels.length > 0 ? labels.join(', ') : undefined
     }
-    return ds.extensionMetric?.replace('produce:', '')
-      || ds.metricId
-      || ds.property
-      || ds.extensionId
-      || ds.sourceId
+    return dataSourceProp.extensionMetric?.replace('produce:', '')
+      || dataSourceProp.metricId
+      || dataSourceProp.property
+      || dataSourceProp.extensionId
+      || dataSourceProp.sourceId
   }, [dataSourceProp])
 
   // Config from props (persisted in dashboard store/localStorage), not Zustand memory
@@ -122,7 +122,7 @@ export function AiAnalyst({
   const handleConfigUpdate = useCallback(
     (updates: Partial<AiAnalystConfig>) => {
       if (onConfigChange) {
-        const newConfig: Record<string, any> = {}
+        const newConfig: Record<string, unknown> = {}
         const pairs: [string, unknown][] = [
           ['agentId', 'agentId' in updates ? updates.agentId : agentId],
           ['modelId', 'modelId' in updates ? updates.modelId : modelIdProp],
@@ -189,7 +189,7 @@ export function AiAnalyst({
       const summary: Record<string, unknown> = {}
       const dsList = Array.isArray(dataSourceProp) ? dataSourceProp : [dataSourceProp]
       dsData.forEach((sourceData: unknown, idx: number) => {
-        const ds = dsList[idx] as any
+        const ds = dsList[idx]
         const label = ds?.extensionMetric?.replace('produce:', '')
           || ds?.metricId
           || ds?.property

@@ -17,7 +17,8 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
-import type { ComponentConfigSchema, ConfigSection } from '@/components/dashboard/config/ComponentConfigBuilder'
+import type { ComponentConfigSchema, ConfigSection, DataSourceSection } from '@/components/dashboard/config/ComponentConfigBuilder'
+import type { DataSourceOrList } from '@/types/dashboard'
 import { DeviceBindingConfig } from '@/components/dashboard/config/DeviceBindingConfig'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
@@ -25,12 +26,33 @@ import { useStore } from '@/store'
 import { findDevice } from '@/lib/deviceUtils'
 import type { SchemaContext, Updaters } from './types'
 
+interface DynamicSchemaConfig {
+  dataSource?: DataSourceOrList
+  deviceBinding?: { deviceId?: string }
+  [key: string]: unknown
+}
+
+interface DynamicBundleGlobal {
+  ConfigPanel?: React.ComponentType<{
+    config: DynamicSchemaConfig
+    onChange: (key: string, value: unknown) => void
+  }>
+  AdvancedPanel?: React.ComponentType<{
+    config: DynamicSchemaConfig
+    onChange: (key: string, value: unknown) => void
+    deviceImageSrc?: string
+  }>
+}
+
+type AllowedDataSourceTypes = NonNullable<DataSourceSection['props']['allowedTypes']>
+
 export function getDynamicSchema(
   componentType: string,
-  config: any,
-  ctx: SchemaContext,
+  rawConfig: Record<string, unknown>,
+  _ctx: SchemaContext,
   u: Updaters,
 ): ComponentConfigSchema | null {
+  const config = rawConfig as DynamicSchemaConfig
   const { updateConfig, updateDataSource } = u
 
   // Check if this is an extension or community component
@@ -46,7 +68,7 @@ export function getDynamicSchema(
   // ── ConfigPanel: community/extension bundle exports a custom config UI ──
   const globalName = meta?.global_name
   if (globalName) {
-    const bundleGlobal = (window as any)[globalName]
+    const bundleGlobal = (window as unknown as Record<string, DynamicBundleGlobal | undefined>)[globalName]
     if (bundleGlobal?.ConfigPanel) {
       const ConfigPanelComponent = bundleGlobal.ConfigPanel
       const displaySections: ConfigSection[] = [
@@ -54,7 +76,7 @@ export function getDynamicSchema(
           type: 'custom' as const,
           render: () => React.createElement(ConfigPanelComponent, {
             config,
-            onChange: (key: string, value: any) => updateConfig(key)(value),
+            onChange: (key: string, value: unknown) => updateConfig(key)(value),
           }),
         },
       ]
@@ -78,7 +100,7 @@ export function getDynamicSchema(
       // Data source section (if component supports it)
       let dataSourceSections: ConfigSection[] = []
       if (meta.has_data_source) {
-        const dsAllowedTypes = (meta.data_source_allowed_types || ['device-metric', 'extension', 'extension-command', 'ai']) as any
+        const dsAllowedTypes = (meta.data_source_allowed_types || ['device-metric', 'extension', 'extension-command', 'ai']) as AllowedDataSourceTypes
         const maxDs = meta.max_data_sources ?? 1
         dataSourceSections = [
           {
@@ -103,8 +125,15 @@ export function getDynamicSchema(
         const boundDevice = boundDeviceId ? findDevice(storeState.devices, boundDeviceId) : null
         // Check both device.current_values and deviceTelemetry map
         const deviceValues = (boundDevice?.current_values || storeState.deviceTelemetry?.[boundDeviceId || ''] || {}) as Record<string, unknown>
-        const getVal = (obj: any, ...paths: string[]) => {
-          for (const p of paths) { let v = obj; for (const k of p.split('.')) { v = v?.[k]; if (!v) break; } if (v && typeof v === 'string') return v; }
+        const getVal = (obj: Record<string, unknown>, ...paths: string[]) => {
+          for (const p of paths) {
+            let v: unknown = obj
+            for (const k of p.split('.')) {
+              v = v && typeof v === 'object' ? (v as Record<string, unknown>)[k] : undefined
+              if (!v) break
+            }
+            if (v && typeof v === 'string') return v
+          }
           return undefined
         }
         const deviceImage = getVal(deviceValues, 'image', 'values.image', 'photo', 'values.photo', 'imageUrl', 'values.imageUrl', 'picture', 'values.picture')
@@ -112,12 +141,13 @@ export function getDynamicSchema(
           ? (deviceImage.startsWith('data:') ? deviceImage : 'data:image/jpeg;base64,' + deviceImage)
           : undefined
 
+        const AdvancedPanelComponent = bundleGlobal.AdvancedPanel
         advancedSections.push({
           type: 'custom' as const,
           render: () => {
-            return React.createElement(bundleGlobal.AdvancedPanel, {
+            return React.createElement(AdvancedPanelComponent, {
               config,
-              onChange: (key: string, value: any) => {
+              onChange: (key: string, value: unknown) => {
                 return updateConfig(key)(value)
               },
               deviceImageSrc,
@@ -139,7 +169,7 @@ export function getDynamicSchema(
     // Visibility rules: check if a field should be visible based on current config values
     const isFieldVisible = (fieldName: string): boolean => {
       if (!uiHints?.visibility_rules) return true
-      const rules = uiHints.visibility_rules as Array<{ field: string; condition: string; value: any; then_show?: string[]; then_hide?: string[] }>
+      const rules = uiHints.visibility_rules as Array<{ field: string; condition: string; value: unknown; then_show?: string[]; then_hide?: string[] }>
       for (const rule of rules) {
         if (rule.then_show?.includes(fieldName)) {
           const ruleValue = config[rule.field] ?? schemaSource.default_config?.[rule.field]
@@ -177,7 +207,7 @@ export function getDynamicSchema(
               const propDef = properties[key]
               const propValue = config[key] ?? schemaSource.default_config?.[key] ?? propDef.default
 
-              const handleChange = (value: any) => {
+              const handleChange = (value: unknown) => {
                 updateConfig(key)(value)
               }
 
@@ -189,7 +219,7 @@ export function getDynamicSchema(
                   return (
                     <label key={key} className="flex items-center gap-2 cursor-pointer">
                       <Checkbox
-                        checked={propValue ?? false}
+                        checked={Boolean(propValue)}
                         onCheckedChange={(checked) => handleChange(!!checked)}
                       />
                       <span className="text-sm font-medium">{fieldLabel}</span>
@@ -202,11 +232,11 @@ export function getDynamicSchema(
                       <Label>{fieldLabel}</Label>
                       <Input
                         type="number"
-                        value={propValue ?? 0}
+                        value={typeof propValue === 'number' || typeof propValue === 'string' ? propValue : 0}
                         onChange={(e) => handleChange(Number(e.target.value))}
                         min={propDef.minimum}
                         max={propDef.maximum}
-                        step={propDef.type === 'number' ? (propDef.multipleOf || 1) : undefined}
+                        step={propDef.type === 'number' ? (typeof propDef.multipleOf === 'number' ? propDef.multipleOf : 1) : undefined}
                         className="h-9"
                       />
                     </Field>
@@ -218,7 +248,7 @@ export function getDynamicSchema(
                       <Label>{fieldLabel}</Label>
                       <Input
                         type="number"
-                        value={propValue ?? 0}
+                        value={typeof propValue === 'number' || typeof propValue === 'string' ? propValue : 0}
                         onChange={(e) => handleChange(Math.floor(Number(e.target.value)))}
                         min={propDef.minimum}
                         max={propDef.maximum}
@@ -236,15 +266,15 @@ export function getDynamicSchema(
                       <Field key={key}>
                         <Label>{fieldLabel}</Label>
                         <Select
-                          value={propValue ?? propDef.default ?? propDef.enum[0]}
+                          value={String(propValue ?? propDef.default ?? propDef.enum[0] ?? '')}
                           onValueChange={(value) => handleChange(value)}
                         >
                           <SelectTrigger className="w-full h-9">
                             <SelectValue />
                           </SelectTrigger>
                           <SelectContent>
-                            {propDef.enum.map((enumValue: string, idx: number) => (
-                              <SelectItem key={enumValue} value={enumValue}>
+                            {propDef.enum.map((enumValue, idx: number) => (
+                              <SelectItem key={String(enumValue)} value={String(enumValue)}>
                                 {enumLabels[idx]}
                               </SelectItem>
                             ))}
@@ -257,7 +287,7 @@ export function getDynamicSchema(
                     <Field key={key}>
                       <Label>{fieldLabel}</Label>
                       <Input
-                        value={propValue ?? ''}
+                        value={propValue != null ? String(propValue) : ''}
                         onChange={(e) => handleChange(e.target.value)}
                         placeholder={propDef.description || fieldLabel}
                         className="h-9"
@@ -306,7 +336,7 @@ export function getDynamicSchema(
     // Add data source section if component supports it
     let dataSourceSections: ConfigSection[] = []
     if (schemaSource.has_data_source) {
-      const dsAllowedTypes = (schemaSource.data_source_allowed_types || ['device-metric', 'extension', 'extension-command', 'ai']) as any
+      const dsAllowedTypes = (schemaSource.data_source_allowed_types || ['device-metric', 'extension', 'extension-command', 'ai']) as AllowedDataSourceTypes
       const maxDs = schemaSource.max_data_sources ?? 1
       dataSourceSections = [
         {

@@ -1,7 +1,41 @@
 // Chart sizing/stagger/memoization hooks — split from ChartContainer.tsx
 // (react-refresh requires component files to export only components).
 import { type ReactNode, memo, useEffect, useRef, useState } from 'react'
-import { useShareMode } from '../ShareModeContext'
+import { useShareMode } from '../shareMode'
+
+export function formatYAxisTick(value: unknown, unit?: string): string {
+  const num = typeof value === 'number' ? value : Number(value)
+  if (!Number.isFinite(num)) return unit ? `${value ?? ''}${unit}` : String(value ?? '')
+  const abs = Math.abs(num)
+  let formatted: string
+  if (abs >= 1_000_000) {
+    formatted = `${Number((num / 1_000_000).toFixed(1))}M`
+  } else if (abs >= 1000) {
+    formatted = `${Number((num / 1000).toFixed(1))}k`
+  } else {
+    formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)))
+  }
+  return unit ? `${formatted}${unit}` : formatted
+}
+
+export function computeYAxisWidth(
+  data: Array<Record<string, unknown>>,
+  seriesCount: number,
+  unit?: string,
+): number {
+  let maxLen = formatYAxisTick(0, unit).length
+  const count = Math.max(1, seriesCount)
+  for (const row of data) {
+    for (let i = 0; i < count; i++) {
+      const val = row[`series${i}`]
+      if (typeof val === 'number' && Number.isFinite(val)) {
+        const len = formatYAxisTick(val, unit).length
+        if (len > maxLen) maxLen = len
+      }
+    }
+  }
+  return Math.min(76, Math.max(unit ? 44 : 34, Math.ceil(maxLen * 6.5) + 12))
+}
 
 // Global stagger counter — each chart gets a unique turn
 // When all charts unmount, the counter resets to prevent unbounded growth

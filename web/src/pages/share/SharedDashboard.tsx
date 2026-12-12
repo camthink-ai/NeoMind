@@ -34,12 +34,13 @@ import { ThemeToggle } from '@/components/layout/ThemeToggle'
 import { DashboardGrid } from '@/components/dashboard/DashboardGrid'
 import { DashboardViewProvider } from '@/components/dashboard/shared'
 import { ShareModeProvider } from '@/components/dashboard/ShareModeContext'
-import { renderDashboardComponent } from '@/pages/dashboard-components/Renderers'
-import { fromDashboardDTO } from '@/store/persistence/types'
+import { renderDashboardComponent } from '@/pages/dashboard-components/renderWidget'
+import { fromDashboardDTO, type DashboardDTO } from '@/store/persistence/types'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
 import { dynamicRegistry } from '@/components/dashboard/registry/DynamicRegistry'
 import { useStore } from '@/store'
 import type { Dashboard } from '@/types/dashboard'
+import type { DashboardComponentDto } from '@/types'
 import type { FrontendComponentMeta } from '@/types/frontend-component'
 import { textNano } from '@/design-system/tokens/typography'
 
@@ -83,6 +84,14 @@ class ComponentErrorBoundary extends Component<ErrorBoundaryProps, ErrorBoundary
 // ============================================================================
 // Types
 // ============================================================================
+
+interface SharedDashboardApiResponse {
+  dashboard?: DashboardDTO
+  permissions: {
+    allow_interactive: boolean
+  }
+  expires_at: number | null
+}
 
 interface SharedDashboardData {
   dashboard: Dashboard
@@ -310,12 +319,15 @@ export function SharedDashboard() {
     }
   }, [data?.dashboard, screenshotBusy, t])
 
+  const tRef = useRef(t)
+  tRef.current = t
+
   useEffect(() => {
     setContentReady(false)
     setSnapshotReady(false)
 
     if (!token) {
-      setError(t('sharedDashboard.noShareToken'))
+      setError(tRef.current('sharedDashboard.noShareToken'))
       setLoading(false)
       return
     }
@@ -325,7 +337,7 @@ export function SharedDashboard() {
     // Load dashboard data using direct fetch (no proxy needed for /share/:token)
     const init = async () => {
       try {
-        const result = await fetchAPI<SharedDashboardData>(`/share/${token}`, {
+        const result = await fetchAPI<SharedDashboardApiResponse>(`/share/${token}`, {
           skipAuth: true,
           skipGlobalError: true,
           skipErrorToast: true,
@@ -344,9 +356,9 @@ export function SharedDashboard() {
         if (mounted) {
           const msg = e instanceof Error ? e.message : ''
           if (msg.includes('doctype') || msg.includes('Unexpected token')) {
-            setError(t('sharedDashboard.serverError'))
+            setError(tRef.current('sharedDashboard.serverError'))
           } else {
-            setError(msg || t('sharedDashboard.failedToLoad'))
+            setError(msg || tRef.current('sharedDashboard.failedToLoad'))
           }
         }
       } finally {
@@ -549,7 +561,7 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
             })
             .catch(e => console.warn('[SharedDashboard] Community components:', e)),
 
-          fetchAPI<{ components: any[] }>('/extensions/dashboard-components', { skipAuth: true })
+          fetchAPI<{ components: Array<DashboardComponentDto & { extension_id?: string; extension_name?: string }> }>('/extensions/dashboard-components', { skipAuth: true })
             .then(res => {
               if (mounted && res.components?.length) {
                 for (const comp of res.components) {
@@ -642,8 +654,9 @@ function SharedDashboardContent({ dashboard, isSnapshotMode = false, onReady }: 
  * Convert raw API share response to internal Dashboard format.
  * The backend returns snake_case (data_source) but components expect camelCase (dataSource).
  */
-function convertShareResponse(raw: any): Dashboard {
-  return fromDashboardDTO(raw.dashboard ?? raw)
+function convertShareResponse(raw: SharedDashboardApiResponse | DashboardDTO): Dashboard {
+  const dto = 'dashboard' in raw && raw.dashboard ? raw.dashboard : (raw as DashboardDTO)
+  return fromDashboardDTO(dto)
 }
 
 export default SharedDashboard

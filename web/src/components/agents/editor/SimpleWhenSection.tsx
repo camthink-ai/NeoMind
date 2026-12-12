@@ -14,22 +14,12 @@ import {
 } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import type { TriggerSpec } from '@/types'
-import { normalizeTrigger } from './defaults'
-
-export type SimpleWhenMode = 'daily' | 'interval' | 'event' | 'manual'
+import { modeFromTrigger, normalizeTrigger, type SimpleWhenMode } from './defaults'
 
 export interface SimpleWhenSectionProps {
   value?: TriggerSpec | null
   onChange: (next: TriggerSpec) => void
   className?: string
-}
-
-export function modeFromTrigger(trigger?: TriggerSpec | null): SimpleWhenMode {
-  const safe = normalizeTrigger(trigger)
-  if (safe.kind === 'cron') return 'daily'
-  if (safe.kind === 'interval') return 'interval'
-  if (safe.kind === 'event') return 'event'
-  return 'manual'
 }
 
 function hourFromCron(expr?: string): number {

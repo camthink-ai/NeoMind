@@ -98,7 +98,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
     }
 
     // Skip when not running in Tauri desktop
-    if (!(window as any).__TAURI_INTERNALS__) return
+    if (!window.__TAURI_INTERNALS__) return
 
     try {
       await invoke('show_update_notification', {
@@ -121,7 +121,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
     // state via the admin API instead of the desktop OTA plugin. Populates
     // the same updateInfo slice that drives the About badge; no auto-open
     // dialog — the About page's server-upgrade dialog opens on demand.
-    if (!(window as any).__TAURI_INTERNALS__) {
+    if (!window.__TAURI_INTERNALS__) {
       // Skip silently when not logged in yet or not an Admin: the 24h auto-check
       // fires on app mount, and server upgrade endpoints are Admin-only (calling
       // them unauthenticated or as User/Viewer would 401/403 and toast).
@@ -228,7 +228,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
    * Download and install the available update
    */
   const downloadAndInstall = useCallback(async () => {
-    if (!(window as any).__TAURI_INTERNALS__) return
+    if (!window.__TAURI_INTERNALS__) return
 
     try {
       setUpdateStatus('downloading')
@@ -275,7 +275,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
    * Get the current app version
    */
   const getAppVersion = useCallback(async (): Promise<string> => {
-    if (!(window as any).__TAURI_INTERNALS__) return 'unknown'
+    if (!window.__TAURI_INTERNALS__) return 'unknown'
 
     try {
       return await invoke<string>('get_app_version')
@@ -289,7 +289,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
    * Relaunch the application
    */
   const relaunchApp = useCallback(async () => {
-    if (!(window as any).__TAURI_INTERNALS__) return
+    if (!window.__TAURI_INTERNALS__) return
 
     try {
       await invoke('relaunch_app')
@@ -302,7 +302,7 @@ export function useUpdateCheck(options: UpdateCheckOptions = {}): UseUpdateCheck
   // Set up update progress listener (only in Tauri desktop)
   useEffect(() => {
     // Skip when not running in Tauri desktop
-    if (!(window as any).__TAURI_INTERNALS__) return
+    if (!window.__TAURI_INTERNALS__) return
 
     const setupListener = async () => {
       try {

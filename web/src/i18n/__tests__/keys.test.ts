@@ -49,7 +49,22 @@ function bundleOf(locale: string, ns: string): Record<string, unknown> | undefin
  * still render *something* English when the key is absent; a bare `t('k')`
  * renders the key itself, which is the failure this test is for.
  */
-const CALL = /\bt\(\s*(['"])([a-z][a-zA-Z0-9-]*)[:.]([A-Za-z0-9_.]+)\1\s*(,)?/g
+function fileNamespaces(text: string): string[] {
+  const out: string[] = []
+  for (const m of text.matchAll(/\buseTranslation\(\s*(\[[^\]]+\]|['"][^'"]+['"])?/g)) {
+    if (!m[1]) {
+      out.push('common')
+      continue
+    }
+    for (const s of m[1].matchAll(/['"]([^'"]+)['"]/g)) {
+      const raw = s[1]
+      out.push(raw === 'dashboardComponents' ? 'dashboard-components' : raw)
+    }
+  }
+  return out
+}
+
+const CALL = /\bt\(\s*(['"])([a-z][a-zA-Z0-9-]*)([:.])([A-Za-z0-9_.]+)\1\s*(,)?/g
 
 interface Ref {
   ns: string
@@ -58,13 +73,47 @@ interface Ref {
   bare: string[]
 }
 
+function resolveDottedNamespace(
+  text: string,
+  prefix: string,
+  key: string,
+): { ns: string; key: string } {
+  const fullKey = `${prefix}.${key}`
+  const declared = fileNamespaces(text)
+  // Check the file's declared `useTranslation(...)` namespaces first so keys
+  // like `alerts.markAllRead` / `dashboard.config.deviceBinding` resolve in
+  // `common.json` even when another top-level bundle shares the prefix name.
+  for (const candidateNs of declared) {
+    const json = bundleOf('en', candidateNs)
+    if (json && resolve(json, fullKey) !== undefined) {
+      return { ns: candidateNs, key: fullKey }
+    }
+  }
+  if (bundleOf('en', prefix)) return { ns: prefix, key }
+  // Components that receive `t` as a prop (e.g. schema builders) have no literal
+  // `useTranslation(...)`; resolve against loaded bundles when unambiguous.
+  if (declared.length === 0) {
+    for (const [bundlePath, json] of Object.entries(BUNDLES)) {
+      const m = /\.\.\/locales\/en\/([^/]+)\.json$/.exec(bundlePath)
+      if (m && resolve(json, fullKey) !== undefined) {
+        return { ns: m[1], key: fullKey }
+      }
+    }
+  }
+  return { ns: prefix, key }
+}
+
 function referencedKeys(): Map<string, Ref> {
   const found = new Map<string, Ref>()
   for (const [file, text] of Object.entries(SOURCES)) {
     for (const m of text.matchAll(CALL)) {
-      const [, , ns, key, comma] = m
-      const id = `${ns}:${key}`
-      const ref = found.get(id) ?? { ns, key, bare: [] }
+      const [, , prefix, sep, rawKey, comma] = m
+      const resolved =
+        sep === '.'
+          ? resolveDottedNamespace(text, prefix, rawKey)
+          : { ns: prefix, key: rawKey }
+      const id = `${resolved.ns}:${resolved.key}`
+      const ref = found.get(id) ?? { ns: resolved.ns, key: resolved.key, bare: [] }
       if (!comma) ref.bare.push(file)
       found.set(id, ref)
     }
@@ -286,7 +335,11 @@ describe('translation keys referenced from source', () => {
     // 223 -> 213 (1.4.9 IM Sessions consolidation): removed ImSessionsTab.tsx.
     // 213 -> 211 (1.4.9 release review): settings:im.adminOnlyTitle/Desc added
     // to both locales — ratchet down.
-    const FROZEN = 211
+    // 211 -> 208 (1.5.0 Phase 5): SkillsPanel skills.* parameterized keys prefixed
+    // explicitly with `agents:` namespace — ratchet down.
+    // 208 -> 0 (1.5.0 polish): resolved dotted object keys in their enclosing
+    // `useTranslation` namespaces and added all 31 remaining EN/ZH keys symmetrically.
+    const FROZEN = 0
     const soft = [...referenced.values()].filter(
       (r) => r.bare.length === 0 && resolve(bundleOf('en', r.ns) ?? {}, r.key) === undefined,
     )

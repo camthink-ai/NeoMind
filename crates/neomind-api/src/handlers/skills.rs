@@ -12,8 +12,12 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
+use neomind_agent::skills::parser::parse_skill;
 use neomind_agent::skills::types::SkillOrigin;
-use neomind_agent::skills::{match_skills, Skill, SkillCategory, SkillRegistry, TokenBudgetConfig};
+use neomind_agent::skills::{
+    match_skills_detailed, validate_user_skill, Skill, SkillCategory, SkillLintIssue,
+    SkillMatchExplanation, SkillRegistry, TokenBudgetConfig,
+};
 
 use super::ServerState;
 
@@ -64,6 +68,9 @@ pub struct SkillSummary {
     pub token_budget: usize,
     pub keywords: Vec<String>,
     pub body_length: usize,
+    pub hit_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
 }
 
 impl From<&Skill> for SkillSummary {
@@ -88,7 +95,17 @@ impl From<&Skill> for SkillSummary {
             token_budget: skill.metadata.token_budget,
             keywords: skill.metadata.triggers.keywords.clone(),
             body_length: skill.body.len(),
+            hit_count: 0,
+            last_used_at: None,
         }
+    }
+}
+
+impl SkillSummary {
+    fn with_usage(mut self, usage: neomind_agent::skills::SkillUsageStats) -> Self {
+        self.hit_count = usage.hit_count;
+        self.last_used_at = (usage.last_used_at > 0).then_some(usage.last_used_at);
+        self
     }
 }
 
@@ -109,6 +126,9 @@ pub struct SkillDetail {
     pub tool_targets: Vec<ToolTargetInfo>,
     pub anti_trigger_keywords: Vec<String>,
     pub body_length: usize,
+    pub hit_count: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
     pub body: String,
 }
 
@@ -152,8 +172,18 @@ impl From<&Skill> for SkillDetail {
                 .collect(),
             anti_trigger_keywords: skill.metadata.anti_triggers.keywords.clone(),
             body_length: skill.body.len(),
+            hit_count: 0,
+            last_used_at: None,
             body: skill.body.clone(),
         }
+    }
+}
+
+impl SkillDetail {
+    fn with_usage(mut self, usage: neomind_agent::skills::SkillUsageStats) -> Self {
+        self.hit_count = usage.hit_count;
+        self.last_used_at = (usage.last_used_at > 0).then_some(usage.last_used_at);
+        self
     }
 }
 
@@ -186,14 +216,54 @@ pub struct MatchTestRequest {
 pub struct MatchTestResponse {
     pub query: String,
     pub matches: Vec<MatchResult>,
+    pub excluded_by_anti_trigger: Vec<MatchResult>,
 }
 
 #[derive(Debug, Serialize)]
 pub struct MatchResult {
     pub skill_id: String,
     pub skill_name: String,
+    pub origin: String,
     pub score: f32,
+    pub bm25_score: f32,
+    pub matched_keywords: Vec<String>,
+    pub matched_phrases: Vec<String>,
+    pub anti_triggered_keywords: Vec<String>,
+    pub included_in_budget: bool,
     pub body_preview: String,
+}
+
+impl From<SkillMatchExplanation> for MatchResult {
+    fn from(exp: SkillMatchExplanation) -> Self {
+        Self {
+            skill_id: exp.skill_id,
+            skill_name: exp.skill_name,
+            origin: exp.origin,
+            score: exp.score,
+            bm25_score: exp.bm25_score,
+            matched_keywords: exp.matched_keywords,
+            matched_phrases: exp.matched_phrases,
+            anti_triggered_keywords: exp.anti_triggered_keywords,
+            included_in_budget: exp.included_in_budget,
+            body_preview: exp.body_preview,
+        }
+    }
+}
+
+/// Request to statically validate Skill Markdown content.
+#[derive(utoipa::ToSchema, Debug, Deserialize)]
+pub struct ValidateSkillRequest {
+    pub content: String,
+}
+
+/// Response for `POST /api/skills/validate`.
+#[derive(Debug, Serialize)]
+pub struct ValidateSkillResponse {
+    pub valid: bool,
+    pub parse_error: Option<String>,
+    pub issues: Vec<SkillLintIssue>,
+    pub warnings: Vec<String>,
+    pub metadata: Option<SkillSummary>,
 }
 
 // ============================================================================
@@ -227,7 +297,7 @@ pub async fn list_skills_handler(
     let mut all: Vec<SkillSummary> = guard
         .list()
         .iter()
-        .map(|s| SkillSummary::from(*s))
+        .map(|s| SkillSummary::from(*s).with_usage(guard.usage_stats(&s.metadata.id)))
         .collect();
 
     // Filter by origin if specified
@@ -277,7 +347,10 @@ pub async fn get_skill_handler(
     let guard = registry.read().await;
 
     match guard.get(&id) {
-        Some(skill) => (StatusCode::OK, Json(SkillDetail::from(skill))).into_response(),
+        Some(skill) => {
+            let detail = SkillDetail::from(skill).with_usage(guard.usage_stats(&skill.metadata.id));
+            (StatusCode::OK, Json(detail)).into_response()
+        }
         None => (
             StatusCode::NOT_FOUND,
             Json(serde_json::json!({ "error": format!("Skill '{}' not found", id) })),
@@ -559,24 +632,119 @@ pub async fn match_skills_handler(
 
     let context_size = req.context_size.unwrap_or(8000);
     let budget = TokenBudgetConfig::for_context(context_size);
-    let matches = match_skills(&guard, &req.query, budget);
+    let report = match_skills_detailed(&guard, &req.query, budget);
 
-    let results: Vec<MatchResult> = matches
-        .iter()
-        .map(|m| MatchResult {
-            skill_id: m.skill_id.clone(),
-            skill_name: m.skill_name.clone(),
-            score: m.score,
-            body_preview: m.body.chars().take(200).collect(),
-        })
+    let matches: Vec<MatchResult> = report.matches.into_iter().map(MatchResult::from).collect();
+    let excluded_by_anti_trigger: Vec<MatchResult> = report
+        .excluded_by_anti_trigger
+        .into_iter()
+        .map(MatchResult::from)
         .collect();
 
     (
         StatusCode::OK,
         Json(MatchTestResponse {
             query: req.query,
-            matches: results,
+            matches,
+            excluded_by_anti_trigger,
         }),
     )
         .into_response()
+}
+
+/// Statically validate Skill Markdown content (frontmatter + CLI drift + secret leaks + IP parameterization).
+#[utoipa::path(
+    post,
+    path = "/api/skills/validate",
+    tag = "skills",
+    request_body = ValidateSkillRequest,
+    responses(
+        (status = 200, description = "Static skill validation result"),
+    )
+)]
+pub async fn validate_skill_handler(Json(req): Json<ValidateSkillRequest>) -> Response {
+    let resp = evaluate_skill_content(&req.content);
+    (StatusCode::OK, Json(resp)).into_response()
+}
+
+fn evaluate_skill_content(content: &str) -> ValidateSkillResponse {
+    if content.len() > neomind_agent::skills::registry::MAX_SKILL_CONTENT_BYTES {
+        let msg = format!(
+            "Skill content exceeds maximum allowed size of {} bytes",
+            neomind_agent::skills::registry::MAX_SKILL_CONTENT_BYTES
+        );
+        return ValidateSkillResponse {
+            valid: false,
+            parse_error: Some(msg.clone()),
+            issues: vec![SkillLintIssue {
+                code: "SIZE_EXCEEDED".to_string(),
+                severity: "error".to_string(),
+                message: msg,
+            }],
+            warnings: Vec::new(),
+            metadata: None,
+        };
+    }
+
+    match parse_skill(content) {
+        Ok(skill) => {
+            let issues = validate_user_skill(&skill);
+            let has_error = issues.iter().any(|i| i.severity == "error");
+            let warnings: Vec<String> = issues.iter().map(|i| i.message.clone()).collect();
+            ValidateSkillResponse {
+                valid: !has_error,
+                parse_error: None,
+                issues,
+                warnings,
+                metadata: Some(SkillSummary::from(&skill)),
+            }
+        }
+        Err(err) => {
+            let msg = err.to_string();
+            ValidateSkillResponse {
+                valid: false,
+                parse_error: Some(msg.clone()),
+                issues: vec![SkillLintIssue {
+                    code: "PARSE_ERROR".to_string(),
+                    severity: "error".to_string(),
+                    message: msg,
+                }],
+                warnings: Vec::new(),
+                metadata: None,
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn evaluate_skill_content_classifies_parse_secret_and_clean_inputs() {
+        let missing_fm = evaluate_skill_content("no yaml delimiters");
+        assert!(!missing_fm.valid);
+        assert!(missing_fm.parse_error.is_some());
+        assert_eq!(missing_fm.issues[0].code, "PARSE_ERROR");
+
+        let secret = evaluate_skill_content(
+            "---\nid: sec\nname: Sec\ndescription: Leak check guide\n---\nRun `neomind device list --token real_secret_token_999`",
+        );
+        assert!(!secret.valid);
+        assert!(secret.parse_error.is_none());
+        assert!(secret
+            .issues
+            .iter()
+            .any(|i| i.code == "SECRET_LEAK" && i.severity == "error"));
+
+        let clean = evaluate_skill_content(
+            "---\nid: ok-skill\nname: Ok Skill\ndescription: Healthy skill guide\ntriggers:\n  keywords: [device]\n---\nRun `neomind device list` to inspect registered devices.",
+        );
+        assert!(clean.valid);
+        assert!(clean.issues.is_empty());
+        assert_eq!(
+            clean.metadata.as_ref().map(|m| m.id.as_str()),
+            Some("ok-skill")
+        );
+    }
 }

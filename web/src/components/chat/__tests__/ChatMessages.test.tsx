@@ -4,11 +4,11 @@
 /// message, and the load-earlier pagination affordance.
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
+import { ChatMessages } from '../ChatMessages'
 import {
-  ChatMessages,
   isDefaultGoalStatusNoise,
   shouldShowGoalStatusCallout,
-} from '../ChatMessages'
+} from '../goalStatusHelpers'
 import type { Message } from '@/types'
 
 const _noop = () => {}

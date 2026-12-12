@@ -26,9 +26,12 @@ pub mod types;
 pub mod validate;
 
 // Re-export main types
-pub use matcher::match_skills;
-pub use registry::{create_shared_registry, is_safe_skill_id, SharedSkillRegistry, SkillRegistry};
+pub use matcher::{match_skills, match_skills_detailed, SkillMatchExplanation, SkillMatchReport};
+pub use registry::{
+    create_shared_registry, is_safe_skill_id, SharedSkillRegistry, SkillRegistry, SkillUsageStats,
+};
 pub use types::{Skill, SkillCategory, TokenBudgetConfig};
+pub use validate::{validate_user_skill, SkillLintIssue};
 
 /// Eval-only no-skill mode (guidance round 3, three-way comparison): when
 /// `NEOMIND_EVAL_DISABLE_SKILLS` is set, the skill tool is NOT registered and

@@ -300,6 +300,7 @@ export const llmApi = {
     fetchAPI<{ success: boolean; model_id: string; name: string }>('/builtin-llm/import-local', {
       method: 'POST',
       body: JSON.stringify({ path }),
+      timeoutMs: 0,
     }),
 
   /** POST /api/builtin-llm/upload-model — multipart GGUF upload (offline
@@ -309,7 +310,7 @@ export const llmApi = {
     form.append('file', file)
     return fetchAPI<{ success: boolean; model_id: string; name: string }>(
       '/builtin-llm/upload-model',
-      { method: 'POST', body: form },
+      { method: 'POST', body: form, timeoutMs: 0 },
     )
   },
 

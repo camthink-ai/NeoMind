@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { computePreviewFrame, PREVIEW_DENSITY_MARGINS } from '../ComponentPreview'
+import { computePreviewFrame, PREVIEW_DENSITY_MARGINS } from '../previewScale'
 
 describe('computePreviewFrame', () => {
   it('preserves true dashboard aspect ratio across varied widget sizes without distortion', () => {

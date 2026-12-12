@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label'
 import { cn } from '@/lib/utils'
 import { channelsApi } from '@/lib/api/channels'
 import type { AlertChannel, NotifyPolicy } from '@/types'
-import { normalizeNotify } from './NotifyPolicySection'
+import { normalizeNotify } from './defaults'
 
 export interface SimpleNotifySectionProps {
   value: NotifyPolicy

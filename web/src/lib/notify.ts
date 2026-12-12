@@ -67,22 +67,26 @@ export function extractErrorMessage(error: unknown): string {
   }
 
   if (error && typeof error === 'object') {
+    const errObj = error as {
+      response?: { data?: { error?: { message?: string } } }
+      error?: string | { message?: string }
+      message?: string
+    }
     // Format: { response: { data: { error: { message: "..." } } } }
-    const axiosError = error as any
-    if (axiosError?.response?.data?.error?.message) {
-      return axiosError.response.data.error.message
+    if (errObj.response?.data?.error?.message) {
+      return errObj.response.data.error.message
     }
     // Format: { error: { message: "..." } }
-    if (axiosError?.error?.message) {
-      return axiosError.error.message
+    if (errObj.error && typeof errObj.error === 'object' && errObj.error.message) {
+      return errObj.error.message
     }
     // Format: { message: "..." }
-    if (axiosError?.message) {
-      return axiosError.message
+    if (errObj.message) {
+      return errObj.message
     }
     // Format: { error: "Error message" }
-    if (axiosError?.error && typeof axiosError.error === 'string') {
-      return axiosError.error
+    if (typeof errObj.error === 'string') {
+      return errObj.error
     }
   }
 

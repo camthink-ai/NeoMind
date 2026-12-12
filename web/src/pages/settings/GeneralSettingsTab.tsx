@@ -9,7 +9,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { useTheme } from "@/components/ui/theme"
+import { useTheme } from "@/components/ui/themeContext"
 import { useToast } from "@/hooks/use-toast"
 import { useGlobalTimezone } from "@/hooks/useTimeFormat"
 import { LanAccessSection } from "@/components/settings/LanAccessSection"

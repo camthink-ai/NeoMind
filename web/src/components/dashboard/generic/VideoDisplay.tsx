@@ -6,7 +6,7 @@
  * Compatible with camera feeds and video sources.
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { createPortal } from 'react-dom'

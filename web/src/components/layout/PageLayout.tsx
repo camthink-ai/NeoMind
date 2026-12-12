@@ -5,7 +5,7 @@ import { MobilePageHeader } from '@/components/layout/MobilePageHeader'
 import {
   MobileHeaderActionsContext,
   useMobileHeaderActionsRegistry,
-} from '@/components/layout/MobileHeaderActionsContext'
+} from '@/components/layout/mobileHeaderActions'
 import { useIsMobile } from '@/hooks/useMobile'
 
 /**

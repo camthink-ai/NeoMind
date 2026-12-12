@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Database, Download, Loader2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
@@ -16,6 +16,10 @@ import { useToast } from "@/hooks/use-toast"
 import { api } from "@/lib/api"
 import { useStore } from "@/store"
 import { cn } from "@/lib/utils"
+import {
+  TelemetryStorageRow,
+  type TelemetryStorageStats,
+} from "./TelemetryStorageRow"
 import {
   SettingsRow,
   settingsFooter,
@@ -51,30 +55,55 @@ function optionToHours(value: string): number | null {
   return Number(value)
 }
 
+type RetentionConfig = {
+  enabled: boolean
+  interval_hours: number
+  default_retention: number | null
+  image_retention: number | null
+  session_retention_hours: number | null
+  system_metrics_retention: number | null
+  storage?: TelemetryStorageStats
+}
+
+type BackupConfig = {
+  enabled: boolean
+  interval_secs: number
+  keep: number
+  include_telemetry?: boolean
+}
+
+type BackupSummary = {
+  id: string
+  created_at: string
+  total_bytes: number
+}
+
+type MarketConfig = {
+  market_url: string
+  saved_url: string | null
+  default_url: string
+}
+
 function DataManagementSection() {
   const { t } = useTranslation(["common", "settings"])
   const { toast } = useToast()
   const user = useStore((s) => s.user)
   const readOnly = Boolean(user && user.role !== "admin")
 
-  const [config, setConfig] = useState<{
-    enabled: boolean
-    interval_hours: number
-    default_retention: number | null
-    image_retention: number | null
-    session_retention_hours: number | null
-    system_metrics_retention: number | null
-  } | null>(null)
+  const [config, setConfig] = useState<RetentionConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [cleaning, setCleaning] = useState(false)
 
-  useEffect(() => {
-    api
-      .get("/settings/retention")
-      .then((data: any) => setConfig(data))
+  const refreshConfig = useCallback(() => {
+    return api
+      .get<RetentionConfig>("/settings/retention")
+      .then((data) => setConfig(data))
       .catch(() => {})
-      .finally(() => setLoading(false))
   }, [])
+
+  useEffect(() => {
+    refreshConfig().finally(() => setLoading(false))
+  }, [refreshConfig])
 
   const saveConfig = async (updates: Partial<NonNullable<typeof config>>) => {
     if (!config) return
@@ -93,10 +122,11 @@ function DataManagementSection() {
   const handleCleanup = async () => {
     setCleaning(true)
     try {
-      const result: any = await api.post("/settings/retention/cleanup", {})
+      const result = await api.post<{ points_removed?: number }>("/settings/retention/cleanup", {})
       toast({
         title: t("settings:cleanupSuccess", { count: result.points_removed ?? 0 }),
       })
+      void refreshConfig()
     } catch {
       toast({ title: t("settings:cleanupFailed"), variant: "destructive" })
     } finally {
@@ -218,6 +248,8 @@ function DataManagementSection() {
           </Select>
         </SettingsRow>
 
+        <TelemetryStorageRow storage={config.storage} />
+
         <div className={cn(settingsFooter, "flex justify-end")}>
           <Button
             variant="outline"
@@ -245,40 +277,30 @@ function BackupSettingsSection() {
   const isAdmin = user?.role === "admin"
   const readOnly = Boolean(user && !isAdmin)
 
-  const [config, setConfig] = useState<{
-    enabled: boolean
-    interval_secs: number
-    keep: number
-    include_telemetry?: boolean
-  } | null>(null)
+  const [config, setConfig] = useState<BackupConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [backing, setBacking] = useState(false)
-  const [lastBackup, setLastBackup] = useState<{
-    id: string
-    created_at: string
-    total_bytes: number
-  } | null>(null)
+  const [lastBackup, setLastBackup] = useState<BackupSummary | null>(null)
 
-  const refreshLastBackup = () => {
+  const refreshLastBackup = useCallback(() => {
     if (!isAdmin) return
     api
-      .get("/settings/backups")
-      .then((data: any) => {
+      .get<{ backups?: BackupSummary[] }>("/settings/backups")
+      .then((data) => {
         const list = data?.backups ?? []
         setLastBackup(list.length > 0 ? list[0] : null)
       })
       .catch(() => {})
-  }
+  }, [isAdmin])
 
   useEffect(() => {
     api
-      .get("/settings/backup-config")
-      .then((data: any) => setConfig(data))
+      .get<BackupConfig>("/settings/backup-config")
+      .then((data) => setConfig(data))
       .catch(() => {})
       .finally(() => setLoading(false))
     refreshLastBackup()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isAdmin])
+  }, [refreshLastBackup])
 
   const saveConfig = async (updates: Partial<NonNullable<typeof config>>) => {
     if (!config) return
@@ -423,11 +445,7 @@ function MarketSourceSection() {
   const { t } = useTranslation(["common", "settings"])
   const { toast } = useToast()
   const isAdmin = useStore((s) => s.user?.role === "admin")
-  const [config, setConfig] = useState<{
-    market_url: string
-    saved_url: string | null
-    default_url: string
-  } | null>(null)
+  const [config, setConfig] = useState<MarketConfig | null>(null)
   const [loading, setLoading] = useState(true)
   const [draft, setDraft] = useState("")
   const [saving, setSaving] = useState(false)
@@ -438,8 +456,8 @@ function MarketSourceSection() {
       return
     }
     api
-      .get("/settings/market")
-      .then((data: any) => {
+      .get<MarketConfig>("/settings/market")
+      .then((data) => {
         setConfig(data)
         setDraft(data.market_url ?? "")
       })
@@ -456,7 +474,7 @@ function MarketSourceSection() {
   const save = async (url: string) => {
     setSaving(true)
     try {
-      const data: any = await api.put("/settings/market", { market_url: url })
+      const data = await api.put<{ market_url: string; saved_url: string | null }>("/settings/market", { market_url: url })
       setConfig((c) =>
         c ? { ...c, market_url: data.market_url, saved_url: data.saved_url } : c,
       )
@@ -562,6 +580,7 @@ function DiagnosticDataSection() {
             </SelectContent>
           </Select>
         </SettingsRow>
+
         <div className={cn(settingsFooter, "flex justify-end")}>
           <Button
             variant="outline"

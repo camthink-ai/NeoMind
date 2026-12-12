@@ -153,7 +153,7 @@ export function ShareManagerDialog({
     } finally {
       setLoading(false)
     }
-  }, [dashboardId, permissionInteractive, expiresHours, fetchTokens, notifySuccess, notifyError, t])
+  }, [dashboardId, permissionInteractive, expiresHours, fetchTokens, t])
 
   // Revoke share link
   const handleRevoke = useCallback(async (token: string) => {
@@ -165,7 +165,7 @@ export function ShareManagerDialog({
     } catch {
       notifyError(t('visualDashboard.share.revokeFailed'))
     }
-  }, [dashboardId, fetchTokens, notifySuccess, notifyError, t])
+  }, [dashboardId, fetchTokens, t])
 
   // Copy share link
   const handleCopy = useCallback(async (token: string) => {
@@ -176,7 +176,7 @@ export function ShareManagerDialog({
     } catch {
       notifyError(t('visualDashboard.share.copyFailed'))
     }
-  }, [resolvedOrigin, shareLang, notifySuccess, notifyError, t])
+  }, [resolvedOrigin, shareLang, t])
 
   const buildSnapshotUrl = useCallback(
     (st: ShareToken) => buildFullSnapshotUrl(resolvedOrigin, st, snapshotPrefs, shareLang),
@@ -193,7 +193,7 @@ export function ShareManagerDialog({
         notifyError(t('visualDashboard.share.copyFailed'))
       }
     },
-    [buildSnapshotUrl, notifySuccess, notifyError, t],
+    [buildSnapshotUrl, t],
   )
 
   return (

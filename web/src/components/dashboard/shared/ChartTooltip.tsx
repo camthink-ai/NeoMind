@@ -21,9 +21,15 @@ function formatTooltipValue(val: unknown): string {
   return JSON.stringify(val)
 }
 
+export interface ChartTooltipPayloadEntry {
+  value?: unknown
+  color?: string
+  name?: string
+}
+
 export interface ChartTooltipProps {
   active?: boolean
-  payload?: any[]
+  payload?: ChartTooltipPayloadEntry[]
   label?: string
   unit?: string
 }
@@ -40,7 +46,7 @@ export function ChartTooltip({ active, payload, label, unit }: ChartTooltipProps
     >
       {label && <div className="mb-1 text-[11px] font-medium text-muted-foreground">{label}</div>}
       <div className="grid gap-1 text-xs">
-        {payload.map((entry: any, index: number) => {
+        {payload.map((entry, index: number) => {
           const formatted = formatTooltipValue(entry.value)
           const display = unit && formatted !== '-' ? `${formatted} ${unit}` : formatted
           return (

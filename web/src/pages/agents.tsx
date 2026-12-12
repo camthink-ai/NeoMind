@@ -24,7 +24,7 @@ import { useEvents } from "@/hooks/useEvents"
 import { useErrorHandler } from "@/hooks/useErrorHandler"
 import { showErrorToast } from "@/lib/error-messages"
 import { useIsMobile } from "@/hooks/useMobile"
-import { Sparkles, Plus, Brain, Cpu, Settings, BookOpen, Edit, Play, Trash2, FileText, Wrench, Download, Server } from "lucide-react"
+import { Sparkles, Plus, Brain, Cpu, Settings, BookOpen, Edit, Play, Trash2, FileText, Wrench, Download, Server, FlaskConical, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import {
   Select,
@@ -176,6 +176,8 @@ export function AgentsPage() {
   // Throttle thinking updates to reduce re-renders (200ms interval)
   const lastThinkingUpdateRef = useRef(0)
   const pendingThinkingRef = useRef<Record<string, string>>({})
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   // Fetch agents list only (fast)
   const loadItems = useCallback(async () => {
@@ -188,7 +190,7 @@ export function AgentsPage() {
         new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
       ))
     } catch (error) {
-      handleError(error, { operation: 'Load agents', showToast: false })
+      handleErrorRef.current(error, { operation: 'Load agents', showToast: false })
     } finally {
       setLoading(false)
     }
@@ -542,6 +544,27 @@ export function AgentsPage() {
       ]
     : []
 
+  const tabSecondaryActions = activeTab === 'skills'
+    ? [
+        {
+          label: tAgent('skills.matchTester', 'Match Tester'),
+          icon: <FlaskConical className="h-4 w-4" />,
+          onClick: () => skillsPanelRef.current?.openMatchTester(),
+        },
+        {
+          label: tAgent('skills.importBtn', 'Import'),
+          icon: <Upload className="h-4 w-4" />,
+          onClick: () => skillsPanelRef.current?.openImport(),
+        },
+        {
+          label: tAgent('skills.exportBtn', 'Export All'),
+          icon: <Download className="h-4 w-4" />,
+          onClick: () => skillsPanelRef.current?.exportAll(),
+          disabled: skillsPagination.total === 0,
+        },
+      ]
+    : []
+
   const skillsActionsExtra = activeTab === 'tools' ? (
     <div className="flex w-full min-w-0 items-center gap-2">
       <Select value={toolsSourceFilter} onValueChange={(v) => setToolsSourceFilter(v as ToolSourceFilter)}>
@@ -568,13 +591,14 @@ export function AgentsPage() {
     <PageLayout
       title={tAgent('title')}
       headerContent={
-        <PageTabsBar
-          tabs={tabs}
-          activeTab={activeTab}
-          onTabChange={handleTabChange}
-          actions={tabActions}
-          actionsExtra={skillsActionsExtra}
-        />
+          <PageTabsBar
+            tabs={tabs}
+            activeTab={activeTab}
+            onTabChange={handleTabChange}
+            actions={tabActions}
+            secondaryActions={tabSecondaryActions}
+            actionsExtra={skillsActionsExtra}
+          />
       }
       hideFooterOnMobile
       footer={

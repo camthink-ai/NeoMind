@@ -231,7 +231,7 @@ export function LoginPage() {
         }
       })()
     }
-  }, [checkingAuth, navigate])
+  }, [checkingAuth, navigate, checkAuthStatus])
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()

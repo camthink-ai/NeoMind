@@ -360,13 +360,14 @@ describe('LocalLlmConfigDialog', () => {
   })
 
   it('ignores stale out-of-order Ollama probe results, disables submit on blank endpoint, and clamps negative sampling params', async () => {
-    let resolveStale!: (value: { count: number; models: Array<any> }) => void
-    const stalePromise = new Promise<{ count: number; models: Array<any> }>((resolve) => {
+    type OllamaModelsResult = Awaited<ReturnType<typeof api.listOllamaModels>>
+    let resolveStale!: (value: OllamaModelsResult) => void
+    const stalePromise = new Promise<OllamaModelsResult>((resolve) => {
       resolveStale = resolve
     })
 
     vi.mocked(api.listOllamaModels)
-      .mockReturnValueOnce(stalePromise as any)
+      .mockReturnValueOnce(stalePromise)
       .mockResolvedValueOnce({
         count: 1,
         models: [

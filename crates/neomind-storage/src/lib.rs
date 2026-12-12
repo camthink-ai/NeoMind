@@ -7,7 +7,6 @@
 //! | Feature | Default | Description |
 //! |---------|---------|-------------|
 //! | `redb` | ✅ | Persistent storage using redb |
-//! | `hnsw` | ❌ | Vector search with HNSW |
 //! | `all` | ❌ | All features |
 //!
 //! ## Example
@@ -15,7 +14,6 @@
 //! ```rust,no_run
 //! use neomind_storage::{
 //!     TimeSeriesStore, DataPoint,
-//!     VectorStore, VectorDocument,
 //!     SessionStore, SessionMessage,
 //! };
 //!
@@ -25,11 +23,6 @@
 //!     let ts_store = TimeSeriesStore::memory()?;
 //!     let point = DataPoint::new(1234567890, 23.5);
 //!     ts_store.write("sensor1", "temperature", point).await?;
-//!
-//!     // Vector storage
-//!     let vec_store = VectorStore::new();
-//!     let doc = VectorDocument::new("doc1", vec![0.1, 0.2, 0.3, 0.4]);
-//!     vec_store.insert(doc).await?;
 //!
 //!     // Session storage
 //!     let session_store = SessionStore::open(":memory:")?;
@@ -66,14 +59,11 @@ pub mod settings;
 pub mod system_memory;
 pub mod task_understanding;
 pub mod timeseries;
-pub mod vector;
 
 // Re-exports
 pub use error::{Error, Result};
 
-pub use timeseries::{compress_series_adaptive, DataPoint, TimeSeriesStore};
-
-pub use vector::{VectorDocument, VectorStore};
+pub use timeseries::{compress_series_adaptive, DataPoint, TelemetryStorageStats, TimeSeriesStore};
 
 pub use session::{
     PendingStreamState, PersistedOperationRecord, SessionMessage, SessionMessageImage,

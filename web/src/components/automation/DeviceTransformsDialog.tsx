@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { Button, IconButton } from '@/components/ui/button'
@@ -30,6 +30,8 @@ export function DeviceTransformsDialog({
 }: DeviceTransformsDialogProps) {
   const { t } = useTranslation('automation')
   const { handleError } = useErrorHandler()
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   const [transforms, setTransforms] = useState<TransformAutomation[]>([])
   const [loading, setLoading] = useState(true)
@@ -43,7 +45,7 @@ export function DeviceTransformsDialog({
   const fetchDevices = async () => {
     try {
       const result = await api.getDevices()
-      setDevices((result.devices || []).map((d: any) => ({
+      setDevices((result.devices || []).map((d) => ({
         id: d.id,
         name: d.name,
         device_type: d.device_type,
@@ -56,7 +58,7 @@ export function DeviceTransformsDialog({
   const fetchDeviceTypes = async () => {
     try {
       const result = await api.getDeviceTypes()
-      setDeviceTypes((result.device_types || []).map((dt: any) => ({
+      setDeviceTypes((result.device_types || []).map((dt) => ({
         device_type: dt.device_type,
         name: dt.name,
       })))
@@ -74,7 +76,7 @@ export function DeviceTransformsDialog({
     }
   }, [open])
 
-  const fetchTransforms = async () => {
+  const fetchTransforms = useCallback(async () => {
     setLoading(true)
     try {
       const result = await api.listTransforms()
@@ -92,17 +94,17 @@ export function DeviceTransformsDialog({
 
       setTransforms(filtered)
     } catch (error) {
-      handleError(error, { operation: 'Fetch transforms', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch transforms', showToast: false })
     } finally {
       setLoading(false)
     }
-  }
+  }, [deviceId, deviceTypeId])
 
   useEffect(() => {
     if (open) {
       fetchTransforms()
     }
-  }, [open, deviceId, deviceTypeId])
+  }, [open, fetchTransforms])
 
   const handleToggleTransform = async (transform: TransformAutomation) => {
     try {

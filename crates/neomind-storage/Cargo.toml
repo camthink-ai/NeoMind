@@ -16,9 +16,6 @@ tracing = { workspace = true }
 # New database: redb
 redb = { workspace = true }
 
-# LRU cache for hot data
-lru = { workspace = true }
-
 # Concurrent data structures
 dashmap = { workspace = true }
 parking_lot = { workspace = true }

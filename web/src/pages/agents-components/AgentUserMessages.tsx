@@ -44,22 +44,28 @@ export function AgentUserMessages({ agentId, onMessageAdded: _onMessageAdded, re
   const [messages, setMessages] = useState<UserMessage[]>([])
   const [loading, setLoading] = useState(false)
   const bottomRef = useRef<HTMLDivElement>(null)
-
-  // Load messages
-  const loadMessages = async () => {
-    setLoading(true)
-    try {
-      const data = await api.getAgentUserMessages(agentId)
-      setMessages(data)
-    } catch (error) {
-      handleError(error, { operation: 'Load user messages', showToast: false })
-    } finally {
-      setLoading(false)
-    }
-  }
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   useEffect(() => {
-    loadMessages()
+    let cancelled = false
+    const loadMessages = async () => {
+      setLoading(true)
+      try {
+        const data = await api.getAgentUserMessages(agentId)
+        if (!cancelled) setMessages(data)
+      } catch (error) {
+        if (!cancelled) {
+          handleErrorRef.current(error, { operation: 'Load user messages', showToast: false })
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void loadMessages()
+    return () => {
+      cancelled = true
+    }
     // refreshToken: the composer lives outside this component; a send bumps
     // the token so the list picks the new note up.
   }, [agentId, refreshToken])

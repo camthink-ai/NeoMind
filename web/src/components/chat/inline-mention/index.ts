@@ -1,4 +1,4 @@
-export { InlineMentionEditor, emptyMentionPayload } from "./InlineMentionEditor"
+export { InlineMentionEditor } from "./InlineMentionEditor"
 export type { InlineMentionEditorProps, MentionSuggestionApi } from "./InlineMentionEditor"
 export { EntityMention } from "./entityMention"
 export type { EntityMentionItem, EntityMentionAttrs } from "./entityMention"
@@ -7,4 +7,5 @@ export {
   inlineDocToTipTapJson,
   inlineDocToChatPayload,
   contentNodesToInlineDoc,
+  emptyMentionPayload,
 } from "./docBridge"

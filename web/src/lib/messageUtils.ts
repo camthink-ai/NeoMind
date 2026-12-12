@@ -5,7 +5,7 @@
  * including deduplication and merging of fragmented responses.
  */
 
-import type { Message } from "@/types"
+import type { Message, ToolCall } from "@/types"
 import { normalizeTimestampMs } from "@/lib/utils/format"
 import { normalizeContentNodes } from "@/lib/chat/contentProtocol"
 
@@ -58,7 +58,7 @@ export function mergeMessagesForDisplay(rawMessages: Message[]): Message[] {
     const msg = messages[i]
 
     // Skip tool messages (internal use)
-    if ((msg as any).role === "tool") continue
+    if (msg.role === "tool") continue
 
     // User / system: keep as-is, but normalize contentNodes aliases so
     // history reload (camelCase wire or snake_case leftovers) redraws chips.
@@ -75,14 +75,14 @@ export function mergeMessagesForDisplay(rawMessages: Message[]): Message[] {
     let j = i + 1
     while (j < messages.length) {
       const nextMsg = messages[j]
-      if ((nextMsg as any).role === "tool") { j++; continue }
+      if (nextMsg.role === "tool") { j++; continue }
       if (nextMsg.role !== "assistant") break
       turnMessages.push(nextMsg)
       j++
     }
 
     const merged: Message = { ...msg, content: '' }
-    let allToolCalls: any[] = []
+    let allToolCalls: ToolCall[] = []
     let roundContents: Record<number, string> = {}
     let roundThinking: Record<number, string> = {}
     let systemNotes: string[] = []
@@ -214,7 +214,7 @@ export function dropInFlightTurn(messages: Message[]): Message[] {
  * Partial messages should not be displayed in the message list.
  */
 export function isPartialMessage(message: Message): boolean {
-  return (message as any).isPartial === true
+  return message.isPartial === true
 }
 
 /**

@@ -5,13 +5,14 @@
  * to provide the best UX for each device type.
  */
 
-import { useMemo, useState, useCallback } from 'react'
+import { useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { useIsMobile } from '@/hooks/useMobile'
 import { useInfiniteScroll } from '@/hooks/useInfiniteScroll'
 import { Pagination } from './Pagination'
 import { Loader2 } from 'lucide-react'
+import { DEFAULT_PAGE_SIZE } from './usePaginatedState'
 
 export interface PaginatedContentProps<T> {
   /** All items to paginate */
@@ -41,8 +42,6 @@ export interface PaginatedContentProps<T> {
   /** Container ref for scroll detection */
   containerRef?: React.RefObject<HTMLElement>
 }
-
-const DEFAULT_PAGE_SIZE = 10
 
 /**
  * PaginatedContent automatically provides pagination on desktop
@@ -214,55 +213,4 @@ export function PaginatedList<T>({
       forcePagination={forcePagination}
     />
   )
-}
-
-/**
- * Hook for managing paginated state with infinite scroll support
- * Useful when you need more control over the pagination logic
- */
-export interface UsePaginatedStateOptions {
-  pageSize?: number
-  initialPage?: number
-}
-
-export function usePaginatedState<T>(
-  items: T[],
-  options: UsePaginatedStateOptions = {}
-) {
-  const { pageSize = DEFAULT_PAGE_SIZE, initialPage = 1 } = options
-  const [page, setPage] = useState(initialPage)
-  const isMobile = useIsMobile()
-
-  const paginatedItems = useMemo(() => {
-    if (isMobile) {
-      // On mobile, show all items progressively
-      return items
-    }
-    const start = (page - 1) * pageSize
-    return items.slice(start, start + pageSize)
-  }, [items, page, pageSize, isMobile])
-
-  const totalPages = Math.ceil(items.length / pageSize)
-  const hasMore = page < totalPages
-
-  const nextPage = useCallback(() => {
-    setPage((p) => p + 1)
-  }, [])
-
-  const resetPage = useCallback(() => {
-    setPage(1)
-  }, [])
-
-  return {
-    page,
-    setPage,
-    nextPage,
-    resetPage,
-    paginatedItems,
-    totalPages,
-    hasMore,
-    isMobile,
-    // On mobile, we show all items
-    visibleItems: isMobile ? items : paginatedItems,
-  }
 }

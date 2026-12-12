@@ -73,8 +73,11 @@ vi.mock('@/store', () => {
 })
 
 vi.mock('@/store/selectors', () => ({
-  selectLlmBackendState: (s: any) => ({ llmBackends: s.llmBackends, llmBackendLoading: s.llmBackendLoading }),
-  selectChatActions: (s: any) => ({ loadBackends: s.loadBackends }),
+  selectLlmBackendState: (s: { llmBackends: unknown[]; llmBackendLoading: boolean }) => ({
+    llmBackends: s.llmBackends,
+    llmBackendLoading: s.llmBackendLoading,
+  }),
+  selectChatActions: (s: { loadBackends: () => void }) => ({ loadBackends: s.loadBackends }),
 }))
 
 vi.mock('../ChatMessages', () => ({

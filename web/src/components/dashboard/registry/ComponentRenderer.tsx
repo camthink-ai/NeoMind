@@ -57,7 +57,7 @@ import { StatusTable } from '../generic/StatusTable'
 import { ClockBanner } from '../generic/ClockBanner'
 import { DeviceCard } from '../generic/DeviceCard'
 import { AlertFeed } from '../generic/AlertFeed'
-import { useCompactCard } from '@/components/dashboard/shared/DefaultStates'
+import { useCompactCard } from '@/components/dashboard/shared/useCompactCard'
 
 // Spatial & Media
 import { MapDisplay } from '../generic/MapDisplay'
@@ -498,9 +498,9 @@ const ComponentRenderer = memo(function ComponentRenderer({
 
   // Extract specific values for stable dependencies
   // Use individual properties instead of entire component object to prevent unnecessary re-creates
-  const componentId = component.id
   const componentTitle = component.title
-  const componentConfig = ((component as RuntimeComponent).config) || {}
+  const rawComponentConfig = (component as RuntimeComponent).config
+  const componentConfig = useMemo(() => rawComponentConfig || {}, [rawComponentConfig])
   const componentDataSource = (component as RuntimeComponent).dataSource
   const componentDisplay = (component as RuntimeComponent).display
 
@@ -679,7 +679,7 @@ const ComponentRenderer = memo(function ComponentRenderer({
     }
 
     return builtProps
-  }, [componentId, componentType, componentTitle, componentConfig, componentDataSource, componentDisplay, className, style, onDataSourceChange, onConfigChange, deviceContext, sendDeviceCommand, openFullscreen, closeFullscreen])
+  }, [componentType, componentTitle, componentConfig, componentDataSource, componentDisplay, className, style, onDataSourceChange, onConfigChange, deviceContext, sendDeviceCommand, openFullscreen, closeFullscreen, isDynamic, isCommunity])
 
   // Show loading state for dynamic/community components
   if ((isDynamic || isCommunity) && loading) {

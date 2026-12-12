@@ -10,6 +10,8 @@ export interface SkillSummary {
   token_budget: number
   keywords: string[]
   body_length: number
+  hit_count?: number
+  last_used_at?: number | null
 }
 
 export interface SkillDetail extends SkillSummary {
@@ -29,16 +31,37 @@ export interface SkillListResponse {
   total: number
 }
 
+export interface SkillLintIssue {
+  code: string
+  severity: 'error' | 'warning' | string
+  message: string
+}
+
 export interface MatchResult {
   skill_id: string
   skill_name: string
+  origin: string
   score: number
+  bm25_score: number
+  matched_keywords: string[]
+  matched_phrases: string[]
+  anti_triggered_keywords: string[]
+  included_in_budget: boolean
   body_preview: string
 }
 
 export interface MatchTestResponse {
   query: string
   matches: MatchResult[]
+  excluded_by_anti_trigger: MatchResult[]
+}
+
+export interface ValidateSkillResponse {
+  valid: boolean
+  parse_error: string | null
+  issues: SkillLintIssue[]
+  warnings: string[]
+  metadata: SkillSummary | null
 }
 
 export interface CreateSkillRequest {

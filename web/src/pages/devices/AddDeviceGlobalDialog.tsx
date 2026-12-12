@@ -881,7 +881,7 @@ export function ManualAddForm({
   }, [])
 
   useEffect(() => {
-    if (!deviceId) setDeviceId(generateRandomId())
+    setDeviceId((prev) => prev || generateRandomId())
   }, [])
 
   useEffect(() => {
@@ -938,7 +938,7 @@ export function ManualAddForm({
         variant: 'destructive',
       })
     }
-  }, [selectedDeviceType, adapterType, connectionConfig, deviceId, deviceName, offlineTimeout, onAdd, onSuccess, t])
+  }, [selectedDeviceType, adapterType, connectionConfig, deviceId, deviceName, offlineTimeout, webhookToken, onAdd, onSuccess, t])
 
   // Push footer button to parent
   useEffect(() => {

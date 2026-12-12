@@ -320,6 +320,12 @@ pub async fn get_retention_config(
 
     let config = settings_store.get_retention_config();
 
+    state.devices.telemetry.wait_for_storage_load().await;
+    let ts_store = state.devices.telemetry.inner_store();
+    let storage = tokio::task::spawn_blocking(move || ts_store.storage_stats())
+        .await
+        .unwrap_or_default();
+
     ok(json!({
         "enabled": config.enabled,
         "interval_hours": config.interval_hours,
@@ -327,6 +333,7 @@ pub async fn get_retention_config(
         "image_retention": config.image_retention,
         "session_retention_hours": config.session_retention_hours,
         "system_metrics_retention": config.system_metrics_retention,
+        "storage": storage,
     }))
 }
 

@@ -2587,21 +2587,23 @@ impl LlmInterface {
         // starts immediately after history without an ephemeral Turn Context.
         if !omit_ephemeral {
             if let Some(msg) = user_message {
-                let intent = self.intent_classifier.classify_for_prompt(msg);
+                if !crate::tool_graph::is_pure_local_workspace_file_task(msg) {
+                    let intent = self.intent_classifier.classify_for_prompt(msg);
 
-                use crate::prompts::PromptBuilder;
+                    use crate::prompts::PromptBuilder;
 
-                let task_type = match intent {
-                    Some(crate::agent::staged::IntentCategory::Device) => "device",
-                    Some(crate::agent::staged::IntentCategory::Data) => "data",
-                    Some(crate::agent::staged::IntentCategory::Rule) => "rule",
-                    _ => "general",
-                };
+                    let task_type = match intent {
+                        Some(crate::agent::staged::IntentCategory::Device) => "device",
+                        Some(crate::agent::staged::IntentCategory::Data) => "data",
+                        Some(crate::agent::staged::IntentCategory::Rule) => "rule",
+                        _ => "general",
+                    };
 
-                let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
-                let trimmed = addon.trim();
-                if !trimmed.is_empty() {
-                    sections.push(trimmed.to_string());
+                    let addon = PromptBuilder::new().get_intent_prompt_addon(task_type);
+                    let trimmed = addon.trim();
+                    if !trimmed.is_empty() {
+                        sections.push(trimmed.to_string());
+                    }
                 }
             }
         }

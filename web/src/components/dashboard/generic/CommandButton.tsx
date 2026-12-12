@@ -32,7 +32,7 @@ import { Slider } from '@/components/ui/slider'
 import { useToast } from '@/hooks/use-toast'
 import { useDataSource } from '@/hooks/useDataSource'
 import { latestValueSourceTransform } from '@/hooks/useDataSource/helpers'
-import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { useShareMode } from '@/components/dashboard/shareMode'
 import { dashboardCardBase } from '@/design-system/tokens/size'
 import { useStore } from '@/store'
 
@@ -170,7 +170,7 @@ export function CommandButton({
       try {
         if (isDeviceCommand && deviceId) {
           const response = await api.getDeviceCurrent(deviceId)
-          const commandDef = response.commands?.find((c: any) => c.name === commandName)
+          const commandDef = response.commands?.find((c) => c.name === commandName)
           if (commandDef) {
             const params: ParameterDefinition[] = commandDef.parameters || []
             setParameterDefinitions(params)
@@ -184,9 +184,18 @@ export function CommandButton({
           if (ext) {
             const cmd = ext.commands?.find(c => c.id === extensionCommand)
             if (cmd) {
-              const params = cmd.input_schema?.properties || {}
+              interface JsonSchemaProp {
+                title?: string
+                description?: string
+                type?: string
+                default?: ParameterDefinition['default_value']
+                minimum?: number
+                maximum?: number
+                enum?: ParameterDefinition['allowed_values']
+              }
+              const params = (cmd.input_schema?.properties || {}) as Record<string, JsonSchemaProp>
               const required = (cmd.input_schema?.required as string[]) || []
-              const paramDefs: ParameterDefinition[] = Object.entries(params).map(([name, schema]: [string, any]) => ({
+              const paramDefs: ParameterDefinition[] = Object.entries(params).map(([name, schema]) => ({
                 name,
                 display_name: schema.title || name,
                 help_text: schema.description,

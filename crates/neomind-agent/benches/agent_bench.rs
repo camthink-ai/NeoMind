@@ -76,22 +76,6 @@ fn bench_context_compaction(c: &mut Criterion) {
     });
 }
 
-/// Benchmark conversation context operations (synchronous)
-fn bench_conversation_context(c: &mut Criterion) {
-    c.bench_function("context_add_devices", |b| {
-        b.iter_batched(
-            neomind_agent::agent::ConversationContext::new,
-            |mut ctx| {
-                for i in 0..10 {
-                    ctx.add_device(format!("device_{}", i));
-                }
-                black_box(ctx)
-            },
-            criterion::BatchSize::SmallInput,
-        );
-    });
-}
-
 /// Benchmark memory operations (synchronous)
 fn bench_memory_operations(c: &mut Criterion) {
     c.bench_function("memory_clone_10_messages", |b| {
@@ -141,7 +125,6 @@ criterion_group!(
     agent_benches,
     bench_token_estimation,
     bench_context_compaction,
-    bench_conversation_context,
     bench_memory_operations,
     bench_semaphore_acquire,
     bench_message_creation

@@ -205,7 +205,7 @@ describe('User Experience Improvements', () => {
 /* eslint-disable @typescript-eslint/no-namespace -- matches vitest.d.ts's global Vi augmentation */
 declare global {
   namespace Vi {
-    interface Matchers<R = any> {
+    interface Matchers<R = unknown> {
       toBeMuchLessThan(expected: number): R
     }
   }

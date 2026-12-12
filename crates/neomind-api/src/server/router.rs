@@ -30,6 +30,7 @@ fn is_viewer_read_only_post(path: &str) -> bool {
             | "/api/agents/validate-cron"
             | "/api/agents/validate-llm"
             | "/api/skills/match"
+            | "/api/skills/validate"
             | "/api/mentions/resolve"
             | "/api/config/validate"
     ) || (path.starts_with("/api/agents/") && path.ends_with("/executions/details"))
@@ -431,6 +432,7 @@ pub fn create_router_with_state(state: ServerState) -> Router {
         // === Skills (moved from public - expose skill configs) ===
         .route("/api/skills", get(skills::list_skills_handler))
         .route("/api/skills/match", post(skills::match_skills_handler))
+        .route("/api/skills/validate", post(skills::validate_skill_handler))
         .route("/api/skills/:id", get(skills::get_skill_handler))
         // === Extension runtime read & invocation operations ===
         .route(
@@ -1822,6 +1824,10 @@ mod rbac_tests {
         );
         assert_ne!(
             send_req(&app, Method::POST, "/api/skills/match", Some(&user_tok)).await,
+            StatusCode::FORBIDDEN
+        );
+        assert_ne!(
+            send_req(&app, Method::POST, "/api/skills/validate", Some(&user_tok)).await,
             StatusCode::FORBIDDEN
         );
         assert_eq!(

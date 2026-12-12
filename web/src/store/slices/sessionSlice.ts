@@ -12,7 +12,7 @@ import { mergeMessagesForDisplay as mergeAssistantMessages } from '@/lib/message
 
 import type { SessionState } from '../types'
 import type { ChatSession } from '@/types'
-import { api } from '@/lib/api'
+import { api, getApiErrorCode, getApiErrorStatus } from '@/lib/api'
 // Must match PANEL_SESSION_PREFIX in pageAssistant.ts — panel sessions are
 // stored per page (each carries its own system-prompt suffix / tool profile)
 import { PANEL_SESSION_PREFIX } from '@/components/chat/pageAssistant'
@@ -214,12 +214,12 @@ export const createSessionSlice: StateCreator<
         isLoadingSession: false,
         ...historyFields(historyResult),
       })
-    } catch (error: any) {
+    } catch (error: unknown) {
       logError(error, { operation: 'Switch session' })
 
       // If session not found (404), show error but don't auto-delete
       // This prevents data loss when database has inconsistencies
-      if (error?.error?.code === 'NOT_FOUND' || error?.status === 404) {
+      if (getApiErrorCode(error) === 'NOT_FOUND' || getApiErrorStatus(error) === 404) {
         console.warn(`Session ${sessionId} not found in database. This may indicate data corruption.`)
 
         // Try to reload sessions from server to get accurate list
@@ -376,8 +376,8 @@ export const createSessionSlice: StateCreator<
       }
 
       const sessionIds = allSessions
-        .map((s: any) => s.sessionId || s.id)
-        .filter((id: string): id is string => id != null)
+        .map((s) => s.sessionId || s.id)
+        .filter((id): id is string => id != null)
 
       // Bulk delete all sessions
       await api.bulkDeleteSessions(sessionIds)

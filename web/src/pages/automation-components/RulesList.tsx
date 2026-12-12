@@ -275,8 +275,13 @@ function parseActionsFromDSL(dslPreview?: string): RuleAction[] {
     // NOTIFY [SEVERITY] "message" — matches preview.rs render_action
     const notifyMatch = line.match(/^NOTIFY\s+\[(\w+)\]\s+"(.+)"$/)
     if (notifyMatch) {
-      const sevMap: Record<string, string> = { INFO: 'info', WARNING: 'warning', CRITICAL: 'critical', EMERGENCY: 'emergency' }
-      actions.push({ type: 'notify', message: notifyMatch[2], severity: (sevMap[notifyMatch[1]] || 'info') as any })
+      const sevMap: Record<string, 'info' | 'warning' | 'critical' | 'emergency'> = {
+        INFO: 'info',
+        WARNING: 'warning',
+        CRITICAL: 'critical',
+        EMERGENCY: 'emergency',
+      }
+      actions.push({ type: 'notify', message: notifyMatch[2], severity: sevMap[notifyMatch[1]] || 'info' })
       continue
     }
 

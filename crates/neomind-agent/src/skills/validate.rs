@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 
 use clap::CommandFactory;
 use neomind_cli_ops::dispatch::commands::Args;
+use serde::{Deserialize, Serialize};
 
 use crate::skills::types::Skill;
 
@@ -64,40 +65,70 @@ fn cli_command_table() -> &'static HashMap<String, HashMap<String, HashSet<Strin
     })
 }
 
-/// Lint a parsed user [`Skill`] and return human-readable improvement warnings.
-pub fn lint_user_skill(skill: &Skill) -> Vec<String> {
-    let mut warnings = Vec::new();
+/// Structured static lint issue for API responses, editors, and Skill creation checks.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillLintIssue {
+    pub code: String,
+    pub severity: String,
+    pub message: String,
+}
+
+/// Validate a parsed user [`Skill`] and return structured lint diagnostics.
+pub fn validate_user_skill(skill: &Skill) -> Vec<SkillLintIssue> {
+    let mut issues = Vec::new();
 
     if skill.body.trim().chars().count() < 20 {
-        warnings.push(
-            "Skill body is too short (< 20 chars); include clear numbered workflow steps and verification.".to_string(),
-        );
+        issues.push(SkillLintIssue {
+            code: "BODY_TOO_SHORT".to_string(),
+            severity: "warning".to_string(),
+            message: "Skill body is too short (< 20 chars); include clear numbered workflow steps and verification.".to_string(),
+        });
     }
 
     if skill.metadata.description.trim().chars().count() < 12
         && skill.metadata.summary.trim().chars().count() < 12
         && skill.metadata.triggers.keywords.is_empty()
     {
-        warnings.push(
-            "Low discoverability: add a descriptive `description` (>= 12 chars) or `triggers:` keywords in frontmatter.".to_string(),
-        );
+        issues.push(SkillLintIssue {
+            code: "LOW_DISCOVERABILITY".to_string(),
+            severity: "warning".to_string(),
+            message: "Low discoverability: add a descriptive `description` (>= 12 chars) or `triggers:` keywords in frontmatter.".to_string(),
+        });
     }
 
-    warnings.extend(check_cli_drift(&skill.body));
+    for msg in check_cli_drift(&skill.body) {
+        issues.push(SkillLintIssue {
+            code: "CLI_DRIFT".to_string(),
+            severity: "warning".to_string(),
+            message: msg,
+        });
+    }
 
     if has_raw_secret_leak(&skill.body) {
-        warnings.push(
-            "Possible credential leak detected (--password/--token/--api-key/--secret or sk-...); replace literal values with <placeholders>.".to_string(),
-        );
+        issues.push(SkillLintIssue {
+            code: "SECRET_LEAK".to_string(),
+            severity: "error".to_string(),
+            message: "Possible credential leak detected (--password/--token/--api-key/--secret or sk-...); replace literal values with <placeholders>.".to_string(),
+        });
     }
 
     if has_unparameterized_private_ip(&skill.body) {
-        warnings.push(
-            "Concrete private IPv4 address found; parameterize host/IP values (e.g. <ip_address>) for reuse.".to_string(),
-        );
+        issues.push(SkillLintIssue {
+            code: "UNPARAMETERIZED_IP".to_string(),
+            severity: "warning".to_string(),
+            message: "Concrete private IPv4 address found; parameterize host/IP values (e.g. <ip_address>) for reuse.".to_string(),
+        });
     }
 
-    warnings
+    issues
+}
+
+/// Lint a parsed user [`Skill`] and return human-readable improvement warnings.
+pub fn lint_user_skill(skill: &Skill) -> Vec<String> {
+    validate_user_skill(skill)
+        .into_iter()
+        .map(|issue| issue.message)
+        .collect()
 }
 
 fn is_markdown_list_line(trimmed: &str) -> bool {
@@ -180,6 +211,7 @@ fn check_cli_drift(body: &str) -> Vec<String> {
     let mut warnings = Vec::new();
     let mut seen_warnings = HashSet::new();
     let mut fenced_shell: Option<(char, usize, bool)> = None;
+    let mut in_pitfalls_section = false;
 
     for line in body.lines() {
         let trimmed_line = line.trim();
@@ -211,6 +243,29 @@ fn check_cli_drift(body: &str) -> Vec<String> {
                 fenced_shell = Some((fc, count, is_shell));
                 continue;
             }
+        }
+
+        if fenced_shell.is_none()
+            && (trimmed_line.starts_with("## ") || trimmed_line.starts_with("### "))
+        {
+            let low_hdr = trimmed_line.to_ascii_lowercase();
+            if low_hdr.contains("pitfall")
+                || low_hdr.contains("avoid")
+                || trimmed_line.contains("常见错误")
+                || trimmed_line.contains("避坑")
+                || trimmed_line.contains("反例")
+            {
+                in_pitfalls_section = true;
+            } else if trimmed_line.starts_with("## ") {
+                in_pitfalls_section = false;
+            }
+            continue;
+        }
+        if in_pitfalls_section
+            || trimmed_line.starts_with("- Avoid `")
+            || trimmed_line.starts_with("- 避免 `")
+        {
+            continue;
         }
 
         let mut fragments: Vec<String> = Vec::new();
@@ -806,5 +861,73 @@ neomind rule create --name "check neomind status" --metric temp --operator great
         ));
         assert!(has_raw_secret_leak("Run `sshpass -p MySecret123 ssh host`"));
         assert!(!has_raw_secret_leak("pass --token , then check"));
+    }
+
+    #[test]
+    fn validate_user_skill_emits_structured_codes_and_severities() {
+        let short = parse_skill("---\nid: s1\nname: S1\n---\nhi").unwrap();
+        let issues = validate_user_skill(&short);
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "BODY_TOO_SHORT" && i.severity == "warning"));
+        assert!(issues
+            .iter()
+            .any(|i| i.code == "LOW_DISCOVERABILITY" && i.severity == "warning"));
+
+        let secret = parse_skill("---\nid: s2\nname: S2\ndescription: Secret leak check guide\n---\nRun `neomind dashboard-management list` --token tok_live_secret_value_12345").unwrap();
+        let s_issues = validate_user_skill(&secret);
+        assert!(s_issues
+            .iter()
+            .any(|i| i.code == "CLI_DRIFT" && i.severity == "warning"));
+        assert!(s_issues
+            .iter()
+            .any(|i| i.code == "SECRET_LEAK" && i.severity == "error"));
+
+        let clean = parse_skill("---\nid: s3\nname: S3\ndescription: Verify devices safely.\ntriggers: [device]\n---\nRun `neomind device list` to confirm devices are online.").unwrap();
+        assert!(validate_user_skill(&clean).is_empty());
+    }
+
+    #[test]
+    fn cli_drift_skips_pitfalls_to_avoid_but_flags_steps_section() {
+        let pitfalls_only = parse_skill(
+            r#"---
+id: p1
+name: P1
+description: Valid device onboarding flow with pitfall anti-examples.
+triggers: [device, webhook]
+---
+## Steps
+1. Run `neomind device create --name <device_name> --adapter-type webhook`
+
+## Pitfalls to Avoid
+- Avoid `neomind write-metric <device_name>` (unknown subcommand)
+
+## Verification
+- Confirm with `neomind device get <device_name>`
+"#,
+        )
+        .unwrap();
+        assert!(
+            validate_user_skill(&pitfalls_only).is_empty(),
+            "anti-example in Pitfalls to Avoid must not raise CLI_DRIFT"
+        );
+
+        let steps_bad = parse_skill(
+            r#"---
+id: p2
+name: P2
+description: Invalid command inside Steps section.
+triggers: [device, webhook]
+---
+## Steps
+1. Run `neomind write-metric <device_name>`
+"#,
+        )
+        .unwrap();
+        let issues = validate_user_skill(&steps_bad);
+        assert!(
+            issues.iter().any(|i| i.code == "CLI_DRIFT"),
+            "invalid command inside ## Steps must still trigger CLI_DRIFT"
+        );
     }
 }

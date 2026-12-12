@@ -131,7 +131,7 @@ export function getComponentLibrary(t: (key: string) => string): ComponentCatego
   const grouped = groupComponentsByCategory()
 
   return grouped.map((group) => {
-    const catInfo = getCategoryInfo(group.category as any)
+    const catInfo = getCategoryInfo(group.category)
     const labelKey = categoryLabelKeys[group.category]
 
     return {
@@ -140,7 +140,7 @@ export function getComponentLibrary(t: (key: string) => string): ComponentCatego
       categoryIcon: catInfo.icon,
       categoryColor: categoryColors[group.category] || 'bg-muted text-muted-foreground',
       items: group.components.map((comp) => {
-        const iconName = (comp.icon as any)?.displayName || 'Box'
+        const iconName = (comp.icon as { displayName?: string } | undefined)?.displayName || 'Box'
         const IconComponent = typeof comp.icon === 'function' ? comp.icon : (dynamicIconMap[iconName] || Box)
         const nKey = nameKeys[comp.type]
         const dKey = descKeys[comp.type]

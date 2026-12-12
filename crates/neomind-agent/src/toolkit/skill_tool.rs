@@ -488,27 +488,27 @@ impl Tool for SkillTool {
                 "action": {
                     "type": "string",
                     "enum": ["list", "search", "load", "create", "update", "delete"],
-                    "description": "list/search/load; create/update/delete skill."
+                    "description": "list/search/load/create/update/delete"
                 },
                 "id": {
                     "type": "string",
-                    "description": "Skill id/alias."
+                    "description": "Skill id/alias"
                 },
                 "query": {
                     "type": "string",
-                    "description": "Search keywords."
+                    "description": "Search query"
                 },
                 "section": {
                     "type": "string",
-                    "description": "Section title from load."
+                    "description": "Section title"
                 },
                 "limit": {
                     "type": "integer",
-                    "description": "Max results (1-10)."
+                    "description": "Max results (1-10)"
                 },
                 "content": {
                     "type": "string",
-                    "description": "YAML(id,name)+Markdown (create/update, ASCII id)."
+                    "description": "YAML(id,name)+Markdown (ASCII id)"
                 }
             }),
             vec!["action".to_string()],
@@ -737,6 +737,7 @@ impl Tool for SkillTool {
                         }
                         return Ok(ToolOutput::success(compact));
                     }
+                    registry_guard.record_usage(&skill.metadata.id);
                     if via_alias {
                         result["resolved_from"] = serde_json::json!(id);
                     }

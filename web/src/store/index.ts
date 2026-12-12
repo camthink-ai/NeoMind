@@ -191,7 +191,7 @@ export const useAppStore = useStore
 
 // Performance optimization: Only expose store globally in development
 if (typeof window !== 'undefined' && import.meta.env.DEV) {
-  (window as any).neomindStore = useStore
+  window.neomindStore = useStore
 }
 
 // ============================================================================

@@ -253,7 +253,7 @@ describe('useDataSource Hook', () => {
       type SendCommandType = (value?: unknown) => Promise<boolean>
       const result: {
         sendCommand?: SendCommandType
-      } = {} as any
+      } = {}
 
       expect(result.sendCommand).toBeUndefined()
     })

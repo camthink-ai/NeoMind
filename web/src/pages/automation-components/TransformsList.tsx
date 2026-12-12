@@ -20,7 +20,7 @@ import { useTranslation } from "react-i18next"
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp } from "@/lib/utils/format"
-import type { TransformAutomation } from "@/types"
+import type { TransformAutomation, TransformScope } from "@/types"
 import { useIsMobile } from "@/hooks/useMobile"
 
 interface TransformsListProps {
@@ -144,28 +144,37 @@ export function TransformsList({
       : transforms.slice(startIndex, endIndex)
   )
 
-  function getScopeInfo(scope: any): { label: string; icon: typeof Globe } {
-    if (!scope || scope === 'global' || (typeof scope === 'string' && scope === 'global')) {
+  type ScopeInput = TransformScope | { device_type?: string; type?: string; device?: string } | string | null | undefined
+
+  function getScopeInfo(scope: ScopeInput): { label: string; icon: typeof Globe } {
+    if (!scope || scope === 'global') {
       return SCOPE_CONFIG.global
     }
-    if (scope.device_type || (typeof scope === 'object' && scope.device_type)) {
-      return SCOPE_CONFIG.device_type
-    }
-    if (scope.device || (typeof scope === 'object' && scope.device)) {
-      return SCOPE_CONFIG.device
+    if (typeof scope === 'object') {
+      if ('device_type' in scope && scope.device_type) {
+        return SCOPE_CONFIG.device_type
+      }
+      if ('device' in scope && scope.device) {
+        return SCOPE_CONFIG.device
+      }
     }
     return SCOPE_CONFIG.global
   }
 
-  function getScopeLabel(scope: any): string {
-    if (!scope || scope === 'global' || (typeof scope === 'string' && scope === 'global')) {
+  function getScopeLabel(scope: ScopeInput): string {
+    if (!scope || scope === 'global') {
       return t('automation:transformBuilder.scopes.global')
     }
-    if (scope.device_type || (typeof scope === 'object' && scope.device_type)) {
-      return `${t('automation:transformBuilder.scopes.deviceType')}: ${scope.device_type || scope.type}`
-    }
-    if (scope.device || (typeof scope === 'object' && scope.device)) {
-      return `${t('automation:transformBuilder.scopes.device')}: ${scope.device}`
+    if (typeof scope === 'object') {
+      if ('device_type' in scope && scope.device_type) {
+        return `${t('automation:transformBuilder.scopes.deviceType')}: ${scope.device_type}`
+      }
+      if ('type' in scope && scope.type) {
+        return `${t('automation:transformBuilder.scopes.deviceType')}: ${scope.type}`
+      }
+      if ('device' in scope && scope.device) {
+        return `${t('automation:transformBuilder.scopes.device')}: ${scope.device}`
+      }
     }
     return t('automation:transformBuilder.scopes.global')
   }

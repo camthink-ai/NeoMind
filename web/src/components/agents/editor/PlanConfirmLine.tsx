@@ -5,8 +5,7 @@ import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import type { AgentSpecDraft, ToolPolicy, TriggerSpec } from '@/types'
-import { normalizeTrigger, normalizeToolPolicy } from './defaults'
-import { normalizeNotify } from './NotifyPolicySection'
+import { normalizeNotify, normalizeToolPolicy, normalizeTrigger } from './defaults'
 
 export interface PlanConfirmLineProps {
   draft: AgentSpecDraft

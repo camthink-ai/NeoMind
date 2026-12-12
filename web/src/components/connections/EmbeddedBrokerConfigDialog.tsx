@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import {
@@ -54,6 +54,8 @@ export function EmbeddedBrokerConfigDialog({ open, onOpenChange, onConfigSaved }
   const { t } = useTranslation('settings')
   const { toast } = useToast()
   const { handleError } = useErrorHandler()
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   const [config, setConfig] = useState<BrokerConfig | null>(null)
   const [saving, setSaving] = useState(false)
@@ -85,13 +87,7 @@ export function EmbeddedBrokerConfigDialog({ open, onOpenChange, onConfigSaved }
 
   const certsExist = !!config?.tls_cert_path
 
-  useEffect(() => {
-    if (open) {
-      loadConfig()
-    }
-  }, [open])
-
-  const loadConfig = async (preserveUnsaved = false) => {
+  const loadConfig = useCallback(async (preserveUnsaved = false) => {
     try {
       const data = await api.getEmbeddedBrokerConfig()
       setConfig(data)
@@ -108,9 +104,15 @@ export function EmbeddedBrokerConfigDialog({ open, onOpenChange, onConfigSaved }
         setHasUnsavedChanges(false)
       }
     } catch (error) {
-      handleError(error)
+      handleErrorRef.current(error)
     }
-  }
+  }, [])
+
+  useEffect(() => {
+    if (open) {
+      loadConfig()
+    }
+  }, [open, loadConfig])
 
   const handleToggleAuth = (enabled: boolean) => {
     setAuthEnabled(enabled)

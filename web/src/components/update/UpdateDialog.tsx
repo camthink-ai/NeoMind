@@ -30,10 +30,10 @@ const releaseNotesComponents: Components = {
   a: ({ node: _node, className, children, href, ...props }) => (
     <a
       className={cn('text-primary underline underline-offset-2 hover:opacity-80', className)}
-      href={href as string}
+      href={href}
       target="_blank"
       rel="noopener noreferrer"
-      {...(props as any)}
+      {...props}
     >
       {children}
     </a>

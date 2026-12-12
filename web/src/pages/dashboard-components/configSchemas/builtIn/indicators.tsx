@@ -15,13 +15,56 @@ import { ColorPicker } from '@/components/ui/color-picker'
 import { IconPicker } from '@/components/ui/icon-picker'
 import { DataMappingConfig } from '@/components/dashboard/config/UIConfigSections'
 import { LEDStateRulesConfig } from '@/components/dashboard/config/LEDStateRulesConfig'
-import type { StateRule } from '@/components/dashboard/generic/LEDIndicator'
+import type { DataSourceOrList } from '@/types/dashboard'
+import type { StateRule, LEDState } from '@/components/dashboard/generic/LEDIndicator'
 import type { SingleValueMappingConfig } from '@/lib/dataMapping'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
 
-export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+interface IndicatorsSchemaConfig {
+  size?: string
+  variant?: string
+  icon?: string
+  iconColor?: string
+  valueColor?: string
+  prefix?: string
+  unit?: string
+  description?: string
+  valueFormat?: string
+  decimals?: number
+  warningThreshold?: number
+  dangerThreshold?: number
+  showTrend?: boolean
+  colorMode?: string
+  color?: string
+  strokeWidth?: number
+  fill?: boolean
+  curved?: boolean
+  maxValue?: number
+  showValue?: boolean
+  showThreshold?: boolean
+  threshold?: number
+  thresholdColor?: string
+  backgroundColor?: string
+  showCard?: boolean
+  max?: number
+  target?: number
+  min?: number
+  dataMapping?: SingleValueMappingConfig
+  showGlow?: boolean
+  showAnimation?: boolean
+  defaultState?: LEDState
+  rules?: StateRule[]
+  cardStyle?: string
+  showNeedle?: boolean
+  columns?: string | number
+  dataSource?: DataSourceOrList
+  [key: string]: unknown
+}
+
+export function getValueCardSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -192,7 +235,8 @@ export function getValueCardSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
-export function getSparklineSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getSparklineSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -322,7 +366,8 @@ export function getSparklineSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
-export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getProgressBarSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource, updateDataMapping } = u
   return {
@@ -484,7 +529,8 @@ export function getProgressBarSchema(config: any, ctx: SchemaContext, u: Updater
         }
 }
 
-export function getLEDIndicatorSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getLEDIndicatorSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -606,7 +652,8 @@ export function getLEDIndicatorSchema(config: any, ctx: SchemaContext, u: Update
         }
 }
 
-export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getGaugeSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -718,7 +765,8 @@ export function getGaugeSchema(config: any, ctx: SchemaContext, u: Updaters): Co
   }
 }
 
-export function getKpiGroupSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getKpiGroupSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as IndicatorsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   const activeVariant = config.variant || 'default'

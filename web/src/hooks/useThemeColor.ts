@@ -1,5 +1,5 @@
 import { useEffect } from "react"
-import { useTheme } from "@/components/ui/theme"
+import { useTheme } from "@/components/ui/themeContext"
 
 /**
  * useThemeColor — sync the PWA `theme-color` meta with a full-screen overlay's

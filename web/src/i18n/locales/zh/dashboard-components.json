@@ -545,7 +545,11 @@
     "downloadAs": "下载为 {{format}}",
     "viewFullscreen": "全屏查看",
     "altText": "图片",
-    "image": "图片"
+    "image": "图片",
+    "altHint": "用于屏幕阅读器及图片加载失败时的替代文本",
+    "caption": "图片说明",
+    "loadImmediately": "立即加载",
+    "lazyLoad": "懒加载"
   },
   "markdownDisplay": {
     "noContent": "无内容",
@@ -681,12 +685,19 @@
     "urlPlaceholder": "https://example.com",
     "openInNewWindow": "在新窗口中打开",
     "openInWindowHint": "点击下方按钮在新窗口中打开",
-    "cancel": "取消"
+    "cancel": "取消",
+    "invalidUrl": "无效 URL",
+    "invalidUrlHint": "仅允许 http:// 和 https:// 协议地址",
+    "websiteUrl": "网页 URL",
+    "allowFullscreen": "允许全屏"
   },
   "videoDisplay": {
     "hlsUrlFormat": "HLS URL格式",
     "deviceCameraHint": "将请求访问本地摄像头设备",
     "hlsLabel": "HLS (.m3u8)",
+    "posterImageUrl": "封面图 URL",
+    "posterPlaceholder": "https://example.com/poster.jpg",
+    "posterHint": "视频播放前显示的封面图片",
     "noSource": "无视频源",
     "configureSource": "请配置视频 URL 或摄像头",
     "loadError": "视频加载错误",
@@ -705,6 +716,8 @@
   },
   "mapDisplay": {
     "device": "设备",
+    "defaultLatitude": "37.7749",
+    "defaultLongitude": "-122.4194",
     "metric": "指标",
     "command": "命令",
     "marker": "位置标记",
@@ -1240,7 +1253,8 @@
     "display": "显示",
     "configOptions": "配置选项",
     "config": "配置",
-    "gridSize": "网格尺寸"
+    "gridSize": "网格尺寸",
+    "advanced": "高级"
   },
   "placeholders": {
     "imageAltText": "描述图片以便无障碍访问",

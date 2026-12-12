@@ -76,10 +76,10 @@ const registry: Record<string, SchemaFactory> = {
 
 export function generateConfigSchema(
   componentType: string,
-  currentConfig: any,
+  currentConfig: unknown,
   ctx: SchemaContext,
 ): ComponentConfigSchema | null {
-  const config = currentConfig || {}
+  const config = (currentConfig && typeof currentConfig === 'object' ? currentConfig : {}) as Record<string, unknown>
   const helpers = makeUpdaters(config, ctx)
 
   const factory = registry[componentType]

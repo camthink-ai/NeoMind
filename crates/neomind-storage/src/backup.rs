@@ -177,7 +177,37 @@ pub fn create_backup_with_options(
             .collect();
         db_files.sort();
 
-        if db_files.is_empty() {
+        let mut closed_shards: Vec<(String, PathBuf)> = Vec::new();
+        if options.include_telemetry {
+            let shards_dir = data_dir.join("telemetry_shards");
+            if shards_dir.is_dir() {
+                let current_week = crate::timeseries::WeekKey::current_utc();
+                for entry in std::fs::read_dir(&shards_dir)? {
+                    let entry = entry?;
+                    let path = entry.path();
+                    if !path.is_file() {
+                        continue;
+                    }
+                    let Some(fname) = path.file_name().and_then(|n| n.to_str()) else {
+                        continue;
+                    };
+                    if let Some(wk) = crate::timeseries::WeekKey::parse_filename(fname) {
+                        if wk < current_week {
+                            closed_shards.push((fname.to_string(), path));
+                        } else {
+                            tracing::info!(
+                                category = "backup",
+                                shard = %fname,
+                                "Skipping active weekly telemetry shard during live backup"
+                            );
+                        }
+                    }
+                }
+                closed_shards.sort_by(|a, b| a.0.cmp(&b.0));
+            }
+        }
+
+        if db_files.is_empty() && closed_shards.is_empty() {
             return Err(BackupError::NothingToBackup(data_dir.to_path_buf()));
         }
 
@@ -239,6 +269,29 @@ pub fn create_backup_with_options(
                 bytes,
                 verified: true,
             });
+        }
+
+        if !closed_shards.is_empty() {
+            let tmp_shards_dir = tmp_dir.join("telemetry_shards");
+            std::fs::create_dir_all(&tmp_shards_dir)?;
+            for (shard_name, from) in &closed_shards {
+                let to = tmp_shards_dir.join(shard_name);
+                let rel_name = format!("telemetry_shards/{shard_name}");
+                let bytes = copy_file(from, &to, false)?;
+                if let Err(reason) = verify_redb_copy(&to) {
+                    return Err(BackupError::VerificationFailed {
+                        file: rel_name,
+                        reason,
+                    });
+                }
+                db_count += 1;
+                total_bytes += bytes;
+                files.push(BackupFileEntry {
+                    name: rel_name,
+                    bytes,
+                    verified: true,
+                });
+            }
         }
         if db_count == 0 {
             if let Some(reason) = last_skipped_telemetry_err {
@@ -578,5 +631,55 @@ mod tests {
         .unwrap();
         let names: Vec<&str> = manifest.files.iter().map(|f| f.name.as_str()).collect();
         assert_eq!(names, vec!["settings.redb"]);
+    }
+
+    #[test]
+    fn backup_includes_closed_weekly_telemetry_shards_and_skips_active() {
+        let dir = data_dir();
+        make_db(&dir.path().join("settings.redb"));
+        let shards_dir = dir.path().join("telemetry_shards");
+        std::fs::create_dir_all(&shards_dir).unwrap();
+
+        let current = crate::timeseries::WeekKey::current_utc();
+        let closed_name = "2020-W01.redb";
+        let active_name = current.filename();
+        make_db(&shards_dir.join(closed_name));
+        make_db(&shards_dir.join(&active_name));
+
+        // Default backup (include_telemetry=false) must skip telemetry_shards completely.
+        let default_manifest = create_backup(dir.path(), "test").unwrap();
+        let default_names: Vec<&str> = default_manifest
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert_eq!(default_names, vec!["settings.redb"]);
+
+        // With include_telemetry=true, closed historical shard is verified & included, active is skipped.
+        let full_manifest = create_backup_with_options(
+            dir.path(),
+            "test",
+            BackupOptions {
+                include_telemetry: true,
+            },
+        )
+        .unwrap();
+        let full_names: Vec<&str> = full_manifest
+            .files
+            .iter()
+            .map(|f| f.name.as_str())
+            .collect();
+        assert!(full_names.contains(&"settings.redb"));
+        assert!(full_names.contains(&"telemetry_shards/2020-W01.redb"));
+        let active_rel = format!("telemetry_shards/{active_name}");
+        assert!(!full_names.contains(&active_rel.as_str()));
+
+        let copied_shard = dir
+            .path()
+            .join(BACKUP_DIR_NAME)
+            .join(&full_manifest.id)
+            .join("telemetry_shards")
+            .join(closed_name);
+        assert!(copied_shard.exists());
     }
 }

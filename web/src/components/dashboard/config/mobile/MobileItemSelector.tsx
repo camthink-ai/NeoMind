@@ -1,11 +1,10 @@
 import { createPortal } from 'react-dom'
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { ChevronLeft } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
 import { dialogHeader } from '@/design-system/tokens/size'
-import type { MetricDefinition, CommandDefinition } from '@/types'
-import type { Extension } from '@/types'
+import type { MetricDefinition, CommandDefinition, Device, Extension, TelemetryMetricSummary } from '@/types'
 import { useMobileBodyScrollLock } from '@/hooks/useBodyScrollLock'
 import type { CategoryType } from '../categories'
 import { MobileMetricsList } from './MobileMetricsList'
@@ -16,17 +15,17 @@ import { MobileExtensionCommandsList } from './MobileExtensionCommandsList'
 export interface MobileItemSelectorProps {
   isOpen: boolean
   onClose: () => void
-  selectedDevice: any
-  selectedExtension: any
+  selectedDevice: Device | undefined
+  selectedExtension: Extension | undefined
   selectedCategory: CategoryType
   selectedItems: Set<string>
   onSelectItem: (item: string) => void
   deviceMetricsMap: Map<string, MetricDefinition[]>
   deviceCommandsMap: Map<string, CommandDefinition[]>
   extensionMetricsMap: Map<string, Array<{ name: string; display_name: string; data_type: string; unit?: string }>>
-  devices: any[]
+  devices: Device[]
   extensions: Extension[]
-  summaries: Map<string, any>
+  summaries: Map<string, Record<string, TelemetryMetricSummary>>
   availability: Map<string, { hasData: boolean; dataPointCount?: number }>
   checkingData: boolean
   getDeviceInfoProperties: (t: (key: string) => string) => Array<{ id: string; name: string }>

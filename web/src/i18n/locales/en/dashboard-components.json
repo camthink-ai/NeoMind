@@ -545,7 +545,11 @@
     "downloadAs": "Download as {{format}}",
     "viewFullscreen": "View fullscreen",
     "altText": "Image",
-    "image": "Image"
+    "image": "Image",
+    "altHint": "Alternative text for screen readers and when image fails to load",
+    "caption": "Caption",
+    "loadImmediately": "Load Immediately",
+    "lazyLoad": "Lazy Load"
   },
   "markdownDisplay": {
     "noContent": "No content",
@@ -681,12 +685,19 @@
     "urlPlaceholder": "https://example.com",
     "openInNewWindow": "Open in new window",
     "openInWindowHint": "Click below to open in a separate window",
-    "cancel": "Cancel"
+    "cancel": "Cancel",
+    "invalidUrl": "Invalid URL",
+    "invalidUrlHint": "Only http:// and https:// URLs are allowed",
+    "websiteUrl": "Website URL",
+    "allowFullscreen": "Allow Fullscreen"
   },
   "videoDisplay": {
     "hlsUrlFormat": "HLS URL format",
     "deviceCameraHint": "Will request access to the local camera device",
     "hlsLabel": "HLS (.m3u8)",
+    "posterImageUrl": "Poster Image URL",
+    "posterPlaceholder": "https://example.com/poster.jpg",
+    "posterHint": "Image shown before video plays",
     "noSource": "No Video Source",
     "configureSource": "Configure a video URL or camera",
     "loadError": "Video Load Error",
@@ -705,6 +716,8 @@
   },
   "mapDisplay": {
     "device": "Device",
+    "defaultLatitude": "37.7749",
+    "defaultLongitude": "-122.4194",
     "deviceDesc": "Show device location and status",
     "metric": "Metric",
     "metricDesc": "Show metric value and trend",
@@ -1240,7 +1253,8 @@
     "display": "Display",
     "configOptions": "Configuration Options",
     "config": "Config",
-    "gridSize": "Grid Size"
+    "gridSize": "Grid Size",
+    "advanced": "Advanced"
   },
   "placeholders": {
     "imageAltText": "Describe the image for accessibility",

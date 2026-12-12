@@ -7,4 +7,3 @@
  * WebSearchSettingsSection, and DataOpsSettingsTab.
  */
 export { GeneralSettingsTab as PreferencesTab } from "./GeneralSettingsTab"
-export { usePreferences } from "@/lib/preferences"

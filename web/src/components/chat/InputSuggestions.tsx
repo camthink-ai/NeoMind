@@ -102,6 +102,10 @@ export function InputSuggestions({ input, onSelect, visible }: InputSuggestionsP
   // Debounce timer ref to prevent excessive API calls
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const debouncedInputRef = useRef(input)
+  const latestInputRef = useRef(input)
+  latestInputRef.current = input
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   // Fetch suggestions from backend API (memoized to avoid recreation)
   const fetchSuggestions = useCallback(async (searchInput: string) => {
@@ -119,7 +123,7 @@ export function InputSuggestions({ input, onSelect, visible }: InputSuggestionsP
         throw new Error('API request failed')
       }
     } catch (error) {
-      handleError(error, { operation: 'Fetch input suggestions', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch input suggestions', showToast: false })
       setApiError(true)
       setBackendSuggestions(FALLBACK_SUGGESTIONS)
     } finally {
@@ -130,10 +134,11 @@ export function InputSuggestions({ input, onSelect, visible }: InputSuggestionsP
   // Fetch immediately when component becomes visible
   useEffect(() => {
     if (visible) {
-      fetchSuggestions(input)
-      debouncedInputRef.current = input
+      const currentInput = latestInputRef.current
+      void fetchSuggestions(currentInput)
+      debouncedInputRef.current = currentInput
     }
-  }, [visible])
+  }, [visible, fetchSuggestions])
 
   // Debounced input changes - 300ms delay to reduce API calls by ~85%
   useEffect(() => {

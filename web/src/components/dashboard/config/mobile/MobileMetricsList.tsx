@@ -1,12 +1,12 @@
 import { Check } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { MetricDefinition } from '@/types'
+import type { MetricDefinition, Device, TelemetryMetricSummary } from '@/types'
 import { ItemBadge } from '../shared'
 
 interface MobileMetricsListProps {
-  device: any
+  device: Device
   deviceMetricsMap: Map<string, MetricDefinition[]>
-  summaries: Map<string, any>
+  summaries: Map<string, Record<string, TelemetryMetricSummary>>
   availability: Map<string, { hasData: boolean; dataPointCount?: number }>
   checkingData: boolean
   getDeviceInfoProperties: (t: (key: string) => string) => Array<{ id: string; name: string }>

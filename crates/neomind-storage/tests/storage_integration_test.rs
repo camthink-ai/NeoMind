@@ -3,13 +3,10 @@
 //! Tests cover:
 //! - Time series storage
 //! - Session storage
-//! - Vector storage
 //! - Performance tests
 
 use chrono::Utc;
-use neomind_storage::{
-    DataPoint, SessionMessage, SessionStore, TimeSeriesStore, VectorDocument, VectorStore,
-};
+use neomind_storage::{DataPoint, SessionMessage, SessionStore, TimeSeriesStore};
 use tempfile::TempDir;
 
 // ============================================================================
@@ -231,71 +228,6 @@ fn test_session_empty() {
 }
 
 // ============================================================================
-// Vector Storage Tests
-// ============================================================================
-
-#[tokio::test]
-async fn test_vector_basic_insert_search() {
-    let store = VectorStore::new();
-
-    let doc = VectorDocument::new("doc1", vec![0.1, 0.2, 0.3, 0.4]);
-    store.insert(doc).await.unwrap();
-
-    let query = vec![0.1, 0.2, 0.3, 0.4];
-    let results = store.search(&query, 10).await.unwrap();
-
-    assert_eq!(results.len(), 1);
-    assert_eq!(results[0].id, "doc1");
-}
-
-#[tokio::test]
-async fn test_vector_multiple_documents() {
-    let store = VectorStore::new();
-
-    for i in 0..10 {
-        let embedding: Vec<f32> = (0..4).map(|j| (i * 4 + j) as f32 / 100.0).collect();
-        let doc = VectorDocument::new(format!("doc{}", i), embedding);
-        store.insert(doc).await.unwrap();
-    }
-
-    let query = vec![0.0, 0.01, 0.02, 0.03];
-    let results = store.search(&query, 5).await.unwrap();
-
-    assert!(results.len() <= 5);
-}
-
-#[tokio::test]
-async fn test_vector_delete() {
-    let store = VectorStore::new();
-
-    let doc = VectorDocument::new("doc1", vec![0.1, 0.2, 0.3, 0.4]);
-    store.insert(doc).await.unwrap();
-
-    let _ = store.delete("doc1");
-
-    let query = vec![0.1, 0.2, 0.3, 0.4];
-    let results = store.search(&query, 10).await.unwrap();
-
-    assert_eq!(results.len(), 0);
-}
-
-#[tokio::test]
-async fn test_vector_update() {
-    let store = VectorStore::new();
-
-    let doc1 = VectorDocument::new("doc1", vec![0.1, 0.2, 0.3, 0.4]);
-    store.insert(doc1).await.unwrap();
-
-    let doc2 = VectorDocument::new("doc1", vec![0.5, 0.6, 0.7, 0.8]);
-    store.insert(doc2).await.unwrap();
-
-    let query = vec![0.5, 0.6, 0.7, 0.8];
-    let results = store.search(&query, 10).await.unwrap();
-
-    assert_eq!(results.len(), 1);
-}
-
-// ============================================================================
 // Performance Tests
 // ============================================================================
 
@@ -469,31 +401,4 @@ async fn test_timeseries_concurrent_writes() {
             .unwrap();
         assert_eq!(results.points.len(), 1);
     }
-}
-
-#[tokio::test]
-async fn test_vector_concurrent_inserts() {
-    let store = VectorStore::new();
-    let store = std::sync::Arc::new(store);
-
-    let mut handles = vec![];
-
-    for i in 0..10 {
-        let store = store.clone();
-        let handle = tokio::spawn(async move {
-            let embedding: Vec<f32> = (0..4).map(|j| (i * 4 + j) as f32 / 100.0).collect();
-            let doc = VectorDocument::new(format!("doc{}", i), embedding);
-            store.insert(doc).await.unwrap();
-        });
-        handles.push(handle);
-    }
-
-    for handle in handles {
-        handle.await.unwrap();
-    }
-
-    // Verify all inserts succeeded
-    let query = vec![0.0, 0.0, 0.0, 0.0];
-    let results = store.search(&query, 20).await.unwrap();
-    assert_eq!(results.len(), 10);
 }

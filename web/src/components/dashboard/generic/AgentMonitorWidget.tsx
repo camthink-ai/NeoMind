@@ -36,10 +36,10 @@ import { dashboardCardBase } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { ScrollArea } from '@/components/ui/scroll-area'
 import { LoadingState, EmptyState } from '../shared'
-import { useShareMode } from '../ShareModeContext'
+import { useShareMode } from '../shareMode'
 import { ExecutionDetailDialog } from '@/pages/agents-components/ExecutionDetailDialog'
 import { ConclusionContent } from '@/pages/agents-components/ConclusionContent'
-import type { AiAgent, AgentExecution, DataCollected } from '@/types'
+import type { AiAgent, AgentExecution, AgentExecutionDetail, DataCollected } from '@/types'
 import type {
   AgentExecutionStartedEvent,
   AgentExecutionCompletedEvent,
@@ -255,7 +255,7 @@ interface FlowNodeProps {
   isLatest?: boolean
   isRunning?: boolean
   onClick: () => void
-  detail?: any
+  detail?: AgentExecutionDetail
 }
 
 const FlowNode = memo(function FlowNode({ execution, isLatest, isRunning, onClick, detail }: FlowNodeProps) {
@@ -263,7 +263,7 @@ const FlowNode = memo(function FlowNode({ execution, isLatest, isRunning, onClic
     detail?.decision_process ? normalizeDecisionProcess(detail.decision_process) : null,
     [detail?.decision_process]
   )
-  const dataCollected = detail?.decision_process?.data_collected || []
+  const dataCollected = useMemo(() => detail?.decision_process?.data_collected ?? [], [detail?.decision_process?.data_collected])
   const images = useMemo(() => extractImagesFromData(dataCollected), [dataCollected])
   const metricTags = useMemo(() => extractMetricTags(dataCollected), [dataCollected])
   const structuredEntries = useMemo(() => {
@@ -446,7 +446,7 @@ export function AgentMonitorWidget({
   // Prevent loading flash: only show loading spinner when loading AND no agent data exists yet
   const agentShowLoading = loading && !agent
   const [executions, setExecutions] = useState<AgentExecution[]>([])
-  const [executionDetails, setExecutionDetails] = useState<Record<string, any>>({})
+  const [executionDetails, setExecutionDetails] = useState<Record<string, AgentExecutionDetail>>({})
   const [isExecuting, setIsExecuting] = useState(false)
   const [newExecutionId, setNewExecutionId] = useState<string | null>(null)
   const [currentStage, setCurrentStage] = useState<string | null>(null)
@@ -551,7 +551,7 @@ export function AgentMonitorWidget({
         }
       }
     })
-  }, [agentId, canInteract])
+  }, [agentId, canInteract, loadAgent, loadExecutions, loadUserMessages])
 
   // Load execution details for flow nodes (all visible executions)
   // Uses batch API to avoid N+1 calls
@@ -673,11 +673,10 @@ export function AgentMonitorWidget({
 
   // Memoize sorted timeline items — prevents re-sorting on every render
   const sortedItems = useMemo(() => {
-    const all: Array<{
-      type: 'execution' | 'message'
-      timestamp: number
-      data: any
-    }> = [
+    type TimelineItem =
+      | { type: 'execution'; timestamp: number; data: AgentExecution }
+      | { type: 'message'; timestamp: number; data: { id: string; content: string; timestamp: number } }
+    const all: TimelineItem[] = [
       ...executions.map(e => ({
         type: 'execution' as const,
         timestamp: typeof e.timestamp === 'number' ? e.timestamp : new Date(e.timestamp).getTime() / 1000,

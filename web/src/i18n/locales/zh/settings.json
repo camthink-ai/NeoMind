@@ -171,6 +171,11 @@
   "cleanupFailed": "清理失败",
   "retentionUpdated": "保留设置已更新",
   "retentionUpdateFailed": "保留设置更新失败",
+  "telemetryStorage": "遥测存储占用",
+  "telemetryStorageDesc": "按周分片库与历史遗留时序库的磁盘空间占用明细",
+  "telemetryStorageShards": "{{count}} 个周分片（{{size}}，{{range}}）",
+  "telemetryStorageNoShards": "暂未产生周分片",
+  "telemetryStorageLegacy": "历史单库 {{size}}",
   "broker": {
     "settings": "内置 Broker 设置",
     "settingsDescription": "配置用于设备连接的内置 MQTT Broker",
@@ -526,5 +531,6 @@
   "processUptime": "进程运行时长",
   "disk": "磁盘",
   "free": "可用",
-  "network": "网络"
+  "network": "网络",
+  "cpu": "CPU"
 }

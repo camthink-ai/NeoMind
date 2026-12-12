@@ -27,12 +27,28 @@ export interface BatchConfig {
   format?: 'flat' | 'nested'
 }
 
+export interface PushTargetConfig {
+  url?: string
+  auth_token?: string
+  auth_basic?: {
+    username?: string
+    password?: string
+  }
+  broker?: string
+  topic?: string
+  port?: number
+  username?: string
+  password?: string
+  qos?: number
+  [key: string]: unknown
+}
+
 export interface PushTarget {
   id: string
   name: string
   enabled: boolean
   target_type: PushTargetType
-  config: Record<string, any>
+  config: PushTargetConfig
   schedule: PushSchedule
   data_filter: DataSourceFilter
   template?: string
@@ -66,7 +82,7 @@ export interface PushStats {
 export interface CreatePushTargetRequest {
   name: string
   target_type: PushTargetType
-  config: Record<string, any>
+  config: PushTargetConfig
   schedule: PushSchedule
   data_filter: DataSourceFilter
   template?: string
@@ -78,7 +94,7 @@ export interface CreatePushTargetRequest {
 export interface UpdatePushTargetRequest {
   name?: string
   target_type?: PushTargetType
-  config?: Record<string, any>
+  config?: PushTargetConfig
   schedule?: PushSchedule
   data_filter?: DataSourceFilter
   template?: string

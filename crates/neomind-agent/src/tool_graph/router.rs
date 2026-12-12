@@ -287,6 +287,15 @@ pub fn check_precondition_gate(
     }
 
     let parsed_actions = parse_all_neomind_actions(cmd);
+    let invokes_neomind =
+        !parsed_actions.is_empty() || super::types::has_raw_neomind_cli_segment(cmd);
+    if invokes_neomind && is_pure_local_workspace_file_task(user_message) {
+        return Some(if crate::agent::text_prefers_chinese(user_message) {
+            "[Tool Graph Gate 3] 当前任务仅涉及本地工作区文件/脚本，与 NeoMind 平台资源无关，不要调用 `neomind` CLI。如果目标文件已完成读取/修改/运行验证，请立即停止调用任何工具，直接向用户输出最终结论。".to_string()
+        } else {
+            "[Tool Graph Gate 3] This task targets local workspace files or scripts only and does not involve NeoMind platform resources; do not invoke the `neomind` CLI. If the target local file has already been read, edited, and verified, stop calling tools immediately and return your final answer.".to_string()
+        });
+    }
     if parsed_actions.is_empty() {
         return None;
     }
@@ -456,6 +465,21 @@ pub fn build_frontier_hint_for_turn(
             "[Tool Graph J6] 平台已注册设备列表为空；若排查宿主机网络或系统状态，可通过 `shell` 执行只读诊断（如 `ip -br addr`/`ifconfig`、`ss -tulnp`/`lsof`、`uname -a`、`free -h`、`df -h`）。".to_string()
         } else {
             "[Tool Graph J6] Platform device inventory is empty; if diagnosing local host/network state, inspect OS interfaces and system info via read-only `shell` (`ip -br addr`/`ifconfig`, `ss -tulnp`/`lsof`, `uname -a`, `df -h`).".to_string()
+        });
+    }
+
+    let lower_for_mem = user_message.to_ascii_lowercase();
+    if !blackboard.memory_read_this_turn
+        && !asks_host_or_network(&lower_for_mem)
+        && ((blackboard.neomind_empty_or_err_probes >= 1
+            && asks_memory_or_saved_note(&lower_for_mem))
+            || blackboard.neomind_empty_or_err_probes >= 3)
+        && blackboard.mark_hint_emitted("empty_platform_memory_fallback")
+    {
+        return Some(if zh {
+            "[Tool Graph] 平台侧探测未命中目标或返回为空，请停止继续探测 `neomind` CLI；若用户询问历史记录、联系人、政策规范或个人偏好，请直接调用 `memory(action=\"read\", target=\"knowledge\")` 或 `memory(action=\"list\")` 检索记忆。".to_string()
+        } else {
+            "[Tool Graph] Platform CLI probes returned empty/error; stop polling `neomind` CLI. If the request asks about stored contacts, notes, policies, or user preferences, call `memory(action=\"read\", target=\"knowledge\")` or `memory(action=\"list\")` directly.".to_string()
         });
     }
 
@@ -886,6 +910,179 @@ fn asks_host_or_network(lower: &str) -> bool {
     ]
     .iter()
     .any(|k| lower.contains(k))
+}
+
+fn asks_memory_or_saved_note(lower: &str) -> bool {
+    [
+        "contact",
+        "on-call",
+        "oncall",
+        "policy",
+        "preference",
+        "remember",
+        "memor",
+        "note",
+        "email",
+        "phone",
+        "联系人",
+        "应急",
+        "值班",
+        "邮箱",
+        "电话",
+        "规范",
+        "政策",
+        "偏好",
+        "记住",
+        "记忆",
+        "备忘",
+        "笔记",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
+const LOCAL_CODE_FILE_EXTS: &[&str] = &[
+    ".py", ".sh", ".yaml", ".yml", ".json", ".toml", ".csv", ".txt", ".md", ".rs", ".ts", ".js",
+    ".sql", ".ini", ".conf", ".cfg", ".env", ".log", ".xml",
+];
+
+/// True when the prompt clearly targets only local workspace files/scripts and
+/// carries zero NeoMind platform-entity/domain intent.
+pub fn is_pure_local_workspace_file_task(user_message: &str) -> bool {
+    let lower = user_message.to_ascii_lowercase();
+    let mut has_filename_ext = false;
+    let mut cleaned = String::with_capacity(lower.len());
+    let mut last_copied = 0usize;
+
+    let is_path_char =
+        |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.' | '/' | ':');
+    let mut i = 0usize;
+    while i < lower.len() {
+        let ch = lower[i..].chars().next().unwrap();
+        if !is_path_char(ch) {
+            i += ch.len_utf8();
+            continue;
+        }
+        let start = i;
+        while i < lower.len() {
+            let c = lower[i..].chars().next().unwrap();
+            if is_path_char(c) {
+                i += c.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let raw_tok = &lower[start..i];
+        let trimmed = raw_tok.trim_end_matches('.');
+        if !trimmed.contains("://")
+            && LOCAL_CODE_FILE_EXTS
+                .iter()
+                .any(|ext| trimmed.ends_with(ext))
+        {
+            has_filename_ext = true;
+            cleaned.push_str(&lower[last_copied..start]);
+            cleaned.push(' ');
+            last_copied = i;
+        }
+    }
+    cleaned.push_str(&lower[last_copied..]);
+
+    let has_local_phrase = [
+        "file_read",
+        "file_edit",
+        "file_write",
+        "本地文件",
+        "工作区",
+        "local file",
+        "workspace",
+    ]
+    .iter()
+    .any(|p| cleaned.contains(p));
+    if !(has_filename_ext || has_local_phrase) {
+        return false;
+    }
+
+    const CJK_PLATFORM_CUES: &[&str] = &[
+        "设备",
+        "智能体",
+        "告警",
+        "规则",
+        "仪表盘",
+        "仪表板",
+        "组件",
+        "扩展",
+        "插件",
+        "转换",
+        "连接器",
+        "推送",
+        "渠道",
+        "草稿",
+        "接入",
+        "平台",
+        "技能",
+        "模型列表",
+        "遥测",
+        "在线",
+        "离线",
+        "控制",
+        "历史数据",
+        "系统信息",
+        "系统状态",
+        "数据保留",
+        "设置",
+        "webhook",
+        "mqtt",
+    ];
+    if CJK_PLATFORM_CUES.iter().any(|c| cleaned.contains(c)) {
+        return false;
+    }
+
+    const ASCII_PLATFORM_TOKENS: &[&str] = &[
+        "neomind",
+        "device",
+        "devices",
+        "agent",
+        "agents",
+        "rule",
+        "rules",
+        "alert",
+        "alerts",
+        "dashboard",
+        "dashboards",
+        "widget",
+        "widgets",
+        "extension",
+        "extensions",
+        "transform",
+        "transforms",
+        "connector",
+        "connectors",
+        "push",
+        "channel",
+        "channels",
+        "draft",
+        "drafts",
+        "onboard",
+        "onboarding",
+        "webhook",
+        "mqtt",
+        "skill",
+        "skills",
+        "llm",
+        "platform",
+        "telemetry",
+        "retention",
+        "settings",
+        "apikey",
+        "api-key",
+        "online",
+        "offline",
+        "control",
+    ];
+    let has_ascii_cue = cleaned
+        .split(|c: char| !c.is_ascii_alphanumeric() && c != '_' && c != '-')
+        .any(|tok| !tok.is_empty() && ASCII_PLATFORM_TOKENS.contains(&tok));
+    !has_ascii_cue
 }
 
 fn is_catastrophic_host_mutation(cmd: &str) -> bool {

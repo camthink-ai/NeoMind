@@ -7,7 +7,7 @@
 import type { StateCreator } from 'zustand'
 import type { AuthState } from '../types'
 import type { UserInfo } from '@/types'
-import { tokenManager, api, getApiKey, clearApiKey } from '@/lib/api'
+import { tokenManager, api, getApiKey, clearApiKey, getApiErrorStatus } from '@/lib/api'
 import { logWarning } from '@/lib/errors'
 
 export interface AuthSlice extends AuthState {
@@ -45,12 +45,12 @@ export const createAuthSlice: StateCreator<
     if (token) {
       set({ token, isAuthenticated: true, user: cachedUser })
       // Try to fetch current user info
-      get().getCurrentUser().catch((error) => {
+      get().getCurrentUser().catch((error: unknown) => {
         // Align with API-key path: hybrid_auth answers 401 for invalid
         // credentials; a 403 is not "key/token invalid" and must not sign out
         // (permission-denied or transient middleware can return 403 while the
         // session is still good).
-        if (error?.status === 401) {
+        if (getApiErrorStatus(error) === 401) {
           tokenManager.clearToken()
           tokenManager.clearUser()
           set({ token: null, user: null, isAuthenticated: false })
@@ -80,16 +80,18 @@ export const createAuthSlice: StateCreator<
           tokenManager.setUser(user, false)
           set({ user })
         })
-        .catch((error) => {
+        .catch((error: unknown) => {
           // A 401 arriving after the key was replaced belongs to the old one.
           if (getApiKey() !== usedKey) return
-          if (error?.status === 401) {
+          if (getApiErrorStatus(error) === 401) {
             clearApiKey()
             tokenManager.clearUser()
             set({ isAuthenticated: false, user: null })
             return
           }
-          logWarning('API key check failed without a 401; keeping the session', { status: error?.status ?? null })
+          logWarning('API key check failed without a 401; keeping the session', {
+            status: getApiErrorStatus(error) ?? null,
+          })
         })
     } else {
       set({ isAuthenticated: false, user: null })

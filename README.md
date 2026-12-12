@@ -90,8 +90,8 @@ Most "AI + IoT" stacks glue together cloud LLM APIs, an external broker, a separ
 
 | Pillar | What It Means in Practice |
 |---|---|
-| **One Binary, Zero Infrastructure** | Built-in **MQTT broker (mTLS)**, embedded **`redb`** time-series &amp; state storage, and self-bootstrapping local LLM/VLM runtimes (`llama.cpp b12977` + clean-room **Rockchip RKNN3 / RK1828 NPU** `v0.5.2`). No Postgres, no Mosquitto, no Docker required. |
-| **Agents Engineered for Edge Reliability** | **Static-prefix KV-cache architecture** hits **90.3%** cache reuse on 64K multi-turn loops; supports inline `@` entity mentions, `/` slash skills, text-only → **VLM companion** `vision` delegation, and automatic mid-turn compaction recovery. |
+| **One Binary, Zero Infrastructure** | Built-in **MQTT broker (mTLS)**, embedded **`redb`** state &amp; weekly sharded time-series storage (`telemetry_shards/`), zero-CDN offline Web UI, and self-bootstrapping local LLM/VLM runtimes (`llama.cpp b12977` + clean-room **Rockchip RKNN3 / RK1828 NPU** `v0.5.2`). No Postgres, no Mosquitto, no Docker required. |
+| **Self-Evolving Agents** | **Static-prefix KV-cache architecture** hits **90.3%** cache reuse; supports `@` entity mentions, `/` slash skills with **post-session skill distillation &amp; live static linter**, text-only → **VLM companion** `vision`, and automatic compaction recovery. |
 | **Honest by Design — No Fake Greens** | Device control shows an **evidence ladder** (`adapter → extension → device ACK → physical effect`); rule debugging provides a read-only **Why Not Triggered** explainer; JS transforms distinguish failure / no-output / partial / unverified states. |
 | **Crash-Proof Native Modularity** | Extensions run as isolated OS processes (`neomind-extension-runner`, Rust `cdylib` ABI v3) with capability-scoped permissions — a misbehaving camera/protocol driver never brings down your core server. |
 

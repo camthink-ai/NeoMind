@@ -600,7 +600,7 @@ export function useAnalystSession({
         setStreamingMsgId(null)
         streamingMsgIdRef.current = null
       })
-  }, [])
+  }, [addSeenExecId])
   recoverFnRef.current = recoverFromStuckStreaming
 
   // ---- Agent event listeners ----
@@ -838,7 +838,7 @@ export function useAnalystSession({
       })
 
     return () => { cancelled = true }
-  }, []) // eslint-disable-line react-hooks/exhaustive-deps
+  }, [addSeenExecId]) // eslint-disable-line react-hooks/exhaustive-deps
 
   // Sync llm_backend_id, user_prompt, and context_window_size when config changes after agent creation.
   // Also fires on initial connection (isConnected transition) to sync saved config.
@@ -883,7 +883,7 @@ export function useAnalystSession({
     prevTitleRef.current = title
     const nameWithId = `${title} [${componentId.slice(0, 8)}]`
     api.updateAgent(agentId, { name: nameWithId }).catch(() => {})
-  }, [title, isConnected])
+  }, [title, isConnected, componentId])
 
   // Sync event trigger and input requirements when dataSource changes after agent creation
   // This handles component editing (changing data source) without creating a new agent
@@ -934,7 +934,7 @@ export function useAnalystSession({
       .catch(() => {
         // History load failure is non-fatal
       })
-  }, [isConnected, config.contextWindowSize])
+  }, [isConnected, config.contextWindowSize, addSeenExecId])
 
   // Send image — merges into current round's data message (shared bubble with text).
   // If no data message exists yet, creates one with just the image.
@@ -1194,7 +1194,7 @@ export function useAnalystSession({
           isStreamingRef.current = false
         })
     },
-    [config.modelName],
+    [config.modelName, addSeenExecId],
   )
 
   return {

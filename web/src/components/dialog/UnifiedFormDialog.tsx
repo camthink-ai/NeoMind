@@ -15,7 +15,7 @@
  * - Focus trap on mobile
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { ReactNode, useEffect, useRef, useCallback, useId } from 'react'
 import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'

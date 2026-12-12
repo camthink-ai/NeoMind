@@ -232,7 +232,7 @@ export function PushTargetsTab({ searchQuery = '' }: { searchQuery?: string } = 
   // Pagination
   useEffect(() => {
     const maxPage = Math.ceil(pushTargets.length / PAGE_SIZE) || 1
-    if (page > maxPage) setPage(maxPage)
+    setPage((prev) => (prev > maxPage ? maxPage : prev))
   }, [pushTargets.length])
 
   // List search — client-side over the full target array (the table is

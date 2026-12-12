@@ -19,13 +19,8 @@ import {
   type ExplainLoadStatus,
 } from "@/components/automation/RuleWhyNotTriggeredPanel"
 import { Badge } from "@/components/ui/badge"
-import {
-  CopyIdPill,
-  InfoCell,
-  SegmentedTabs,
-  formatDurationMs,
-  formatLastSeen,
-} from "./shared"
+import { CopyIdPill, InfoCell, SegmentedTabs } from "./shared"
+import { formatDurationMs, formatLastSeen } from "./inspectorFormatters"
 
 interface RuleInspectorViewProps {
   rule: Rule

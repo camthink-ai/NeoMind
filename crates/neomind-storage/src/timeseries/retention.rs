@@ -1,19 +1,57 @@
 //! `retention` — split from the former timeseries.rs monolith.
 
+use redb::ReadableTableMetadata;
+
 use super::*;
 
 impl TimeSeriesStore {
-    /// Apply retention policy and clean up old data.
-    ///
-    /// Concurrency: guarded by `retention_in_progress`. If another invocation
-    /// is already running (e.g. the hourly background task while the user
-    /// also hits PUT /settings/retention), this call returns a zero-result
-    /// immediately rather than piling on. redb's single-writer lock would
-    /// otherwise serialize them, but each would still pay the upfront
-    /// full-table scan and per-metric query_latest_uncached cost.
+    async fn resolve_effective_retention_hours(
+        &self,
+        policy: &RetentionPolicy,
+        source_id: &str,
+        metric: &str,
+        cache: &mut std::collections::HashMap<(String, String), Option<u64>>,
+    ) -> Option<u64> {
+        let key = (source_id.to_string(), metric.to_string());
+        if let Some(&cached) = cache.get(&key) {
+            return cached;
+        }
+        let device_type = "";
+        let explicit_hours = policy.get_retention_hours(device_type, metric);
+        let effective = if source_id.starts_with("system:") {
+            policy.system_metrics_retention_hours
+        } else if explicit_hours == policy.default_hours {
+            let use_image = match policy.image_retention_hours {
+                Some(img_hours) if Some(img_hours) != explicit_hours => self
+                    .recent_samples_look_like_images(source_id, metric)
+                    .await
+                    .unwrap_or(false),
+                _ => false,
+            };
+            if use_image {
+                policy.image_retention_hours
+            } else {
+                explicit_hours
+            }
+        } else {
+            explicit_hours
+        };
+        cache.insert(key, effective);
+        effective
+    }
+
+    fn cutoff_for_hours(now: i64, hours: u64) -> Option<i64> {
+        let cutoff = if hours == 0 {
+            now
+        } else {
+            now - (hours as i64 * 3600)
+        };
+        (hours == 0 || cutoff < now).then_some(cutoff)
+    }
+
+    /// Apply retention policy and clean up old data in `O(#series)` using
+    /// `SERIES_CATALOG_TABLE` and `O(1)` whole-shard unlink for expired closed weeks.
     pub async fn apply_retention(&self) -> Result<RetentionPolicyCleanupResult, Error> {
-        // Try to acquire the retention lock. compare_exchange returns Ok
-        // if we flipped false→true; Err means someone else holds it.
         if self
             .retention_in_progress
             .compare_exchange(
@@ -31,9 +69,6 @@ impl TimeSeriesStore {
             });
         }
 
-        // RAII guard: ensures the flag is cleared on every exit path
-        // (success, error, panic). Drop is sync; the only await points are
-        // inside the wrapped block, and a panic would unwind through them.
         struct RetentionGuard<'a>(&'a AtomicBool);
         impl Drop for RetentionGuard<'_> {
             fn drop(&mut self) {
@@ -42,138 +77,155 @@ impl TimeSeriesStore {
         }
         let _guard = RetentionGuard(&self.retention_in_progress);
 
-        // CLONE the policy so the read lock releases at the end of this
-        // statement: holding it across the whole cleanup (full-table scan +
-        // per-metric deletes — minutes on a ~1GB store) blocked
-        // PUT /settings/retention for the entire run. The clone is tiny;
-        // one cycle running on a just-superseded policy is harmless.
         let policy = self.retention_policy.read().await.clone();
-
+        let now = Utc::now().timestamp();
         let mut total_removed: u64 = 0;
         let mut metrics_cleaned: std::collections::HashSet<String> =
             std::collections::HashSet::new();
+        let mut retention_hours_cache: std::collections::HashMap<(String, String), Option<u64>> =
+            std::collections::HashMap::new();
 
-        // Collect all (source_id, metric) pairs. [fake-async fix] the
-        // full-table key scan is blocking redb work — on a ~1GB store it
-        // stalled a tokio worker for seconds every retention cycle. The
-        // whole open-scan-collect runs on the blocking pool; only the
-        // result set crosses back.
-        let db = self.db.clone();
-        let metric_pairs: std::collections::HashSet<(String, String)> =
-            tokio::task::spawn_blocking(move || -> crate::Result<_> {
-                let db_guard = db.read();
-                let read_txn = db_guard.begin_read()?;
-                let table = match read_txn.open_table(TIMESERIES_TABLE) {
-                    Ok(t) => t,
-                    Err(redb::TableError::TableDoesNotExist(_)) => {
-                        return Ok(Default::default());
+        // Phase 1: O(1) whole-shard eviction for closed historical weeks where every
+        // series present in that shard has fully aged past `shard_end_ts`.
+        if let Some(ref sm) = self.shards {
+            let current_week = WeekKey::current_utc();
+            let closed: Vec<(WeekKey, i64, Arc<parking_lot::RwLock<Database>>)> = sm
+                .all_shards()
+                .into_iter()
+                .filter_map(|(wk, db)| {
+                    if wk < current_week {
+                        wk.bounds().map(|(_s, end_ts)| (wk, end_ts, db))
+                    } else {
+                        None
                     }
-                    Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
-                };
-                let mut pairs: std::collections::HashSet<(String, String)> =
-                    std::collections::HashSet::new();
-                for result in table.iter()? {
-                    let (key, _) = result?;
-                    let (source_id, metric, _) = key.value();
-                    pairs.insert((source_id.to_string(), metric.to_string()));
+                })
+                .collect();
+
+            let mut dropped_series: std::collections::HashSet<(String, String)> =
+                std::collections::HashSet::new();
+            for (wk, shard_end_ts, shard_db) in closed {
+                let db_clone = Arc::clone(&shard_db);
+                let (shard_series, point_count): (Vec<(String, String)>, u64) =
+                    tokio::task::spawn_blocking(move || -> Result<_, Error> {
+                        let db_guard = db_clone.read();
+                        ensure_series_catalog_ready(&db_guard)?;
+                        let read_txn = db_guard.begin_read()?;
+                        let mut list = Vec::new();
+                        if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                            for res in cat.iter()? {
+                                let (k, _) = res?;
+                                let (sid, met) = k.value();
+                                list.push((sid.to_string(), met.to_string()));
+                            }
+                        }
+                        let len = match read_txn.open_table(TIMESERIES_TABLE) {
+                            Ok(t) => t.len()?,
+                            Err(redb::TableError::TableDoesNotExist(_)) => 0,
+                            Err(e) => {
+                                return Err(Error::Storage(format!("Failed to open table: {e}")))
+                            }
+                        };
+                        Ok((list, len))
+                    })
+                    .await
+                    .map_err(|e| Error::Storage(format!("shard retention probe error: {e}")))??;
+
+                let mut all_expired = true;
+                for (src, met) in &shard_series {
+                    let Some(hours) = self
+                        .resolve_effective_retention_hours(
+                            &policy,
+                            src,
+                            met,
+                            &mut retention_hours_cache,
+                        )
+                        .await
+                    else {
+                        all_expired = false;
+                        break;
+                    };
+                    let Some(cutoff) = Self::cutoff_for_hours(now, hours) else {
+                        all_expired = false;
+                        break;
+                    };
+                    if cutoff <= shard_end_ts {
+                        all_expired = false;
+                        break;
+                    }
+                }
+
+                if all_expired {
+                    drop(shard_db);
+                    if sm.drop_shard(wk)? {
+                        total_removed += point_count;
+                        for (src, met) in shard_series {
+                            metrics_cleaned.insert(format!("{}:{}", src, met));
+                            self.latest_cache.invalidate(&(src.clone(), met.clone()));
+                            dropped_series.insert((src, met));
+                        }
+                        tracing::info!(
+                            category = "storage",
+                            shard = %wk.filename(),
+                            points_removed = point_count,
+                            "Dropped expired weekly telemetry shard"
+                        );
+                    }
+                }
+            }
+
+            for (src, met) in dropped_series {
+                if !self.has_any_point(&src, &met).await {
+                    self.metrics_info.remove(&format!("{}:{}", src, met));
+                }
+            }
+        }
+
+        // Phase 2: O(#series) catalog scan across legacy DB + remaining active/partially-expired shards.
+        let dbs = self.all_dbs();
+        let metric_pairs: std::collections::BTreeSet<(String, String)> =
+            tokio::task::spawn_blocking(move || -> crate::Result<_> {
+                let mut pairs: std::collections::BTreeSet<(String, String)> =
+                    std::collections::BTreeSet::new();
+                for db in &dbs {
+                    let db_guard = db.read();
+                    ensure_series_catalog_ready(&db_guard)?;
+                    let read_txn = db_guard.begin_read()?;
+                    if let Ok(cat) = read_txn.open_table(SERIES_CATALOG_TABLE) {
+                        for result in cat.iter()? {
+                            let (key, _) = result?;
+                            let (source_id, metric) = key.value();
+                            pairs.insert((source_id.to_string(), metric.to_string()));
+                        }
+                    }
                 }
                 Ok(pairs)
             })
             .await
             .map_err(|e| Error::Storage(format!("retention scan join error: {}", e)))??;
-        if metric_pairs.is_empty() {
-            tracing::debug!("apply_retention: no timeseries series found, returning empty result");
-            return Ok(RetentionPolicyCleanupResult {
-                points_removed: 0,
-                metrics_cleaned: Vec::new(),
-            });
-        }
 
-        let now = Utc::now().timestamp();
-
-        // Process each metric pair
         for (source_id, metric) in &metric_pairs {
-            // Get device type from metrics_info if available
             let metric_key = format!("{}:{}", source_id, metric);
-            let device_type = ""; // Could be enhanced to look up device type
-
-            // Resolve effective retention hours.
-            //
-            // Priority: explicit metric_overrides → device_type_overrides →
-            // image_retention_hours (if the latest sample actually looks
-            // like image data) → default_hours.
-            //
-
-            // The image-content check is content-based (peeks at the latest
-            // data point's value), NOT name-based, so it works for any
-            // metric name as long as the payload really is image data.
-            let explicit_hours = policy.get_retention_hours(device_type, metric);
-            // Do NOT also require explicit_hours.is_some(): when
-            // default_retention=null but image_retention is set, explicit_hours
-            // is None — gating on .is_some() would skip this branch so image
-            // rows never purge here while image_cleanup deletes their files
-            // → dangling 404 URLs forever.
-            let effective_hours = if source_id.starts_with("system:") {
-                policy.system_metrics_retention_hours
-            } else if explicit_hours == policy.default_hours {
-                // No explicit override — fell through to default. Check
-                // whether this metric actually carries image data, and if
-                // so, apply image_retention instead.
-                let use_image = match policy.image_retention_hours {
-                    Some(img_hours) if Some(img_hours) != explicit_hours => {
-                        // MAJORITY of recent samples, not just the newest
-                        // one. A single-sample check misclassified mixed
-                        // series both ways: a `_raw` metric whose newest
-                        // entry happened to be a status string kept its
-                        // image blobs a month (storage bloat), and one whose
-                        // newest entry happened to be a frame purged a month
-                        // of interleaved normal data at image retention (data
-                        // loss). Majority-image applies the short window
-                        // only to series that really ARE image streams; a
-                        // genuine mixed series falls to normal retention —
-                        // the safe direction (kept too long, never lost).
-                        // unreadable/empty → don't risk misclassifying
-                        self.recent_samples_look_like_images(source_id, metric)
-                            .await
-                            .unwrap_or(false)
-                    }
-                    _ => false,
-                };
-                if use_image {
-                    policy.image_retention_hours
-                } else {
-                    explicit_hours
-                }
-            } else {
-                explicit_hours
-            };
-
-            if let Some(hours) = effective_hours {
-                let cutoff = if hours == 0 {
-                    now
-                } else {
-                    now - (hours as i64 * 3600)
-                };
-                if hours == 0 || cutoff < now {
+            if let Some(hours) = self
+                .resolve_effective_retention_hours(
+                    &policy,
+                    source_id,
+                    metric,
+                    &mut retention_hours_cache,
+                )
+                .await
+            {
+                if let Some(cutoff) = Self::cutoff_for_hours(now, hours) {
                     let removed = self
                         .delete_range(source_id, metric, i64::MIN, cutoff)
                         .await?;
                     if removed > 0 {
                         total_removed += removed as u64;
                         metrics_cleaned.insert(metric_key.clone());
-                        // [orphan fix] A metric whose points have ALL aged out
-                        // used to keep its metrics_info entry for the process
-                        // lifetime (only full-range deletes pruned it). Probe
-                        // for remaining points and drop the entry when empty —
-                        // the boot rebuild would prune it anyway, but between
-                        // restarts it kept dead sources in list_metrics.
                         if !self.has_any_point(source_id, metric).await {
                             self.metrics_info.remove(&metric_key);
                         }
                     }
                 }
-            } else {
-                // effective_hours=None → no retention configured, skip silently
             }
         }
 
@@ -237,25 +289,27 @@ impl TimeSeriesStore {
     }
 
     async fn has_any_point(&self, source_id: &str, metric: &str) -> bool {
-        let db = self.db.clone();
+        let dbs = self.all_dbs();
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            let db_guard = db.read();
-            let read_txn = match db_guard.begin_read() {
-                Ok(t) => t,
-                Err(_) => return false,
-            };
-            let table = match read_txn.open_table(TIMESERIES_TABLE) {
-                Ok(t) => t,
-                Err(_) => return false,
-            };
-            let mut range = match table.range(
-                (src.as_str(), met.as_str(), i64::MIN)..=(src.as_str(), met.as_str(), i64::MAX),
-            ) {
-                Ok(r) => r,
-                Err(_) => return false,
-            };
-            range.next().is_some()
+            for db in dbs {
+                let db_guard = db.read();
+                let Ok(read_txn) = db_guard.begin_read() else {
+                    continue;
+                };
+                let Ok(table) = read_txn.open_table(TIMESERIES_TABLE) else {
+                    continue;
+                };
+                let Ok(mut range) = table.range(
+                    (src.as_str(), met.as_str(), i64::MIN)..=(src.as_str(), met.as_str(), i64::MAX),
+                ) else {
+                    continue;
+                };
+                if range.next().is_some() {
+                    return true;
+                }
+            }
+            false
         })
         .await
         .unwrap_or(false)

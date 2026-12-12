@@ -8,16 +8,17 @@
 import type { SchemaContext, Updaters } from './types'
 
 export function makeUpdaters(
-  config: any,
+  _config: Record<string, unknown>,
   ctx: SchemaContext,
 ): Updaters {
   const { setConfigTitle, selectedComponent, updateComponent, setComponentConfig } = ctx
 
-  const updateConfig = (key: string) => (value: any) => {
+  const updateConfig = (key: string) => (value: unknown) => {
     if (key === 'title') {
-      setConfigTitle(value)
+      const titleValue = typeof value === 'string' ? value : String(value ?? '')
+      setConfigTitle(titleValue)
       if (selectedComponent) {
-        updateComponent(selectedComponent.id, { title: value }, false)
+        updateComponent(selectedComponent.id, { title: titleValue }, false)
       }
     }
     setComponentConfig(prev => {
@@ -26,18 +27,24 @@ export function makeUpdaters(
     })
   }
 
-  const updateNestedConfig = (parent: string, key: string) => (value: any) => {
-    setComponentConfig(prev => ({
-      ...prev,
-      [parent]: { ...prev[parent], [key]: value },
-    }))
+  const updateNestedConfig = (parent: string, key: string) => (value: unknown) => {
+    setComponentConfig(prev => {
+      const existingParent = prev[parent]
+      const parentObj = existingParent && typeof existingParent === 'object' && !Array.isArray(existingParent)
+        ? (existingParent as Record<string, unknown>)
+        : {}
+      return {
+        ...prev,
+        [parent]: { ...parentObj, [key]: value },
+      }
+    })
   }
 
-  const updateDataSource = (ds: any) => {
+  const updateDataSource = (ds: unknown) => {
     setComponentConfig(prev => ({ ...prev, dataSource: ds }))
   }
 
-  const updateDataMapping = (newMapping: any) => {
+  const updateDataMapping = (newMapping: unknown) => {
     setComponentConfig(prev => ({ ...prev, dataMapping: newMapping }))
   }
 

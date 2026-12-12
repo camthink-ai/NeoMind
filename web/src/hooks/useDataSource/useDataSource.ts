@@ -23,7 +23,7 @@ import { useExtensionSource } from './useExtensionSource'
 import { useTelemetrySource } from './useTelemetrySource'
 import { useStoreSource } from './useStoreSource'
 import { parseExprRefs, refParts } from '@/lib/expressionSource'
-import { useDashboardView } from '@/components/dashboard/shared/DashboardViewContext'
+import { useDashboardView } from '@/components/dashboard/shared/dashboardView'
 
 // Re-export for backward compatibility
 export { fetchHistoricalTelemetry, clearGlobalCacheIntervals }

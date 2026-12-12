@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, type ReactNode } from "react"
+import { useState, useEffect, useCallback, useRef, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -293,24 +293,12 @@ export function AboutTab() {
     onUpToDate: handleUpToDate,
   })
 
-  const loadSystemInfo = async () => {
-    try {
-      const response = await api.getSystemStats()
-      setSystemInfo(response)
-    } catch (e) {
-      handleError(e, { operation: "Load system info", showToast: false })
-      if (isTauriEnv() && !appVersion) {
-        try {
-          const v = await getAppVersion()
-          setAppVersion(v)
-        } catch {
-          /* ignore */
-        }
-      }
-    } finally {
-      setLoading(false)
-    }
-  }
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
+  const getAppVersionRef = useRef(getAppVersion)
+  getAppVersionRef.current = getAppVersion
+  const appVersionRef = useRef(appVersion)
+  appVersionRef.current = appVersion
 
   const [refreshingDataDir, setRefreshingDataDir] = useState(false)
   // Manual, on-demand only: the server walks the data directory once at
@@ -345,11 +333,35 @@ export function AboutTab() {
   }
 
   useEffect(() => {
-    loadSystemInfo()
+    let cancelled = false
+    const loadSystemInfo = async () => {
+      try {
+        const response = await api.getSystemStats()
+        if (!cancelled) setSystemInfo(response)
+      } catch (e) {
+        if (!cancelled) {
+          handleErrorRef.current(e, { operation: "Load system info", showToast: false })
+          if (isTauriEnv() && !appVersionRef.current) {
+            try {
+              const v = await getAppVersionRef.current()
+              if (!cancelled) setAppVersion(v)
+            } catch {
+              /* ignore */
+            }
+          }
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void loadSystemInfo()
     // Resources (CPU/memory/disk) drift over time — refresh every 5s, aligned
     // with the backend's 5s stats cache. Cleared on unmount.
-    const id = setInterval(loadSystemInfo, 5000)
-    return () => clearInterval(id)
+    const id = setInterval(() => void loadSystemInfo(), 5000)
+    return () => {
+      cancelled = true
+      clearInterval(id)
+    }
   }, [])
 
   const formatBytes = (bytes: number) => {

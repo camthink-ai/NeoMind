@@ -16,73 +16,73 @@ impl TimeSeriesStore {
     ) -> Result<AggregateResult, Error> {
         // [fake-async fix] see query_range — dashboard aggregate reads were
         // blocking a tokio worker per call.
-        let db = self.db.clone();
+        let dbs = self.dbs_for_range(start, end);
         let (src, met) = (source_id.to_string(), metric.to_string());
         tokio::task::spawn_blocking(move || {
-            let db_guard = db.read();
-            Self::aggregate_range_impl(&db_guard, &src, &met, start, end)
+            Self::aggregate_range_multi(&dbs, &src, &met, start, end)
         })
         .await
         .map_err(|e| Error::Storage(format!("aggregate_range join error: {}", e)))?
     }
 }
 impl TimeSeriesStore {
-    fn aggregate_range_impl(
-        db: &Database,
+    fn aggregate_range_multi(
+        dbs: &[Arc<parking_lot::RwLock<Database>>],
         source_id: &str,
         metric: &str,
         start: i64,
         end: i64,
     ) -> Result<AggregateResult, Error> {
-        let read_txn = db.begin_read()?;
-
-        let table = match read_txn.open_table(TIMESERIES_TABLE) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => {
-                return Ok(AggregateResult {
-                    count: 0,
-                    sum: None,
-                    min: None,
-                    max: None,
-                    first_value: None,
-                    last_value: None,
-                });
-            }
-            Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
-        };
-
-        let start_key = (source_id, metric, start);
-        let end_key = (source_id, metric, end);
-
         let mut count: u64 = 0;
         let mut sum: f64 = 0.0;
         let mut min_val: f64 = f64::INFINITY;
         let mut max_val: f64 = f64::NEG_INFINITY;
         let mut has_numeric = false;
-        let mut first_value: Option<serde_json::Value> = None;
-        let mut last_value: Option<serde_json::Value> = None;
+        let mut first_entry: Option<(i64, serde_json::Value)> = None;
+        let mut last_entry: Option<(i64, serde_json::Value)> = None;
 
-        for result in table.range(start_key..=end_key)? {
-            let (_key, value) = result?;
-            let point: DataPoint = match serde_json::from_slice(value.value()) {
-                Ok(p) => p,
-                Err(e) => {
-                    tracing::warn!("aggregate_range: failed to deserialize data point: {}", e);
-                    continue;
-                }
+        for db in dbs {
+            let db_guard = db.read();
+            let read_txn = db_guard.begin_read()?;
+            let table = match read_txn.open_table(TIMESERIES_TABLE) {
+                Ok(t) => t,
+                Err(redb::TableError::TableDoesNotExist(_)) => continue,
+                Err(e) => return Err(Error::Storage(format!("Failed to open table: {}", e))),
             };
 
-            count += 1;
-            if first_value.is_none() {
-                first_value = Some(point.value.clone());
-            }
-            last_value = Some(point.value.clone());
+            let start_key = (source_id, metric, start);
+            let end_key = (source_id, metric, end);
 
-            if let Some(n) = point.value.as_f64() {
-                sum += n;
-                min_val = min_val.min(n);
-                max_val = max_val.max(n);
-                has_numeric = true;
+            for result in table.range(start_key..=end_key)? {
+                let (_key, value) = result?;
+                let point = match decode_datapoint(value.value()) {
+                    Ok(p) => p,
+                    Err(e) => {
+                        tracing::warn!("aggregate_range: failed to deserialize data point: {}", e);
+                        continue;
+                    }
+                };
+
+                count += 1;
+                if first_entry
+                    .as_ref()
+                    .is_none_or(|(ts, _)| point.timestamp < *ts)
+                {
+                    first_entry = Some((point.timestamp, point.value.clone()));
+                }
+                if last_entry
+                    .as_ref()
+                    .is_none_or(|(ts, _)| point.timestamp >= *ts)
+                {
+                    last_entry = Some((point.timestamp, point.value.clone()));
+                }
+
+                if let Some(n) = point.value.as_f64() {
+                    sum += n;
+                    min_val = min_val.min(n);
+                    max_val = max_val.max(n);
+                    has_numeric = true;
+                }
             }
         }
 
@@ -91,8 +91,8 @@ impl TimeSeriesStore {
             sum: if has_numeric { Some(sum) } else { None },
             min: if has_numeric { Some(min_val) } else { None },
             max: if has_numeric { Some(max_val) } else { None },
-            first_value,
-            last_value,
+            first_value: first_entry.map(|(_, v)| v),
+            last_value: last_entry.map(|(_, v)| v),
         })
     }
 }

@@ -1,0 +1,374 @@
+/// Build a shell-shaped mutation fingerprint from structured `device_command`
+/// args so turn-end delivery notes treat it like `neomind device control …`.
+pub(super) fn synthesize_device_control_mutation(args: &serde_json::Value) -> Option<String> {
+    let device = args
+        .get("device")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
+    let command = args
+        .get("command")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())?;
+    Some(format!("neomind device control {device} {command}"))
+}
+
+pub(super) fn is_bulk_shell_list_command(cmd: &str) -> bool {
+    let actions = crate::tool_graph::catalog::parse_all_neomind_actions(cmd);
+    !actions.is_empty()
+        && actions.iter().all(|a| {
+            matches!(
+                a.subcmd.as_str(),
+                "list" | "types" | "virtual-metrics" | "data-sources" | "plan-preview"
+            )
+        })
+}
+
+pub(super) fn scan_device_image_urls_in_text(text: &str, out: &mut Vec<String>) {
+    let mut idx = 0usize;
+    while let Some(rel) = text[idx..].find("/api/images/") {
+        let start = idx + rel;
+        let tail = &text[start..];
+        let end = tail
+            .find(|c: char| {
+                c.is_whitespace() || matches!(c, '"' | '\'' | '\\' | ',' | ')' | ']' | '}' | '`')
+            })
+            .unwrap_or(tail.len());
+        let cand = &tail[..end];
+        if let Some(valid) = crate::agent::session_album::durable_image_path(cand) {
+            if valid
+                .strip_prefix("/api/images/")
+                .is_some_and(|rest| rest.split('/').count() == 3)
+            {
+                out.push(valid.to_string());
+            }
+        }
+        idx = start + end.max(1);
+    }
+}
+
+pub(super) fn collect_device_image_urls_from_json(v: &serde_json::Value, out: &mut Vec<String>) {
+    match v {
+        serde_json::Value::String(s) => scan_device_image_urls_in_text(s, out),
+        serde_json::Value::Array(arr) => {
+            for item in arr {
+                collect_device_image_urls_from_json(item, out);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            if map.get("success").and_then(|v| v.as_bool()) == Some(false)
+                || map
+                    .get("exit_code")
+                    .and_then(|v| v.as_i64())
+                    .is_some_and(|c| c != 0)
+            {
+                return;
+            }
+            for (k, val) in map {
+                if matches!(
+                    k.as_str(),
+                    "stderr"
+                        | "error"
+                        | "suggestion"
+                        | "usage_hint"
+                        | "_note"
+                        | "command"
+                        | "description"
+                        | "note"
+                        | "domain_index"
+                        | "working_dir"
+                ) {
+                    continue;
+                }
+                if k == "stdout" {
+                    if let Some(s) = val.as_str() {
+                        if let Ok(inner) = serde_json::from_str::<serde_json::Value>(s) {
+                            collect_device_image_urls_from_json(&inner, out);
+                            continue;
+                        }
+                        if s.contains("\n--- ; ---\n") || s.contains("\n--- && ---\n") {
+                            for seg in s
+                                .split("\n--- ; ---\n")
+                                .flat_map(|p| p.split("\n--- && ---\n"))
+                            {
+                                let seg_t = seg.trim();
+                                if let Ok(inner) = serde_json::from_str::<serde_json::Value>(seg_t)
+                                {
+                                    collect_device_image_urls_from_json(&inner, out);
+                                } else if !crate::agent::session_album::looks_like_failed_json_fragment(seg_t) {
+                                    scan_device_image_urls_in_text(seg_t, out);
+                                }
+                            }
+                            continue;
+                        }
+                        if crate::agent::session_album::looks_like_failed_json_fragment(s) {
+                            continue;
+                        }
+                    }
+                }
+                collect_device_image_urls_from_json(val, out);
+            }
+        }
+        _ => {}
+    }
+}
+
+pub(super) fn extract_last_device_image_url(data: &serde_json::Value) -> Option<String> {
+    let mut found = Vec::new();
+    collect_device_image_urls_from_json(data, &mut found);
+    found.pop()
+}
+
+/// A new filename is not progress when the image operation still fails.
+/// Keep the detailed error in history; only the loop fingerprint is normalized.
+pub(super) fn image_failure_progress(
+    name: &str,
+    arguments: &serde_json::Value,
+    result: &crate::toolkit::error::Result<crate::toolkit::ToolOutput>,
+) -> Option<(String, String)> {
+    let real_name = crate::tools::resolve_tool_name(name);
+    let image_call = matches!(real_name.as_str(), "vision" | "image_edit")
+        || ["image", "image_base64", "base64_data", "image_data", "img"]
+            .iter()
+            .any(|key| arguments.get(key).is_some());
+    if !image_call {
+        return None;
+    }
+    let failure_kind = match result {
+        Ok(output) if crate::toolkit::tool::effective_success(&real_name, output) => return None,
+        Ok(_) => "tool_result_error".to_string(),
+        Err(error) => format!("{:?}", std::mem::discriminant(error)),
+    };
+    Some((format!("image_failure:{real_name}"), failure_kind))
+}
+
+/// Fingerprint of one round's tool results as an ORDER-INDEPENDENT SET:
+/// pairs are sorted before hashing, and the loop breaker compares each
+/// round's set against a small ring of recent rounds. Rationale
+/// (production traces 2026-11-02, T4/1.2.5): a looping small model does
+/// not replay one byte-identical sequence — it re-cycles COMBINATIONS of
+/// the same read-only calls (R5 {list,info,types} → R6 {info,list} →
+/// R7 {list,skill,info}…), so an ordered-sequence hash never repeats and
+/// the old breaker never fired. A set hash matched against a ring catches
+/// the cycle; identical calls with a CHANGED result still hash differently
+/// and count as progress (verification/polling).
+pub(super) fn tool_round_fingerprint(results: &[(String, String)]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut sorted: Vec<&(String, String)> = results.iter().collect();
+    sorted.sort();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for (name, result) in sorted {
+        name.hash(&mut hasher);
+        result.hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+/// How many recent round set-fingerprints the breaker remembers. Looping
+/// models cycle through a handful of combinations (observed ~4), so a ring
+/// of 6 covers the cycle without matching one-off re-verifications minutes
+/// apart (the ring only holds the LAST 6 rounds).
+pub(super) const LOOP_FINGERPRINT_RING: usize = 6;
+
+#[derive(Default)]
+pub(super) struct ChatLoopProgress {
+    ring: std::collections::VecDeque<u64>,
+    repeated_set_rounds: usize,
+}
+
+/// Detect clap CLI usage/flag-syntax errors (exit_code 2 or clap usage stderr)
+/// so retrying corrected CLI flags does not increment `HaltNoProgress` (`P2-2`).
+pub(super) fn is_clap_usage_error_result(body: &str) -> bool {
+    let has_exit_2 = body.contains("\"exit_code\":2") || body.contains("\"exit_code\": 2");
+    let has_usage_marker = body.contains("Usage:")
+        || body.contains("unexpected argument")
+        || body.contains("unrecognized subcommand")
+        || body.contains("required arguments were not provided")
+        || body.contains("For more information, try '--help'");
+    has_exit_2 && has_usage_marker
+}
+
+/// Return the trailing shell subcommand streak (`>= 2` when the current round
+/// had errors, otherwise `>= LOOP_STREAK_THRESHOLD`).
+pub(super) fn failing_or_similar_shell_streak(
+    commands: &std::collections::VecDeque<String>,
+    round_has_errors: bool,
+) -> Option<(String, usize)> {
+    if !round_has_errors {
+        return super::super::dedup::similar_command_streak(commands);
+    }
+    let last_key = super::super::dedup::command_similarity_key(commands.back()?);
+    if last_key.is_empty() {
+        return None;
+    }
+    let streak = commands
+        .iter()
+        .rev()
+        .map(|c| super::super::dedup::command_similarity_key(c))
+        .take_while(|k| k == &last_key)
+        .count();
+    (streak >= 2).then_some((last_key, streak))
+}
+
+/// Format an earlier, sharper recovery hint on failing shell streaks (`2, 4, …`)
+/// and the standard exploration hint every `LOOP_STREAK_THRESHOLD` otherwise.
+#[cfg_attr(not(test), allow(dead_code))]
+pub(super) fn shell_loop_hint(key: &str, streak: usize, round_has_errors: bool) -> Option<String> {
+    shell_loop_hint_for_command(key, streak, round_has_errors, true)
+}
+
+pub(super) fn shell_loop_hint_for_command(
+    key: &str,
+    streak: usize,
+    round_has_errors: bool,
+    is_neomind_cli: bool,
+) -> Option<String> {
+    if round_has_errors {
+        if streak >= 2 && streak.is_multiple_of(2) {
+            if is_neomind_cli {
+                return Some(format!(
+                    "\n\nLOOP HINT: {streak} consecutive failing \"{key}\" calls without succeeding. STOP guessing flags — run `neomind {key} --help` NOW to verify the required positional `<ID>` and exact options, pass JSON via shell `params` OR a single CLI flag (never both), or re-read the skill/original request."
+                ));
+            }
+            return Some(format!(
+                "\n\nLOOP HINT: {streak} consecutive failing host shell \"{key}\" calls without succeeding. STOP repeating the same command — read the stderr carefully, wrap any paths containing spaces in double quotes (or use \"$NEOMIND_DATA_DIR/...\"), check OS command availability (e.g. macOS vs Linux), or change your approach."
+            ));
+        }
+        return None;
+    }
+    if streak >= super::super::dedup::LOOP_STREAK_THRESHOLD
+        && streak.is_multiple_of(super::super::dedup::LOOP_STREAK_THRESHOLD)
+    {
+        return Some(format!(
+            "\n\nLOOP HINT: you have now run {streak} similar \"{key}\" commands in a row without completing the goal. Change your approach: pick a different subcommand from the shell tool's Domain index, run `neomind <domain> --help` to see what exists, or re-read the original request and check each step's actual result before continuing."
+        ));
+    }
+    None
+}
+
+impl ChatLoopProgress {
+    /// Returns the consecutive count of "zero new calls AND this round's
+    /// result-set already appeared within the recent ring" — i.e. pure
+    /// re-exploration of already-seen state.
+    ///
+    /// Distinct clap exit-2 usage errors (`new_calls > 0` or a new error
+    /// fingerprint) reset `repeated_set_rounds` (`P2-2`) so flag correction can
+    /// recover, whereas repeating the IDENTICAL clap exit-2 command with
+    /// `new_calls == 0` still counts toward `HaltNoProgress`.
+    pub(super) fn observe(&mut self, new_calls: usize, results: &[(String, String)]) -> usize {
+        let fingerprint = tool_round_fingerprint(results);
+        let seen_before = new_calls == 0 && self.ring.contains(&fingerprint);
+        let all_clap_usage = !results.is_empty()
+            && results
+                .iter()
+                .all(|(_, result)| is_clap_usage_error_result(result));
+        if all_clap_usage && !seen_before {
+            self.repeated_set_rounds = 0;
+            self.ring.push_back(fingerprint);
+            if self.ring.len() > LOOP_FINGERPRINT_RING {
+                self.ring.pop_front();
+            }
+            return 0;
+        }
+        self.repeated_set_rounds = if seen_before {
+            self.repeated_set_rounds + 1
+        } else {
+            0
+        };
+        self.ring.push_back(fingerprint);
+        if self.ring.len() > LOOP_FINGERPRINT_RING {
+            self.ring.pop_front();
+        }
+        self.repeated_set_rounds
+    }
+}
+
+/// Generic consecutive-failure / script-thrashing circuit breaker.
+///
+/// Prevents a small model from grinding for 30 rounds rewriting broken scripts
+/// (`file_write` ok → `shell` fail → `file_write` ok → `shell` fail ...) when
+/// it lacks a needed capability or keeps hitting permission/environment errors.
+/// Resets cleanly whenever ANY non-`file_write`/`file_edit` tool succeeds with
+/// zero errors, so legitimate multi-step workflows are never interrupted.
+const THRASH_CONSECUTIVE_FAILED_LIMIT: usize = 5;
+const THRASH_UNVERIFIED_FAILURE_LIMIT: usize = 6;
+
+#[derive(Default, Debug)]
+pub(super) struct ThrashGuard {
+    pub(super) consecutive_failed_rounds: usize,
+    pub(super) unverified_failure_streak: usize,
+}
+
+impl ThrashGuard {
+    pub(super) fn observe_round(
+        &mut self,
+        round_has_errors: bool,
+        round_had_verified_success: bool,
+    ) -> bool {
+        if round_had_verified_success && !round_has_errors {
+            self.consecutive_failed_rounds = 0;
+            self.unverified_failure_streak = 0;
+            return false;
+        }
+        if round_has_errors && !round_had_verified_success {
+            self.consecutive_failed_rounds += 1;
+            self.unverified_failure_streak += 1;
+        } else if !round_has_errors {
+            // Pure file_write/file_edit round without execution verification:
+            // break the consecutive-error streak, but retain the cumulative
+            // unverified failure streak until a real tool actually succeeds.
+            self.consecutive_failed_rounds = 0;
+        }
+        self.consecutive_failed_rounds >= THRASH_CONSECUTIVE_FAILED_LIMIT
+            || self.unverified_failure_streak >= THRASH_UNVERIFIED_FAILURE_LIMIT
+    }
+}
+
+/// Loop-break decision (pure, tested): after `LOOP_BREAK_AFTER_FAILURES`
+/// failures of the EXACT same tool+arguments within one turn, refuse the
+/// next identical call with the last error and a redirect note. Returns the
+/// message to refuse with, or None to proceed.
+pub(crate) const LOOP_BREAK_AFTER_FAILURES: u32 = 2;
+
+/// Loop guards use [`crate::toolkit::tool::effective_success`] — the shell
+/// tool reports success=true with the exit code inside `data`, so guards
+/// reading `ToolOutput.success` alone counted failing shell commands as
+/// successes (see the helper's docs for the live incidents).
+pub(crate) fn loop_break_message(failures: u32, last_err: &str) -> Option<String> {
+    if failures < LOOP_BREAK_AFTER_FAILURES {
+        return None;
+    }
+    Some(format!(
+        "LOOP BREAK: this exact call has already FAILED {failures}× this turn — running it unchanged again cannot succeed. Last error: {last_err}. Change the approach NOW: fix the arguments, or switch to the right tool. Tool map: CLI-backed platform domains (dashboards, widgets, devices, rules, agents) → `shell` tool with `neomind ...` (e.g. `neomind dashboard add-components <ID> --components '<json>'`); file work → file_read/file_write/file_edit; image work → vision/image_edit; agent memory → memory. web_fetch is for EXTERNAL URLs only — the platform has no public HTTP API at external domains."
+    ))
+}
+
+fn has_substantial_latin(text: &str) -> bool {
+    text.split_whitespace()
+        .filter(|w| w.chars().any(|c| c.is_ascii_alphabetic()))
+        .count()
+        >= 2
+}
+
+/// Resolve whether this turn prefers Chinese responses from the current message
+/// first, falling back on short ambiguous inputs (`"继续"`, `"Why?"`) to the most
+/// recent history turn with an explicit language signal.
+pub(super) fn resolve_session_prefers_chinese(
+    current: &str,
+    recent_user_messages_rev: &[&str],
+) -> bool {
+    if crate::agent::text_prefers_chinese(current) {
+        return true;
+    }
+    if has_substantial_latin(current) {
+        return false;
+    }
+    for msg in recent_user_messages_rev.iter().take(5) {
+        if crate::agent::text_prefers_chinese(msg) {
+            return true;
+        }
+        if has_substantial_latin(msg) {
+            return false;
+        }
+    }
+    false
+}

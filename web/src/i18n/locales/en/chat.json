@@ -283,7 +283,9 @@
     "protoTradeoffLink": "Prototype trade-offs archived; production chat uses TipTap Mention.",
     "protoViewportAuto": "Follow viewport",
     "protoViewportDesktop": "Desktop popover",
-    "protoViewportMobile": "Mobile sheet"
+    "protoViewportMobile": "Mobile sheet",
+    "navigateHint": "Navigate",
+    "selectHint": "Select"
   },
   "slashSkill": {
     "title": "Skill Workflows",

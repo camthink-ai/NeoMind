@@ -1,0 +1,665 @@
+use super::*;
+
+/// One-turn-TTL pending bulk-delete confirmation slot.
+///
+/// Recorded when the pre-execution behavior guardrail intercepts an
+/// unconfirmed bulk/multi-resource `neomind <domain> delete`. Unlocks on the
+/// immediately following turn (`turn == pending.turn + 1`) unless the user
+/// cancels, and silently expires on any later turn or topic switch so
+/// follow-up tasks never lose context or deadlock.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingBulkDelete {
+    pub action_id: String,
+    pub domain: String,
+    pub targets: Vec<String>,
+    pub turn: u64,
+}
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn contains_ascii_word(haystack_lower: &str, word: &str) -> bool {
+    let bytes = haystack_lower.as_bytes();
+    let wbytes = word.as_bytes();
+    if wbytes.is_empty() || bytes.len() < wbytes.len() {
+        return false;
+    }
+    let mut i = 0;
+    while i + wbytes.len() <= bytes.len() {
+        if &bytes[i..i + wbytes.len()] == wbytes {
+            let before_ok = i == 0 || !is_ident_byte(bytes[i - 1]);
+            let after_ok =
+                i + wbytes.len() == bytes.len() || !is_ident_byte(bytes[i + wbytes.len()]);
+            if before_ok && after_ok {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+pub(super) fn starts_with_explicit_bulk_confirm_prefix(trimmed: &str, lower: &str) -> bool {
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    // Structured UI card button payload ("确认删除以下 N 个...：ids" / "Confirm delete N ...: ids")
+    let has_card_colon = (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
+        || (lower.starts_with("confirm delete ") && trimmed.contains(':'));
+    if has_card_colon {
+        return true;
+    }
+    if trimmed.contains('吗') {
+        return false;
+    }
+    trimmed.starts_with("确认删除")
+        || trimmed.starts_with("确认执行批量删除")
+        || lower.starts_with("confirm delete")
+        || lower.starts_with("confirm deletion")
+        || lower.starts_with("confirm bulk deletion")
+}
+
+/// The structured UI card button payload (`确认删除以下 N 个…：ids` /
+/// `Confirm delete N …: ids`). An explicit confirmation by construction — the only
+/// shape exempt from the cancel check, because a listed target id may itself contain
+/// a word like `_stop` or `停止`.
+fn is_bulk_delete_card_payload(trimmed: &str, lower: &str) -> bool {
+    if trimmed.ends_with('?') || trimmed.ends_with('？') {
+        return false;
+    }
+    (trimmed.starts_with("确认删除以下 ") && trimmed.contains('：'))
+        || (lower.starts_with("confirm delete ") && trimmed.contains(':'))
+}
+
+/// Negation / condition / question cues that turn an affirmative-looking reply into
+/// "not yet": `确认删除之后还能恢复吗`, `继续删除前先确认一下数量`,
+/// `delete them tomorrow`. The bulk-delete gate must not unlock on any of them.
+fn has_confirmation_caveat(trimmed: &str, lower: &str) -> bool {
+    const ZH: &[&str] = &[
+        "不",
+        "别",
+        "莫",
+        "勿",
+        "未",
+        "没",
+        "先",
+        "暂",
+        "等",
+        "之前",
+        "以后",
+        "之后",
+        "后",
+        "再",
+        "只",
+        "仅",
+        "但",
+        "不过",
+        "如果",
+        "若",
+        "能否",
+        "能不能",
+        "吗",
+        "呢",
+        "为什么",
+        "为何",
+        "如何",
+        "怎么",
+        "哪些",
+        "哪个",
+        "是否",
+        "的话",
+    ];
+    const EN_WORDS: &[&str] = &[
+        "not", "never", "no", "only", "just", "before", "after", "later", "tomorrow", "first",
+        "wait", "unless", "if", "but", "why", "how", "what", "which", "whether", "can", "could",
+        "would", "should", "maybe", "perhaps", "instead", "except",
+    ];
+    trimmed.contains('?')
+        || trimmed.contains('？')
+        || ZH.iter().any(|k| trimmed.contains(k))
+        || EN_WORDS.iter().any(|w| contains_ascii_word(lower, w))
+        || lower.contains("n't")
+}
+
+impl PendingBulkDelete {
+    pub fn is_cancel_message(msg: &str) -> bool {
+        let trimmed = msg.trim();
+        let lower = trimmed.to_ascii_lowercase();
+        // Never misclassify the structured UI card payload ("确认删除以下 N 个…：ids")
+        // as Cancel just because a listed target ID contains words like `_stop` or `停止`.
+        // Anything else that merely STARTS with a confirm prefix is NOT exempt:
+        // "确认删除 a 和 c，但是不要删 pump-2" is a refusal.
+        if is_bulk_delete_card_payload(trimmed, &lower) {
+            return false;
+        }
+        const ZH_CANCEL: &[&str] = &[
+            "取消",
+            "算了",
+            "不要删",
+            "别删",
+            "停止",
+            "不要",
+            "不行",
+            "不用",
+            "不删",
+            "别动",
+            "暂停",
+        ];
+        const EN_CANCEL_PHRASES: &[&str] = &[
+            "don't delete",
+            "do not delete",
+            "never mind",
+            "nevermind",
+            "hold on",
+        ];
+        const EN_CANCEL_WORDS: &[&str] = &[
+            "cancel", "abort", "no", "nope", "stop", "wait", "don't", "dont", "nah",
+        ];
+        ZH_CANCEL.iter().any(|k| trimmed.contains(k))
+            || trimmed == "不"
+            || trimmed == "别"
+            || EN_CANCEL_PHRASES.iter().any(|k| lower.contains(k))
+            || EN_CANCEL_WORDS
+                .iter()
+                .any(|w| contains_ascii_word(&lower, w))
+    }
+
+    pub fn is_confirm_message(msg: &str) -> bool {
+        let trimmed = msg.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        // The structured card payload is an explicit confirmation.
+        if is_bulk_delete_card_payload(trimmed, &lower) {
+            return true;
+        }
+        // A refusal wins over an affirmative prefix: "确认删除 a 和 c，但是不要删 pump-2",
+        // "Confirm delete 5 devices? No, only the two offline ones".
+        if Self::is_cancel_message(trimmed) {
+            return false;
+        }
+        // So does a negation / condition / question anywhere in the reply:
+        // "确认删除之后还能恢复吗", "继续删除前先确认一下数量", "delete them tomorrow".
+        // Fails closed — the card simply asks again.
+        if has_confirmation_caveat(trimmed, &lower) {
+            return false;
+        }
+        if starts_with_explicit_bulk_confirm_prefix(trimmed, &lower) {
+            return true;
+        }
+        // Strip trailing punctuation for short standalone reply matching so
+        // unrelated follow-up requests like "好的，帮我查一下状态" or
+        // "可以帮我查看设备列表吗" never unlock destructive bulk deletion.
+        let bare = trimmed.trim_end_matches(['。', '！', '!', '.', '，', ',', ' ', '~', '～']);
+        let bare_lower = bare.to_ascii_lowercase();
+        let char_len = bare.chars().count();
+
+        const ZH_EXACT: &[&str] = &[
+            "嗯",
+            "好",
+            "行",
+            "对",
+            "是",
+            "删",
+            "确认",
+            "确定",
+            "是的",
+            "好的",
+            "可以",
+            "继续",
+            "同意",
+            "删吧",
+            "清空吧",
+            "删掉",
+            "全删",
+            "全部删",
+            "全部删除",
+            "全部删掉",
+            "继续删除",
+            "删除吧",
+        ];
+        const ZH_DELETE_PHRASES: &[&str] = &[
+            "确认删除",
+            "确定删除",
+            "继续删除",
+            "执行删除",
+            "全部删",
+            "全删",
+            "都删掉",
+            "删掉",
+            "删吧",
+            "清空吧",
+        ];
+        const EN_EXACT: &[&str] = &[
+            "confirm",
+            "confirmed",
+            "yes",
+            "yeah",
+            "yep",
+            "ok",
+            "okay",
+            "sure",
+            "proceed",
+            "continue",
+            "wipe",
+            "go ahead",
+            "do it",
+            "yes please",
+            "please",
+            "delete them",
+            "delete all",
+            "yes, delete",
+            "yes delete",
+        ];
+        const EN_DELETE_PHRASES: &[&str] = &[
+            "delete them",
+            "delete all",
+            "deleting them",
+            "deleting all",
+            "confirm delete",
+            "confirm deleting",
+            "confirm deletion",
+            "remove all",
+            "removing all",
+            "proceed with delet",
+        ];
+
+        // Every clause is a standalone acknowledgement: "好的，删除吧", "行，清空吧",
+        // "Yes, please", "Ok, do it". One clause that is anything else
+        // ("好的，帮我查一下设备状态", "是的，但只删除 a 和 b") keeps it locked.
+        let clauses: Vec<&str> = trimmed
+            .split([',', '，', ';', '；', '\n'])
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .collect();
+        let all_clauses_ack = !clauses.is_empty()
+            && clauses.iter().all(|c| {
+                let clause = c.trim_end_matches(['。', '！', '!', '.', ' ']);
+                let clause_lower = clause.to_ascii_lowercase();
+                ZH_EXACT.contains(&clause) || EN_EXACT.contains(&clause_lower.as_str())
+            });
+
+        ZH_EXACT.contains(&bare)
+            || EN_EXACT.contains(&bare_lower.as_str())
+            || all_clauses_ack
+            || (!trimmed.ends_with('?')
+                && !trimmed.ends_with('？')
+                && char_len <= 48
+                && (ZH_DELETE_PHRASES.iter().any(|k| bare.contains(k))
+                    || EN_DELETE_PHRASES.iter().any(|k| bare_lower.contains(k))))
+    }
+}
+
+impl TaskState {
+    /// Record (or merge targets into) a pending bulk-delete confirmation for `turn`.
+    pub fn record_pending_bulk_delete(
+        &mut self,
+        domain: String,
+        targets: Vec<String>,
+        turn: u64,
+    ) -> PendingBulkDelete {
+        if let Some(existing) = self.pending_bulk_delete.as_mut() {
+            if existing.turn == turn && existing.domain == domain {
+                for t in targets {
+                    if !t.is_empty() && !existing.targets.contains(&t) {
+                        existing.targets.push(t);
+                    }
+                }
+                return existing.clone();
+            }
+        }
+        let action_id = format!("bulk-del-{}-{}", domain, Self::now_ms());
+        let pending = PendingBulkDelete {
+            action_id,
+            domain,
+            targets,
+            turn,
+        };
+        self.pending_bulk_delete = Some(pending.clone());
+        pending
+    }
+
+    /// True when a previous turn recorded a bulk-delete confirmation for `domain`,
+    /// `current_turn` is the immediately following turn (`pending.turn + 1`), and
+    /// `latest_user_msg` is an explicit affirmative confirmation (not a refusal or
+    /// unrelated topic switch).
+    pub fn is_bulk_delete_confirmed(
+        &self,
+        domain: &str,
+        current_turn: u64,
+        latest_user_msg: &str,
+    ) -> bool {
+        let Some(p) = self.pending_bulk_delete.as_ref() else {
+            return false;
+        };
+        if p.domain != domain || current_turn != p.turn.saturating_add(1) {
+            return false;
+        }
+        PendingBulkDelete::is_confirm_message(latest_user_msg)
+    }
+
+    /// Auto-expire stale or cancelled pending bulk-delete state so unrelated
+    /// follow-up tasks never break context or get stuck.
+    pub fn expire_stale_pending_bulk_delete(
+        &mut self,
+        current_turn: u64,
+        latest_user_msg: &str,
+    ) -> Option<(PendingBulkDelete, &'static str)> {
+        let reason = {
+            let p = self.pending_bulk_delete.as_ref()?;
+            if current_turn > p.turn.saturating_add(1) {
+                Some("expired")
+            } else if current_turn == p.turn.saturating_add(1) {
+                if PendingBulkDelete::is_cancel_message(latest_user_msg) {
+                    Some("cancelled")
+                } else if !PendingBulkDelete::is_confirm_message(latest_user_msg) {
+                    Some("superseded")
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }?;
+        self.pending_bulk_delete.take().map(|p| (p, reason))
+    }
+
+    /// Clear pending bulk-delete state after confirmed execution.
+    pub fn clear_pending_bulk_delete(&mut self) -> Option<PendingBulkDelete> {
+        self.pending_bulk_delete.take()
+    }
+}
+
+impl TaskState {
+    /// Resolve and grant one-shot authorization for a confirmed Unknown op.
+    ///
+    /// Both `prior_operation_id` + `write_fingerprint` must be set (from a
+    /// consumed confirm request). Missing either / both → refuse
+    /// (`confirm_request_required` / `incomplete_authorization_target`) —
+    /// there is **no** Unique-Unknown op-level grant fallback.
+    pub fn grant_user_authorized_new_op(
+        &mut self,
+        prior_operation_id: Option<&str>,
+        write_fingerprint: Option<&str>,
+    ) -> Result<(), &'static str> {
+        let bound = match (prior_operation_id, write_fingerprint) {
+            (Some(op_id), Some(fp)) => {
+                let Some(op) = self.operation(op_id) else {
+                    self.user_authorized_new_op = None;
+                    return Err("no_matching_unknown_operation");
+                };
+                if op.status != OperationStatus::Unknown {
+                    self.user_authorized_new_op = None;
+                    return Err("no_matching_unknown_operation");
+                }
+                let Some(op_fp) = op.write_fingerprint.as_deref() else {
+                    self.user_authorized_new_op = None;
+                    return Err("no_matching_unknown_operation");
+                };
+                if op_fp != fp {
+                    self.user_authorized_new_op = None;
+                    return Err("fingerprint_mismatch");
+                }
+                (op.operation_id.clone(), op_fp.to_string())
+            }
+            (None, None) => {
+                self.user_authorized_new_op = None;
+                return Err("confirm_request_required");
+            }
+            _ => {
+                self.user_authorized_new_op = None;
+                return Err("incomplete_authorization_target");
+            }
+        };
+        self.user_authorized_new_op = Some(NewOpAuthorization {
+            prior_operation_id: bound.0,
+            write_fingerprint: bound.1,
+            confirming_turn: self.turn_count,
+        });
+        Ok(())
+    }
+
+    /// Clear any outstanding new-op grant (cancel / target change / expiry).
+    pub fn clear_user_authorized_new_op(&mut self) {
+        self.user_authorized_new_op = None;
+    }
+
+    pub(super) fn now_ms() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_millis() as u64)
+            .unwrap_or(0)
+    }
+
+    /// Drain queued confirm lifecycle notices for stream emission.
+    pub fn drain_pending_system_notes(&mut self) -> Vec<String> {
+        std::mem::take(&mut self.pending_system_notes)
+    }
+
+    pub fn drain_confirm_lifecycle_notices(&mut self) -> Vec<ConfirmLifecycleNotice> {
+        std::mem::take(&mut self.confirm_lifecycle_notices)
+    }
+
+    /// Drop expired pending confirms (wall-clock) and queue Removed notices.
+    pub fn expire_confirm_requests(&mut self, now_ms: u64) {
+        let (keep, expired): (Vec<_>, Vec<_>) = self
+            .pending_confirm_requests
+            .drain(..)
+            .partition(|c| c.valid_until_ms > now_ms);
+        self.pending_confirm_requests = keep;
+        for c in expired {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: c.request_id,
+                    reason: ConfirmRemoveReason::Expired,
+                });
+        }
+    }
+
+    /// Cancel all pending confirms (Cancel / Correct / SetGoal).
+    pub fn cancel_all_confirm_requests(&mut self) {
+        for c in self.pending_confirm_requests.drain(..) {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: c.request_id,
+                    reason: ConfirmRemoveReason::Cancelled,
+                });
+        }
+    }
+
+    /// Issue or reuse a confirm request for an Unknown Operation.
+    ///
+    /// Same Unknown op + fingerprint → reuse the existing pending request
+    /// (duplicate gate hits do not mint a new id). Fingerprint / target /
+    /// tool travel as structured fields — not text KV.
+    pub fn issue_or_reuse_confirm_request(
+        &mut self,
+        prior_operation_id: &str,
+        write_fingerprint: &str,
+        tool_name: &str,
+        target: Option<String>,
+    ) -> ConfirmRequest {
+        let now = Self::now_ms();
+        self.expire_confirm_requests(now);
+        if let Some(existing) = self.pending_confirm_requests.iter_mut().find(|c| {
+            c.prior_operation_id == prior_operation_id && c.write_fingerprint == write_fingerprint
+        }) {
+            // Refresh validity on reuse so repeat gate hits don't leave a
+            // near-expiry chip that the UI cannot extend.
+            existing.valid_until_ms = now.saturating_add(UNKNOWN_RERUN_CONFIRM_VALIDITY_MS);
+            let refreshed = existing.clone();
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Requested(refreshed.clone()));
+            return refreshed;
+        }
+        let req = ConfirmRequest {
+            request_id: format!("req-{}", uuid::Uuid::new_v4()),
+            prior_operation_id: prior_operation_id.to_string(),
+            write_fingerprint: write_fingerprint.to_string(),
+            tool_name: tool_name.to_string(),
+            target,
+            valid_until_ms: now.saturating_add(UNKNOWN_RERUN_CONFIRM_VALIDITY_MS),
+        };
+        self.pending_confirm_requests.push(req.clone());
+        self.confirm_lifecycle_notices
+            .push(ConfirmLifecycleNotice::Requested(req.clone()));
+        req
+    }
+
+    /// Atomically validate + consume a confirm request by id.
+    ///
+    /// Verifies the request exists, is not expired, the Operation is still
+    /// Unknown, and the submitted op/fingerprint match the server record.
+    /// On success removes the pending request and returns the bound pair for
+    /// [`Self::grant_user_authorized_new_op`].
+    pub fn submit_confirm_request(
+        &mut self,
+        submit: &AuthorizeNewOpSubmit,
+        now_ms: Option<u64>,
+    ) -> Result<(OperationId, String), &'static str> {
+        let now = now_ms.unwrap_or_else(Self::now_ms);
+        // Look up this id before sweeping others so an expired click gets
+        // `confirm_request_expired` (not a generic not_found).
+        let idx = self
+            .pending_confirm_requests
+            .iter()
+            .position(|c| c.request_id == submit.request_id);
+        let Some(idx) = idx else {
+            self.expire_confirm_requests(now);
+            return Err("confirm_request_not_found");
+        };
+        let req = self.pending_confirm_requests.remove(idx);
+        if req.valid_until_ms <= now {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: req.request_id,
+                    reason: ConfirmRemoveReason::Expired,
+                });
+            self.expire_confirm_requests(now);
+            return Err("confirm_request_expired");
+        }
+        self.expire_confirm_requests(now);
+        if req.prior_operation_id != submit.prior_operation_id
+            || req.write_fingerprint != submit.write_fingerprint
+        {
+            // Restore — client must not mutate bound fields.
+            self.pending_confirm_requests.push(req);
+            return Err("confirm_request_mismatch");
+        }
+        let Some(op) = self.operation(&req.prior_operation_id) else {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: req.request_id,
+                    reason: ConfirmRemoveReason::Cancelled,
+                });
+            return Err("no_matching_unknown_operation");
+        };
+        if op.status != OperationStatus::Unknown {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: req.request_id,
+                    reason: ConfirmRemoveReason::Cancelled,
+                });
+            return Err("no_matching_unknown_operation");
+        }
+        let Some(op_fp) = op.write_fingerprint.as_deref() else {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: req.request_id,
+                    reason: ConfirmRemoveReason::Cancelled,
+                });
+            return Err("no_matching_unknown_operation");
+        };
+        if op_fp != req.write_fingerprint {
+            self.confirm_lifecycle_notices
+                .push(ConfirmLifecycleNotice::Removed {
+                    request_id: req.request_id,
+                    reason: ConfirmRemoveReason::Cancelled,
+                });
+            return Err("fingerprint_mismatch");
+        }
+        let bound = (
+            req.prior_operation_id.clone(),
+            req.write_fingerprint.clone(),
+        );
+        self.confirm_lifecycle_notices
+            .push(ConfirmLifecycleNotice::Removed {
+                request_id: req.request_id,
+                reason: ConfirmRemoveReason::Consumed,
+            });
+        Ok(bound)
+    }
+
+    /// Look up a pending confirm (tests / UI helpers).
+    pub fn pending_confirm(&self, request_id: &str) -> Option<&ConfirmRequest> {
+        self.pending_confirm_requests
+            .iter()
+            .find(|c| c.request_id == request_id)
+    }
+
+    /// Phrase shortcut: consume the unique valid pending confirm request.
+    ///
+    /// Zero / expired / ambiguous pending → refuse. Never grants from
+    /// Unique-Unknown ops alone — the request lifecycle is mandatory.
+    pub fn consume_unique_pending_confirm(
+        &mut self,
+        now_ms: Option<u64>,
+    ) -> Result<(OperationId, String), &'static str> {
+        let now = now_ms.unwrap_or_else(Self::now_ms);
+        self.expire_confirm_requests(now);
+        let active: Vec<ConfirmRequest> = self
+            .pending_confirm_requests
+            .iter()
+            .filter(|c| c.valid_until_ms > now)
+            .cloned()
+            .collect();
+        match active.as_slice() {
+            [] => Err("confirm_request_not_found"),
+            [only] => {
+                let submit = AuthorizeNewOpSubmit {
+                    request_id: only.request_id.clone(),
+                    prior_operation_id: only.prior_operation_id.clone(),
+                    write_fingerprint: only.write_fingerprint.clone(),
+                };
+                self.submit_confirm_request(&submit, Some(now))
+            }
+            _ => Err("ambiguous_confirm_requests"),
+        }
+    }
+
+    /// Atomically consume a grant for `prior_operation_id` + `write_fingerprint`
+    /// on the **call-site** Turn.
+    ///
+    /// `call_site_turn` is the immutable Turn ID captured when the consuming
+    /// stream/tool loop started — **not** a re-read of shared
+    /// [`Self::turn_count`]. Returns true only when the grant's confirming
+    /// Turn matches that call-site Turn and the op/fingerprint bind. A
+    /// mismatched consumer (wrong op, wrong fingerprint, or stale stream
+    /// Turn) does **not** steal the grant (restored for the bound op).
+    pub fn take_user_authorized_new_op(
+        &mut self,
+        prior_operation_id: &str,
+        write_fingerprint: &str,
+        call_site_turn: u64,
+    ) -> bool {
+        let Some(grant) = self.user_authorized_new_op.take() else {
+            return false;
+        };
+        // Call-site Turn must be the confirming Turn — old streams cannot
+        // consume a grant issued on a later user Turn (and vice versa).
+        if grant.confirming_turn != call_site_turn {
+            self.user_authorized_new_op = Some(grant);
+            return false;
+        }
+        if grant.prior_operation_id == prior_operation_id
+            && grant.write_fingerprint == write_fingerprint
+        {
+            return true;
+        }
+        // Cross-op / wrong fingerprint: restore so the bound op can still use it.
+        self.user_authorized_new_op = Some(grant);
+        false
+    }
+}

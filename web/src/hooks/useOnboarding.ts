@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react"
+import { useState, useEffect, useCallback, useMemo } from "react"
 import { fetchAPI, tokenManager } from "@/lib/api"
 import { useStore } from "@/store"
 
@@ -70,8 +70,10 @@ export function useOnboarding() {
     fetchStatus()
   }, [fetchStatus])
 
-  const effectiveStatus =
-    status && isViewer && viewerDismissed ? { ...status, dismissed: true } : status
+  const effectiveStatus = useMemo(
+    () => (status && isViewer && viewerDismissed ? { ...status, dismissed: true } : status),
+    [status, isViewer, viewerDismissed]
+  )
 
   // Poll for status updates while dialog is relevant (incomplete steps, not dismissed).
   // Benefits the rail's onboarding rocket badge and CLI-path users.

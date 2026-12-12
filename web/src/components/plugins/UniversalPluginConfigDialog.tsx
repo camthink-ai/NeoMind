@@ -16,7 +16,7 @@ import { extractErrorMessage } from "@/lib/notify"
 import { api } from "@/lib/api"
 import { cn } from "@/lib/utils"
 import type { PluginConfigSchema } from "@/types"
-import type { ReasoningCapabilities, ThinkingEffort } from "@/types/llm-backend"
+import type { BackendCapabilities, ReasoningCapabilities, ThinkingEffort } from "@/types/llm-backend"
 
 /**
  * Ollama model with capabilities
@@ -260,8 +260,8 @@ export function UniversalPluginConfigDialog(props: UniversalPluginConfigDialogPr
       // Reset thinking state too; re-initialised below from instance config.
       setThinkingState({ effort: "high", pending: false })
 
-      if (editingInstance && (editingInstance as any).capabilities) {
-        const existingCaps = (editingInstance as any).capabilities
+      const existingCaps = editingInstance?.capabilities as BackendCapabilities | undefined
+      if (editingInstance && existingCaps) {
         setDetectedCapabilities({
           supports_multimodal: existingCaps.supports_multimodal ?? false,
           supports_thinking: existingCaps.supports_thinking ?? false,
@@ -281,10 +281,10 @@ export function UniversalPluginConfigDialog(props: UniversalPluginConfigDialogPr
         // Initialise thinking effort from saved backend config. Prefer the
         // unified `thinking_effort`; fall back to the legacy `thinking_enabled`
         // bool (true → "high", false → "none"). Defaults to "high" if absent.
-        const savedEffort = (editingInstance.config as any)?.thinking_effort as
+        const savedEffort = editingInstance.config?.thinking_effort as
           | ThinkingEffort
           | undefined
-        const savedEnabled = (editingInstance.config as any)?.thinking_enabled
+        const savedEnabled = editingInstance.config?.thinking_enabled
         const initEffort: ThinkingEffort = savedEffort ?? (savedEnabled === false ? "none" : "high")
         setThinkingState({
           effort: initEffort,
@@ -499,7 +499,7 @@ export function UniversalPluginConfigDialog(props: UniversalPluginConfigDialogPr
       for (const [key, value] of Object.entries(editingInstance.config)) {
         if (schema.properties[key]) {
           schema.properties[key] = {
-            ...schema.properties[key] as any,
+            ...schema.properties[key],
             default: value,
           }
         }
@@ -511,10 +511,10 @@ export function UniversalPluginConfigDialog(props: UniversalPluginConfigDialogPr
     // with a mask when a key is stored. The mask is a SENTINEL: the update
     // path strips it (same as empty) so it can never be saved as a real key.
     if (editingInstance && schema.properties?.api_key) {
-      const configured = (editingInstance as any).api_key_configured
+      const configured = Boolean(editingInstance.api_key_configured)
       if (configured) {
         schema.properties.api_key = {
-          ...schema.properties.api_key as any,
+          ...schema.properties.api_key,
           default: API_KEY_MASK,
         }
         // Placeholder still applies if the user clears the field.

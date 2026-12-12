@@ -146,3 +146,8 @@ export function contentNodesToInlineDoc(nodes: ChatContentNode[] | undefined): I
   }
   return normalizeDoc({ nodes: out })
 }
+
+export function emptyMentionPayload() {
+  const doc = emptyDoc()
+  return { ...inlineDocToChatPayload(doc), doc }
+}

@@ -6,7 +6,7 @@ const mockFetch = vi.fn()
 
 describe('API Utilities', () => {
   beforeEach(() => {
-    globalThis.fetch = mockFetch as any
+    globalThis.fetch = mockFetch as unknown as typeof fetch
   })
 
   afterEach(() => {
@@ -31,7 +31,7 @@ describe('API Utilities', () => {
 
   describe('API URL Construction', () => {
     it('should construct API URL correctly for web environment', () => {
-      const isTauri = !!(window as any).__TAURI__
+      const isTauri = '__TAURI__' in window && Boolean((window as unknown as { __TAURI__?: unknown }).__TAURI__)
       const apiBase = isTauri ? 'http://localhost:9375/api' : '/api'
       expect(apiBase).toBeDefined()
     })

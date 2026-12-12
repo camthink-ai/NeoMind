@@ -32,7 +32,7 @@ import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
 import type { DataSourceOrList, TelemetryAggregate } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
-import { useShareMode } from '../ShareModeContext'
+import { useShareMode } from '../shareMode'
 import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   createChartTimeFormatter,
@@ -334,7 +334,7 @@ export const BarChart = memo(function BarChart({
       { name: t('chart.may'), value: 19 },
       { name: t('chart.jun'), value: 25 },
     ]
-  }, [data, propData, dataSource, loading, dataMapping, effectiveAggregate, sources, getSeriesName, t])
+  }, [data, propData, dataSource, loading, dataMapping, effectiveAggregate, sources, getSeriesName, title, t])
 
   // Select between multi-source and single-source
   const chartData = multiSourceChartData ?? singleSourceChartData
@@ -377,13 +377,13 @@ export const BarChart = memo(function BarChart({
 })
 
 const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked, animate, width, height, uid }: {
-  data: any[]
+  data: BarData[]
   seriesInfo: { dataKey: string; name: string; color: string }[] | null
   showGrid: boolean
   showTooltip: boolean
   showLegend: boolean
   color?: string
-  chartData: any[]
+  chartData: BarData[]
   stacked: boolean
   animate: boolean
   width: number
@@ -424,13 +424,13 @@ const BarChartRenderer = createMemoRenderer(({ data, seriesInfo, showGrid, showT
 })
 
 function BarChartWithDimensions({ data, seriesInfo, showGrid, showTooltip, showLegend, color, chartData, stacked }: {
-  data: any[]
+  data: BarData[]
   seriesInfo: { dataKey: string; name: string; color: string }[] | null
   showGrid: boolean
   showTooltip: boolean
   showLegend: boolean
   color?: string
-  chartData: any[]
+  chartData: BarData[]
   stacked: boolean
 }) {
   const { isSnapshot = false } = useShareMode()

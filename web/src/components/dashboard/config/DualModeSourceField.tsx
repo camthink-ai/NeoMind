@@ -25,7 +25,7 @@ import { cn } from '@/lib/utils'
 import { compressImageFile } from '@/lib/imageUtils'
 import { textNano } from '@/design-system/tokens/typography'
 import { UnifiedDataSourceConfig } from './UnifiedDataSourceConfig'
-import { getSourceSummary } from './DataSourceIndicator'
+import { getSourceSummary } from './sourceSummary'
 import type { DataSourceOrList } from '@/types/dashboard'
 import { normalizeDataSource } from '@/types/dashboard'
 

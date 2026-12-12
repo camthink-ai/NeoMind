@@ -67,14 +67,14 @@ export function AutomationPage() {
   const location = useLocation()
 
   // Get tab from URL path
-  const getTabFromPath = (): AutomationTab => {
+  const getTabFromPath = useCallback((): AutomationTab => {
     const pathSegments = location.pathname.split('/')
     const lastSegment = pathSegments[pathSegments.length - 1]
     if (lastSegment === 'transforms') {
       return 'transforms'
     }
     return 'rules'
-  }
+  }, [location.pathname])
 
   // Active tab state - sync with URL
   const [activeTab, setActiveTab] = useState<AutomationTab>(getTabFromPath)
@@ -83,7 +83,7 @@ export function AutomationPage() {
   useEffect(() => {
     const tabFromPath = getTabFromPath()
     setActiveTab(tabFromPath)
-  }, [location.pathname])
+  }, [getTabFromPath])
 
   // Update URL when tab changes
   const handleTabChange = (tab: AutomationTab) => {
@@ -253,7 +253,7 @@ export function AutomationPage() {
         rulesPage * RULES_ITEMS_PER_PAGE
       )
     }
-  }, [filteredRules, rulesPage, RULES_ITEMS_PER_PAGE, isMobile])
+  }, [filteredRules, rulesPage, isMobile])
 
   const paginatedTransforms = useMemo(() => {
     if (isMobile) {
@@ -264,7 +264,7 @@ export function AutomationPage() {
         transformsPage * TRANSFORMS_ITEMS_PER_PAGE
       )
     }
-  }, [filteredTransforms, transformsPage, TRANSFORMS_ITEMS_PER_PAGE, isMobile])
+  }, [filteredTransforms, transformsPage, isMobile])
 
   // Handlers
   const handleCreate = async () => {

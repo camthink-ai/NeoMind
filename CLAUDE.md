@@ -130,6 +130,7 @@ Frontend: `getDeviceState()` in `web/src/lib/utils/deviceStatus.ts`, renders via
 - **Structured (L0) agents refuse to run without input.** A structured agent's entire input is its bound sources, read over `time_range_minutes` (default 60, per-resource, editable as "Look back" in the editor). When none of them produced anything in that window it **errors instead of publishing** — the last published value stands, the record says why, and the breaker paces retries. Publishing the memory summary instead would launder a stale reading as a freshly computed one (a real incident: a camera offline for three hours, its agent confidently reporting "正常" every 15 minutes). The refusal names each source and when it last reported, read from the *unbounded* latest on purpose.
 - **Published AI fields carry their provenance**: `ai:<agent>:<field>` points at the run that produced it via `metadata.execution_id` (`neomind_agent::EXECUTION_ID_KEY`, one constant for writer and reader) and carries the model's own confidence in `quality`. `DecisionProcess::confidence` / `ReasoningStep::confidence` are `Option<f32>` — absent means the model gave none, not a default; the API omits the key rather than sending `null`, because `null * 100` renders as "0%".
 - **Chat reaches agents three ways**: the `query_conclusion` / `run_now` tools (both take the agent's name as the user said it — never an id), and `shell` → `neomind agent …` for everything else (create/configure/inspect). The base prompt's tool hierarchy, the `agent-management` skill and the tool descriptions all name them; adding a tool without all three leaves it unreachable in practice.
+- **V2 Autonomous Agents & Modularized Chat Loop (`neomind-ai-agent`, `neomind-agent`)**: Scheduled/event-driven agents run via `HostedAiAgentRuntime` (`neomind-ai-agent`); legacy V1 `AgentExecutor` / `SystemMemory` were removed and chat streaming always runs via `process_message`. Phase 2 modularized core hot paths into directory submodules (`agent/streaming/stream_core/`, `agent/task_continuity/`, `toolkit/shell/`, `neomind-llm-loop/src/narration_guard/`), each prod file bounded `<= 1,200` lines.
 - **Concurrency**: global semaphore (10), per-LLM-backend (2), tool_concurrency (6). `running_executions` HashSet prevents scheduler duplicate spawns. Global execution timeout: 5 min via `tokio::time::timeout` wrapping `execute_internal`.
 - **RAII `StatusGuard`** resets status to `Active` on panic/drop/timeout — never leaves agent stuck in `Executing`.
 
@@ -151,7 +152,7 @@ Each domain has its own redb file under `data/`:
 
 | File | Domain |
 |------|--------|
-| `telemetry.redb` | Time-series — all metrics |
+| `telemetry.redb` + `telemetry_shards/` | Time-series — `telemetry.redb` (legacy/hot) + weekly `telemetry_shards/YYYY-Www.redb` (compact binary v1, series catalog, `O(1)` closed-shard retention/backup) |
 | `devices.redb` | Device registry, MQTT credentials, type templates |
 | `agents.redb` | Agent defs, executions, memory |
 | `rules.redb` / `rule_history.redb` | Rule defs + trigger history |
@@ -189,7 +190,8 @@ Full spec in [`web/DESIGN_SPEC.md`](web/DESIGN_SPEC.md). Non-negotiable rules:
 - **Fetch dedup**: store-level `fetchCache` (TTL 10s). Pattern: `shouldFetch` → `markFetching` → API → `markFetched`. Invalidate on mutations.
 - **Notifications outside React**: `notifySuccess`/`notifyError` from `@/lib/notify`. Inside React: `useToast`.
 - **Z-index**: popovers `z-[200]`, AlertDialog `z-[200]` (always top), full-screen dialogs `z-[100]`/`z-[110]`, overlays `z-50`.
-- **i18n**: all visible text via `t()`. Never hardcode strings.
+- **i18n**: all visible text via `t()` (prefer explicit `ns:key` prefixes outside default namespace; feature namespaces lazy-load on demand).
+- **Offline Assets & Lint Gate**: zero external CDN font requests (self-hosted `@fontsource-variable/plus-jakarta-sans`); `web/` enforces `npm run lint` (`--max-warnings 0`, zero ESLint baseline, `max-lines: 500` ratchet for all new/refactored files).
 - **Portals**: all modals/popovers via `getPortalRoot()` from `@/lib/portal`.
 
 ## Code Hygiene Patterns

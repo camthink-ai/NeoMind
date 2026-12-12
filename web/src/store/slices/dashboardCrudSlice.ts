@@ -302,7 +302,7 @@ export const createDashboardCrudSlice: StateCreator<
           if (get()._fetchId !== fetchId) return
           set({ dashboards: migrated })
 
-          const savedId = (storage as any).getCurrentDashboardId?.()
+          const savedId = storage.getCurrentDashboardId?.()
           const currentState = get()
           let target: Dashboard | null = null
           if (savedId && migrated.length > 0) {
@@ -400,7 +400,7 @@ export const createDashboardCrudSlice: StateCreator<
       const dashboard = id ? dashboards.find((d: Dashboard) => d.id === id) || null : dashboards[0] || null
       set({ currentDashboardId: id, currentDashboard: dashboard, editMode: false, selectedComponent: null })
       get().clearLayoutHistory?.()
-      ;(storage as any).setCurrentDashboardId?.(id)
+      storage.setCurrentDashboardId?.(id)
     },
 
     setDefaultDashboard: async (id) => {

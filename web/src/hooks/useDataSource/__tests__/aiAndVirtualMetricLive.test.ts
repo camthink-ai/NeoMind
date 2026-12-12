@@ -6,37 +6,28 @@ import { fetchDerivedMetricLatest, fetchSystemStats } from '../fetch'
 import { extractValueFromData } from '../helpers'
 import { processNonTelemetryEvent } from '../eventProcessors'
 import type { DataSource } from '@/types/dashboard'
+import type { Device } from '@/types'
 
 const flushRaf = () => new Promise<void>((resolve) => setTimeout(resolve, 25))
 
 describe('ai & virtual metric live store updates', () => {
   beforeEach(() => {
+    const baseDevice: Device = {
+      id: '20006C',
+      device_id: '20006C',
+      name: 'NE302',
+      device_type: 'ne302_camera',
+      adapter_type: 'mqtt',
+      status: 'offline',
+      online: false,
+      last_seen: '',
+      current_values: {
+        'virtual.ocr.carrier': 'OLD_CARRIER',
+      },
+    }
     useStore.setState({
-      devices: [
-        {
-          id: '20006C',
-          device_id: '20006C',
-          name: 'NE302',
-          device_type: 'ne302_camera',
-          status: 'offline',
-          online: false,
-          last_seen: 0,
-          current_values: {
-            'virtual.ocr.carrier': 'OLD_CARRIER',
-          },
-        } as any,
-      ],
-      selectedDevice: {
-        id: '20006C',
-        device_id: '20006C',
-        name: 'NE302',
-        status: 'offline',
-        online: false,
-        last_seen: 0,
-        current_values: {
-          'virtual.ocr.carrier': 'OLD_CARRIER',
-        },
-      } as any,
+      devices: [baseDevice],
+      selectedDevice: { ...baseDevice },
       deviceTelemetry: {
         '20006C': {
           'virtual.ocr.carrier': 'OLD_CARRIER',
@@ -57,11 +48,11 @@ describe('ai & virtual metric live store updates', () => {
     const cv = state.deviceTelemetry['20006C']
     expect(extractValueFromData(cv, 'virtual.ocr.carrier')).toBe('DPD')
 
-    const dev = state.devices.find((d) => d.id === '20006C') as any
-    expect(dev.status).toBe('offline')
-    expect(dev.online).toBe(false)
-    expect((state.selectedDevice as any).status).toBe('offline')
-    expect(extractValueFromData((state.selectedDevice as any).current_values, 'virtual.ocr.carrier')).toBe('DPD')
+    const dev = state.devices.find((d) => d.id === '20006C')
+    expect(dev?.status).toBe('offline')
+    expect(dev?.online).toBe(false)
+    expect(state.selectedDevice?.status).toBe('offline')
+    expect(extractValueFromData(state.selectedDevice?.current_values, 'virtual.ocr.carrier')).toBe('DPD')
   })
 
   it('populates derived ai:{id} telemetry in store via updateDeviceMetric and fetchDerivedMetricLatest', async () => {

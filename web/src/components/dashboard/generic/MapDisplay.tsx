@@ -5,7 +5,7 @@
  * Supports device markers, metric overlays, and command interactions.
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { useState, useCallback, useRef, useEffect, memo, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 
@@ -19,7 +19,7 @@ import { findDevice } from '@/lib/deviceUtils'
 import { resolveDefaultMapRegion } from '@/lib/defaultMapRegion'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { useDataSource } from '@/hooks/useDataSource'
-import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { useShareMode } from '@/components/dashboard/shareMode'
 import {
   MapPin,
 
@@ -754,23 +754,28 @@ function findMetricValue(currentValues: Record<string, unknown> | undefined, met
 
   // 3. Try nested path like "values.image"
   const parts = metricId.split('.')
-  let nested: any = currentValues
+  let nested: unknown = currentValues
   for (const part of parts) {
-    if (nested && typeof nested === 'object' && part in nested) {
-      nested = nested[part]
-    } else {
-      // Try case-insensitive nested access
-      let found = false
-      for (const key of Object.keys(nested || {})) {
-        if (key.toLowerCase() === part.toLowerCase()) {
-          nested = nested[key]
-          found = true
-          break
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const record = nested as Record<string, unknown>
+      if (part in record) {
+        nested = record[part]
+      } else {
+        // Try case-insensitive nested access
+        let found = false
+        for (const key of Object.keys(record)) {
+          if (key.toLowerCase() === part.toLowerCase()) {
+            nested = record[key]
+            found = true
+            break
+          }
+        }
+        if (!found) {
+          return undefined
         }
       }
-      if (!found) {
-        return undefined
-      }
+    } else {
+      return undefined
     }
   }
   return nested
@@ -829,12 +834,14 @@ export function MapDisplay({
   const _sendCommand = useSendCommand()
 
   const defaultRegion = useMemo(() => resolveDefaultMapRegion(), [])
+  const centerLat = center?.lat
+  const centerLng = center?.lng
   const resolvedCenter = useMemo(
     () =>
-      center && Number.isFinite(center.lat) && Number.isFinite(center.lng)
-        ? center
+      centerLat !== undefined && centerLng !== undefined && Number.isFinite(centerLat) && Number.isFinite(centerLng)
+        ? { lat: centerLat, lng: centerLng }
         : defaultRegion.center,
-    [center?.lat, center?.lng, defaultRegion.center],
+    [centerLat, centerLng, defaultRegion.center],
   )
 
   // Get devices from store for real-time metric updates
@@ -843,10 +850,10 @@ export function MapDisplay({
   const boundDeviceIds = useMemo(() => {
     if (!bindings || bindings.length === 0) return [] as string[]
     return bindings
-      .map(b => b.dataSource?.id || b.dataSource?.sourceId || (b.dataSource as any)?.deviceId || (b.dataSource?.metricId ? b.dataSource.metricId.split(':')[0] : undefined))
+      .map(b => b.dataSource?.id || b.dataSource?.sourceId || (b.dataSource as (DataSource & { deviceId?: string }) | undefined)?.deviceId || (b.dataSource?.metricId ? b.dataSource.metricId.split(':')[0] : undefined))
       .filter((id): id is string => !!id)
   }, [bindings])
-  const deviceTelemetry = useStore(useCallback((state: any) => {
+  const deviceTelemetry = useStore(useCallback((state: { deviceTelemetry: Record<string, Record<string, unknown>> }) => {
     if (boundDeviceIds.length === 0) return {} as Record<string, Record<string, unknown>>
     const result: Record<string, Record<string, unknown>> = {}
     for (const id of boundDeviceIds) {
@@ -892,7 +899,7 @@ export function MapDisplay({
 
       const ds = binding.dataSource
       // Resolve device ID from dataSource: try sourceId, then deviceId field, then metricId prefix
-      const deviceId = ds.id || ds.sourceId || (ds as any).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+      const deviceId = ds.id || ds.sourceId || (ds as DataSource & { deviceId?: string }).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
 
       const marker: MapMarker = {
         id: binding.id,
@@ -1065,7 +1072,7 @@ export function MapDisplay({
       }
       return resolvedCenter
     })
-  }, [resolvedCenter.lat, resolvedCenter.lng])
+  }, [resolvedCenter])
 
   // Track container size
   useEffect(() => {

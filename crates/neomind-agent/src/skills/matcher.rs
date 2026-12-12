@@ -1,36 +1,76 @@
 //! Skill matcher: scores and selects relevant skills for a user message.
 
+use serde::Serialize;
+
 use super::registry::SkillRegistry;
 use super::types::*;
 
-/// Score a skill for **automatic system-prompt injection** (`match_skills`).
-///
-/// Deliberately a DIFFERENT signal set from
-/// `toolkit::skill_tool::SkillTool::score_skill_query_parts` (the `search` tool
-/// actions) — do NOT merge the two. This scorer weights `tool_target` +
-/// `anti_triggers` + `priority`: auto-injection must AVOID loading a skill in
-/// the wrong scenario (e.g. exclude the "delete/update rule" skill when the
-/// user wants to *create* a rule, via the `anti_triggers` −1.0). The
-/// tool-action scorer is id/name/keyword-centric — when the model actively
-/// loads a skill it already knows the domain and needs fuzzy id resolution,
-/// not anti-trigger exclusion.
-fn score_skill(skill: &Skill, user_input: &str) -> f32 {
+/// Breakdown of how a skill scored against a query for diagnostics / UI testing.
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillMatchExplanation {
+    pub skill_id: String,
+    pub skill_name: String,
+    pub origin: String,
+    pub score: f32,
+    pub bm25_score: f32,
+    pub matched_keywords: Vec<String>,
+    pub matched_phrases: Vec<String>,
+    pub matched_tools: Vec<String>,
+    pub anti_triggered_keywords: Vec<String>,
+    pub included_in_budget: bool,
+    pub body_preview: String,
+}
+
+/// Full detailed output from [`match_skills_detailed`].
+#[derive(Debug, Clone, Serialize)]
+pub struct SkillMatchReport {
+    pub matches: Vec<SkillMatchExplanation>,
+    pub excluded_by_anti_trigger: Vec<SkillMatchExplanation>,
+}
+
+struct EvaluatedSkill {
+    score: f32,
+    matched_keywords: Vec<String>,
+    matched_phrases: Vec<String>,
+    matched_tools: Vec<String>,
+    anti_triggered_keywords: Vec<String>,
+}
+
+fn requests_custom_skill(input_lower: &str, user_input: &str) -> bool {
+    [
+        "custom skill",
+        "user skill",
+        "saved skill",
+        "skill we just saved",
+        "distilled skill",
+        "自定义",
+        "刚才保存",
+        "刚保存",
+        "保存的 skill",
+        "保存的技能",
+    ]
+    .iter()
+    .any(|p| input_lower.contains(p) || user_input.contains(p))
+}
+
+/// Evaluate base intent/keyword/tool-target/anti-trigger signals for one skill.
+fn evaluate_skill_signals(skill: &Skill, user_input: &str) -> EvaluatedSkill {
     let input_lower = user_input.to_lowercase();
     let mut score: f32 = 0.0;
+    let mut matched_phrases = Vec::new();
+    let mut matched_keywords = Vec::new();
+    let mut matched_tools = Vec::new();
+    let mut anti_triggered_keywords = Vec::new();
 
     // Description intent matching (+0.3 per hit, capped at +0.9).
-    // The description is the primary trigger carrier (agentskills.io standard).
-    // Intent synonyms are written in quotes in the description (e.g.
-    // "turn off the pump", "把泵停掉") plus a trailing "Includes 设备接入/..." —
-    // extract those and match against the user input, so semantically-equivalent
-    // phrasings trigger even when they share no literal keyword.
     let retrieval = retrieval_text(skill);
     if !retrieval.is_empty() {
         let phrases = description_intent_phrases(&retrieval);
         let mut desc_hits: f32 = 0.0;
-        for p in &phrases {
+        for p in phrases {
             let p_lower = p.to_lowercase();
             if p_lower.chars().count() >= 2 && input_lower.contains(&p_lower) {
+                matched_phrases.push(p);
                 desc_hits += 0.3;
                 if desc_hits >= 0.9 {
                     break;
@@ -42,25 +82,28 @@ fn score_skill(skill: &Skill, user_input: &str) -> f32 {
 
     // Keyword matching (+0.4 per exact match)
     for keyword in &skill.metadata.triggers.keywords {
-        let kw_lower = keyword.trim().to_lowercase();
+        let kw_trimmed = keyword.trim();
+        let kw_lower = kw_trimmed.to_lowercase();
         if !kw_lower.is_empty() && input_lower.contains(&kw_lower) {
+            matched_keywords.push(kw_trimmed.to_string());
             score += 0.4;
         }
     }
 
     // Tool-action matching (+0.5 for tool+action match)
     for target in &skill.metadata.triggers.tool_target {
-        let tool_lower = target.tool.trim().to_lowercase();
+        let tool_trimmed = target.tool.trim();
+        let tool_lower = tool_trimmed.to_lowercase();
         if !tool_lower.is_empty() && input_lower.contains(&tool_lower) {
-            // Check if any action keyword matches
             let action_match = target.actions.iter().any(|action| {
                 let action_lower = action.trim().to_lowercase();
                 !action_lower.is_empty() && input_lower.contains(&action_lower)
             });
             if action_match {
+                matched_tools.push(tool_trimmed.to_string());
                 score += 0.5;
             } else {
-                // Tool name matched but no action
+                matched_tools.push(tool_trimmed.to_string());
                 score += 0.2;
             }
         }
@@ -68,13 +111,130 @@ fn score_skill(skill: &Skill, user_input: &str) -> f32 {
 
     // Anti-trigger exclusion (-1.0 if any anti-trigger keyword matches)
     for anti_kw in &skill.metadata.anti_triggers.keywords {
-        let anti_lower = anti_kw.trim().to_lowercase();
+        let anti_trimmed = anti_kw.trim();
+        let anti_lower = anti_trimmed.to_lowercase();
         if !anti_lower.is_empty() && input_lower.contains(&anti_lower) {
+            anti_triggered_keywords.push(anti_trimmed.to_string());
             score -= 1.0;
         }
     }
 
-    score
+    EvaluatedSkill {
+        score,
+        matched_keywords,
+        matched_phrases,
+        matched_tools,
+        anti_triggered_keywords,
+    }
+}
+
+/// Score a skill for **automatic system-prompt injection** (`match_skills`).
+///
+/// Used directly by unit tests; full matching also layers BM25 and User-origin preference.
+#[cfg(test)]
+fn score_skill(skill: &Skill, user_input: &str) -> f32 {
+    evaluate_skill_signals(skill, user_input).score
+}
+
+/// Match skills and return detailed scoring & anti-trigger diagnostics within budget.
+pub fn match_skills_detailed(
+    registry: &SkillRegistry,
+    user_input: &str,
+    budget: TokenBudgetConfig,
+) -> SkillMatchReport {
+    let skills = registry.list();
+    let corpus: Vec<String> = skills.iter().map(|s| searchable_text(s)).collect();
+    let index = super::bm25::Bm25Index::build(corpus);
+    let query_tokens = super::bm25::tokenize(user_input);
+    let input_lower = user_input.to_lowercase();
+    let user_boost = if requests_custom_skill(&input_lower, user_input) {
+        0.35
+    } else {
+        0.15
+    };
+
+    struct ScoredRow<'a> {
+        skill: &'a Skill,
+        eval: EvaluatedSkill,
+        bm25_raw: f32,
+        total_score: f32,
+    }
+
+    let mut positive_rows: Vec<ScoredRow<'_>> = Vec::new();
+    let mut anti_excluded: Vec<SkillMatchExplanation> = Vec::new();
+
+    for (i, skill) in skills.iter().enumerate() {
+        let eval = evaluate_skill_signals(skill, user_input);
+        let bm25_raw = index.score(i, &query_tokens);
+        let mut total_score = eval.score;
+        if bm25_raw > 1.0 {
+            total_score += (bm25_raw - 1.0) * 0.3;
+        }
+        // Only boost User-authored skills and apply priority when real relevance matched.
+        if total_score > 0.0 {
+            if skill.metadata.origin == SkillOrigin::User {
+                total_score += user_boost;
+            }
+            total_score += (skill.metadata.priority as f32 / 100.0) * 0.1;
+            positive_rows.push(ScoredRow {
+                skill,
+                eval,
+                bm25_raw,
+                total_score,
+            });
+        } else if !eval.anti_triggered_keywords.is_empty() {
+            anti_excluded.push(SkillMatchExplanation {
+                skill_id: skill.metadata.id.clone(),
+                skill_name: skill.metadata.name.clone(),
+                origin: skill.metadata.origin.as_str().to_string(),
+                score: total_score,
+                bm25_score: bm25_raw,
+                matched_keywords: eval.matched_keywords,
+                matched_phrases: eval.matched_phrases,
+                matched_tools: eval.matched_tools,
+                anti_triggered_keywords: eval.anti_triggered_keywords,
+                included_in_budget: false,
+                body_preview: skill.body.chars().take(200).collect(),
+            });
+        }
+    }
+
+    positive_rows.sort_by(|a, b| {
+        b.total_score
+            .partial_cmp(&a.total_score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.skill.metadata.id.cmp(&b.skill.metadata.id))
+    });
+    anti_excluded.sort_by(|a, b| a.skill_id.cmp(&b.skill_id));
+
+    let mut used_tokens = 0usize;
+    let mut matches = Vec::with_capacity(positive_rows.len());
+    for row in positive_rows {
+        let remaining = budget.max_tokens.saturating_sub(used_tokens);
+        let raw_tokens = row.skill.body_within_budget().len() / 4;
+        let included = remaining > 0;
+        if included {
+            used_tokens += raw_tokens.min(remaining);
+        }
+        matches.push(SkillMatchExplanation {
+            skill_id: row.skill.metadata.id.clone(),
+            skill_name: row.skill.metadata.name.clone(),
+            origin: row.skill.metadata.origin.as_str().to_string(),
+            score: row.total_score,
+            bm25_score: row.bm25_raw,
+            matched_keywords: row.eval.matched_keywords,
+            matched_phrases: row.eval.matched_phrases,
+            matched_tools: row.eval.matched_tools,
+            anti_triggered_keywords: row.eval.anti_triggered_keywords,
+            included_in_budget: included,
+            body_preview: row.skill.body.chars().take(200).collect(),
+        });
+    }
+
+    SkillMatchReport {
+        matches,
+        excluded_by_anti_trigger: anti_excluded,
+    }
 }
 
 /// Match skills against user input and return scored results within token budget.
@@ -83,71 +243,38 @@ pub fn match_skills(
     user_input: &str,
     budget: TokenBudgetConfig,
 ) -> Vec<SkillMatch> {
-    // BM25 component (IDF-weighted lexical ranking over the skill corpus).
-    // Gated: only raw scores above 1.0 contribute (×0.3), so weak lexical
-    // overlap alone never newly triggers a skill the flat signals excluded —
-    // auto-inject overtrigger is a documented past failure mode. Strong
-    // rare-term overlap (raw ≥ 3.0 ≈ a LoRaWAN-class hit) adds ~0.6+, enough
-    // to lift the owning skill above generic keyword ties.
-    let skills = registry.list();
-    let corpus: Vec<String> = skills.iter().map(|s| searchable_text(s)).collect();
-    let index = super::bm25::Bm25Index::build(corpus);
-    let query_tokens = super::bm25::tokenize(user_input);
-
-    let mut candidates: Vec<SkillMatch> = Vec::new();
-
-    for (i, skill) in skills.iter().enumerate() {
-        let mut score = score_skill(skill, user_input);
-        let bm25_raw = index.score(i, &query_tokens);
-        if bm25_raw > 1.0 {
-            score += (bm25_raw - 1.0) * 0.3;
-        }
-        // Only apply priority as a tie-breaker when real lexical/BM25 relevance matched
-        // (zero-overlap queries must not auto-inject unrelated skills).
-        if score > 0.0 {
-            score += (skill.metadata.priority as f32 / 100.0) * 0.1;
-            let body = skill.body_within_budget();
-            let token_count = body.len() / 4;
-            candidates.push(SkillMatch {
-                skill_id: skill.metadata.id.clone(),
-                skill_name: skill.metadata.name.clone(),
-                score,
-                body,
-                token_count,
-            });
-        }
-    }
-
-    // Sort by score descending, with deterministic ID tie-breaker
-    candidates.sort_by(|a, b| {
-        b.score
-            .partial_cmp(&a.score)
-            .unwrap_or(std::cmp::Ordering::Equal)
-            .then_with(|| a.skill_id.cmp(&b.skill_id))
-    });
-
-    // Apply token budget — truncate individual skills to fit remaining budget
+    let report = match_skills_detailed(registry, user_input, budget);
     let mut result = Vec::new();
-    let mut used_tokens = 0;
+    let mut used_tokens = 0usize;
 
-    for mut candidate in candidates {
+    for exp in report.matches {
+        if !exp.included_in_budget {
+            continue;
+        }
+        let Some(skill) = registry.get(&exp.skill_id) else {
+            continue;
+        };
         let remaining = budget.max_tokens.saturating_sub(used_tokens);
         if remaining == 0 {
             break;
         }
-        if candidate.token_count <= remaining {
-            used_tokens += candidate.token_count;
-            result.push(candidate);
+        let raw_body = skill.body_within_budget();
+        let token_count = raw_body.len() / 4;
+        let (body, actual_tokens) = if token_count <= remaining {
+            (raw_body, token_count)
         } else {
-            // Truncate body to fit remaining budget
-            let max_chars = remaining * 4;
-            let truncated = truncate_at_boundary(&candidate.body, max_chars);
-            let new_tokens = truncated.len() / 4;
-            used_tokens += new_tokens;
-            candidate.body = truncated;
-            candidate.token_count = new_tokens;
-            result.push(candidate);
-        }
+            let truncated = truncate_at_boundary(&raw_body, remaining * 4);
+            let len_tokens = truncated.len() / 4;
+            (truncated, len_tokens)
+        };
+        used_tokens += actual_tokens;
+        result.push(SkillMatch {
+            skill_id: exp.skill_id,
+            skill_name: exp.skill_name,
+            score: exp.score,
+            body,
+            token_count: actual_tokens,
+        });
     }
 
     result
@@ -569,6 +696,88 @@ Control."#;
         assert!(
             matches.is_empty(),
             "empty keywords must never auto-inject: {matches:?}"
+        );
+    }
+
+    #[test]
+    fn user_skill_beats_builtin_on_clean_session_replay_and_reports_anti_triggers() {
+        let mut reg = SkillRegistry::new();
+        reg.reinsert(Skill {
+            metadata: SkillMetadata {
+                id: "device-onboarding".into(),
+                name: "Builtin Device Onboarding".into(),
+                description: "Generic builtin MQTT device onboarding guide.".into(),
+                summary: String::new(),
+                not_for: vec![],
+                aliases: vec![],
+                category: SkillCategory::Device,
+                origin: SkillOrigin::Builtin,
+                priority: 80,
+                token_budget: 600,
+                triggers: SkillTriggers {
+                    keywords: vec!["mqtt".into(), "onboard".into()],
+                    tool_target: vec![],
+                },
+                anti_triggers: SkillAntiTriggers::default(),
+            },
+            body: "Generic builtin guide".into(),
+        });
+        reg.add_user_skill(
+            r#"---
+id: mqtt-camera-onboard
+name: MQTT Camera Onboard
+description: Distilled MQTT ne101_camera device onboarding workflow.
+category: device
+priority: 50
+triggers:
+  keywords: [mqtt, onboard, 接入]
+---
+# MQTT Camera Onboard
+1. Check types with `neomind device types`"#,
+        )
+        .unwrap();
+        reg.add_user_skill(
+            r#"---
+id: device-delete-only
+name: Device Delete
+description: Delete obsolete MQTT devices.
+category: device
+triggers:
+  keywords: [mqtt]
+anti_triggers:
+  keywords: [onboard, 接入]
+---
+Delete device workflow"#,
+        )
+        .unwrap();
+
+        let en_report = match_skills_detailed(
+            &reg,
+            "Following the custom Skill we just saved, onboard a new MQTT device lab-mqtt-02",
+            TokenBudgetConfig::for_context(16000),
+        );
+        assert_eq!(
+            en_report.matches.first().map(|m| m.skill_id.as_str()),
+            Some("mqtt-camera-onboard"),
+            "user skill should rank first on EN custom-skill replay: {:?}",
+            en_report.matches
+        );
+        assert!(
+            en_report
+                .excluded_by_anti_trigger
+                .iter()
+                .any(|m| m.skill_id == "device-delete-only"),
+            "expected anti-trigger diagnostic for device-delete-only"
+        );
+
+        let zh_matches = match_skills(
+            &reg,
+            "按照刚才保存的自定义技能，接入新的 MQTT 设备 lab-mqtt-02",
+            TokenBudgetConfig::for_context(16000),
+        );
+        assert_eq!(
+            zh_matches.first().map(|m| m.skill_id.as_str()),
+            Some("mqtt-camera-onboard")
         );
     }
 }

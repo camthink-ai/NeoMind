@@ -36,6 +36,7 @@ export function useDataChangeEvents() {
   const timers = useRef(new Map<string, ReturnType<typeof setTimeout>>())
 
   useEffect(() => {
+    const timerMap = timers.current
     // Unfiltered connection (no category) so DataChanged reaches us.
     const conn = getEventsConnection('data-changes')
 
@@ -50,12 +51,12 @@ export function useDataChangeEvents() {
       // clobber in-progress layout changes (same suppression as SSE echo).
       if (domain === 'dashboards' && hasAnyRecentSelfSync()) return
 
-      const existing = timers.current.get(domain)
+      const existing = timerMap.get(domain)
       if (existing) clearTimeout(existing)
-      timers.current.set(
+      timerMap.set(
         domain,
         setTimeout(() => {
-          timers.current.delete(domain)
+          timerMap.delete(domain)
           const s = useStore.getState()
 
           for (const key of CACHE_KEYS[domain] ?? []) fetchCache.invalidate(key)
@@ -105,8 +106,8 @@ export function useDataChangeEvents() {
     return () => {
       off()
       offBuiltin()
-      timers.current.forEach((t) => clearTimeout(t))
-      timers.current.clear()
+      timerMap.forEach((t) => clearTimeout(t))
+      timerMap.clear()
     }
   }, [])
 }

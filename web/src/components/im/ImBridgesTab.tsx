@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import {
@@ -88,6 +88,8 @@ function getBridgeStatusInfo(status: string, t: TFunction): { connected: boolean
 export function ImBridgesTab() {
   const { t, i18n } = useTranslation(['settings', 'common'])
   const { handleError } = useErrorHandler()
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
   const isAdmin = useStore((s) => s.user?.role === 'admin')
 
   // Resolve a per-locale docs map to one URL (zh* → zh, anything else → en,
@@ -118,14 +120,6 @@ export function ImBridgesTab() {
   // Invite generation
   const [generating, setGenerating] = useState(false)
 
-  useEffect(() => {
-    if (!isAdmin) {
-      setLoading(false)
-      return
-    }
-    loadBridges()
-  }, [isAdmin])
-
   const syncCounts = (id: string, nextAllowlist: string[], nextSessions: ImSession[]) => {
     const chats = new Set([...nextSessions.map(s => s.chat_id), ...nextAllowlist]).size
     setBridgeCounts(prev => ({
@@ -134,7 +128,7 @@ export function ImBridgesTab() {
     }))
   }
 
-  const loadBridges = async () => {
+  const loadBridges = useCallback(async () => {
     if (!isAdmin) {
       setLoading(false)
       return
@@ -162,13 +156,21 @@ export function ImBridgesTab() {
         setBridgeCounts({})
       }
     } catch (error) {
-      handleError(error, { operation: 'Load IM bridges', showToast: false })
+      handleErrorRef.current(error, { operation: 'Load IM bridges', showToast: false })
       setBridges([])
       setBridgeCounts({})
     } finally {
       setLoading(false)
     }
-  }
+  }, [isAdmin])
+
+  useEffect(() => {
+    if (!isAdmin) {
+      setLoading(false)
+      return
+    }
+    loadBridges()
+  }, [isAdmin, loadBridges])
 
   const loadDetail = async (id: string) => {
     setDetailLoading(true)

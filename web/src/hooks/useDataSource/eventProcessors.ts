@@ -126,8 +126,23 @@ export function sortTelemetryResults(finalData: unknown, sources: DataSource[], 
 // Event processors
 // ============================================================================
 
+export interface DeviceEventData {
+  device_id?: string
+  metric?: string
+  value?: unknown
+  timestamp?: number
+  is_virtual?: boolean
+  [key: string]: unknown
+}
+
+function toSafeExtractFallback(fallback: unknown): string | number | boolean {
+  return typeof fallback === 'string' || typeof fallback === 'number' || typeof fallback === 'boolean'
+    ? fallback
+    : '-'
+}
+
 export function processTelemetryEvent(
-  eventData: any, eventMetric: string, eventDeviceId: string,
+  eventData: DeviceEventData, eventMetric: string, eventDeviceId: string,
   dataSources: DataSource[], preserveMultiple: boolean,
   transform: ((data: unknown) => unknown) | undefined,
   setData: (updater: (prev: unknown) => unknown) => void, setLastUpdate: (ts: number) => void
@@ -227,7 +242,7 @@ export function processTelemetryEvent(
 }
 
 export function processNonTelemetryEvent(
-  eventData: any, eventType: string, isDeviceMetricEvent: boolean, eventMetric: string,
+  eventData: DeviceEventData, eventType: string, isDeviceMetricEvent: boolean, eventMetric: string,
   hasDeviceId: boolean, dataSources: DataSource[],
   preserveMultiple: boolean, transform: ((data: unknown) => unknown) | undefined,
   fallback: unknown, setData: (updater: (prev: unknown) => unknown) => void, setLastUpdate: (ts: number) => void
@@ -327,7 +342,7 @@ export function processNonTelemetryEvent(
       const infoProperty = getUnifiedField(ds) || 'name'
       const device = findDevice(currentDevices, deviceId)
       result = resolveDeviceInfoValue(device, infoProperty, fallback)
-      result = safeExtractValue(result as unknown, (fallback ?? '-') as any)
+      result = safeExtractValue(result, toSafeExtractFallback(fallback))
     } else if (mode === 'latest' && source === 'system') {
       // System metrics are managed by usePollingSource; never wipe with null on WS events
       return
@@ -452,7 +467,7 @@ export function processNonTelemetryEvent(
         const infoProperty = getUnifiedField(ds) || 'name'
         const device = findDevice(currentDevices, deviceId)
         result = resolveDeviceInfoValue(device, infoProperty, fallback)
-        result = safeExtractValue(result as unknown, (fallback ?? '-') as any)
+        result = safeExtractValue(result, toSafeExtractFallback(fallback))
         return result
       }
 

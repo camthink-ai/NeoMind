@@ -228,6 +228,117 @@ async function trackInFlightRequest<T>(fn: () => Promise<T>): Promise<T> {
 // Enhanced Fetch with Auth
 // ============================================================================
 
+export class ApiError extends Error {
+  readonly status: number
+  readonly code?: string
+  readonly hint?: string
+
+  constructor(
+    message: string,
+    status: number,
+    options?: { code?: string; hint?: string },
+  ) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = options?.code
+    this.hint = options?.hint
+  }
+}
+
+export function isApiError(err: unknown): err is ApiError {
+  return err instanceof ApiError
+}
+
+export function getApiErrorStatus(err: unknown): number | undefined {
+  if (err instanceof ApiError) return err.status
+  if (typeof err === 'object' && err !== null && 'status' in err) {
+    const s = (err as { status?: unknown }).status
+    return typeof s === 'number' ? s : undefined
+  }
+  return undefined
+}
+
+export function getApiErrorCode(err: unknown): string | undefined {
+  if (err instanceof ApiError) return err.code
+  if (typeof err === 'object' && err !== null) {
+    const obj = err as { code?: unknown; error?: { code?: unknown } }
+    if (typeof obj.code === 'string') return obj.code
+    if (typeof obj.error?.code === 'string') return obj.error.code
+  }
+  return undefined
+}
+
+const DEFAULT_READ_TIMEOUT_MS = 30_000
+const DEFAULT_WRITE_TIMEOUT_MS = 120_000
+const MAX_RETRY_AFTER_MS = 10_000
+
+function parseRetryAfterMs(headerValue: string | null): number | null {
+  if (!headerValue) return null
+  const trimmed = headerValue.trim()
+  if (!trimmed) return null
+  const seconds = Number(trimmed)
+  if (Number.isFinite(seconds) && seconds >= 0) {
+    return Math.min(Math.round(seconds * 1000), MAX_RETRY_AFTER_MS)
+  }
+  const targetMs = Date.parse(trimmed)
+  if (!Number.isNaN(targetMs)) {
+    return Math.min(Math.max(0, targetMs - Date.now()), MAX_RETRY_AFTER_MS)
+  }
+  return null
+}
+
+async function fetchWithTimeout(
+  url: string,
+  init: RequestInit,
+  callerSignal: AbortSignal | undefined,
+  timeoutMs: number,
+): Promise<Response> {
+  if (timeoutMs <= 0) {
+    return fetch(url, { ...init, signal: callerSignal })
+  }
+
+  const timeoutController = new AbortController()
+  const timer = setTimeout(
+    () => timeoutController.abort(new DOMException('Request timeout', 'TimeoutError')),
+    timeoutMs,
+  )
+
+  let signal: AbortSignal = timeoutController.signal
+  let cleanupFallback: (() => void) | undefined
+
+  if (callerSignal) {
+    const abortSignalWithAny = AbortSignal as unknown as {
+      any?: (signals: AbortSignal[]) => AbortSignal
+    }
+    if (typeof abortSignalWithAny.any === 'function') {
+      signal = abortSignalWithAny.any([callerSignal, timeoutController.signal])
+    } else {
+      const merged = new AbortController()
+      const onCallerAbort = () => merged.abort(callerSignal.reason)
+      const onTimeoutAbort = () => merged.abort(timeoutController.signal.reason)
+      if (callerSignal.aborted) {
+        merged.abort(callerSignal.reason)
+      } else {
+        callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+        timeoutController.signal.addEventListener('abort', onTimeoutAbort, { once: true })
+        cleanupFallback = () => {
+          callerSignal.removeEventListener('abort', onCallerAbort)
+          timeoutController.signal.removeEventListener('abort', onTimeoutAbort)
+        }
+      }
+      signal = merged.signal
+    }
+  }
+
+  try {
+    return await fetch(url, { ...init, signal })
+  } finally {
+    clearTimeout(timer)
+    cleanupFallback?.()
+  }
+}
+
 export interface FetchOptions extends RequestInit {
   skipAuth?: boolean
   skipGlobalError?: boolean
@@ -241,6 +352,8 @@ export interface FetchOptions extends RequestInit {
    * a device command twice. Enable only for endpoints the server makes idempotent.
    */
   retryWrite?: boolean
+  /** Override request timeout in ms (defaults: 30s read, 120s write; pass 0 to disable). */
+  timeoutMs?: number
   successMessage?: string   // Auto-show success toast with this message
   signal?: AbortSignal      // For timeout/cancellation support
 }
@@ -262,6 +375,7 @@ async function executeFetchAPI<T>(
     skipErrorToast = false,
     skipRetry = false,
     retryWrite = false,
+    timeoutMs,
     successMessage,
     signal,
     ...fetchOptions
@@ -303,79 +417,91 @@ async function executeFetchAPI<T>(
   const method = (fetchOptions.method ?? 'GET').toUpperCase()
   const isRead = method === 'GET' || method === 'HEAD'
   const mayRetry = !skipRetry && (isRead || retryWrite)
-  let response = await fetch(`${getApiBase()}${path}`, {
+  const resolvedTimeoutMs = timeoutMs ?? (isRead ? DEFAULT_READ_TIMEOUT_MS : DEFAULT_WRITE_TIMEOUT_MS)
+  const requestUrl = `${getApiBase()}${path}`
+  const requestInit: RequestInit = {
     ...fetchOptions,
     headers: finalHeaders,
-    signal,
-  })
+  }
+
+  let response = await fetchWithTimeout(requestUrl, requestInit, signal, resolvedTimeoutMs)
 
   if (mayRetry && RETRYABLE_STATUS.includes(response.status) && !signal?.aborted) {
     for (let i = 0; i < MAX_RETRIES; i++) {
-      // For 429, wait longer before retrying
-      const delay = response.status === 429 ? RETRY_DELAYS[i] * 2 : RETRY_DELAYS[i]
+      if (signal?.aborted) break
+      const retryAfter = response.status === 429
+        ? parseRetryAfterMs(response.headers?.get?.('Retry-After') ?? null)
+        : null
+      const delay = retryAfter ?? (response.status === 429 ? RETRY_DELAYS[i] * 2 : RETRY_DELAYS[i])
       await new Promise(r => setTimeout(r, delay))
-      response = await fetch(`${getApiBase()}${path}`, {
-        ...fetchOptions,
-        headers: finalHeaders,
-        signal,
-      })
+      if (signal?.aborted) break
+      response = await fetchWithTimeout(requestUrl, requestInit, signal, resolvedTimeoutMs)
       if (response.ok || !RETRYABLE_STATUS.includes(response.status)) break
     }
   }
 
-  // Parse error response to extract meaningful message
-  const parseErrorMessage = async (response: Response): Promise<string> => {
+  // Parse error response to extract meaningful message + structured metadata
+  const parseErrorDetails = async (
+    resp: Response,
+  ): Promise<{ message: string; code?: string; hint?: string }> => {
     try {
-      const text = await response.text()
-      if (!text) return `API Error: ${response.status}`
+      const text = await resp.text()
+      if (!text) return { message: `API Error: ${resp.status}` }
 
-      const json = JSON.parse(text)
+      const json = JSON.parse(text) as Record<string, unknown>
 
       // Format: { code: "...", message: "...", hint?: "..." } - Unified ErrorResponse
-      if (json.message) {
-        const hint = typeof json.hint === 'string' && json.hint ? `\n${json.hint}` : ''
+      if (typeof json.message === 'string' && json.message) {
+        const code = typeof json.code === 'string' ? json.code : undefined
+        const hint = typeof json.hint === 'string' && json.hint ? json.hint : undefined
+        const hintSuffix = hint ? `\n${hint}` : ''
         // If there's a code, include it for context but show the message
-        if (json.code && json.code !== 'INTERNAL_ERROR') {
-          return `${json.code}: ${json.message}${hint}`
-        }
-        return `${json.message}${hint}`
+        const message = code && code !== 'INTERNAL_ERROR'
+          ? `${code}: ${json.message}${hintSuffix}`
+          : `${json.message}${hintSuffix}`
+        return { message, code, hint }
       }
 
       // Handle different error response formats (legacy)
       if (json.error) {
         // Format: { error: { code: "...", message: "..." } }
-        if (typeof json.error === 'object' && json.error.message) {
-          return json.error.message
+        if (typeof json.error === 'object' && json.error !== null) {
+          const errObj = json.error as Record<string, unknown>
+          if (typeof errObj.message === 'string' && errObj.message) {
+            return {
+              message: errObj.message,
+              code: typeof errObj.code === 'string' ? errObj.code : undefined,
+              hint: typeof errObj.hint === 'string' ? errObj.hint : undefined,
+            }
+          }
         }
         // Format: { error: "Error message" }
         if (typeof json.error === 'string') {
-          return json.error
+          return { message: json.error }
         }
       }
 
       // Format: { detail: "..." }
-      if (json.detail) {
-        return json.detail
+      if (typeof json.detail === 'string') {
+        return { message: json.detail }
       }
 
-      return text
+      return { message: text }
     } catch {
-      return `API Error: ${response.status}`
+      return { message: `API Error: ${resp.status}` }
     }
   }
 
-  // Handle 401 Unauthorized - trigger callbacks and throw error
+  // Handle 401 Unauthorized - trigger callbacks and throw ApiError
   if (response.status === 401) {
     if (!skipGlobalError) {
       triggerUnauthorizedCallbacks()
     }
-    const message = await parseErrorMessage(response)
+    const { message, code, hint } = await parseErrorDetails(response)
     if (!skipErrorToast && shouldShowUnauthorizedToast()) {
       notifyFromError(message, 'Unauthorized')
     }
-    const err = new Error(message)
-    ;(err as any).status = 401
-    throw err
+    throw new ApiError(message, 401, { code, hint })
   }
 
   // Handle other errors
@@ -388,15 +514,16 @@ async function executeFetchAPI<T>(
     // "may already have run" ambiguity as 502/504 for writes.
     const outcomeUnknown =
       !isRead && (response.status === 502 || response.status === 503 || response.status === 504)
-    const message = outcomeUnknown
-      ? i18n.t('common:outcomeUnknown')
-      : await parseErrorMessage(response)
+    const details = outcomeUnknown
+      ? { message: i18n.t('common:outcomeUnknown') }
+      : await parseErrorDetails(response)
     if (!skipErrorToast) {
-      notifyFromError(message)
+      notifyFromError(details.message)
     }
-    const err = new Error(message)
-    ;(err as any).status = response.status
-    throw err
+    throw new ApiError(details.message, response.status, {
+      code: details.code,
+      hint: details.hint,
+    })
   }
 
   // Parse JSON response
@@ -413,13 +540,19 @@ async function executeFetchAPI<T>(
       return json.data as T
     }
     if (json.success === false && json.error) {
-      const errorMsg = typeof json.error === 'object'
-        ? json.error.message || json.error.code || 'API Error'
-        : json.error
+      const errObj = typeof json.error === 'object' && json.error !== null
+        ? (json.error as Record<string, unknown>)
+        : null
+      const errorMsg = errObj
+        ? String(errObj.message || errObj.code || 'API Error')
+        : String(json.error)
       if (!skipErrorToast) {
         notifyFromError(errorMsg)
       }
-      throw new Error(errorMsg)
+      throw new ApiError(errorMsg, response.status, {
+        code: errObj && typeof errObj.code === 'string' ? errObj.code : undefined,
+        hint: errObj && typeof errObj.hint === 'string' ? errObj.hint : undefined,
+      })
     }
   }
 

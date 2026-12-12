@@ -160,7 +160,7 @@ export function useEvents(options: UseEventsOptions = {}): UseEventsResult {
     import('@/lib/events').then((eventsLib) => {
       if (!isMounted) return
 
-      const getEventsConnection = eventsLib.getEventsConnection || (eventsLib as any).default?.getEventsConnection
+      const getEventsConnection = eventsLib.getEventsConnection
       if (!getEventsConnection) {
         console.warn('getEventsConnection not found in events lib')
         return
@@ -195,7 +195,7 @@ export function useEvents(options: UseEventsOptions = {}): UseEventsResult {
         if (isMounted) {
           // Filter by eventTypes on client side
           const currentEventTypes = eventTypesRef.current
-          if (currentEventTypes && !currentEventTypes.includes(event.type as any)) {
+          if (currentEventTypes && !currentEventTypes.includes(event.type)) {
             return
           }
           // Deduplicate by event ID

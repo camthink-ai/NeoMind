@@ -12,35 +12,21 @@ import { useStore } from '@/store'
 import { useEvents } from '@/hooks/useEvents'
 import { logError } from '@/lib/errors'
 import {
-  extractValueFromData, safeExtractValue, eventMetricMatches,
-  getDataSourceLimit, findDevice, buildDeviceMap,
-  resolveDeviceInfoValue, insertAndMaintain, isImageDataSource, normalizeImageValue,
+  extractValueFromData, eventMetricMatches,
+  getDataSourceLimit, findDevice,
+  isImageDataSource, normalizeImageValue,
 } from './helpers'
-import { fetchDeviceTelemetry, fetchDerivedMetricLatest, fetchedDevices, hasActiveFetch, telemetryCache } from './fetch'
-import { parseExprRefs, refParts, evalExpression } from '@/lib/expressionSource'
-import { processTelemetryEvent, processNonTelemetryEvent, getTs } from './eventProcessors'
-
-// Performance probe — gated by module-level flag to avoid function call overhead in production
-const PERF_THRESHOLD = 100
-let perfDebugEnabled = false
-if (typeof localStorage !== 'undefined') {
-  try { perfDebugEnabled = localStorage.getItem('DEBUG_SCROLL') === 'true' } catch { /* SSR */ }
-}
-function perfMark(label: string) {
-  if (!perfDebugEnabled) return
-  performance.mark(`uds:${label}`)
-}
-function perfEnd(label: string) {
-  if (!perfDebugEnabled) return
-  try {
-    performance.measure(`uds:${label}`, `uds:${label}`)
-    const entries = performance.getEntriesByName(`uds:${label}`, 'measure')
-    const last = entries[entries.length - 1]
-    if (last && last.duration > PERF_THRESHOLD) {
-      console.warn(`[perf] useDataSource ${label}: ${Math.round(last.duration)}ms`)
-    }
-  } catch { /* ignore */ }
-}
+import { telemetryCache } from './fetch'
+import { parseExprRefs, refParts } from '@/lib/expressionSource'
+import { processTelemetryEvent, processNonTelemetryEvent, type DeviceEventData } from './eventProcessors'
+import {
+  getCachedDeviceMap,
+  getDeviceEventValueKey,
+  perfEnd,
+  perfMark,
+  processSingleTelemetryPoint,
+  resolveNonTelemetryDataSource,
+} from './storeSourceHelpers'
 
 export interface StoreSourceState<T> {
   data: T | null
@@ -61,60 +47,6 @@ export interface StoreSourceState<T> {
     startLoading: () => void
     finishLoading: () => void
   }
-}
-
-/**
- * Process a single telemetry point into currentData.
- * Returns updated data or undefined if no change was needed.
- */
-function processSingleTelemetryPoint(
-  currentData: unknown,
-  newPoint: { timestamp: number; time: number; value: unknown },
-  dataSources: DataSource[],
-  dsIndex: number,
-  ds: DataSource,
-  preserveMultiple: boolean,
-  maxLimit: number
-): unknown | undefined {
-  const isImg = isImageDataSource(ds)
-
-  let currentArray: unknown[] = []
-  if (Array.isArray(currentData)) {
-    if (preserveMultiple && dataSources.length > 1) {
-      if (dsIndex >= 0 && Array.isArray((currentData as unknown[])[dsIndex])) {
-        currentArray = (currentData as unknown[])[dsIndex] as unknown[]
-      }
-    } else if (dataSources.length === 1 || !preserveMultiple) {
-      currentArray = currentData as unknown[]
-    }
-  }
-
-  const updated = insertAndMaintain(currentArray, newPoint, getTs, maxLimit, isImg)
-
-  if (preserveMultiple && dataSources.length > 1) {
-    // Guard: currentData may be null/undefined on first invocation
-    const existing = Array.isArray(currentData) ? currentData as unknown[] : []
-    const result = existing.length > 0
-      ? existing.map((item, i) => i === dsIndex ? updated : item)
-      : dataSources.map((_, i) => i === dsIndex ? updated : [])
-    return result
-  }
-  return updated
-}
-
-// ============================================================================
-// Global device map cache — shared across all useStoreSource instances
-// ============================================================================
-
-let cachedDeviceMapResult: { devicesRef: unknown; map: Map<string, Device> } | null = null
-
-function getCachedDeviceMap(devices: Device[]): Map<string, Device> {
-  if (cachedDeviceMapResult && cachedDeviceMapResult.devicesRef === devices) {
-    return cachedDeviceMapResult.map
-  }
-  const map = buildDeviceMap(devices)
-  cachedDeviceMapResult = { devicesRef: devices, map }
-  return map
 }
 
 export function useStoreSource<T = unknown>(
@@ -152,6 +84,12 @@ export function useStoreSource<T = unknown>(
   // Guard: skip store subscription telemetry merge when WS event effect already
   // processed the same data point (prevents double-processing of telemetry)
   const wsTelemetryProcessedAtRef = useRef(0)
+  const stateRef = useRef(state)
+  stateRef.current = state
+  const dataSourcesLocalRef = useRef(dataSources)
+  dataSourcesLocalRef.current = dataSources
+  const relevantDeviceIdsRef = useRef(relevantDeviceIds)
+  relevantDeviceIdsRef.current = relevantDeviceIds
 
   // Cache for nonTelemetrySources — avoids re-filtering on every readDataFromStore call
   const cachedNonTelRef = useRef<{ dsRef: DataSource[]; result: DataSource[] } | null>(null)
@@ -179,16 +117,17 @@ export function useStoreSource<T = unknown>(
 
   const readDataFromStore = useCallback(() => {
     perfMark('readData')
-    const { transform: transformFn, fallback: fallbackVal } = state.optionsRef.current
-    const currentDataSources = state.dataSourcesRef.current
+    const currentState = stateRef.current
+    const { transform: transformFn, fallback: fallbackVal } = currentState.optionsRef.current
+    const currentDataSources = currentState.dataSourcesRef.current
     const storeState = useStore.getState()
     const currentDevices = storeState.devices
     const currentTelemetry = storeState.deviceTelemetry
 
     if (currentDataSources.length === 0) {
-      if (fallbackVal !== undefined) state.setData(fallbackVal)
-      if (state.sourceAdapters) state.sourceAdapters.finishLoading()
-      else state.setLoading(false)
+      if (fallbackVal !== undefined) currentState.setData(fallbackVal)
+      if (currentState.sourceAdapters) currentState.sourceAdapters.finishLoading()
+      else currentState.setLoading(false)
       return
     }
 
@@ -199,125 +138,18 @@ export function useStoreSource<T = unknown>(
     if (nonTelemetrySources.length === 0) return
 
     try {
-      const results = nonTelemetrySources.map((ds) => {
-        let result: unknown
+      const results = nonTelemetrySources.map((ds) =>
+        resolveNonTelemetryDataSource({
+          ds,
+          currentDevices,
+          currentTelemetry,
+          fallbackVal,
+          initialFetchDone: initialFetchDoneRef.current,
+          lastValidData: lastValidDataRef.current,
+        })
+      )
 
-        // Mode-based routing (all DataSources have unified fields via migrateToUnified)
-        const mode = ds.mode
-        const source = ds.source
-
-        if (mode === 'latest' && source === 'expression') {
-          // Inline computed value: resolve refs from live telemetry, evaluate,
-          // fall back to the last valid value while a ref is transiently empty.
-          const expr = ds.expr ?? ''
-          if (!expr) { result = fallbackVal ?? null; return result }
-          const values: Record<string, number> = {}
-          for (const ref of parseExprRefs(expr)) {
-            const parts = refParts(ref)
-            if (!parts) continue
-            const cv = currentTelemetry[parts.id]
-            const raw = cv && typeof cv === 'object' ? extractValueFromData(cv, parts.field) : undefined
-            const num = typeof raw === 'number' ? raw : Number(raw)
-            if (Number.isFinite(num)) values[ref] = num
-          }
-          const evaluated = evalExpression(expr, values)
-          const cacheKey = `expr:${expr}`
-          if (evaluated.value !== null) {
-            lastValidDataRef.current[cacheKey] = evaluated.value
-            result = evaluated.value
-          } else {
-            result = lastValidDataRef.current[cacheKey] ?? '-'
-          }
-        } else if (mode === 'latest' && source === 'device') {
-          const deviceId = getUnifiedId(ds)
-          if (!deviceId) { result = fallbackVal ?? null; return result }
-          const property = getUnifiedField(ds) as string | undefined
-          const device = findDevice(currentDevices, deviceId)
-          // Read telemetry from split map, fallback to device.current_values
-          const cv = currentTelemetry[deviceId] || device?.current_values
-
-          if (!property) {
-            result = device ?? null
-          } else {
-            const cacheKey = `${deviceId}:${property}`
-            if (cv && typeof cv === 'object' && Object.keys(cv).length > 0) {
-              const extracted = extractValueFromData(cv, property)
-              if (extracted !== undefined) {
-                result = extracted
-                lastValidDataRef.current[cacheKey] = extracted
-              } else {
-                let foundNested = false
-                for (const nestedKey of ['values', 'metrics', 'data']) {
-                  if (cv[nestedKey] && typeof cv[nestedKey] === 'object') {
-                    const nestedValue = extractValueFromData(cv[nestedKey] as Record<string, unknown>, property)
-                    if (nestedValue !== undefined) { result = nestedValue; foundNested = true; lastValidDataRef.current[cacheKey] = nestedValue; break }
-                  }
-                }
-                if (!foundNested) result = lastValidDataRef.current[cacheKey] ?? '-'
-              }
-            } else if (device) {
-              if (initialFetchDoneRef.current.has(deviceId) || fetchedDevices.has(deviceId) || hasActiveFetch(deviceId)) {
-                result = lastValidDataRef.current[cacheKey] ?? '-'
-              } else {
-                initialFetchDoneRef.current.add(deviceId)
-                fetchDeviceTelemetry(deviceId).catch(() => {})
-                result = lastValidDataRef.current[cacheKey] ?? '-'
-              }
-            } else {
-              if (initialFetchDoneRef.current.has(deviceId) || hasActiveFetch(deviceId)) {
-                result = lastValidDataRef.current[cacheKey] ?? '-'
-              } else {
-                initialFetchDoneRef.current.add(deviceId)
-                import('@/lib/api').then(({ api }) => {
-                  api.getDevices().then(() => fetchDeviceTelemetry(deviceId)).catch(() => {})
-                })
-                result = lastValidDataRef.current[cacheKey] ?? '-'
-              }
-            }
-            result = safeExtractValue(result, '-')
-          }
-        } else if (mode === 'latest' && (source === 'ai' || source === 'transform')) {
-          const sourceKey = getEventDeviceId(ds)
-          const property = getUnifiedField(ds) as string | undefined
-          if (!sourceKey || !property) { result = fallbackVal ?? '-'; return result }
-          const cacheKey = `${sourceKey}:${property}`
-          const cv = currentTelemetry[sourceKey]
-          const extracted = cv && typeof cv === 'object' ? extractValueFromData(cv, property) : undefined
-          if (extracted !== undefined) {
-            lastValidDataRef.current[cacheKey] = extracted
-            result = extracted
-          } else {
-            if (!initialFetchDoneRef.current.has(cacheKey)) {
-              initialFetchDoneRef.current.add(cacheKey)
-              fetchDerivedMetricLatest(sourceKey, property).catch(() => {})
-            }
-            result = lastValidDataRef.current[cacheKey] ?? '-'
-          }
-          result = safeExtractValue(result, '-')
-        } else if (mode === 'command' && source === 'device') {
-          const deviceId = getUnifiedId(ds)
-          if (!deviceId) { result = fallbackVal ?? false; return result }
-          const property = getUnifiedField(ds) || 'state'
-          const device = findDevice(currentDevices, deviceId)
-          const cv = currentTelemetry[deviceId] || device?.current_values
-          if (cv && typeof cv === 'object') {
-            result = extractValueFromData(cv, property) ?? false
-          } else { result = false }
-          result = safeExtractValue(result, false)
-        } else if (mode === 'info' && source === 'device') {
-          const deviceId = getUnifiedId(ds)
-          if (!deviceId) { result = fallbackVal ?? '-'; return result }
-          const infoProperty = getUnifiedField(ds) || 'name'
-          const device = findDevice(currentDevices, deviceId)
-          result = resolveDeviceInfoValue(device, infoProperty, fallbackVal)
-          result = safeExtractValue(result as unknown, (fallbackVal ?? '-') as any)
-        } else {
-          result = fallbackVal ?? null
-        }
-        return result
-      })
-
-      state.setData((prevData) => {
+      currentState.setData((prevData) => {
         const isValidSlot = (v: unknown) => v !== undefined && v !== null && v !== '-'
         let finalData: unknown
 
@@ -360,14 +192,14 @@ export function useStoreSource<T = unknown>(
 
         return transformFn ? transformFn(finalData) : (finalData as T)
       })
-      state.setLastUpdate(Date.now())
+      currentState.setLastUpdate(Date.now())
     } catch (err) {
       const { devicesLoading } = useStore.getState()
-      if (!devicesLoading) state.setError(err instanceof Error ? err.message : 'Unknown error')
-      state.setData((state.optionsRef.current.fallback ?? 0) as T)
+      if (!devicesLoading) currentState.setError(err instanceof Error ? err.message : 'Unknown error')
+      currentState.setData((currentState.optionsRef.current.fallback ?? 0) as T)
     } finally {
-      if (state.sourceAdapters) state.sourceAdapters.finishLoading()
-      else state.setLoading(false)
+      if (currentState.sourceAdapters) currentState.sourceAdapters.finishLoading()
+      else currentState.setLoading(false)
       perfEnd('readData')
     }
   }, [])
@@ -377,13 +209,15 @@ export function useStoreSource<T = unknown>(
   // ============================================================================
 
   useEffect(() => {
-    const finishStore = state.sourceAdapters
-      ? () => state.sourceAdapters!.finishLoading()
-      : () => state.setLoading(false)
+    const currentState = stateRef.current
+    const currentDataSources = dataSourcesLocalRef.current
+    const finishStore = currentState.sourceAdapters
+      ? () => currentState.sourceAdapters!.finishLoading()
+      : () => currentState.setLoading(false)
 
-    if (dataSources.length === 0) {
-      const { fallback: fallbackVal } = state.optionsRef.current
-      if (fallbackVal !== undefined) state.setData(fallbackVal)
+    if (currentDataSources.length === 0) {
+      const { fallback: fallbackVal } = currentState.optionsRef.current
+      if (fallbackVal !== undefined) currentState.setData(fallbackVal)
       finishStore()
       return
     }
@@ -391,7 +225,7 @@ export function useStoreSource<T = unknown>(
 
     // Subscribe to the store when any source reads live store state (device
     // latest/command/info, derived ai/transform latest, or expression latest).
-    const hasDeviceModeSources = dataSources.some(ds => {
+    const hasDeviceModeSources = currentDataSources.some(ds => {
       const mode = getUnifiedMode(ds)
       const source = getUnifiedSource(ds)
       return (
@@ -491,13 +325,13 @@ export function useStoreSource<T = unknown>(
 
         // Telemetry merge from store changes — build synthetic events for all
         // changed devices/metrics, then process in a single setData call
-        const currentDataSources = state.dataSourcesRef.current
+        const latestDataSources = currentState.dataSourcesRef.current
         // Only merge telemetry points for timeseries sources, NOT mode='latest'
         // Pre-build index map to avoid O(n) indexOf inside nested loop
         const telSourcesWithIndex: Array<{ ds: DataSource; idx: number }> = []
-        for (let i = 0; i < currentDataSources.length; i++) {
-          if (currentDataSources[i].mode === 'timeseries') {
-            telSourcesWithIndex.push({ ds: currentDataSources[i], idx: i })
+        for (let i = 0; i < latestDataSources.length; i++) {
+          if (latestDataSources[i].mode === 'timeseries') {
+            telSourcesWithIndex.push({ ds: latestDataSources[i], idx: i })
           }
         }
         if (telSourcesWithIndex.length > 0 && currentValuesChanged && changedDeviceIds.size > 0) {
@@ -505,11 +339,11 @@ export function useStoreSource<T = unknown>(
           // (within last 100ms) to prevent double-processing the same data point
           const skipDueToWsProcessing = (Date.now() - wsTelemetryProcessedAtRef.current) < 100
           if (!skipDueToWsProcessing) {
-          const { preserveMultiple: pm, transform: tf } = state.optionsRef.current
+          const { preserveMultiple: pm, transform: tf } = currentState.optionsRef.current
           const now = Math.floor(Date.now() / 1000)
           const cacheKeysToInvalidate: string[] = []
 
-          state.setData((prevData) => {
+          currentState.setData((prevData) => {
             let currentData = prevData as unknown
 
             for (const deviceId of changedDeviceIds) {
@@ -534,7 +368,7 @@ export function useStoreSource<T = unknown>(
 
                 // Update currentData in-place for next iteration
                 const updated = processSingleTelemetryPoint(
-                  currentData, newPoint, currentDataSources, idx, ds, pm, maxLimit
+                  currentData, newPoint, latestDataSources, idx, ds, pm, maxLimit
                 )
                 if (updated !== undefined) {
                   currentData = updated
@@ -552,7 +386,7 @@ export function useStoreSource<T = unknown>(
             telemetryCache.deleteWhere((_, key) => key.startsWith(prefix))
           }
           if (cacheKeysToInvalidate.length > 0) {
-            state.setLastUpdate(Date.now())
+            currentState.setLastUpdate(Date.now())
           }
           } // end if (!skipDueToWsProcessing)
         }
@@ -571,7 +405,7 @@ export function useStoreSource<T = unknown>(
       unsubscribed = true
       unsubscribe()
     }
-  }, [dataSources.length, enabled, relevantDeviceIds, deviceInfoIds, hasTelemetrySource, hasExtensionSource])
+  }, [dataSourceKey, dataSources.length, enabled, relevantDeviceIds, deviceInfoIds, hasTelemetrySource, hasExtensionSource, readDataFromStore])
 
   // ============================================================================
   // Device WebSocket event processing
@@ -591,6 +425,9 @@ export function useStoreSource<T = unknown>(
   })
 
 
+  const eventsRef = useRef(events)
+  eventsRef.current = events
+
   const eventsKey = useMemo(() => {
     if (events.length === 0) return 'empty'
     const lastEvent = events[events.length - 1]
@@ -598,7 +435,12 @@ export function useStoreSource<T = unknown>(
   }, [events])
 
   useEffect(() => {
-    if (dataSources.length === 0 || !enabled || events.length === 0) return
+    const currentEvents = eventsRef.current
+    const currentRelevantIds = relevantDeviceIdsRef.current
+    const currentState = stateRef.current
+    const currentDataSources = currentState.dataSourcesRef.current
+
+    if (currentDataSources.length === 0 || !enabled || currentEvents.length === 0) return
     perfMark('events')
 
     let startIndex = 0
@@ -606,21 +448,17 @@ export function useStoreSource<T = unknown>(
     if (lastProcessedId) {
       // Backward scan — cache-friendly, stops at first match
       let found = -1
-      for (let i = events.length - 1; i >= 0; i--) {
-        if (events[i].id === lastProcessedId) { found = i; break }
+      for (let i = currentEvents.length - 1; i >= 0; i--) {
+        if (currentEvents[i].id === lastProcessedId) { found = i; break }
       }
       if (found !== -1) startIndex = found + 1
       else { startIndex = 0; const entries = Array.from(processedDeviceEventsRef.current); processedDeviceEventsRef.current = new Set(entries.slice(-50)) }
     }
-    if (startIndex > events.length) { startIndex = 0; processedDeviceEventsRef.current.clear() }
+    if (startIndex > currentEvents.length) { startIndex = 0; processedDeviceEventsRef.current.clear() }
 
-    const newEvents = events.slice(startIndex)
+    const newEvents = currentEvents.slice(startIndex)
     if (newEvents.length === 0) return
 
-    // Pre-compute outside event loop — avoids per-event scan
-    const currentDataSources = state.dataSourcesRef.current
-    // Use the prop rather than re-scanning; hasTelemetrySource is derived from
-    // the same dataSources via useMemo and doesn't change between renders
     const hasTelemetrySrc = hasTelemetrySource
 
     // Build deviceId → telemetry sources map for O(1) lookup per event.
@@ -641,23 +479,24 @@ export function useStoreSource<T = unknown>(
     let lastProcessedIdInBatch: string | null = null
 
     for (const latestEvent of newEvents) {
-      const eventData = (latestEvent as any).data || latestEvent
-      const eventType = (latestEvent as any).type
+      const rawData = latestEvent.data ?? latestEvent
+      const eventData = (rawData && typeof rawData === 'object' ? rawData : {}) as DeviceEventData
+      const eventType = latestEvent.type
 
-      const hasDeviceId = eventData && typeof eventData === 'object' && 'device_id' in eventData
+      const hasDeviceId = 'device_id' in eventData
       const rawDeviceId = hasDeviceId ? String(eventData.device_id ?? '') : ''
       const normalizedDeviceId = rawDeviceId.startsWith('device:') ? rawDeviceId.slice(7) : rawDeviceId
-      const normalizedEventData =
+      const normalizedEventData: DeviceEventData =
         hasDeviceId && normalizedDeviceId !== rawDeviceId
           ? { ...eventData, device_id: normalizedDeviceId }
           : eventData
-      if (hasDeviceId && relevantDeviceIds.size > 0) {
-        if (!relevantDeviceIds.has(normalizedDeviceId) && !relevantDeviceIds.has(rawDeviceId)) continue
+      if (hasDeviceId && currentRelevantIds.size > 0) {
+        if (!currentRelevantIds.has(normalizedDeviceId) && !currentRelevantIds.has(rawDeviceId)) continue
       }
 
       // Deterministic event ID: use event content hash to avoid duplicates
       // even when event.id is missing
-      const valueKey = hasDeviceId ? (typeof eventData.value === 'object' && eventData.value !== null ? `obj:${(eventData.value as any).type || ''}:${String(eventData.value).slice(0, 80)}` : String(eventData.value ?? '')) : ''
+      const valueKey = hasDeviceId ? getDeviceEventValueKey(eventData.value) : ''
       const uniqueEventId = latestEvent.id || `${eventType}_${eventData.device_id || ''}_${eventData.metric || ''}_${eventData.timestamp || ''}_${valueKey}`
       if (processedDeviceEventsRef.current.has(uniqueEventId)) continue
       processedDeviceEventsRef.current.add(uniqueEventId)
@@ -671,7 +510,7 @@ export function useStoreSource<T = unknown>(
       const normalizedEventType = eventType?.toLowerCase().replace('.', '')
       const isDeviceMetricEvent = normalizedEventType?.includes('devicemetric') ||
                                    normalizedEventType?.includes('metric') || eventType === 'DeviceMetric'
-      const eventMetric = typeof (eventData as any).metric === 'string' ? (eventData as any).metric : ''
+      const eventMetric = typeof eventData.metric === 'string' ? eventData.metric : ''
 
       let shouldUpdate = false
 
@@ -685,8 +524,8 @@ export function useStoreSource<T = unknown>(
             ? rawDeviceId
             : normalizedDeviceId
         const store = useStore.getState()
-        if ('metric' in eventData && 'value' in eventData) {
-          store.updateDeviceMetric(targetStoreId, eventData.metric as string, eventData.value, isVirtualMetric)
+        if ('metric' in eventData && 'value' in eventData && eventData.metric) {
+          store.updateDeviceMetric(targetStoreId, eventData.metric, eventData.value, isVirtualMetric)
         }
         for (const [key, value] of Object.entries(eventData)) {
           if (key !== 'device_id' && key !== 'timestamp' && key !== 'type' && key !== 'id' && key !== 'metric' && key !== 'value' && key !== 'is_virtual') {
@@ -714,7 +553,7 @@ export function useStoreSource<T = unknown>(
             const p = refParts(r)
             return p !== null && (p.id === normalizedDeviceId || p.id === rawDeviceId)
           })) { shouldUpdate = true; break }
-        else if (dsMode === 'command' && dsSource === 'device' && hasDeviceId && matchesDevice && (isDeviceMetricEvent || eventType === 'device.command_result')) { shouldUpdate = true; break }
+        else if (dsMode === 'command' && dsSource === 'device' && hasDeviceId && matchesDevice && (isDeviceMetricEvent || (eventType as string) === 'device.command_result')) { shouldUpdate = true; break }
         else if (dsMode === 'timeseries' && hasDeviceId && matchesDevice && isDeviceMetricEvent && (!eventMetric || eventMetricMatches(eventMetric, dsField))) { shouldUpdate = true; break }
         else if (dsMode === 'info' && dsSource === 'device' && hasDeviceId && matchesDevice && (isDeviceMetricEvent || eventType === 'DeviceOnline' || eventType === 'DeviceOffline')) { shouldUpdate = true; break }
       }
@@ -738,8 +577,8 @@ export function useStoreSource<T = unknown>(
           // Mark that WS just processed telemetry — store subscription will skip
           // its telemetry merge for a brief window to avoid double-processing
           wsTelemetryProcessedAtRef.current = Date.now()
-          const { preserveMultiple: pm, transform: tf } = state.optionsRef.current
-          processTelemetryEvent(normalizedEventData, eventMetric, normalizedDeviceId, currentDataSources, pm, tf, (updater) => state.setData((prev) => updater(prev) as T), state.setLastUpdate)
+          const { preserveMultiple: pm, transform: tf } = currentState.optionsRef.current
+          processTelemetryEvent(normalizedEventData, eventMetric, normalizedDeviceId, currentDataSources, pm, tf, (updater) => currentState.setData((prev) => updater(prev) as T), currentState.setLastUpdate)
 
           // Mark cache entries as stale — include aggregate in prefix to avoid
           // deleting entries for other components with different aggregation
@@ -752,14 +591,14 @@ export function useStoreSource<T = unknown>(
 
       // Non-telemetry event processing
       if (shouldUpdate && !telemetryAlreadyProcessed) {
-        const { preserveMultiple: pm, transform: tf, fallback: fb } = state.optionsRef.current
-        processNonTelemetryEvent(normalizedEventData, eventType, isDeviceMetricEvent, eventMetric, hasDeviceId, currentDataSources, pm, tf, fb, (updater) => state.setData((prev) => updater(prev) as T), state.setLastUpdate)
+        const { preserveMultiple: pm, transform: tf, fallback: fb } = currentState.optionsRef.current
+        processNonTelemetryEvent(normalizedEventData, eventType, isDeviceMetricEvent, eventMetric, hasDeviceId, currentDataSources, pm, tf, fb, (updater) => currentState.setData((prev) => updater(prev) as T), currentState.setLastUpdate)
       }
     }
 
     if (lastProcessedIdInBatch) lastProcessedDeviceEventIdRef.current = lastProcessedIdInBatch
     perfEnd('events')
-  }, [enabled, dataSourceKey, eventsKey])
+  }, [enabled, dataSourceKey, eventsKey, hasTelemetrySource])
 
   // Expose readDataFromStore for useTelemetrySource and wsConnected for polling fallback
   return { readDataFromStore, wsConnected }

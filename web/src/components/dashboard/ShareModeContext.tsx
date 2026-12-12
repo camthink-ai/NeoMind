@@ -1,19 +1,7 @@
-import { createContext, useContext, type ReactNode } from 'react'
+import { type ReactNode } from 'react'
+import { ShareModeContext, type ShareModeState } from './shareMode'
 
-export interface ShareModeState {
-  isShared: boolean
-  allowInteractive: boolean
-  /** True when rendering headless server-side snapshots (`?snapshot=1`). */
-  isSnapshot?: boolean
-}
-
-const DEFAULT_SHARE_MODE: ShareModeState = {
-  isShared: false,
-  allowInteractive: true,
-  isSnapshot: false,
-}
-
-const ShareModeContext = createContext<ShareModeState>(DEFAULT_SHARE_MODE)
+export type { ShareModeState }
 
 export function ShareModeProvider({
   value,
@@ -27,8 +15,4 @@ export function ShareModeProvider({
       {children}
     </ShareModeContext.Provider>
   )
-}
-
-export function useShareMode(): ShareModeState {
-  return useContext(ShareModeContext)
 }

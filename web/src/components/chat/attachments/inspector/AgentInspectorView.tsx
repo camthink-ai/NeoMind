@@ -10,13 +10,8 @@ import { cn } from "@/lib/utils"
 import { textMini, textNano } from "@/design-system/tokens/typography"
 import { ConclusionContent } from "@/pages/agents-components/ConclusionContent"
 import { Badge } from "@/components/ui/badge"
-import {
-  CopyIdPill,
-  InfoCell,
-  SegmentedTabs,
-  formatDurationMs,
-  formatLastSeen,
-} from "./shared"
+import { CopyIdPill, InfoCell, SegmentedTabs } from "./shared"
+import { formatDurationMs, formatLastSeen } from "./inspectorFormatters"
 
 interface AgentInspectorViewProps {
   agent: AiAgentDetail & AgentSpec

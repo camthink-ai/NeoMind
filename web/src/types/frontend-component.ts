@@ -18,6 +18,36 @@ export interface SizeConstraints {
  * Metadata for an installed frontend component
  * This is returned by the API and stored in the registry
  */
+export interface ComponentConfigProperty {
+  type?: string
+  title?: string
+  description?: string
+  default?: unknown
+  minimum?: number
+  maximum?: number
+  multipleOf?: number
+  enum?: string[]
+  enumTitles?: string[]
+  [key: string]: unknown
+}
+
+export interface ComponentConfigSchema {
+  type: string
+  properties: Record<string, ComponentConfigProperty>
+  required?: string[]
+  ui_hints?: {
+    field_order?: string[]
+    visibility_rules?: Array<{
+      field: string
+      condition: string
+      value: unknown
+      then_show?: string[]
+      then_hide?: string[]
+    }>
+  }
+  [key: string]: unknown
+}
+
 export interface FrontendComponentMeta {
   id: string
   name: string | Record<string, string>
@@ -34,22 +64,7 @@ export interface FrontendComponentMeta {
   has_actions: boolean
   has_device_binding?: boolean
   device_type_filter?: string[]
-  config_schema?: {
-    type: string
-    properties: Record<string, any>
-    required?: string[]
-    ui_hints?: {
-      field_order?: string[]
-      visibility_rules?: Array<{
-        field: string
-        condition: string
-        value: any
-        then_show?: string[]
-        then_hide?: string[]
-      }>
-    }
-    [key: string]: unknown
-  }
+  config_schema?: ComponentConfigSchema
   default_config?: Record<string, unknown>
   variants?: string[]
   global_name: string
@@ -102,22 +117,7 @@ export interface ComponentManifest {
   has_actions?: boolean
   has_device_binding?: boolean
   device_type_filter?: string[]
-  config_schema?: {
-    type: string
-    properties: Record<string, any>
-    required?: string[]
-    ui_hints?: {
-      field_order?: string[]
-      visibility_rules?: Array<{
-        field: string
-        condition: string
-        value: any
-        then_show?: string[]
-        then_hide?: string[]
-      }>
-    }
-    [key: string]: unknown
-  }
+  config_schema?: ComponentConfigSchema
   default_config?: Record<string, unknown>
   variants?: string[]
   global_name: string

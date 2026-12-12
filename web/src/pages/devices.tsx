@@ -134,7 +134,7 @@ export function DevicesPage() {
   const location = useLocation()
 
   // Get tab from URL path
-  const getTabFromPath = (): DeviceTabValue => {
+  const getTabFromPath = useCallback((): DeviceTabValue => {
     const pathSegments = location.pathname.split('/')
     const lastSegment = pathSegments[pathSegments.length - 1]
 
@@ -148,7 +148,7 @@ export function DevicesPage() {
       return lastSegment as DeviceTabValue
     }
     return 'devices'
-  }
+  }, [location.pathname, urlDeviceId])
 
   // Active tab state - sync with URL
   const [activeTab, setActiveTab] = useState<DeviceTabValue>(getTabFromPath)
@@ -157,7 +157,7 @@ export function DevicesPage() {
   useEffect(() => {
     const tabFromPath = getTabFromPath()
     setActiveTab(tabFromPath)
-  }, [location.pathname])
+  }, [getTabFromPath])
 
   // Update URL when tab changes
   const handleTabChange = (tab: DeviceTabValue) => {

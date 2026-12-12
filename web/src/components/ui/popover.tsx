@@ -4,7 +4,7 @@ import * as React from "react"
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 
 import { cn } from "@/lib/utils"
-import { getPortalRoot } from "@/lib/portal"
+import { getPortalRoot } from "@/lib/portalRoot"
 
 const Popover = PopoverPrimitive.Root
 

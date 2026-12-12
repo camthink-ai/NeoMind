@@ -45,33 +45,55 @@ describe('UnifiedDeviceConnectionsTab', () => {
         listen_address: '0.0.0.0',
         listen_port: 1883,
         server_ip: '192.168.1.50',
+        subscriptions_count: 0,
+        devices_count: 0,
+        clients_count: 0,
+        tls_enabled: false,
       },
-    } as any)
+    })
     vi.mocked(api.getBrokers).mockResolvedValue({
       brokers: [
         {
           id: 'broker-ext-1',
           name: 'Factory EMQX',
-          host: '10.0.0.12',
+          broker: '10.0.0.12',
           port: 1883,
+          tls: false,
           enabled: true,
           connected: true,
+          updated_at: 0,
         },
       ],
-    } as any)
+      count: 1,
+    })
     vi.mocked(api.getDevices).mockResolvedValue({
       devices: [
-        { id: 'dev-1', name: 'Meter 1', plugin_id: 'builtin', adapter_type: 'mqtt', online: true },
+        {
+          id: 'dev-1',
+          device_id: 'dev-1',
+          name: 'Meter 1',
+          device_type: 'meter',
+          status: 'online',
+          last_seen: '',
+          plugin_id: 'builtin',
+          adapter_type: 'mqtt',
+          online: true,
+        },
         {
           id: 'dev-wh-1',
+          device_id: 'dev-wh-1',
           name: 'Webhook Sensor',
+          device_type: 'sensor',
+          status: 'online',
+          last_seen: '',
           adapter_type: 'webhook',
           online: true,
           config: { webhook_token: 'whsec_1234567890abcdef' },
         },
       ],
-    } as any)
-    vi.mocked(api.deleteBroker).mockResolvedValue({} as any)
+      count: 2,
+    })
+    vi.mocked(api.deleteBroker).mockResolvedValue({})
   })
 
   it('renders a 2-column monochrome list with matching h-11 footers and zero colored icon tiles', async () => {

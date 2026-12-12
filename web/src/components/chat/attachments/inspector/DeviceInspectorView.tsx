@@ -10,14 +10,12 @@ import { cn } from "@/lib/utils"
 import { textMini, textNano } from "@/design-system/tokens/typography"
 import { DeviceStatusBadge } from "@/components/shared/DeviceStatusBadge"
 import { ZoomableImage } from "@/components/shared/ZoomableImage"
+import { CopyIdPill, InfoCell, SegmentedTabs } from "./shared"
 import {
-  CopyIdPill,
-  InfoCell,
-  SegmentedTabs,
   extractImageValue,
   formatLastSeen,
   formatMetricValue,
-} from "./shared"
+} from "./inspectorFormatters"
 
 interface DeviceInspectorViewProps {
   device: Device

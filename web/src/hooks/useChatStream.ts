@@ -38,141 +38,33 @@ import {
   type AuthorizeNewOperationConfirm,
 } from "@/lib/chat/authorizeNewOperation"
 import type { PendingBulkDeleteConfirm } from "@/components/chat/BulkDeleteConfirmCard"
-import { plausiblePromptTokenMeter } from "@/lib/contextUsage"
 import { generateId } from "@/lib/id"
 import { ws } from "@/lib/websocket"
 import type { ServerMessage, ToolCall } from "@/types"
+import {
+  appendToolCallStart,
+  applyToolCallEnd,
+  buildStreamEndResult,
+  ERROR_GRACE_MS,
+  extractPlausibleEndUsage,
+  isSnapshotAhead,
+  shouldEmitStreamEndResult,
+  STREAM_IDLE_MS,
+  STREAM_TOTAL_MS,
+  tipUsageRatioFromTruncation,
+  type RestoreExtras,
+  type StreamEndResult,
+  type StreamTokenUsage,
+  type UseChatStreamOptions,
+} from "./chatStreamHelpers"
 
-/** Same-attempt tip ratio from the omit snapshot; never endUsage (ring). */
-export function tipUsageRatioFromTruncation(
-  truncation:
-    | {
-        measuredPromptTokens?: number | null
-        usageRatio?: number
-      }
-    | undefined,
-  endUsage: { maxContextTokens?: number } | undefined,
-): number | undefined {
-  if (!truncation) return undefined
-  if (typeof truncation.usageRatio === "number" && Number.isFinite(truncation.usageRatio)) {
-    return truncation.usageRatio
-  }
-  const measured = truncation.measuredPromptTokens
-  const maxCtx = endUsage?.maxContextTokens
-  if (
-    typeof measured === "number" &&
-    plausiblePromptTokenMeter(measured) &&
-    typeof maxCtx === "number" &&
-    maxCtx > 0
-  ) {
-    return Math.round((measured / maxCtx) * 1000) / 1000
-  }
-  // Omit without measured tokens → tip is count-only.
-  return undefined
+export {
+  tipUsageRatioFromTruncation,
+  type RestoreExtras,
+  type StreamEndResult,
+  type StreamTokenUsage,
+  type UseChatStreamOptions,
 }
-
-export interface StreamTokenUsage {
-  promptTokens: number
-  systemPromptTokens?: number
-  toolTokens?: number
-  /** Session model's real context window (meter denominator). */
-  maxContextTokens?: number
-}
-
-/** Snapshot extras for a detached-turn restore: the pending stream's tool
- *  process and per-round narration. Without them a restored bubble shows
- *  only thinking+content and loses the tool-process display. */
-export interface RestoreExtras {
-  toolCalls?: ToolCall[]
-  roundContents?: Record<number, string>
-  /** Server-side round the snapshot is in (1-based) — adopted so a mid-round
-   *  restore doesn't write round N narration into the round-1 slot. */
-  currentRound?: number
-}
-
-/** What the view needs to persist the finished assistant turn. */
-export interface StreamEndResult {
-  /** Stable id — matches the id the streaming bubble rendered under, so the
-   *  transition from streaming to saved message does not remount. */
-  id: string
-  content: string
-  /** Cumulative thinking across all rounds (undefined when none). */
-  thinking?: string
-  toolCalls: any[]
-  /** Intermediate rounds only — the final round's content is `content`. */
-  roundContents?: Record<number, string>
-  roundThinking?: Record<number, string>
-  /** Runtime guard notes (incomplete action, budget spent) — rendered as
-   *  system callouts, never part of `content`. */
-  systemNotes?: string[]
-  /** Wall time from the first streamed event to end, ms. */
-  generationMs?: number
-  /** True when the accumulator was reset mid-turn (session switch away and
-   *  back, detach/restore) — the fields above are PARTIAL by construction.
-   *  The view should finalize from server history instead of this result. */
-  interrupted?: boolean
-  /** The server dropped older history this turn to fit the context window. */
-  historyTruncated?: boolean
-  /** Structured per-request truncation snapshot from the final LLM attempt (S1). */
-  truncation?: {
-    outerDropped: number
-    innerDropped: number
-    droppedMessages: number
-    estimatedBefore: number
-    measuredPromptTokens?: number | null
-    /** Same-attempt omit usage ratio (0..1); absent → tip is count-only. */
-    usageRatio?: number
-  }
-  /** Same-attempt truncation tip ratio (0..1). Not the ring's last-request ratio. */
-  usageRatio?: number
-  /** System-judged goal status from End (not model NL). */
-  goalStatus?: import('@/types').SystemGoalStatus
-  /** Stream end reason (normal / interrupted / …). */
-  endReason?: import('@/types').StreamEndReason
-  /** Server-extracted reply attachments (media / cards / chips). */
-  attachments?: import('@/types').ChatAttachment[]
-}
-
-export interface UseChatStreamOptions {
-  onContextCompacting?: (sessionId: string) => void
-  onContextCompacted?: (count: number, sessionId: string, failed?: boolean) => void
-  /** Session this surface is currently bound to. Events tagged with a
-   *  DIFFERENT sessionId are dropped — the chat page and the side panel
-   *  share one WebSocket, so without this filter a turn streaming in the
-   *  panel also drives the page's machine (phantom bubbles) and vice
-   *  versa. Undefined/null accepts everything (backward compatible). */
-  sessionId?: string | null
-  /** The server finalized the turn — the view persists the message. */
-  onEnd: (result: StreamEndResult) => void
-  /** Server error mid-stream. The stream is NOT auto-reset: the backend may
-   *  still send a fallback summary followed by `end`. */
-  onError?: (message: string) => void
-  /** Non-blocking warning event. */
-  onWarning?: (message: string) => void
-  /** Token usage reported by the `end` event, when present. */
-  onTokenUsage?: (usage: StreamTokenUsage, sessionId?: string) => void
-  /** Server acknowledged __CANCEL__ (covers cross-tab cancels). State is
-   *  already reset when this fires. */
-  onCancelled?: () => void
-  /** Events the machine does not interpret (Progress, Plan,
-   *  session_created, session_switched, …). */
-  onRawEvent?: (data: ServerMessage) => void
-  /** The turn ended without a terminal frame (lost end/cancelled, or an
-   *  Error whose fallback+end never arrived — e.g. the server restarted
-   *  mid-turn). The view should take server history as the truth. */
-  onStalled?: (reason: string) => void
-}
-
-/** A turn that stops producing events for this long is dead (the server's
- *  own stream timeout is 1200s; a long tool runs silently between
- *  ToolCallStart and ToolCallEnd, so this must not undercut legitimate
- *  multi-minute tools). */
-const STREAM_IDLE_MS = 10 * 60_000
-/** Absolute turn cap — slightly above the backend's 1200s stream timeout. */
-const STREAM_TOTAL_MS = 21 * 60_000
-/** Error frames are followed by a fallback summary + end; give them this
- *  long before settling the view. */
-const ERROR_GRACE_MS = 30_000
 
 export function useChatStream(options: UseChatStreamOptions) {
   // Keep callbacks in refs so the ws subscription never resubscribes on a
@@ -189,7 +81,7 @@ export function useChatStream(options: UseChatStreamOptions) {
   const [streamingContent, setStreamingContent] = useState("")
   const [streamingThinking, setStreamingThinking] = useState("")
   // Immediate — tool events are rare
-  const [streamingToolCalls, setStreamingToolCalls] = useState<any[]>([])
+  const [streamingToolCalls, setStreamingToolCalls] = useState<ToolCall[]>([])
   // Pending Unknown re-run confirms from WS events (not history text scan).
   const [pendingAuthorizeConfirms, setPendingAuthorizeConfirms] = useState<
     AuthorizeNewOperationConfirm[]
@@ -201,7 +93,7 @@ export function useChatStream(options: UseChatStreamOptions) {
   const [currentRound, setCurrentRound] = useState(1)
 
   // -- Synchronous accumulators (the truth; states are projections) --
-  const accRef = useRef({ content: "", thinking: "", toolCalls: [] as any[] })
+  const accRef = useRef({ content: "", thinking: "", toolCalls: [] as ToolCall[] })
   const currentRoundRef = useRef(1)
   const roundContentsAccRef = useRef<Record<number, string>>({})
   const thinkingAccRef = useRef("")
@@ -407,34 +299,21 @@ export function useChatStream(options: UseChatStreamOptions) {
     thinking: string,
     extras?: RestoreExtras,
   ) => {
-    const localCalls = accRef.current.toolCalls.length
-    const snapCalls = extras?.toolCalls?.length ?? 0
-    const snapRound = extras?.currentRound ?? 1
-    const snapRoundCount = Object.keys(extras?.roundContents ?? {}).length
-    const localRoundCount = Object.keys(roundContentsAccRef.current).length
-    // Never rewind across a round boundary: a ≤2s-lagged pending-stream poll
-    // returning an earlier round snapshot must not reset currentRoundRef back
-    // to 1 or wipe completed roundContents after a live IntermediateEnd.
-    if (snapRound < currentRoundRef.current || snapRoundCount < localRoundCount) {
-      return
-    }
-    // Thinking must compare against the ACCUMULATED total (completed rounds
-    // + current round): the server snapshot carries the whole turn's
-    // thinking, and after a round boundary the current-round slot alone is
-    // "" — comparing against it made every poll look "behind" and re-restore
-    // the full snapshot, duplicating old rounds' thinking compounding.
     const localThinkingLen =
       thinkingAccRef.current.length + accRef.current.thinking.length
     if (
-      content.length > accRef.current.content.length ||
-      thinking.length > localThinkingLen ||
-      snapCalls > localCalls ||
-      snapRound > currentRoundRef.current ||
-      snapRoundCount > localRoundCount ||
-      (interruptedRef.current &&
-        !hadLiveDeltaSinceRestoreRef.current &&
-        content.length > 0 &&
-        !accRef.current.content.startsWith(content))
+      isSnapshotAhead({
+        content,
+        thinking,
+        extras,
+        localContent: accRef.current.content,
+        localThinkingLen,
+        localCalls: accRef.current.toolCalls.length,
+        localRound: currentRoundRef.current,
+        localRoundCount: Object.keys(roundContentsAccRef.current).length,
+        interrupted: interruptedRef.current,
+        hadLiveDeltaSinceRestore: hadLiveDeltaSinceRestoreRef.current,
+      })
     ) {
       restore(content, thinking, extras)
     }
@@ -542,42 +421,30 @@ export function useChatStream(options: UseChatStreamOptions) {
         markStreamStart()
         hadLiveDeltaSinceRestoreRef.current = true
         roundHadToolCallRef.current = true
-        const toolCall = {
-          id: generateId(),
-          name: data.tool,
-          arguments: data.arguments,
-          result: null,
-          round: data.round ?? currentRoundRef.current,
-          startedAt: Date.now(),
-        }
-        accRef.current.toolCalls = [...accRef.current.toolCalls, toolCall]
-        setStreamingToolCalls([...accRef.current.toolCalls])
+        const nextCalls = appendToolCallStart(
+          accRef.current.toolCalls,
+          data.tool,
+          data.arguments,
+          data.round ?? currentRoundRef.current,
+        )
+        accRef.current.toolCalls = nextCalls
+        setStreamingToolCalls(nextCalls)
         break
       }
 
       case "ToolCallEnd": {
         hadLiveDeltaSinceRestoreRef.current = true
         roundHadToolCallRef.current = true
-        const updated = [...accRef.current.toolCalls]
-        let idx = updated.findIndex(
-          tc =>
-            tc.name === data.tool &&
-            tc.result === null &&
-            (data.round == null || tc.round == null || tc.round === data.round),
+        const updated = applyToolCallEnd(
+          accRef.current.toolCalls,
+          data.tool,
+          data.result,
+          data.success,
+          data.round,
         )
-        if (idx === -1) {
-          idx = updated.findIndex(tc => tc.name === data.tool && tc.result === null)
-        }
-        if (idx !== -1) {
-          const startedAt = updated[idx].startedAt
-          updated[idx] = {
-            ...updated[idx],
-            result: data.result,
-            success: data.success,
-            durationMs: startedAt != null ? Date.now() - startedAt : undefined,
-          }
+        if (updated) {
           accRef.current.toolCalls = updated
-          setStreamingToolCalls([...updated])
+          setStreamingToolCalls(updated)
         }
         break
       }
@@ -624,68 +491,24 @@ export function useChatStream(options: UseChatStreamOptions) {
 
       case "end": {
         stopWatchdog()
-        // Skip 0 / u32::MAX — invalid meters must not paint or persist the ring.
-        // Compact gating uses the server-side AgentEvent, not this UI payload.
-        const endUsage = data.tokenUsage
-        if (endUsage && plausiblePromptTokenMeter(endUsage.promptTokens)) {
-          optionsRef.current.onTokenUsage?.(
-            {
-              promptTokens: endUsage.promptTokens,
-              systemPromptTokens: endUsage.systemPromptTokens,
-              toolTokens: endUsage.toolTokens,
-              maxContextTokens: endUsage.maxContextTokens,
-            },
-            data.sessionId,
-          )
+        const endUsage = extractPlausibleEndUsage(data.tokenUsage)
+        if (endUsage) {
+          optionsRef.current.onTokenUsage?.(endUsage, data.sessionId)
         }
-        const toolCalls = accRef.current.toolCalls
-        const thinking = thinkingAccRef.current + accRef.current.thinking
-        const content = accRef.current.content
-        const hasRoundContents = Object.keys(roundContentsAccRef.current).length > 0
-        const hasRoundThinking = Object.keys(roundThinkingAccRef.current).length > 0
-        const systemNotes = systemNotesAccRef.current.length > 0
-          ? [...systemNotesAccRef.current]
-          : undefined
-        const generationMs = streamStartRef.current !== null
-          ? Date.now() - streamStartRef.current
-          : undefined
-        const result: StreamEndResult = {
-          id: streamingMessageIdRef.current || generateId(),
-          content,
-          thinking: thinking || undefined,
-          toolCalls,
-          roundContents: hasRoundContents ? { ...roundContentsAccRef.current } : undefined,
-          roundThinking: hasRoundThinking ? { ...roundThinkingAccRef.current } : undefined,
-          systemNotes,
-          generationMs,
-          historyTruncated: data.historyTruncated || undefined,
-          truncation: data.truncation,
-          // Tip ratio MUST be same-attempt as truncation.droppedMessages.
-          // endUsage is the last request (ring); a later untruncated request
-          // must not pair its 70% with an earlier omit's 7 dropped msgs.
-          usageRatio: tipUsageRatioFromTruncation(data.truncation, endUsage),
-          interrupted: interruptedRef.current || undefined,
-          // Pass through system status — never rewrite model content from it.
-          goalStatus: data.goalStatus,
-          endReason: data.endReason,
-          attachments: Array.isArray(data.attachments) && data.attachments.length > 0
-            ? data.attachments
-            : undefined,
-        }
+        const result = buildStreamEndResult({
+          data,
+          streamingMessageId: streamingMessageIdRef.current,
+          content: accRef.current.content,
+          thinking: thinkingAccRef.current + accRef.current.thinking,
+          toolCalls: accRef.current.toolCalls,
+          roundContents: roundContentsAccRef.current,
+          roundThinking: roundThinkingAccRef.current,
+          systemNotes: systemNotesAccRef.current,
+          streamStart: streamStartRef.current,
+          interrupted: interruptedRef.current,
+        })
         hardReset()
-        // An interrupted turn finalizes even with an empty accumulator —
-        // the view needs the end signal to reload the server's full message.
-        // Same for End frames that carry only goalStatus / endReason (no
-        // body/tools/thinking): the list still needs onEnd → reload.
-        if (
-          result.interrupted ||
-          result.content ||
-          result.thinking ||
-          result.toolCalls.length > 0 ||
-          result.goalStatus != null ||
-          result.endReason != null ||
-          (result.attachments && result.attachments.length > 0)
-        ) {
+        if (shouldEmitStreamEndResult(result)) {
           optionsRef.current.onEnd(result)
         }
         break

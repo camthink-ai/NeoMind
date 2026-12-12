@@ -1,7 +1,7 @@
 {
   "name": "neomind-web",
   "private": true,
-  "version": "1.4.9",
+  "version": "1.5.0",
   "type": "module",
   "scripts": {
     "dev": "NODE_OPTIONS='--max-http-header-size=65536' vite",
@@ -35,6 +35,7 @@
   },
   "dependencies": {
     "@codemirror/lang-javascript": "^6.2.4",
+    "@fontsource-variable/plus-jakarta-sans": "^5.3.1",
     "@hookform/resolvers": "^5.2.2",
     "@mnlphlp/plugin-blec": "^0.8.0",
     "@radix-ui/react-accordion": "^1.2.12",

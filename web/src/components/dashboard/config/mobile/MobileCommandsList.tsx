@@ -1,9 +1,9 @@
 import { Check, Zap } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import type { CommandDefinition } from '@/types'
+import type { CommandDefinition, Device } from '@/types'
 
 interface MobileCommandsListProps {
-  device: any
+  device: Device
   deviceCommandsMap: Map<string, CommandDefinition[]>
   selectedItems: Set<string>
   onSelectItem: (item: string) => void

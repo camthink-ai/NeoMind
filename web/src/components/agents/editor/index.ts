@@ -3,6 +3,7 @@ export {
   emptyDraft,
   specToDraft,
   draftToUpdatePatch,
+  normalizeNotify,
 } from './defaults'
 export { TriggerSection } from './TriggerSection'
 export type { TriggerSectionProps } from './TriggerSection'
@@ -10,7 +11,7 @@ export { InputContractSection } from './InputContractSection'
 export type { InputContractSectionProps } from './InputContractSection'
 export { ToolPolicySection } from './ToolPolicySection'
 export type { ToolPolicySectionProps } from './ToolPolicySection'
-export { NotifyPolicySection, normalizeNotify } from './NotifyPolicySection'
+export { NotifyPolicySection } from './NotifyPolicySection'
 export type { NotifyPolicySectionProps } from './NotifyPolicySection'
 export { EffectivePlanPreview } from './EffectivePlanPreview'
 export type { EffectivePlanPreviewProps, PlanPreviewFn } from './EffectivePlanPreview'

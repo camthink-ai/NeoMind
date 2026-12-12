@@ -278,7 +278,9 @@
     "protoTradeoffLink": "原型取舍文档已归档；生产聊天使用 TipTap Mention。",
     "protoViewportAuto": "跟随窗口",
     "protoViewportDesktop": "桌面浮层",
-    "protoViewportMobile": "移动面板"
+    "protoViewportMobile": "移动面板",
+    "navigateHint": "切换",
+    "selectHint": "选择"
   },
   "slashSkill": {
     "title": "技能工作流",

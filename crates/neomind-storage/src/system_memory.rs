@@ -26,12 +26,9 @@
 //! has been simplified to 2 persistent files + session temp files. Legacy APIs are
 //! deprecated but still available for backward compatibility.
 
-use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-
-use parking_lot::RwLock;
 
 use chrono::{DateTime, Duration, Utc};
 use serde::{Deserialize, Serialize};
@@ -40,12 +37,6 @@ use tracing::{debug, info, warn};
 use crate::atomic_write;
 use crate::error::{Error, Result};
 use crate::memory_config::MemoryConfig;
-
-/// Maximum recommended memory entries per file (legacy, for backward compat)
-pub const MAX_MEMORY_ENTRIES: usize = 30;
-
-/// Default importance threshold for pruning (legacy, for backward compat)
-pub const DEFAULT_MIN_IMPORTANCE: u8 = 30;
 
 // ============================================================================
 // Legacy Types (deprecated, kept for backward compatibility)
@@ -95,11 +86,6 @@ impl MemoryCategory {
             Self::TaskPatterns => 80,
             Self::SystemEvolution => 30,
         }
-    }
-
-    /// Get the markdown section name (for backward compatibility)
-    pub fn section_name(&self) -> &'static str {
-        self.display_name()
     }
 
     /// Parse from string
@@ -160,167 +146,6 @@ pub struct CategoryStats {
     pub file_size: u64,
     /// Last modified timestamp (Unix seconds)
     pub modified_at: i64,
-}
-
-/// Memory source - where the memory came from (DEPRECATED)
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum MemorySource {
-    /// Memory from an AI Agent
-    Agent { id: String, name: String },
-    /// Memory from a chat session
-    Chat { session_id: String },
-    /// System-level global memory
-    System,
-}
-
-impl MemorySource {
-    /// Get the file path for this source (legacy mapping)
-    pub fn file_path(&self, base_path: &Path) -> PathBuf {
-        match self {
-            MemorySource::Agent { id, .. } => base_path.join("agents").join(format!("{}.md", id)),
-            MemorySource::Chat { session_id } => {
-                base_path.join("chat").join(format!("{}.md", session_id))
-            }
-            MemorySource::System => base_path.join("system.md"),
-        }
-    }
-
-    /// Get a display name for this source
-    pub fn display_name(&self) -> String {
-        match self {
-            MemorySource::Agent { name, .. } => name.clone(),
-            MemorySource::Chat { session_id } => {
-                format!("Chat {}", &session_id[..session_id.floor_char_boundary(8)])
-            }
-            MemorySource::System => "System".to_string(),
-        }
-    }
-}
-
-/// A single memory entry (DEPRECATED - use direct markdown writes)
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryEntry {
-    /// The memory content
-    pub content: String,
-    /// Category of this memory
-    pub category: MemoryCategory,
-    /// Importance score (0-100)
-    pub importance: u8,
-    /// When this memory was created (Unix timestamp)
-    pub created_at: i64,
-    /// Source of this memory
-    pub source: MemorySource,
-}
-
-impl MemoryEntry {
-    /// Create a new memory entry
-    pub fn new(content: impl Into<String>, category: MemoryCategory, source: MemorySource) -> Self {
-        Self {
-            content: content.into(),
-            category,
-            importance: 50,
-            created_at: Utc::now().timestamp(),
-            source,
-        }
-    }
-
-    /// Set the importance
-    pub fn with_importance(mut self, importance: u8) -> Self {
-        self.importance = importance.min(100);
-        self
-    }
-
-    /// Set the creation timestamp
-    pub fn with_timestamp(mut self, timestamp: i64) -> Self {
-        self.created_at = timestamp;
-        self
-    }
-
-    /// Format as markdown list item
-    ///
-    /// Format: `- [date] content [importance: N]`
-    pub fn to_markdown(&self) -> String {
-        let date = DateTime::from_timestamp(self.created_at, 0)
-            .map(|dt| dt.format("%Y-%m-%d").to_string())
-            .unwrap_or_else(|| "Unknown".to_string());
-        format!(
-            "- [{}] {} [importance: {}]",
-            date, self.content, self.importance
-        )
-    }
-
-    /// Parse from markdown line
-    ///
-    /// Supports two formats:
-    /// - New: `- [2026-04-01] Content here [importance: 80]`
-    /// - Legacy: `- 2026-04-01: Content here [importance: 80]`
-    pub fn from_markdown(
-        line: &str,
-        category: MemoryCategory,
-        source: MemorySource,
-    ) -> Option<Self> {
-        let line = line.trim();
-        if !line.starts_with('-') {
-            return None;
-        }
-
-        let line = line[1..].trim();
-
-        // Extract importance from trailing [importance: N]
-        let (content, importance) = if let Some(idx) = line.rfind("[importance:") {
-            let content_part = line[..idx].trim();
-            let importance_part = &line[idx..];
-            let importance = importance_part
-                .strip_prefix("[importance:")
-                .and_then(|s| s.strip_suffix(']'))
-                .and_then(|s| s.trim().parse::<u8>().ok())
-                .unwrap_or(50);
-            (content_part, importance)
-        } else {
-            (line, 50)
-        };
-
-        // Extract content, handling both new `[date] content` and legacy `date: content`
-        let content = if let Some(rest) = content.strip_prefix('[') {
-            // New format: [2026-04-01] content
-            if let Some(bracket_end) = rest.find(']') {
-                rest[bracket_end + 1..].trim().to_string()
-            } else {
-                content.to_string()
-            }
-        } else if let Some(colon_idx) = content.find(':') {
-            // Legacy format: 2026-04-01: content
-            content[colon_idx + 1..].trim().to_string()
-        } else {
-            content.to_string()
-        };
-
-        if content.is_empty() {
-            return None;
-        }
-
-        Some(Self {
-            content,
-            category,
-            importance,
-            created_at: Utc::now().timestamp(),
-            source,
-        })
-    }
-}
-
-/// Aggregated memory result (DEPRECATED)
-#[derive(Debug, Clone, Serialize, Deserialize, Default)]
-pub struct AggregatedMemory {
-    /// All memory entries
-    pub entries: Vec<MemoryEntry>,
-    /// Total count
-    pub total: usize,
-    /// Count by category
-    pub by_category: HashMap<String, usize>,
-    /// Count by source
-    pub by_source: HashMap<String, usize>,
 }
 
 /// Metadata for a memory file (for UI display, DEPRECATED)
@@ -426,8 +251,6 @@ pub struct MarkdownMemoryStore {
     base_path: PathBuf,
     /// Configuration (char limits, etc.)
     config: MemoryConfig,
-    /// In-memory cache (legacy, for backward compatibility)
-    cache: Arc<RwLock<HashMap<String, Vec<MemoryEntry>>>>,
     /// Serializes writers to shared files (USER.md / KNOWLEDGE.md / PROCEDURES.md).
     ///
     /// Multiple call sites concurrently read-modify-write these files:
@@ -462,7 +285,6 @@ impl Clone for MarkdownMemoryStore {
         Self {
             base_path: self.base_path.clone(),
             config: self.config.clone(),
-            cache: self.cache.clone(),
             write_lock: self.write_lock.clone(),
             custom_write_lock: self.custom_write_lock.clone(),
         }
@@ -523,7 +345,6 @@ impl MarkdownMemoryStore {
         Self {
             base_path,
             config,
-            cache: Arc::new(RwLock::new(HashMap::new())),
             write_lock,
             custom_write_lock,
         }
@@ -1567,19 +1388,6 @@ impl MarkdownMemoryStore {
         })
     }
 
-    /// Get statistics for all categories (DEPRECATED)
-    #[deprecated(note = "Use stats instead")]
-    #[allow(deprecated)]
-    pub fn all_stats(&self) -> Result<HashMap<String, CategoryStats>> {
-        warn!("all_stats called (deprecated)");
-        let mut stats = HashMap::new();
-        for category in MemoryCategory::all() {
-            let key = category.to_string();
-            stats.insert(key, self.category_stats(category)?);
-        }
-        Ok(stats)
-    }
-
     /// Export all categories as a single markdown string (DEPRECATED)
     #[deprecated(note = "Use stats instead")]
     #[allow(deprecated)]
@@ -1614,342 +1422,6 @@ impl MarkdownMemoryStore {
     /// Get the base path
     pub fn base_path(&self) -> &Path {
         &self.base_path
-    }
-
-    /// Read memory entries from a source (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn read(&self, source: &MemorySource) -> Result<Vec<MemoryEntry>> {
-        warn!(source = %source.display_name(), "read called (deprecated)");
-        // Check cache first
-        let cache_key = self.cache_key(source);
-        {
-            let cache = self.cache.read();
-            if let Some(entries) = cache.get(&cache_key) {
-                return Ok(entries.clone());
-            }
-        }
-
-        let file_path = source.file_path(&self.base_path);
-        if !file_path.exists() {
-            return Ok(Vec::new());
-        }
-
-        let content = fs::read_to_string(&file_path)
-            .map_err(|e| Error::Storage(format!("Failed to read memory file: {}", e)))?;
-
-        let entries = self.parse_markdown(&content, source);
-
-        // Update cache
-        {
-            let mut cache = self.cache.write();
-            cache.insert(cache_key, entries.clone());
-        }
-
-        Ok(entries)
-    }
-
-    /// Append a memory entry (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn append(&self, source: &MemorySource, entry: &MemoryEntry) -> Result<()> {
-        warn!(source = %source.display_name(), "append called (deprecated)");
-        let file_path = source.file_path(&self.base_path);
-
-        // Ensure parent directory exists
-        if let Some(parent) = file_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        // Read existing content or create new
-        let mut content = if file_path.exists() {
-            fs::read_to_string(&file_path)
-                .map_err(|e| Error::Storage(format!("Failed to read memory file: {}", e)))?
-        } else {
-            self.create_empty_markdown(source)
-        };
-
-        // Find the section and append
-        let section_name = entry.category.section_name();
-        let section_header = format!("## {}", section_name);
-
-        // Find the section and add entry
-        if let Some(section_start) = content.find(&section_header) {
-            // Find next section or end of file
-            let search_start = section_start + section_header.len();
-            let next_section = content[search_start..]
-                .find("\n## ")
-                .map(|i| search_start + i)
-                .unwrap_or(content.len());
-
-            // Insert the new entry before the next section
-            let insert_pos = next_section;
-            let entry_text = format!("\n{}\n", entry.to_markdown());
-            content.insert_str(insert_pos, &entry_text);
-        } else {
-            // Section doesn't exist, append it
-            content.push_str(&format!(
-                "\n## {}\n\n{}\n",
-                section_name,
-                entry.to_markdown()
-            ));
-        }
-
-        // Write back
-        atomic_write::write(&file_path, content)?;
-
-        // Invalidate cache
-        {
-            let mut cache = self.cache.write();
-            cache.remove(&self.cache_key(source));
-        }
-
-        debug!(
-            source = %source.display_name(),
-            category = ?entry.category,
-            content = %entry.content,
-            "Appended memory entry (deprecated)"
-        );
-
-        Ok(())
-    }
-
-    /// Append multiple entries (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    #[allow(deprecated)]
-    pub fn append_batch(&self, source: &MemorySource, entries: &[MemoryEntry]) -> Result<()> {
-        warn!("append_batch called (deprecated)");
-        for entry in entries {
-            self.append(source, entry)?;
-        }
-        Ok(())
-    }
-
-    /// Write complete memory file (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn write(&self, source: &MemorySource, entries: &[MemoryEntry]) -> Result<()> {
-        warn!(source = %source.display_name(), "write called (deprecated)");
-        let file_path = source.file_path(&self.base_path);
-
-        // Group by category
-        let mut by_category: HashMap<MemoryCategory, Vec<&MemoryEntry>> = HashMap::new();
-        for entry in entries {
-            by_category.entry(entry.category).or_default().push(entry);
-        }
-
-        // Build markdown content
-        let mut content = match source {
-            MemorySource::Agent { name, .. } => format!("# {} Memory\n\n", name),
-            MemorySource::Chat { session_id } => format!("# Chat {} Memory\n\n", session_id),
-            MemorySource::System => "# System Memory\n\n".to_string(),
-        };
-
-        for category in MemoryCategory::all() {
-            content.push_str(&format!("## {}\n\n", category.section_name()));
-            if let Some(cat_entries) = by_category.get(category) {
-                for entry in cat_entries {
-                    content.push_str(&entry.to_markdown());
-                    content.push('\n');
-                }
-            }
-            content.push('\n');
-        }
-
-        // Ensure parent directory exists
-        if let Some(parent) = file_path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-
-        atomic_write::write(&file_path, content)?;
-
-        // Invalidate cache
-        {
-            let mut cache = self.cache.write();
-            cache.remove(&self.cache_key(source));
-        }
-
-        info!(
-            source = %source.display_name(),
-            count = entries.len(),
-            "Wrote memory file (deprecated)"
-        );
-
-        Ok(())
-    }
-
-    /// Aggregate all memory from all sources (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    #[allow(deprecated)]
-    pub fn aggregate_all(&self) -> Result<AggregatedMemory> {
-        warn!("aggregate_all called (deprecated)");
-        let mut result = AggregatedMemory::default();
-
-        // Read system memory
-        let system_entries = self.read(&MemorySource::System)?;
-        result.entries.extend(system_entries.clone());
-
-        // Read agent memories
-        let agents_path = self.base_path.join("agents");
-        if agents_path.exists() {
-            for entry in fs::read_dir(&agents_path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if let Some(agent_id) = path.file_stem().and_then(|s| s.to_str()) {
-                        let source = MemorySource::Agent {
-                            id: agent_id.to_string(),
-                            name: agent_id.to_string(),
-                        };
-                        if let Ok(entries) = self.read(&source) {
-                            result.entries.extend(entries);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Read chat memories
-        let chat_path = self.base_path.join("chat");
-        if chat_path.exists() {
-            for entry in fs::read_dir(&chat_path)? {
-                let entry = entry?;
-                let path = entry.path();
-                if path.extension().map(|e| e == "md").unwrap_or(false) {
-                    if let Some(session_id) = path.file_stem().and_then(|s| s.to_str()) {
-                        let source = MemorySource::Chat {
-                            session_id: session_id.to_string(),
-                        };
-                        if let Ok(entries) = self.read(&source) {
-                            result.entries.extend(entries);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Calculate stats
-        result.total = result.entries.len();
-        for entry in &result.entries {
-            *result
-                .by_category
-                .entry(entry.category.to_string().to_lowercase())
-                .or_default() += 1;
-            *result
-                .by_source
-                .entry(entry.source.display_name())
-                .or_default() += 1;
-        }
-
-        Ok(result)
-    }
-
-    /// Search memory entries (simple text matching, DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    #[allow(deprecated)]
-    pub fn search(&self, query: &str) -> Result<Vec<MemoryEntry>> {
-        warn!("search called (deprecated)");
-        let all = self.aggregate_all()?;
-        let query_lower = query.to_lowercase();
-
-        let mut matches: Vec<MemoryEntry> = all
-            .entries
-            .into_iter()
-            .filter(|e| e.content.to_lowercase().contains(&query_lower))
-            .collect();
-
-        // Sort by importance (descending)
-        matches.sort_by_key(|m| std::cmp::Reverse(m.importance));
-
-        Ok(matches)
-    }
-
-    /// Prune memory to max entries, keeping highest importance (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    #[allow(deprecated)]
-    pub fn prune(&self, source: &MemorySource, max_items: usize) -> Result<usize> {
-        warn!(source = %source.display_name(), "prune called (deprecated)");
-        let mut entries = self.read(source)?;
-
-        if entries.len() <= max_items {
-            return Ok(0);
-        }
-
-        // Sort by importance (descending)
-        entries.sort_by_key(|e| std::cmp::Reverse(e.importance));
-
-        let removed = entries.len() - max_items;
-        entries.truncate(max_items);
-
-        // Rewrite file
-        self.write(source, &entries)?;
-
-        info!(
-            source = %source.display_name(),
-            removed = removed,
-            remaining = entries.len(),
-            "Pruned memory entries (deprecated)"
-        );
-
-        Ok(removed)
-    }
-
-    /// Clear all memory for a source (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    pub fn clear(&self, source: &MemorySource) -> Result<()> {
-        warn!(source = %source.display_name(), "clear called (deprecated)");
-        let file_path = source.file_path(&self.base_path);
-
-        if file_path.exists() {
-            // Write empty file with headers
-            let content = self.create_empty_markdown(source);
-            atomic_write::write(&file_path, content)?;
-        }
-
-        // Invalidate cache
-        {
-            let mut cache = self.cache.write();
-            cache.remove(&self.cache_key(source));
-        }
-
-        Ok(())
-    }
-
-    /// Export all memory as a single markdown string (DEPRECATED)
-    #[deprecated(note = "Legacy API - not recommended for new code")]
-    #[allow(deprecated)]
-    pub fn export_markdown(&self) -> Result<String> {
-        warn!("export_markdown called (deprecated)");
-        let all = self.aggregate_all()?;
-
-        let mut output = String::new();
-        output.push_str("# NeoMind Memory Export\n\n");
-        output.push_str(&format!(
-            "Generated: {}\n\n",
-            Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
-        ));
-        output.push_str(&format!("Total entries: {}\n\n", all.total));
-
-        // Group by category
-        for category in MemoryCategory::all() {
-            let cat_entries: Vec<_> = all
-                .entries
-                .iter()
-                .filter(|e| e.category == *category)
-                .collect();
-
-            if !cat_entries.is_empty() {
-                output.push_str(&format!("## {}\n\n", category.section_name()));
-                for entry in cat_entries {
-                    output.push_str(&format!(
-                        "- **{}**: {} `[importance: {}]`\n",
-                        entry.source.display_name(),
-                        entry.content,
-                        entry.importance
-                    ));
-                }
-                output.push('\n');
-            }
-        }
-
-        Ok(output)
     }
 
     // ========================================================================
@@ -2102,22 +1574,6 @@ impl MarkdownMemoryStore {
 
         atomic_write::write(&path, content)?;
 
-        // Invalidate cache
-        let source = match source_type {
-            "agent" => MemorySource::Agent {
-                id: id.to_string(),
-                name: id.to_string(),
-            },
-            "chat" => MemorySource::Chat {
-                session_id: id.to_string(),
-            },
-            _ => MemorySource::System,
-        };
-        {
-            let mut cache = self.cache.write();
-            cache.remove(&self.cache_key(&source));
-        }
-
         Ok(())
     }
 
@@ -2143,80 +1599,7 @@ impl MarkdownMemoryStore {
 
         fs::remove_file(&path)?;
 
-        // Invalidate cache
-        let source = match source_type {
-            "agent" => MemorySource::Agent {
-                id: id.to_string(),
-                name: id.to_string(),
-            },
-            "chat" => MemorySource::Chat {
-                session_id: id.to_string(),
-            },
-            _ => MemorySource::System,
-        };
-        {
-            let mut cache = self.cache.write();
-            cache.remove(&self.cache_key(&source));
-        }
-
         Ok(())
-    }
-
-    // ========================================================================
-    // Legacy Helper methods
-    // ========================================================================
-
-    fn cache_key(&self, source: &MemorySource) -> String {
-        match source {
-            MemorySource::Agent { id, .. } => format!("agent:{}", id),
-            MemorySource::Chat { session_id } => format!("chat:{}", session_id),
-            MemorySource::System => "system".to_string(),
-        }
-    }
-
-    fn create_empty_markdown(&self, source: &MemorySource) -> String {
-        match source {
-            MemorySource::Agent { name, .. } => format!(
-                "# {} Memory\n\n## User Profile\n\n## Domain Knowledge\n\n## Task Patterns\n\n## System Evolution\n",
-                name
-            ),
-            MemorySource::Chat { session_id } => format!(
-                "# Chat {} Memory\n\n## User Profile\n\n## Domain Knowledge\n\n## Task Patterns\n\n## System Evolution\n",
-                session_id
-            ),
-            MemorySource::System => {
-                "# System Memory\n\n## User Profile\n\n## Domain Knowledge\n\n## Task Patterns\n\n## System Evolution\n"
-                    .to_string()
-            }
-        }
-    }
-
-    fn parse_markdown(&self, content: &str, source: &MemorySource) -> Vec<MemoryEntry> {
-        let mut entries = Vec::new();
-        let mut current_category: Option<MemoryCategory> = None;
-
-        for line in content.lines() {
-            let line = line.trim();
-
-            // Check for section headers
-            if let Some(section) = line.strip_prefix("## ") {
-                let section = section.trim();
-                current_category = MemoryCategory::parse_category(section);
-                continue;
-            }
-
-            // Parse list items
-            if line.starts_with('-') {
-                if let Some(category) = current_category {
-                    if let Some(entry) = MemoryEntry::from_markdown(line, category, source.clone())
-                    {
-                        entries.push(entry);
-                    }
-                }
-            }
-        }
-
-        entries
     }
 }
 
@@ -3116,41 +2499,11 @@ mod tests_new_layout {
 #[cfg(test)]
 #[allow(deprecated)]
 mod tests {
-    // These tests intentionally exercise the legacy MarkdownMemoryStore API
-    // (append/read/write_category/aggregate_all/prune/list_files/
-    // read_raw_markdown/write_raw_markdown/delete_file/export_all) to verify
-    // backwards compatibility. The new API (write_file/stats) is covered by
-    // tests_new_layout above.
+    // These tests intentionally exercise the surviving legacy MarkdownMemoryStore API
+    // (write_category/list_files/read_raw_markdown/write_raw_markdown/delete_file/export_all)
+    // backing OpenAPI routes. The new API (write_file/stats) is covered by tests_new_layout above.
     use super::*;
     use tempfile::TempDir;
-
-    #[test]
-    fn test_memory_entry_creation() {
-        let entry = MemoryEntry::new(
-            "User prefers dark mode",
-            MemoryCategory::UserProfile,
-            MemorySource::System,
-        )
-        .with_importance(80);
-
-        assert_eq!(entry.content, "User prefers dark mode");
-        assert_eq!(entry.category, MemoryCategory::UserProfile);
-        assert_eq!(entry.importance, 80);
-    }
-
-    #[test]
-    fn test_memory_entry_markdown() {
-        let entry = MemoryEntry::new(
-            "Test content",
-            MemoryCategory::TaskPatterns,
-            MemorySource::System,
-        )
-        .with_importance(75);
-
-        let md = entry.to_markdown();
-        assert!(md.contains("Test content"));
-        assert!(md.contains("75"));
-    }
 
     #[test]
     fn test_memory_category_parsing() {
@@ -3194,95 +2547,6 @@ mod tests {
         assert_eq!(MemoryCategory::SystemEvolution.max_entries(), 30);
 
         assert_eq!(MemoryCategory::all().len(), 4);
-    }
-
-    #[test]
-    fn test_memory_store_basic() {
-        let temp_dir = TempDir::new().unwrap();
-        let store = MarkdownMemoryStore::new(temp_dir.path());
-        store.init().unwrap();
-
-        let entry = MemoryEntry::new(
-            "Test pattern",
-            MemoryCategory::TaskPatterns,
-            MemorySource::System,
-        );
-
-        store.append(&MemorySource::System, &entry).unwrap();
-
-        let entries = store.read(&MemorySource::System).unwrap();
-        assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].content, "Test pattern");
-    }
-
-    #[test]
-    fn test_memory_store_aggregation() {
-        let temp_dir = TempDir::new().unwrap();
-        let store = MarkdownMemoryStore::new(temp_dir.path());
-        store.init().unwrap();
-
-        // Add system memory
-        store
-            .append(
-                &MemorySource::System,
-                &MemoryEntry::new(
-                    "Global fact",
-                    MemoryCategory::DomainKnowledge,
-                    MemorySource::System,
-                ),
-            )
-            .unwrap();
-
-        // Add agent memory
-        let agent_source = MemorySource::Agent {
-            id: "agent_1".to_string(),
-            name: "TestAgent".to_string(),
-        };
-        store
-            .append(
-                &agent_source,
-                &MemoryEntry::new(
-                    "Agent pattern",
-                    MemoryCategory::TaskPatterns,
-                    agent_source.clone(),
-                ),
-            )
-            .unwrap();
-
-        // Aggregate
-        let all = store.aggregate_all().unwrap();
-        assert_eq!(all.total, 2);
-        assert_eq!(all.by_source.len(), 2);
-    }
-
-    #[test]
-    fn test_memory_pruning() {
-        let temp_dir = TempDir::new().unwrap();
-        let store = MarkdownMemoryStore::new(temp_dir.path());
-        store.init().unwrap();
-
-        let source = MemorySource::System;
-
-        // Add more entries than max
-        for i in 0..20 {
-            let entry = MemoryEntry::new(
-                format!("Entry {}", i),
-                MemoryCategory::TaskPatterns,
-                source.clone(),
-            )
-            .with_importance(50 + i); // Higher importance for higher numbers
-            store.append(&source, &entry).unwrap();
-        }
-
-        // Prune to 10 entries
-        let removed = store.prune(&source, 10).unwrap();
-        assert_eq!(removed, 10);
-
-        // Verify only high-importance entries remain
-        let entries = store.read(&source).unwrap();
-        assert_eq!(entries.len(), 10);
-        // All remaining entries should have importance >= 60
-        assert!(entries.iter().all(|e| e.importance >= 60));
     }
 
     #[test]

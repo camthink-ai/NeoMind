@@ -47,6 +47,12 @@ export function useExtensionSource(
   // Event processing refs
   const processedExtEventsRef = useRef<Set<string>>(new Set())
   const lastProcessedExtEventIdRef = useRef<string | null>(null)
+  const extensionSourcesRef = useRef(extensionSources)
+  extensionSourcesRef.current = extensionSources
+  const relevantExtensionIdsRef = useRef(relevantExtensionIds)
+  relevantExtensionIdsRef.current = relevantExtensionIds
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   // ============================================================================
   // Extension WebSocket (must be before fetch effect so extWsConnected is available)
@@ -76,7 +82,10 @@ export function useExtensionSource(
   // ============================================================================
 
   useEffect(() => {
-    if (extensionSources.length === 0 || !enabled) {
+    const currentSources = extensionSourcesRef.current
+    const currentState = stateRef.current
+
+    if (currentSources.length === 0 || !enabled) {
       if (extensionIntervalRef.current) { clearInterval(extensionIntervalRef.current); extensionIntervalRef.current = null }
       return
     }
@@ -92,16 +101,16 @@ export function useExtensionSource(
 
     const fetchExtensionData = async () => {
       if (!extInitialDoneRef.current) {
-        if (state.sourceAdapters) state.sourceAdapters.startLoading()
-        else state.setLoading(true)
+        if (currentState.sourceAdapters) currentState.sourceAdapters.startLoading()
+        else currentState.setLoading(true)
       }
-      state.setError(null)
+      currentState.setError(null)
 
       try {
-        const { transform: transformFn } = state.optionsRef.current
+        const { transform: transformFn } = currentState.optionsRef.current
         const api = (await import('@/lib/api')).api
         const results = await Promise.all(
-          extensionSources.map(async (ds) => {
+          currentSources.map(async (ds) => {
             const extensionId = getUnifiedId(ds)
             const metric = getUnifiedField(ds) ?? ''
             if (!extensionId || !metric) return { data: null }
@@ -223,7 +232,7 @@ export function useExtensionSource(
         // Cache successful results — reuse effectiveTimeWindow computed during fetch
         // instead of calling getEffectiveTimeWindow again per data source
         const cacheTimeBucket = Math.floor(Date.now() / 60000)
-        extensionSources.forEach((ds, i) => {
+        currentSources.forEach((ds, i) => {
           const extId = getUnifiedId(ds)
           const metric = getUnifiedField(ds) ?? ''
           if (extId && metric && results[i]?.success) {
@@ -240,7 +249,7 @@ export function useExtensionSource(
         const extLatestCandidates = results
           .map(r => (r as { latestTimestamp?: number | null }).latestTimestamp)
           .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
-        state.setLatestTimestamp?.(extLatestCandidates.length > 0 ? Math.max(...extLatestCandidates) : null)
+        currentState.setLatestTimestamp?.(extLatestCandidates.length > 0 ? Math.max(...extLatestCandidates) : null)
 
         // NOTE: Do NOT wrap scalar values into [{ timestamp: now, value }] before
         // the merge — using `now` as timestamp makes the merge think fetched data
@@ -252,7 +261,7 @@ export function useExtensionSource(
 
         const isScalar = finalData !== null && finalData !== undefined && !Array.isArray(finalData)
 
-        state.setData((prevData: unknown) => {
+        currentState.setData((prevData: unknown) => {
           // No previous data — wrap scalar if needed, or use fetched data directly
           if (prevData == null) {
             if (isScalar) {
@@ -332,15 +341,15 @@ export function useExtensionSource(
 
           return transformFn ? transformFn(deduped) : deduped
         })
-        state.setLastUpdate(Date.now())
+        currentState.setLastUpdate(Date.now())
         extInitialDoneRef.current = true
       } catch (err) {
         logError(err, { operation: 'Fetch extension data' })
-        state.setError(err instanceof Error ? err.message : 'Failed to fetch extension data')
+        currentState.setError(err instanceof Error ? err.message : 'Failed to fetch extension data')
         extInitialDoneRef.current = true
       } finally {
-        if (state.sourceAdapters) state.sourceAdapters.finishLoading()
-        else state.setLoading(false)
+        if (currentState.sourceAdapters) currentState.sourceAdapters.finishLoading()
+        else currentState.setLoading(false)
       }
     }
 
@@ -349,7 +358,7 @@ export function useExtensionSource(
 
     // Only start polling when WS is disconnected (fallback mode)
     if (!extWsConnected) {
-      const refreshIntervals = extensionSources.map((ds) => ds.refresh).filter(Boolean) as number[]
+      const refreshIntervals = currentSources.map((ds) => ds.refresh).filter(Boolean) as number[]
       const minRefresh = refreshIntervals.length > 0 ? refreshIntervals.reduce((a, b) => Math.min(a, b), Infinity) : 30 // Default 30s fallback
       extensionIntervalRef.current = setInterval(fetchExtensionData, minRefresh * 1000)
     }
@@ -361,6 +370,9 @@ export function useExtensionSource(
   // Extension WebSocket event processing
   // ============================================================================
 
+  const extensionEventsRef = useRef(extensionEvents)
+  extensionEventsRef.current = extensionEvents
+
   const extensionEventsKey = useMemo(() => {
     if (extensionEvents.length === 0) return 'empty'
     const lastEvent = extensionEvents[extensionEvents.length - 1]
@@ -368,26 +380,31 @@ export function useExtensionSource(
   }, [extensionEvents])
 
   useEffect(() => {
-    if (extensionSources.length === 0 || !enabled || extensionEvents.length === 0) return
+    const currentSources = extensionSourcesRef.current
+    const currentEvents = extensionEventsRef.current
+    const currentRelevantIds = relevantExtensionIdsRef.current
+    const currentState = stateRef.current
+
+    if (currentSources.length === 0 || !enabled || currentEvents.length === 0) return
 
     let extStartIndex = 0
     const lastProcessedExtId = lastProcessedExtEventIdRef.current
     if (lastProcessedExtId) {
       // Backward scan — cache-friendly, stops at first match
       let found = -1
-      for (let i = extensionEvents.length - 1; i >= 0; i--) {
-        if (extensionEvents[i].id === lastProcessedExtId) { found = i; break }
+      for (let i = currentEvents.length - 1; i >= 0; i--) {
+        if (currentEvents[i].id === lastProcessedExtId) { found = i; break }
       }
       if (found !== -1) extStartIndex = found + 1
       else { extStartIndex = 0; const entries = Array.from(processedExtEventsRef.current); processedExtEventsRef.current = new Set(entries.slice(-50)) }
     }
-    if (extStartIndex > extensionEvents.length) { extStartIndex = 0; processedExtEventsRef.current.clear() }
+    if (extStartIndex > currentEvents.length) { extStartIndex = 0; processedExtEventsRef.current.clear() }
 
-    const newEvents = extensionEvents.slice(extStartIndex)
+    const newEvents = currentEvents.slice(extStartIndex)
     if (newEvents.length === 0) return
 
     // Use extensionSources directly instead of filtering dataSourcesRef each time
-    const extDataSources = extensionSources
+    const extDataSources = currentSources
     if (extDataSources.length === 0) return
 
     // Build extensionId → DataSource[] map for O(1) lookup per event
@@ -403,8 +420,11 @@ export function useExtensionSource(
     let lastProcessedExtIdInBatch: string | null = null
 
     for (const latestEvent of newEvents) {
-      const eventData = (latestEvent as any).data || latestEvent
-      const eventType = (latestEvent as any).type
+      const rawData = latestEvent.data ?? latestEvent
+      const eventData = (
+        rawData && typeof rawData === 'object' ? rawData : {}
+      ) as { extension_id?: string; output_name?: string; value?: unknown; timestamp?: number }
+      const eventType = latestEvent.type
 
       if (eventType !== 'ExtensionOutput') continue
 
@@ -436,7 +456,7 @@ export function useExtensionSource(
         processedExtEventsRef.current = new Set(entries.slice(-50))
       }
 
-      if (!relevantExtensionIds.has(eventExtensionId)) continue
+      if (!currentRelevantIds.has(eventExtensionId)) continue
 
       const normalizedOutput = normalizeOutputName(eventOutputName)
 
@@ -453,12 +473,12 @@ export function useExtensionSource(
         : []
 
       if (matchingSources.length > 0) {
-        const { transform: transformFn, preserveMultiple: pm } = state.optionsRef.current
+        const { transform: transformFn, preserveMultiple: pm } = currentState.optionsRef.current
         const eventValue = eventData.value
         const now = Math.floor(Date.now() / 1000)
         const newPoint = { timestamp: now, time: now, value: eventValue }
         // Use setData(prev => ...) to avoid stale dataRef race condition
-        state.setData((prevData: unknown) => {
+        currentState.setData((prevData: unknown) => {
           const currentData = prevData as unknown
           let newData: unknown
 
@@ -479,7 +499,7 @@ export function useExtensionSource(
             })
             newData = nested
           } else if (Array.isArray(currentData)) {
-            const maxLimit = (matchingSources[0] as any)?.limit ?? 100
+            const maxLimit = matchingSources[0]?.limit ?? 100
             // Append new point (chronological order: oldest→newest, left→right)
             if (currentData.length >= maxLimit) newData = [...currentData.slice(currentData.length - maxLimit + 1), newPoint]
             else newData = [...currentData, newPoint]
@@ -500,7 +520,7 @@ export function useExtensionSource(
           }
         })
 
-        state.setLastUpdate(Date.now())
+        currentState.setLastUpdate(Date.now())
       }
     }
 

@@ -34,9 +34,10 @@ export function RuleDetailDialog({
   const [explainStatus, setExplainStatus] = useState<ExplainLoadStatus>('idle')
   const [history, setHistory] = useState<RuleExecutionResult[]>([])
   const [fetchNonce, setFetchNonce] = useState(0)
+  const ruleId = rule?.id
 
   useEffect(() => {
-    if (!open || !rule) {
+    if (!open || !ruleId) {
       setExplain(null)
       setExplainStatus('idle')
       setHistory([])
@@ -45,7 +46,7 @@ export function RuleDetailDialog({
     let cancelled = false
     setExplainStatus('loading')
     api
-      .getRuleExplain(rule.id, { skipErrorToast: true })
+      .getRuleExplain(ruleId, { skipErrorToast: true })
       .then((res) => {
         if (cancelled) return
         setExplain(res)
@@ -57,7 +58,7 @@ export function RuleDetailDialog({
         setExplainStatus('error')
       })
     api
-      .getRuleHistory(rule.id, { skipErrorToast: true })
+      .getRuleHistory(ruleId, { skipErrorToast: true })
       .then((res) => {
         if (cancelled) return
         setHistory(res?.executions ?? [])
@@ -69,7 +70,7 @@ export function RuleDetailDialog({
     return () => {
       cancelled = true
     }
-  }, [open, rule?.id, fetchNonce])
+  }, [open, ruleId, fetchNonce])
 
   if (!rule) return null
 

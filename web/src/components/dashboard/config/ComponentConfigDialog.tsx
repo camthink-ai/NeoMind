@@ -7,7 +7,7 @@
  * - Mobile: Full-screen with scrollable accordions mirroring the same standard structure
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { cn } from '@/lib/utils'
 import { useMemo, useState, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
@@ -142,7 +142,7 @@ export function ComponentConfigDialog({
   const styleSections = configSchema?.styleSections ?? []
   const displaySections = configSchema?.displaySections ?? []
   const advancedSections = configSchema?.advancedSections ?? []
-  const allSections = configSchema?.sections ?? []
+  const allSections = useMemo(() => configSchema?.sections ?? [], [configSchema?.sections])
   const legacyOtherSections = useMemo(
     () => allSections.filter((s) => s.type !== 'data-source'),
     [allSections]
@@ -205,7 +205,10 @@ export function ComponentConfigDialog({
   const maxSources = dataSourceProps?.maxSources
 
   // Check data source status
-  const normalizedSources = previewDataSource ? normalizeDataSource(previewDataSource) : []
+  const normalizedSources = useMemo(
+    () => (previewDataSource ? normalizeDataSource(previewDataSource) : []),
+    [previewDataSource]
+  )
   const hasConfiguredDataSource = normalizedSources.length > 0
   const hasDeviceInfoOnly = useMemo(() => {
     return normalizedSources.length > 0 && normalizedSources.every((ds: DataSource) => ds.type === 'device-info')

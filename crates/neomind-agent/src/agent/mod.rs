@@ -19,13 +19,11 @@
 //! └─────────────────────────────────────────────────────┘
 //! ```
 
-pub mod conversation_context;
 pub mod fallback;
 pub mod history_select;
 pub mod prompt_capture;
 pub mod semantic_mapper;
 pub mod session_album;
-pub mod smart_followup;
 pub mod staged;
 pub mod streaming;
 pub mod task_continuity;
@@ -35,10 +33,10 @@ pub use neomind_llm_loop::tool_parser;
 pub mod tool_profile;
 pub mod types;
 
+#[cfg(test)]
 use std::collections::HashMap;
 use std::pin::Pin;
 use std::sync::Arc;
-use tokio::sync::Semaphore;
 
 use futures::Stream;
 use tokio::sync::RwLock;
@@ -55,15 +53,11 @@ use neomind_core::{config::agent_env_vars, llm::backend::LlmRuntime};
 pub type SharedToolRegistry = Arc<crate::toolkit::ToolRegistry>;
 pub type SharedLlmInterface = Arc<LlmInterface>;
 pub type SharedSessionState = Arc<RwLock<SessionState>>;
-pub type SharedSmartConversation =
-    Arc<tokio::sync::RwLock<crate::smart_conversation::SmartConversationManager>>;
 pub type SharedSemanticMapper = Arc<semantic_mapper::SemanticToolMapper>;
 pub type EventStream = Pin<Box<dyn Stream<Item = AgentEvent> + Send>>;
 pub type MessageStream = Pin<Box<dyn Stream<Item = (String, bool)> + Send>>;
 
-pub use conversation_context::ConversationContext;
 pub use fallback::{default_fallback_rules, process_fallback, FallbackRule};
-pub use smart_followup::SmartFollowUpManager;
 pub use streaming::{
     process_multimodal_stream_events_with_safeguards, process_stream_events_with_safeguards,
     StreamSafeguards,
@@ -73,11 +67,13 @@ pub use types::{
     AgentMessageImage, AgentResponse, LlmBackend, SessionState, ToolCall,
 };
 
+#[cfg(test)]
 struct ToolResultCache {
     entries: HashMap<(String, String), (String, std::time::Instant)>,
     default_ttl_seconds: u64,
 }
 
+#[cfg(test)]
 impl ToolResultCache {
     fn new() -> Self {
         Self {
@@ -154,6 +150,7 @@ impl ToolResultCache {
 /// modify persisted state. After these operations, any cached read results
 /// for the same tool are stale and must be evicted so subsequent reads
 /// reflect the updated state.
+#[cfg(test)]
 fn is_write_action(arguments: &serde_json::Value) -> bool {
     let action = match arguments.get("action").and_then(|v| v.as_str()) {
         Some(a) => a,
@@ -174,15 +171,6 @@ fn is_write_action(arguments: &serde_json::Value) -> bool {
 }
 
 /// AI Agent that orchestrates components.
-/// Shared conversation state — merged from 3 independent locks into one.
-/// This reduces lock contention: conversation_context, smart_followup, and
-/// last_injected_context_hash are always used together.
-struct AgentSharedState {
-    conversation_context: ConversationContext,
-    smart_followup: SmartFollowUpManager,
-    last_injected_context_hash: u64,
-}
-
 pub struct Agent {
     /// Configuration
     config: AgentConfig,
@@ -199,19 +187,13 @@ pub struct Agent {
     fallback_rules: Vec<FallbackRule>,
     /// Process lock to prevent concurrent requests on the same session
     process_lock: Arc<tokio::sync::Mutex<()>>,
-    /// Smart conversation manager - intercepts input for追问/确认
-    smart_conversation:
-        Arc<tokio::sync::RwLock<crate::smart_conversation::SmartConversationManager>>,
     /// Semantic mapper - converts natural language to technical IDs
     semantic_mapper: Arc<semantic_mapper::SemanticToolMapper>,
     /// Resident system capability index (CLI tree + data conventions + device-type snapshot).
     capability_index: Arc<crate::prompts::CapabilityIndex>,
-    /// Shared conversation state (merged: context + followup + hash)
-    shared_state: Arc<tokio::sync::RwLock<AgentSharedState>>,
-    /// Tool result cache - caches recent tool executions to avoid redundant calls
+    /// Tool result cache - caches recent tool executions to avoid redundant calls (test-only execute_tool)
+    #[cfg(test)]
     tool_result_cache: Arc<tokio::sync::RwLock<ToolResultCache>>,
-    /// Semaphore limiting parallel tool executions within a single agent step
-    tool_concurrency_limit: Arc<Semaphore>,
 }
 
 impl Agent {
@@ -260,24 +242,10 @@ impl Agent {
             ))),
             fallback_rules: default_fallback_rules(),
             process_lock: Arc::new(tokio::sync::Mutex::new(())),
-            smart_conversation: Arc::new(tokio::sync::RwLock::new(
-                crate::smart_conversation::SmartConversationManager::new(),
-            )),
             semantic_mapper,
             capability_index,
-            shared_state: Arc::new(tokio::sync::RwLock::new(AgentSharedState {
-                conversation_context: ConversationContext::new(),
-                smart_followup: SmartFollowUpManager::new(),
-                last_injected_context_hash: 0,
-            })),
+            #[cfg(test)]
             tool_result_cache: Arc::new(tokio::sync::RwLock::new(ToolResultCache::new())),
-            tool_concurrency_limit: Arc::new(Semaphore::new(
-                std::env::var("NEOMIND_TOOL_CONCURRENCY")
-                    .ok()
-                    .and_then(|v| v.trim().parse::<usize>().ok())
-                    .filter(|&n| n >= 1)
-                    .unwrap_or(5),
-            )),
         }
     }
 }
@@ -1208,8 +1176,8 @@ impl Drop for Agent {
 
 // Domain submodules — impl Agent blocks live across these files.
 mod context;
-mod execution;
 mod process;
+#[cfg(test)]
 mod tools;
 pub use context::*;
 

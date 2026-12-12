@@ -5,12 +5,12 @@
  * These states replace the entire card container.
  */
 
-import { useLayoutEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@/lib/utils'
 import { RefreshCw } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { dashboardComponentSize, dashboardCardBase, type DashboardComponentSize } from '@/design-system/tokens/size'
+import { useCompactCard } from './useCompactCard'
 
 export interface StateProps {
   size?: DashboardComponentSize
@@ -23,30 +23,6 @@ const ICON_SIZE: Record<DashboardComponentSize, string> = {
   sm: 'h-8 w-8',
   md: 'h-12 w-12',
   lg: 'h-16 w-16',
-}
-
-/** Below this card height the stacked icon + two-line states cram. */
-const COMPACT_THRESHOLD_PX = 132
-
-/**
- * Dashboard grid cells vary per widget — the same state must collapse to a
- * single quiet line on short cards instead of cramming icon + two lines.
- * Exported for hand-rolled card states outside this module (e.g. the
- * registry's unknown-component / error fallbacks).
- */
-export function useCompactCard<T extends HTMLElement>() {
-  const ref = useRef<T>(null)
-  const [compact, setCompact] = useState(false)
-  useLayoutEffect(() => {
-    const el = ref.current
-    if (!el) return
-    const ro = new ResizeObserver(([entry]) => {
-      setCompact(entry.contentRect.height < COMPACT_THRESHOLD_PX)
-    })
-    ro.observe(el)
-    return () => ro.disconnect()
-  }, [])
-  return { ref, compact }
 }
 
 /**
@@ -311,12 +287,4 @@ export function StateContainer({
   }
 
   return <>{children}</>
-}
-
-// Re-export all states
-export const DefaultStates = {
-  Loading: LoadingState,
-  Empty: EmptyState,
-  Error: ErrorState,
-  Container: StateContainer,
 }

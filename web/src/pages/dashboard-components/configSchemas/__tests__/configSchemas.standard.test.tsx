@@ -1,3 +1,4 @@
+import type React from 'react'
 import { describe, it, expect, beforeAll, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
 import { generateConfigSchema } from '../index'
@@ -194,7 +195,7 @@ describe('Standardized Component Config Schemas & Dialog', () => {
       expect(tabLabels, `${type} should not split Style/Display into separate tabs`).not.toContain('componentConfig.style')
       expect(tabLabels, `${type} should not split Style/Display into separate tabs`).not.toContain('componentConfig.display')
 
-      if (DATA_BOUND_TYPES.includes(type as any)) {
+      if ((DATA_BOUND_TYPES as readonly string[]).includes(type)) {
         expect(tabLabels, `${type} should expose Data Source tab`).toContain('componentConfig.dataSource')
       }
 
@@ -323,7 +324,7 @@ describe('Standardized Component Config Schemas & Dialog', () => {
       listView.unmount()
     }
 
-    let currentState: Record<string, any> = {
+    let currentState: Record<string, unknown> = {
       deviceId: 'dev-1',
       dataSource: { type: 'device', id: 'dev-1', sourceId: 'dev-1' },
       selectedMetrics: ['temp', 'humidity'],
@@ -331,13 +332,13 @@ describe('Standardized Component Config Schemas & Dialog', () => {
     }
     const ctx = {
       ...makeCtx(),
-      setComponentConfig: (updater: any) => {
+      setComponentConfig: (updater: React.SetStateAction<Record<string, unknown>>) => {
         currentState = typeof updater === 'function' ? updater(currentState) : updater
       },
     } as SchemaContext
 
     const deviceSchema = generateConfigSchema('device-card', currentState, ctx)
-    const dsSection = deviceSchema?.dataSourceSections?.[0] as { props?: { onChange?: (ds: any) => void } } | undefined
+    const dsSection = deviceSchema?.dataSourceSections?.[0] as { props?: { onChange?: (ds: unknown) => void } } | undefined
     expect(typeof dsSection?.props?.onChange).toBe('function')
 
     // Calling onChange with the SAME device preserves selectedMetrics & quickCommands

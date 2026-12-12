@@ -669,6 +669,8 @@ impl WriteBuffer {
 /// Time series storage using redb.
 pub struct TimeSeriesStore {
     db: Arc<parking_lot::RwLock<Database>>,
+    /// Optional weekly shard manager (enabled for file-backed stores, None for `:memory:`).
+    shards: Option<Arc<shards::ShardManager>>,
     /// Metrics info: (source_id:metric) -> MetricInfo - using DashMap for concurrent access
     metrics_info: DashMap<String, MetricInfo>,
     /// Latest value cache: (source_id, metric) -> CacheEntry - using moka for LRU eviction
@@ -756,18 +758,24 @@ impl TimeSeriesStore {
 
         // Create new store and save to singleton
         let path_ref = path.as_ref();
+        let is_new = !path_ref.exists();
         // redb defaults to a 1 GiB per-DB cache; telemetry.redb is the only
         // store large enough to fill it (~920 MB anonymous heap on prod).
         // Cap via NEOMIND_TELEMETRY_CACHE_MB (default 256 MiB). The OS page
         // cache still backs reads, so read perf is largely preserved.
         let mut builder = Database::builder();
         builder.set_cache_size(telemetry_cache_size_bytes());
-        let db = if path_ref.exists() {
-            builder.open(path_ref)?
-        } else {
+        let db = if is_new {
             builder.create(path_ref)?
+        } else {
+            builder.open(path_ref)?
         };
-        Self::from_db(db, path_str, config)
+        let shard_mgr = if path_str != ":memory:" && !path_str.is_empty() {
+            Some(Arc::new(shards::ShardManager::open_existing(path_ref)?))
+        } else {
+            None
+        };
+        Self::from_db(db, path_str, config, is_new, shard_mgr)
     }
 
     /// An in-memory time series store.
@@ -781,20 +789,32 @@ impl TimeSeriesStore {
         let db = builder
             .create_with_backend(redb::backends::InMemoryBackend::new())
             .map_err(|e| Error::Storage(e.to_string()))?;
-        Self::from_db(db, ":memory:".to_string(), TimeSeriesConfig::default())
+        Self::from_db(
+            db,
+            ":memory:".to_string(),
+            TimeSeriesConfig::default(),
+            true,
+            None,
+        )
     }
 
     fn from_db(
         db: Database,
         path_str: String,
         config: TimeSeriesConfig,
+        is_new: bool,
+        shards: Option<Arc<shards::ShardManager>>,
     ) -> Result<Arc<Self>, Error> {
         // Rollback guard: refuse databases stamped by a newer build (see schema.rs).
         crate::schema::check_or_stamp(&db)
             .map_err(|e| Error::Storage(format!("schema version: {e}")))?;
+        if is_new {
+            mark_catalog_ready_new_db(&db)?;
+        }
 
         let store = Arc::new(TimeSeriesStore {
             db: Arc::new(parking_lot::RwLock::new(db)),
+            shards,
             metrics_info: DashMap::with_capacity(64), // Pre-allocate for typical metrics
             // BYTE-weighted, not entry-counted: a count cap of N entries
             // held up to N IMAGE values (multi-MB base64 each) — potential
@@ -836,85 +856,30 @@ impl TimeSeriesStore {
     }
 }
 impl TimeSeriesStore {
-    /// One-time migration: rewrite bare device_id keys to "device:" prefix format.
-    ///
-    /// Before this migration, device telemetry was stored with bare device IDs
-    /// (e.g., "sensor1") while extensions used prefixed format (e.g., "extension:weather").
-    /// After migration, all keys use the unified DataSourceId source_part() format.
-    ///
-    /// Returns the number of migrated keys.
-    pub fn migrate_device_prefix(&self) -> Result<u64, Error> {
-        let db_guard = self.db.read();
-        let write_txn = db_guard.begin_write()?;
-        let migrated;
-
-        {
-            let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-
-            // (new key, value, old source id) — the old key is carried rather
-            // than derived from the new one, because a repair entry does not
-            // add a prefix that can simply be stripped back off.
-            let mut to_migrate: Vec<((String, String, i64), Vec<u8>, String)> = Vec::new();
-
-            for result in table.iter()? {
-                let (key, value) = result?;
-                let (source_id, metric, ts) = key.value();
-                let sid = source_id;
-
-                if sid.contains(':') {
-                    // A source id that carries a prefix is already in its final
-                    // form — EXCEPT the ones an earlier version of this
-                    // migration mangled. It decided "bare" by absence from a
-                    // hard-coded list of known prefixes, so `ai:{agent}` — the
-                    // source every published AI field is read back from — was
-                    // treated as bare and became `device:ai:{agent}` on the
-                    // next restart, taking the field's history with it. Put
-                    // those back.
-                    if let Some(agent_source) = sid.strip_prefix("device:ai:") {
-                        to_migrate.push((
-                            (format!("ai:{agent_source}"), metric.to_string(), ts),
-                            value.value().to_vec(),
-                            sid.to_string(),
-                        ));
-                    }
-                    continue;
-                }
-
-                to_migrate.push((
-                    (format!("device:{sid}"), metric.to_string(), ts),
-                    value.value().to_vec(),
-                    sid.to_string(),
-                ));
+    /// All DB handles covering `[start, end]`, ordered `[legacy self.db, overlapping shards oldest..newest]`.
+    pub(super) fn dbs_for_range(
+        &self,
+        start: i64,
+        end: i64,
+    ) -> Vec<Arc<parking_lot::RwLock<Database>>> {
+        let mut dbs = vec![Arc::clone(&self.db)];
+        if let Some(ref sm) = self.shards {
+            for (_wk, shard_db) in sm.shards_overlapping(start, end) {
+                dbs.push(shard_db);
             }
-
-            // Write new keys and delete old ones
-            for (new_key, value, _) in &to_migrate {
-                table.insert(
-                    (new_key.0.as_str(), new_key.1.as_str(), new_key.2),
-                    value.as_slice(),
-                )?;
-            }
-
-            // Delete the keys that were replaced, by their original source id.
-            for ((_, metric, ts), _, old_source) in &to_migrate {
-                table.remove((old_source.as_str(), metric.as_str(), *ts))?;
-            }
-
-            // The latest-value cache is keyed by the OLD source id — it was
-            // populated when the point was written — and would keep answering
-            // for that key until its TTL ran out, shadowing the move.
-            for ((new_source, metric, _), _, old_source) in &to_migrate {
-                self.latest_cache
-                    .invalidate(&(old_source.clone(), metric.clone()));
-                self.latest_cache
-                    .invalidate(&(new_source.clone(), metric.clone()));
-            }
-
-            migrated = to_migrate.len() as u64;
         }
+        dbs
+    }
 
-        write_txn.commit()?;
-        Ok(migrated)
+    /// All DB handles (`[legacy self.db, all weekly shards oldest..newest]`).
+    pub(super) fn all_dbs(&self) -> Vec<Arc<parking_lot::RwLock<Database>>> {
+        let mut dbs = vec![Arc::clone(&self.db)];
+        if let Some(ref sm) = self.shards {
+            for (_wk, shard_db) in sm.all_shards() {
+                dbs.push(shard_db);
+            }
+        }
+        dbs
     }
 }
 impl TimeSeriesStore {
@@ -985,25 +950,33 @@ impl TimeSeriesStore {
     }
 }
 impl TimeSeriesStore {
-    /// Compact the underlying `redb` telemetry database to reclaim free pages
+    /// Compact the underlying `redb` telemetry database(s) to reclaim free pages
     /// left behind by retention deletions.
     ///
-    /// Acquires the exclusive write lock on `self.db` so no concurrent read or
+    /// Acquires the exclusive write lock on each database handle so no concurrent read or
     /// write transactions are active while `Database::compact` rewrites pages.
     pub async fn compact(&self) -> Result<bool, Error> {
-        let db = self.db.clone();
+        let dbs = self.all_dbs();
         tokio::task::spawn_blocking(move || -> Result<bool, Error> {
-            tracing::info!(category = "storage", "Starting telemetry redb compaction");
-            let mut db_guard = db.write();
-            let compacted = db_guard
-                .compact()
-                .map_err(|e| Error::Storage(format!("Failed to compact telemetry store: {e}")))?;
             tracing::info!(
                 category = "storage",
-                compacted,
+                db_count = dbs.len(),
+                "Starting telemetry redb compaction"
+            );
+            let mut any_compacted = false;
+            for db in dbs {
+                let mut db_guard = db.write();
+                let compacted = db_guard.compact().map_err(|e| {
+                    Error::Storage(format!("Failed to compact telemetry store: {e}"))
+                })?;
+                any_compacted |= compacted;
+            }
+            tracing::info!(
+                category = "storage",
+                compacted = any_compacted,
                 "Completed telemetry redb compaction"
             );
-            Ok(compacted)
+            Ok(any_compacted)
         })
         .await
         .map_err(|e| Error::Storage(format!("compact join error: {e}")))?
@@ -1015,19 +988,44 @@ impl TimeSeriesStore {
         // redb auto-manages persistence, no additional sync needed
         Ok(())
     }
+
+    /// Return current on-disk byte usage across legacy `telemetry.redb` and weekly shards.
+    pub fn storage_stats(&self) -> TelemetryStorageStats {
+        let Some(ref shards) = self.shards else {
+            return TelemetryStorageStats::default();
+        };
+        let legacy_bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        let (shard_count, shard_bytes, oldest_shard, newest_shard) = shards.stats();
+        TelemetryStorageStats {
+            legacy_bytes,
+            shard_count,
+            shard_bytes,
+            total_bytes: legacy_bytes.saturating_add(shard_bytes),
+            oldest_shard,
+            newest_shard,
+        }
+    }
 }
 
 // Domain submodules — multiple `impl TimeSeriesStore` blocks across
 // these files; `pub(crate) use` keeps every historical path stable.
 mod aggregation;
+mod catalog;
 mod compression;
+mod encoding;
 mod query;
 mod retention;
+mod shards;
 mod write;
 
 pub(crate) use aggregation::*;
+use catalog::{ensure_series_catalog_ready, mark_catalog_ready_new_db, SERIES_CATALOG_TABLE};
+#[cfg(test)]
+use catalog::{CATALOG_READY_KEY, TIMESERIES_META_TABLE};
 pub use compression::*;
+pub(crate) use encoding::{decode_datapoint, encode_datapoint};
 pub(crate) use retention::*;
+pub use shards::{TelemetryStorageStats, WeekKey};
 
 #[cfg(test)]
 mod tests;

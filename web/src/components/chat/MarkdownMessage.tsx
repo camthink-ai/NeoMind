@@ -54,8 +54,10 @@ function CodeBlock({ children, className: _className, ...props }: React.Componen
   const { t } = useTranslation("chat")
 
   // children is the inner <code> element; pull the language from its className.
-  const child: any = Array.isArray(children) ? children[0] : children
-  const codeClass: string = child?.props?.className ?? ""
+  const firstChild = Array.isArray(children) ? children[0] : children
+  const codeClass = React.isValidElement<{ className?: string }>(firstChild)
+    ? (firstChild.props.className ?? "")
+    : ""
   const langMatch = /language-([\w+-]+)/.exec(codeClass)
   const lang = langMatch ? langMatch[1] : ""
   const isLong = lineCount > 15
@@ -143,9 +145,9 @@ function CodeBlock({ children, className: _className, ...props }: React.Componen
 
 // Static component overrides — hoisted to module scope to avoid re-allocating
 // a new object (and new closure functions) on every render / streaming chunk.
-const MARKDOWN_COMPONENTS = {
+const MARKDOWN_COMPONENTS: Components = {
   pre: ({ node: _node, className, children, ...props }) => (
-    <CodeBlock className={className} {...(props as any)}>
+    <CodeBlock className={className} {...props}>
       {children}
     </CodeBlock>
   ),
@@ -160,14 +162,14 @@ const MARKDOWN_COMPONENTS = {
             "font-mono text-foreground",
             className
           )}
-          {...(props as any)}
+          {...props}
         >
           {children}
         </code>
       )
     }
     return (
-      <code className={cn("text-foreground", className)} {...(props as any)}>
+      <code className={cn("text-foreground", className)} {...props}>
         {children}
       </code>
     )
@@ -180,10 +182,10 @@ const MARKDOWN_COMPONENTS = {
       // near-white) — hardcoding `text-primary` here made user-message URLs
       // invisible. Rely on underline for link affordance instead of color.
       className={cn("text-inherit underline underline-offset-2 hover:opacity-80", className)}
-      href={href as string}
+      href={href}
       target="_blank"
       rel="noopener noreferrer"
-      {...(props as any)}
+      {...props}
     >
       {children}
     </a>
@@ -195,7 +197,7 @@ const MARKDOWN_COMPONENTS = {
   img: ({ node: _node, src, alt, ...props }) => {
     const resolved = typeof src === 'string' ? resolveImageSrc(src) : null
     if (!resolved) {
-      return <img src={src as string} alt={alt ?? ''} {...(props as React.ComponentProps<'img'>)} />
+      return <img src={src} alt={alt ?? ''} {...props} />
     }
     return <ZoomableImage src={resolved} alt={alt ?? ''} />
   },
@@ -205,13 +207,13 @@ const MARKDOWN_COMPONENTS = {
     <div className="my-3 overflow-x-auto">
       <table
         className="w-full [&_th]:whitespace-nowrap [&_td]:align-top"
-        {...(props as any)}
+        {...props}
       >
         {children}
       </table>
     </div>
   ),
-} as Components
+}
 
 /**
  * Markdown message renderer with support for:

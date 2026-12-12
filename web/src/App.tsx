@@ -306,9 +306,10 @@ function App() {
         return null
       }
     }
-    ;(window as any).NeoMindStream = { urlFor: buildStreamUrl }
+    const streamWin: { NeoMindStream?: { urlFor: (extensionId: string) => string | null } } = window
+    streamWin.NeoMindStream = { urlFor: buildStreamUrl }
     return () => {
-      delete (window as any).NeoMindStream
+      delete streamWin.NeoMindStream
     }
   }, [])
   const { isAuthenticated, user, checkAuthStatus, setWsConnected, updateDialogOpen, serverUpgradeDialogOpen } = useStore((s) => ({

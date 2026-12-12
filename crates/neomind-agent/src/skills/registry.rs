@@ -1,14 +1,22 @@
 //! Skill registry: load, index, and manage skills.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 use tracing;
 
 use super::parser;
 use super::types::*;
+
+/// Persisted usage counters for a single skill (`<data_dir>/skills/.usage.json`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct SkillUsageStats {
+    pub hit_count: u64,
+    pub last_used_at: i64,
+}
 
 /// Maximum allowed size of a single user skill file (64 KiB).
 pub const MAX_SKILL_CONTENT_BYTES: usize = 64 * 1024;
@@ -20,6 +28,10 @@ pub const MAX_USER_SKILLS: usize = 200;
 pub struct SkillRegistry {
     /// All skills indexed by ID.
     skills: HashMap<String, Skill>,
+    /// Per-skill invocation counts and last-used timestamps.
+    usage: Arc<parking_lot::RwLock<HashMap<String, SkillUsageStats>>>,
+    /// Optional persistence file (`<data_dir>/skills/.usage.json`).
+    usage_path: Option<PathBuf>,
 }
 
 impl Default for SkillRegistry {
@@ -33,6 +45,8 @@ impl SkillRegistry {
     pub fn new() -> Self {
         Self {
             skills: HashMap::new(),
+            usage: Arc::new(parking_lot::RwLock::new(HashMap::new())),
+            usage_path: None,
         }
     }
 
@@ -49,9 +63,47 @@ impl SkillRegistry {
             if skills_dir.exists() {
                 registry.load_user_skills_from_dir(&skills_dir);
             }
+            let usage_path = skills_dir.join(".usage.json");
+            if let Ok(raw) = std::fs::read_to_string(&usage_path) {
+                if let Ok(parsed) = serde_json::from_str::<HashMap<String, SkillUsageStats>>(&raw) {
+                    *registry.usage.write() = parsed;
+                }
+            }
+            registry.usage_path = Some(usage_path);
         }
 
         registry
+    }
+
+    /// Record one genuine usage hit for `skill_id` and persist `.usage.json` best-effort.
+    pub fn record_usage(&self, skill_id: &str) {
+        if !self.skills.contains_key(skill_id) {
+            return;
+        }
+        let now = chrono::Utc::now().timestamp();
+        let snapshot = {
+            let mut guard = self.usage.write();
+            let entry = guard.entry(skill_id.to_string()).or_default();
+            entry.hit_count = entry.hit_count.saturating_add(1);
+            entry.last_used_at = now;
+            guard.clone()
+        };
+        if let Some(ref path) = self.usage_path {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string_pretty(&snapshot) {
+                let tmp = path.with_extension("json.tmp");
+                if std::fs::write(&tmp, json).is_ok() {
+                    let _ = std::fs::rename(&tmp, path);
+                }
+            }
+        }
+    }
+
+    /// Return current usage stats for `skill_id` (`0` hits when never used).
+    pub fn usage_stats(&self, skill_id: &str) -> SkillUsageStats {
+        self.usage.read().get(skill_id).cloned().unwrap_or_default()
     }
 
     /// Load builtin skills embedded in the binary.
@@ -634,5 +686,27 @@ mod cross_domain_search_coverage {
             misses.len(),
             misses.join("\n")
         );
+    }
+
+    #[test]
+    fn skill_usage_stats_increment_and_persist_across_reload() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let reg = SkillRegistry::load_all(Some(dir.path()));
+        assert_eq!(reg.usage_stats("rule-management").hit_count, 0);
+
+        reg.record_usage("rule-management");
+        reg.record_usage("rule-management");
+        let stats = reg.usage_stats("rule-management");
+        assert_eq!(stats.hit_count, 2);
+        assert!(stats.last_used_at > 0);
+
+        // Unknown skills are ignored rather than polluting `.usage.json`.
+        reg.record_usage("nonexistent-skill-xyz");
+
+        let reloaded = SkillRegistry::load_all(Some(dir.path()));
+        let persisted = reloaded.usage_stats("rule-management");
+        assert_eq!(persisted.hit_count, 2);
+        assert_eq!(persisted.last_used_at, stats.last_used_at);
+        assert_eq!(reloaded.usage_stats("nonexistent-skill-xyz").hit_count, 0);
     }
 }

@@ -542,10 +542,9 @@ async fn send(sm: &SessionManager, sid: &str, msg: &str) -> MsgResult {
 
 /// Streaming-path send — drives the SAME engine the WS chat path uses
 /// (`process_message_events` → stream_core with all guards: narration nudge,
-/// dead-end injection, completeness notes). `send()` above drives the
-/// NON-streaming `process_with_llm` engine, which has none of them — replay
-/// evals that observe guard behavior must use this one. Returns
-/// (content, shell commands, elapsed ms).
+/// dead-end injection, completeness notes). `send()` above drives `process_message`
+/// (which now aggregates `process_message_events`); replay evals that inspect
+/// raw stream events directly use this one. Returns (content, shell commands, elapsed ms).
 async fn send_stream(sm: &SessionManager, sid: &str, msg: &str) -> (String, Vec<String>, u64) {
     use futures::StreamExt;
     use neomind_agent::AgentEvent;

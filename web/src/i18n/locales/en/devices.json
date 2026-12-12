@@ -106,7 +106,9 @@
     "status": "Status",
     "lastReport": "Last Report",
     "lastOnline": "Last Online",
-    "actions": "Actions"
+    "actions": "Actions",
+    "metrics": "Metrics",
+    "commands": "Commands"
   },
   "detail": {
     "deviceInfo": "Device ID: {{deviceId}} | Type: {{deviceType}}",
@@ -225,7 +227,8 @@
     "adapterLabel_mqtt": "MQTT",
     "adapterDesc_mqtt": "Connect via the built-in MQTT broker",
     "adapterLabel_webhook": "Webhook",
-    "adapterDesc_webhook": "Report data over an HTTP webhook"
+    "adapterDesc_webhook": "Report data over an HTTP webhook",
+    "commandTopicHint": "Topic the device subscribes to for commands. Leave blank if the device has no downlink."
   },
   "edit": {
     "title": "Edit Device",
@@ -1197,5 +1200,6 @@
   "searchNoResults": "No devices match your search",
   "searchNoResultsHint": "Try a different name, type or adapter",
   "overwriteTitle": "Replace existing device?",
+  "overwriteConfirm": "A device \"{{id}}\" (\"{{name}}\") already exists. Saving replaces its name and configuration.",
   "detailTitle": "Device detail"
 }

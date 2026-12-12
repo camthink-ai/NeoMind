@@ -2068,8 +2068,6 @@ version = "0.15.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash 0.1.5",
 ]
 
@@ -2760,15 +2758,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "lru"
-version = "0.13.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "227748d55f2f0ab4735d87fd623798cb6b664512fe979705f829c9f81c934465"
-dependencies = [
- "hashbrown 0.15.5",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2955,7 +2944,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-agent"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -2973,7 +2962,6 @@ dependencies = [
  "image",
  "imageproc",
  "libc",
- "lru",
  "neomind-cli-ops",
  "neomind-core",
  "neomind-devices",
@@ -3004,7 +2992,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-ai-agent"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "async-trait",
  "chrono",
@@ -3028,7 +3016,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-api"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3102,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-cli"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "assert_cmd",
@@ -3130,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-cli-ops"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3159,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-core"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "aes-gcm",
  "anyhow",
@@ -3197,7 +3185,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-data-push"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3221,7 +3209,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-devices"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -3254,7 +3242,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-extension-runner"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -3296,7 +3284,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-llm-loop"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "neomind-core",
  "regex",
@@ -3307,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-messages"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3337,7 +3325,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-rules"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "async-trait",
@@ -3362,7 +3350,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-smoke-extension"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "async-trait",
  "neomind-extension-sdk",
@@ -3373,7 +3361,7 @@ dependencies = [
 
 [[package]]
 name = "neomind-storage"
-version = "1.4.9"
+version = "1.5.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -3382,7 +3370,6 @@ dependencies = [
  "criterion",
  "dashmap",
  "futures",
- "lru",
  "moka",
  "neomind-core",
  "parking_lot",

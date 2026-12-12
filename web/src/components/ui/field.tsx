@@ -283,15 +283,24 @@ export const FormField = React.forwardRef<HTMLDivElement, FormFieldProps>(({
       <div className={cn("flex-1 flex flex-col", sizes.gap)}>
         {/* Clone child to add validation styling and id */}
         {React.Children.map(children, (child) => {
-          if (!React.isValidElement(child)) return child
+          if (
+            !React.isValidElement<{
+              id?: string
+              className?: string
+              'aria-invalid'?: boolean
+              'aria-describedby'?: string
+            }>(child)
+          ) {
+            return child
+          }
 
           // Add validation border classes and id to the child
           const childClassName = cn(
-            (child.props as any).className,
+            child.props.className,
             validationState && validationBorderColors[validationState]
           )
 
-          return React.cloneElement(child as React.ReactElement<any>, {
+          return React.cloneElement(child, {
             id: fieldId,
             className: childClassName,
             'aria-invalid': validationState === 'error' ? true : undefined,

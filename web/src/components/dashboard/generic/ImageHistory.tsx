@@ -14,7 +14,6 @@ import { useDataSource } from '@/hooks/useDataSource'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { ImageOff, AlertTriangle, RefreshCw, Images, Maximize2 } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
-import { getSourceId } from '@/types/dashboard'
 import { LoadingState } from '../shared'
 import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import {
@@ -172,6 +171,13 @@ function toImageHistoryItems(data: unknown): ImageHistoryItem[] {
 // Helpers
 // ============================================================================
 
+import {
+  IMAGE_HISTORY_DEFAULT_FIT,
+  imageHistoryFrameClass,
+  imageHistoryObjectFitClass,
+  normalizeDataSourceForImages,
+} from './imageHistoryHelpers'
+
 function formatTimestamp(timestamp: string | number | undefined, locale?: string): string {
   if (!timestamp) return ''
   const date = new Date(timestamp)
@@ -179,38 +185,6 @@ function formatTimestamp(timestamp: string | number | undefined, locale?: string
   return date.toLocaleTimeString(locale || undefined, {
     month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit',
   })
-}
-
-/** Default / recommended fit for PIR-like captures — contain avoids stretch. */
-export const IMAGE_HISTORY_DEFAULT_FIT: NonNullable<ImageHistoryProps['fit']> = 'contain'
-
-/**
- * Frame classes: fill the grid cell when the parent stretches (`h-full` +
- * `flex-1`), with a sensible min-height so non-grid hosts stay usable.
- * Previously forced a tiny fixed `h-[180px]` even inside tall dashboard cells.
- */
-export function imageHistoryFrameClass(size: 'sm' | 'md' | 'lg' = 'md'): string {
-  const minH = size === 'sm' ? 'min-h-[120px]' : size === 'lg' ? 'min-h-[240px]' : 'min-h-[180px]'
-  return cn('w-full flex-1 relative', minH)
-}
-
-/** Map fit prop → object-* utility. Unknown values fall back to contain. */
-export function imageHistoryObjectFitClass(
-  fit: ImageHistoryProps['fit'] = IMAGE_HISTORY_DEFAULT_FIT,
-): string {
-  switch (fit) {
-    case 'cover':
-      return 'object-cover'
-    case 'fill':
-      return 'object-fill'
-    case 'none':
-      return 'object-none'
-    case 'scale-down':
-      return 'object-scale-down'
-    case 'contain':
-    default:
-      return 'object-contain'
-  }
 }
 
 /**
@@ -221,65 +195,6 @@ export function imageHistoryObjectFitClass(
 function srcFingerprint(src: string): string {
   if (src.length <= 64) return src
   return `${src.length}:${src.charCodeAt(0)}:${src.slice(-32)}`
-}
-
-/**
- * Force image-history telemetry semantics onto a data source.
- * Always clears `timeWindow` so persisted `last_1hour` cannot shrink a
- * widget configured for 48h/120h (PIR boards store both).
- */
-export function normalizeDataSourceForImages(
-  ds: DataSource | undefined,
-  limit: number = 200,
-  timeRange: number = 48,
-): DataSource | undefined {
-  if (!ds) return undefined
-
-  if (ds.type === 'telemetry') {
-    return {
-      ...ds,
-      limit,
-      timeRange,
-      // Remove timeWindow — use timeRange (hours) instead to avoid the
-      // timeWindow overriding the component's configured time range.
-      // e.g. timeWindow "last_1hour" would override timeRange: 24.
-      timeWindow: undefined,
-      params: { ...ds.params, includeRawPoints: true, isImage: true },
-      transform: 'raw',
-    }
-  }
-
-  if (ds.type === 'device' || ds.type === 'metric') {
-    const sourceId = getSourceId(ds)
-    return {
-      type: 'telemetry',
-      sourceId,
-      metricId: ds.metricId ?? ds.property ?? 'image',
-      timeRange,
-      limit,
-      aggregate: 'raw',
-      params: { includeRawPoints: true, isImage: true },
-      transform: 'raw',
-      refresh: ds.refresh ?? 60,
-    }
-  }
-
-  // Every other source type the config dialog offers (extension / system /
-  // transform / agent): merge limit/timeRange onto the source as-is. The
-  // data layer consumes both for these types (extension: timeRange → query
-  // window + client-side limit truncation, useExtensionSource; system:
-  // polling accumulation prunes by timeRange/limit, usePollingSource;
-  // transform/agent fall through the same consumers by source field).
-  // Previously these types were passed through UNTOUCHED, so the
-  // component's configured range/count silently never applied.
-  return {
-    ...ds,
-    limit,
-    timeRange,
-    // Same timeWindow override hazard as the telemetry branch.
-    timeWindow: undefined,
-    params: { ...ds.params, isImage: true },
-  }
 }
 
 // ============================================================================

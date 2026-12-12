@@ -33,7 +33,7 @@ import {
 } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { textMini } from "@/design-system/tokens/typography"
-import { useMobileHeaderActionsRegistrar } from '@/components/layout/MobileHeaderActionsContext'
+import { useMobileHeaderActionsRegistrar } from '@/components/layout/mobileHeaderActions'
 import { UnderlineTabs } from '@/components/shared/UnderlineTabs'
 
 export interface TabAction {

@@ -41,7 +41,7 @@ vi.mock('@/lib/api', () => ({
 }))
 
 import { api } from '@/lib/api'
-import { getSettingsNavGroups } from '../SettingsNav'
+import { getSettingsNavGroups } from '../settingsNavConfig'
 import { ExtensionsSettingsTab } from '../ExtensionsSettingsTab'
 
 function makeExtension(overrides: Partial<Extension> = {}): Extension {
@@ -82,7 +82,7 @@ describe('ExtensionsSettingsTab & SettingsNav integration', () => {
     vi.mocked(api.get).mockResolvedValue({ extensions: [], total: 0, config: {}, schema: {} })
   })
 
-  it('places extensions in the AI & Capabilities group right after web-search', () => {
+  it('places extensions in the AI & Capabilities group after web-search', () => {
     const t = ((key: string) => key) as never
     const groups = getSettingsNavGroups(t, { isAdmin: true })
     const aiGroup = groups.find((g) => g.id === 'ai')

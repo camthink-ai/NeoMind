@@ -5,7 +5,7 @@
  * Supports multiple storage backends (localStorage, API, hybrid).
  */
 
-import type { Dashboard, DashboardComponent, ComponentPosition, GenericComponent, BusinessComponent, DataSourceOrList, ActionConfig, DisplayConfig } from '@/types/dashboard'
+import type { Dashboard, DashboardComponent, DashboardSettings, ComponentPosition, GenericComponent, BusinessComponent, DataSourceOrList, ActionConfig, DisplayConfig } from '@/types/dashboard'
 import { isGenericComponent, normalizeDataSource } from '@/types/dashboard'
 
 // ============================================================================
@@ -68,6 +68,12 @@ export interface DashboardStorage {
    * Get storage type identifier
    */
   getType(): string
+
+  /**
+   * Optional current-dashboard ID persistence helpers
+   */
+  getCurrentDashboardId?(): string | null
+  setCurrentDashboardId?(id: string | null): void
 }
 
 // ============================================================================
@@ -242,13 +248,19 @@ function settingsToDTO(s?: import('@/types/dashboard').DashboardSettings): Dashb
   return Object.keys(dto).length > 0 ? dto : undefined
 }
 
-function settingsFromDTO(dto?: DashboardSettingsDTO): import('@/types/dashboard').DashboardSettings | undefined {
+function settingsFromDTO(dto?: DashboardSettingsDTO): DashboardSettings | undefined {
   if (!dto) return undefined
-  const s: import('@/types/dashboard').DashboardSettings = {}
-  if (dto.default_time_window !== undefined) s.defaultTimeWindow = dto.default_time_window as any
-  if (dto.density !== undefined) s.density = dto.density as any
+  const s: DashboardSettings = {}
+  if (dto.default_time_window !== undefined) {
+    s.defaultTimeWindow = dto.default_time_window as DashboardSettings['defaultTimeWindow']
+  }
+  if (dto.density !== undefined) {
+    s.density = dto.density as DashboardSettings['density']
+  }
   if (dto.refresh_interval !== undefined) s.refreshInterval = dto.refresh_interval
-  if (dto.theme_override !== undefined) s.themeOverride = dto.theme_override as any
+  if (dto.theme_override !== undefined) {
+    s.themeOverride = dto.theme_override as DashboardSettings['themeOverride']
+  }
   return Object.keys(s).length > 0 ? s : undefined
 }
 

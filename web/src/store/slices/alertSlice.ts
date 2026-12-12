@@ -7,6 +7,7 @@
 
 import type { StateCreator } from 'zustand'
 import type { AlertState } from '../types'
+import type { Alert, NotificationMessage } from '@/types'
 import { api } from '@/lib/api'
 import { logError } from '@/lib/errors'
 
@@ -35,27 +36,30 @@ export const createAlertSlice: StateCreator<
       const messagesArray = response.messages || []
 
       // Convert messages to alert format for backward compatibility
-      const alertsArray = messagesArray.map((msg: any) => ({
-        id: msg.id,
-        title: msg.title,
-        message: msg.message,
-        severity: msg.severity,
-        status: msg.status,
-        source: msg.source,
-        acknowledged: msg.status !== 'active',
-        timestamp: msg.timestamp || msg.created_at,
-      }))
+      const alertsArray: Alert[] = messagesArray.map((msg) => {
+        const raw = msg as NotificationMessage & { created_at?: string }
+        return {
+          id: raw.id,
+          title: raw.title,
+          message: raw.message,
+          severity: raw.severity,
+          status: raw.status,
+          source: raw.source,
+          acknowledged: raw.status !== 'active',
+          timestamp: raw.timestamp || raw.created_at,
+        }
+      })
 
       // Sort by timestamp descending (newest first)
-      alertsArray.sort((a: any, b: any) => {
-        const aTime = new Date(a.timestamp).getTime()
-        const bTime = new Date(b.timestamp).getTime()
+      alertsArray.sort((a, b) => {
+        const aTime = a.timestamp ? new Date(a.timestamp).getTime() : NaN
+        const bTime = b.timestamp ? new Date(b.timestamp).getTime() : NaN
         if (isNaN(aTime)) return 1
         if (isNaN(bTime)) return -1
         return bTime - aTime
       })
 
-      set({ alerts: alertsArray as any })
+      set({ alerts: alertsArray })
     } catch (error) {
       logError(error, { operation: 'Fetch alerts' })
       set({ alerts: [] })
@@ -90,7 +94,7 @@ export const createAlertSlice: StateCreator<
       // Map alert to message format
       await api.createMessage({
         category: 'alert',
-        severity: (alert.severity || 'info') as any,
+        severity: alert.severity || 'info',
         title: alert.title,
         message: alert.message,
         source: alert.source || 'manual',

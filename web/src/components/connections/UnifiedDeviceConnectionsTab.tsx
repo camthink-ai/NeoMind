@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useErrorHandler } from '@/hooks/useErrorHandler'
 import { showErrorToast } from '@/lib/error-messages'
@@ -44,7 +44,7 @@ import {
   type UnifiedPluginType,
 } from '@/components/plugins/UniversalPluginConfigDialog'
 import { EmbeddedBrokerConfigDialog } from './EmbeddedBrokerConfigDialog'
-import type { PluginConfigSchema, AdapterType } from '@/types'
+import type { PluginConfigSchema, AdapterType, MqttStatus, ExternalBroker, Device } from '@/types'
 import { useToast } from '@/hooks/use-toast'
 import { ADAPTER_TYPES } from '@/constants/deviceAdapters'
 import { copyToClipboard } from '@/lib/clipboard'
@@ -59,6 +59,7 @@ const ICON_MAP: Record<string, LucideIcon> = {
 }
 
 type View = 'list' | 'detail'
+type ExternalBrokerItem = ExternalBroker & { host?: string }
 
 // Config schemas for each adapter type
 const getAdapterSchema = (adapterType: string): PluginConfigSchema => {
@@ -259,6 +260,8 @@ function WebhookTokenDisplay({ token }: { token?: string }) {
 export function UnifiedDeviceConnectionsTab() {
   const { t } = useTranslation(['plugins', 'devices', 'common', 'settings'])
   const { handleError } = useErrorHandler()
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
   const { toast } = useToast()
   const serverUrl = useServerUrl()
   const [view, setView] = useState<View>('list')
@@ -268,9 +271,9 @@ export function UnifiedDeviceConnectionsTab() {
   const adapterTypes = ADAPTER_TYPES
 
   // Data states
-  const [mqttStatus, setMqttStatus] = useState<any>(null)
-  const [externalBrokers, setExternalBrokers] = useState<any[]>([])
-  const [devices, setDevices] = useState<any[]>([])
+  const [mqttStatus, setMqttStatus] = useState<MqttStatus | null>(null)
+  const [externalBrokers, setExternalBrokers] = useState<ExternalBrokerItem[]>([])
+  const [devices, setDevices] = useState<Device[]>([])
   const [webhookUrlCopied, setWebhookUrlCopied] = useState(false)
 
   // Config dialog state
@@ -287,12 +290,7 @@ export function UnifiedDeviceConnectionsTab() {
 
   const [selectedType, setSelectedType] = useState<UnifiedPluginType | null>(null)
 
-  // Load connection data on mount
-  useEffect(() => {
-    loadData()
-  }, [])
-
-  const loadData = async () => {
+  const loadData = useCallback(async () => {
     setLoading(true)
     try {
       const [mqttResult, brokersResult, devicesResult] = await Promise.allSettled([
@@ -313,26 +311,31 @@ export function UnifiedDeviceConnectionsTab() {
         setDevices(devicesResult.value.devices || [])
       }
     } catch (error) {
-      handleError(error, { operation: 'Load device connections data', showToast: false })
+      handleErrorRef.current(error, { operation: 'Load device connections data', showToast: false })
       setMqttStatus(null)
       setExternalBrokers([])
       setDevices([])
     } finally {
       setLoading(false)
     }
-  }
+  }, [])
+
+  // Load connection data on mount
+  useEffect(() => {
+    loadData()
+  }, [loadData])
 
   const getDeviceCount = (type: string) => {
     if (type === 'mqtt') {
-      return devices.filter((d: any) =>
+      return devices.filter((d) =>
         !d.plugin_id ||
         d.plugin_id === 'internal-mqtt' ||
         d.plugin_id === 'builtin' ||
-        externalBrokers.some((b: any) => b.id === d.plugin_id),
+        externalBrokers.some((b) => b.id === d.plugin_id),
       ).length
     }
     if (type === 'webhook') {
-      return devices.filter((d: any) => d.adapter_type === 'webhook').length
+      return devices.filter((d) => d.adapter_type === 'webhook').length
     }
     return 0
   }
@@ -388,13 +391,13 @@ export function UnifiedDeviceConnectionsTab() {
         return String(value)
       }
 
-      const data: any = {
+      const data: Parameters<typeof api.createBroker>[0] = {
         name,
-        broker: config.broker,
-        port: config.port || 1883,
+        broker: String(config.broker ?? ''),
+        port: Number(config.port || 1883),
         username: getOptionalString(config.username),
         password: getOptionalString(config.password),
-        tls: config.tls || false,
+        tls: Boolean(config.tls),
         ca_cert: getOptionalString(config.ca_cert),
         client_cert: getOptionalString(config.client_cert),
         client_key: getOptionalString(config.client_key),
@@ -609,7 +612,7 @@ export function UnifiedDeviceConnectionsTab() {
     // Webhook detail view
     if (selectedType.id === 'webhook') {
       const IconComponent = ICON_MAP[adapterType?.icon || 'Webhook'] || Webhook
-      const webhookDevices = devices.filter((d: any) => d.adapter_type === 'webhook')
+      const webhookDevices = devices.filter((d) => d.adapter_type === 'webhook')
 
       return (
         <div className="space-y-6 pb-8">
@@ -765,7 +768,7 @@ export function UnifiedDeviceConnectionsTab() {
                   {t('settings:connections.noWebhookDevices')}
                 </div>
               ) : (
-                webhookDevices.map((device: any) => {
+                webhookDevices.map((device) => {
                   const token = (device.config?.webhook_token || device.connection_config?.webhook_token) as string | undefined
                   return (
                     <div key={device.id} className="px-4 py-3.5 sm:px-5 space-y-2.5">
@@ -922,7 +925,7 @@ export function UnifiedDeviceConnectionsTab() {
               pluginInstances.map((instance) => {
                 const testResult = testResults[instance.id]
                 const isMqtt = instance.plugin_type === 'mqtt'
-                const isBuiltin = (instance as any).isBuiltin
+                const isBuiltin = Boolean(instance.isBuiltin)
                 const statusLabel = instance.running
                   ? t('plugins:llm.running')
                   : instance.enabled
@@ -1146,7 +1149,7 @@ export function UnifiedDeviceConnectionsTab() {
 /**
  * Convert external broker to PluginInstance
  */
-function brokerToInstance(broker: any): PluginInstance {
+function brokerToInstance(broker: ExternalBrokerItem): PluginInstance {
   return {
     id: broker.id,
     name: broker.name,

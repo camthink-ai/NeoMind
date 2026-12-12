@@ -5,7 +5,7 @@
  * Mobile: Shows cards with better readability
  */
 
-import { ReactNode } from 'react'
+import { isValidElement, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Card } from '@/components/ui/card'
 import { IconButton } from '@/components/ui/button'
@@ -426,7 +426,7 @@ export function ResponsiveTable<T extends object>({
                       {columns.slice(1).map((column) => {
                         const cellContent = renderCell(column.key, rowData)
                         // Skip if content is empty
-                        if (!cellContent || (typeof cellContent === 'object' && 'props' in cellContent && (cellContent as any).props.children === '')) {
+                        if (!cellContent || (isValidElement<{ children?: unknown }>(cellContent) && cellContent.props.children === '')) {
                           return null
                         }
 

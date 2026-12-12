@@ -62,8 +62,8 @@ export function AddDeviceDialog({
   const [errors, setErrors] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    if (open && !deviceId) {
-      setDeviceId(generateRandomId())
+    if (open) {
+      setDeviceId((prev) => prev || generateRandomId())
     }
   }, [open])
 

@@ -270,7 +270,11 @@ export function LEDStateRulesConfig({
                           <Select
                             value={rule.threshold?.operator}
                             onValueChange={(val) => updateRule(index, {
-                              threshold: { ...rule.threshold!, operator: val as any, value: rule.threshold!.value }
+                              threshold: {
+                                ...rule.threshold!,
+                                operator: val as NonNullable<StateRule['threshold']>['operator'],
+                                value: rule.threshold!.value,
+                              }
                             })}
                             disabled={readonly}
                           >

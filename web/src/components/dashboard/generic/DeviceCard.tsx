@@ -28,7 +28,7 @@ import { api } from '@/lib/api'
 import { useToast } from '@/hooks/use-toast'
 import { useStore } from '@/store'
 import { DeviceStatusBadge } from '@/components/shared/DeviceStatusBadge'
-import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { useShareMode } from '@/components/dashboard/shareMode'
 import {
   extractValueFromData,
   isImageDataSource,

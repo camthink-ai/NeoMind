@@ -48,7 +48,7 @@ export type JsonSchema = {
  */
 export interface JSONSchema {
   type?: string
-  properties?: Record<string, any>
+  properties?: Record<string, JSONSchema>
   required?: string[]
   items?: JSONSchema
   enum?: (string | number | boolean)[]
@@ -63,10 +63,29 @@ export interface JSONSchema {
     visibility_rules?: Array<{
       field: string
       condition: string
-      value: any
+      value: unknown
       then_show?: string[]
       then_hide?: string[]
     }>
+  }
+  [key: string]: unknown
+}
+
+export interface PluginUiHints {
+  display_names?: Record<string, string>
+  help_texts?: Record<string, string>
+  placeholders?: Record<string, string>
+  field_order?: string[]
+  visibility_rules?: Array<{
+    field: string
+    condition: string
+    value: unknown
+    then_show: string[]
+    then_hide?: string[]
+  }>
+  notice?: {
+    i18nKey?: string
+    [key: string]: unknown
   }
   [key: string]: unknown
 }
@@ -80,17 +99,17 @@ export interface PluginConfigSchema {
     type: string
     description?: string
     enum?: string[]
-    items?: any
-    properties?: any
+    items?: unknown
+    properties?: unknown
     required?: string[]
-    default?: any
+    default?: unknown
     minimum?: number
     maximum?: number
     format?: string
     secret?: boolean
-    [key: string]: any
+    [key: string]: unknown
   }>
   required?: string[]
-  ui_hints?: any
-  [key: string]: any
+  ui_hints?: PluginUiHints
+  [key: string]: unknown
 }

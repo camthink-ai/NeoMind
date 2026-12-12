@@ -32,7 +32,8 @@ import { EmptyState, ErrorState } from './DefaultStates'
 import { WidgetCardFrame, type WidgetCardStyle } from './WidgetCardFrame'
 import { useChartDimensions, useStaggeredData, createMemoRenderer } from './chartHooks'
 import { useChartPipeline, alignMultiSource, type SeriesData } from './useChartPipeline'
-import { useShareMode } from '../ShareModeContext'
+import { useShareMode } from '../shareMode'
+import { computeYAxisWidth, formatYAxisTick } from './chartHooks'
 import {
   isSeriesDataArray,
   isNumberArray,
@@ -100,40 +101,6 @@ function formatSummaryStat(value: number, unit?: string): string {
   return unit ? `${formatted} ${unit}` : formatted
 }
 
-export function formatYAxisTick(value: unknown, unit?: string): string {
-  const num = typeof value === 'number' ? value : Number(value)
-  if (!Number.isFinite(num)) return unit ? `${value ?? ''}${unit}` : String(value ?? '')
-  const abs = Math.abs(num)
-  let formatted: string
-  if (abs >= 1_000_000) {
-    formatted = `${Number((num / 1_000_000).toFixed(1))}M`
-  } else if (abs >= 1000) {
-    formatted = `${Number((num / 1000).toFixed(1))}k`
-  } else {
-    formatted = Number.isInteger(num) ? String(num) : String(Number(num.toFixed(1)))
-  }
-  return unit ? `${formatted}${unit}` : formatted
-}
-
-export function computeYAxisWidth(
-  data: Array<Record<string, unknown>>,
-  seriesCount: number,
-  unit?: string,
-): number {
-  let maxLen = formatYAxisTick(0, unit).length
-  const count = Math.max(1, seriesCount)
-  for (const row of data) {
-    for (let i = 0; i < count; i++) {
-      const val = row[`series${i}`]
-      if (typeof val === 'number' && Number.isFinite(val)) {
-        const len = formatYAxisTick(val, unit).length
-        if (len > maxLen) maxLen = len
-      }
-    }
-  }
-  return Math.min(76, Math.max(unit ? 44 : 34, Math.ceil(maxLen * 6.5) + 12))
-}
-
 export interface TimeSeriesChartCoreProps {
   mode: 'line' | 'area'
   dataSource?: DataSourceOrList
@@ -164,7 +131,7 @@ export interface TimeSeriesChartCoreProps {
 }
 
 interface RendererProps {
-  data: any[]
+  data: Array<Record<string, string | number | null>>
   series: SeriesData[]
   showGrid: boolean
   showTooltip: boolean
@@ -425,7 +392,7 @@ export function TimeSeriesChartCore({
   const {
     sources, data, loading, error, latestTimestamp,
     showLoading, getSeriesName,
-  } = useChartPipeline<any>({
+  } = useChartPipeline<unknown>({
     dataSource,
     aggregate,
     limit,
@@ -522,7 +489,7 @@ export function TimeSeriesChartCore({
 
   const chartData = useMemo(() => {
     return chartLabels.map((label, idx) => {
-      const point: any = { name: label }
+      const point: Record<string, string | number | null> = { name: label }
       series.forEach((s, i) => {
         const raw = s.data?.[idx]
         point[`series${i}`] = raw != null ? extractNumericValue(raw) : null

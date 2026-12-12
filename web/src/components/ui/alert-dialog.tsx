@@ -1,7 +1,7 @@
 import * as React from "react"
 import * as AlertDialogPrimitive from "@radix-ui/react-alert-dialog"
 import { cn } from "@/lib/utils"
-import { getPortalRoot } from "@/lib/portal"
+import { getPortalRoot } from "@/lib/portalRoot"
 
 const AlertDialog = AlertDialogPrimitive.Root
 

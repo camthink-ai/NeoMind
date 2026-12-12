@@ -8,7 +8,7 @@
 import { useCallback, useRef, useState } from 'react'
 import { useEvents } from './useEvents'
 import { communityRegistry } from '@/components/dashboard/registry/CommunityRegistry'
-import type { FrontendComponentLifecycleEvent } from '@/lib/events'
+import type { CustomEvent, FrontendComponentLifecycleEvent } from '@/lib/events'
 import { useStore } from '@/store'
 import type { FrontendComponentMeta } from '@/types/frontend-component'
 
@@ -99,9 +99,9 @@ export function useCommunityComponentLifecycle(
     onEvent: (event) => {
       // Check if this is a Custom event with FrontendComponentLifecycle type
       if (event.type === 'Custom') {
-        const customEvent = event as any
+        const customEvent = event as CustomEvent
         if (customEvent.data?.event_type === 'FrontendComponentLifecycle') {
-          const lifecycleEvent = customEvent as FrontendComponentLifecycleEvent
+          const lifecycleEvent = customEvent as unknown as FrontendComponentLifecycleEvent
           const { component_id, state } = lifecycleEvent.data
 
           switch (state) {

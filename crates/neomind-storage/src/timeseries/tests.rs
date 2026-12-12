@@ -1587,3 +1587,268 @@ async fn compact_reclaims_deleted_series_and_keeps_live_points() {
     assert_eq!(remaining.points.len(), 50);
     assert_eq!(remaining.points.first().unwrap().timestamp, 1_150);
 }
+
+#[test]
+fn binary_encoding_v1_roundtrips_all_types_and_shrinks_numeric_payload() {
+    let cases = vec![
+        DataPoint::new(1_700_000_000, 23.45),
+        DataPoint::new_with_value(1_700_000_001, serde_json::json!(-42)),
+        DataPoint::new_with_value(1_700_000_002, serde_json::json!(u64::MAX)),
+        DataPoint::new_bool(1_700_000_003, true),
+        DataPoint::new_with_value(1_700_000_004, serde_json::Value::Null),
+        DataPoint::new_string(1_700_000_005, "温度正常-CJK".to_string())
+            .with_quality(0.95)
+            .with_metadata(serde_json::json!({"unit": "C", "ok": true})),
+        DataPoint::new_with_value(1_700_000_006, serde_json::json!([1, "two", {"three": 3}])),
+    ];
+
+    for pt in &cases {
+        let enc = encode_datapoint(pt).unwrap();
+        assert_eq!(enc[0], 0x01, "v1 records start with 0x01 tag");
+        let dec = decode_datapoint(&enc).unwrap();
+        assert_eq!(dec.timestamp, pt.timestamp);
+        assert_eq!(dec.value, pt.value);
+        assert_eq!(dec.quality, pt.quality);
+        assert_eq!(dec.metadata, pt.metadata);
+    }
+
+    // Numeric DataPoint without quality/metadata fits in 18 bytes (vs ~48B JSON).
+    let num_enc = encode_datapoint(&cases[0]).unwrap();
+    assert_eq!(num_enc.len(), 18);
+
+    // Legacy JSON record starting with '{' (0x7b) decodes seamlessly too.
+    let legacy_json = serde_json::to_vec(&cases[0]).unwrap();
+    assert_eq!(legacy_json[0], b'{');
+    let decoded_legacy = decode_datapoint(&legacy_json).unwrap();
+    assert_eq!(decoded_legacy.timestamp, cases[0].timestamp);
+    assert_eq!(decoded_legacy.value, cases[0].value);
+}
+
+#[tokio::test]
+async fn legacy_json_telemetry_coexists_with_sharded_binary_writes_and_backfills_catalog() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("legacy_upgrade.redb");
+
+    // Simulate pre-1.5.0 telemetry.redb: legacy JSON bytes only, no SERIES_CATALOG_TABLE / TIMESERIES_META_TABLE.
+    {
+        let db = Database::create(&db_path).unwrap();
+        let write_txn = db.begin_write().unwrap();
+        {
+            let mut table = write_txn.open_table(TIMESERIES_TABLE).unwrap();
+            let p1 = serde_json::to_vec(&DataPoint::new(1_700_000_000, 10.0)).unwrap();
+            let p2 = serde_json::to_vec(&DataPoint::new(1_700_000_100, 20.0)).unwrap();
+            let p_old = serde_json::to_vec(&DataPoint::new(1_700_000_050, 99.0)).unwrap();
+            table
+                .insert(("device:s1", "temp", 1_700_000_000), p1.as_slice())
+                .unwrap();
+            table
+                .insert(("device:s1", "temp", 1_700_000_100), p2.as_slice())
+                .unwrap();
+            table
+                .insert(("device:s1", "humidity", 1_700_000_050), p_old.as_slice())
+                .unwrap();
+        }
+        write_txn.commit().unwrap();
+        drop(db);
+    }
+
+    let store = TimeSeriesStore::open(&db_path).unwrap();
+    // Cold-start metric discovery backfills SERIES_CATALOG_TABLE automatically once.
+    let metrics = store.list_metrics("device:s1").await.unwrap();
+    assert_eq!(metrics, vec!["humidity".to_string(), "temp".to_string()]);
+
+    {
+        let db_guard = store.db.read();
+        let rtx = db_guard.begin_read().unwrap();
+        let meta = rtx.open_table(TIMESERIES_META_TABLE).unwrap();
+        assert_eq!(meta.get(CATALOG_READY_KEY).unwrap().unwrap().value(), 1);
+        let cat = rtx.open_table(SERIES_CATALOG_TABLE).unwrap();
+        assert_eq!(
+            cat.get(("device:s1", "temp")).unwrap().unwrap().value(),
+            1_700_000_100
+        );
+    }
+
+    // Write newer binary-encoded points spanning a later week; queries merge both seamlessly.
+    store
+        .write("device:s1", "temp", DataPoint::new(1_701_000_000, 30.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    let range = store
+        .query_range("device:s1", "temp", 1_699_000_000, 1_702_000_000, None)
+        .await
+        .unwrap();
+    assert_eq!(range.points.len(), 3);
+    assert_eq!(range.points[0].as_f64(), Some(10.0));
+    assert_eq!(range.points[1].as_f64(), Some(20.0));
+    assert_eq!(range.points[2].as_f64(), Some(30.0));
+
+    let rev = store
+        .query_range_rev(
+            "device:s1",
+            "temp",
+            1_699_000_000,
+            1_702_000_000,
+            Some(2),
+            1,
+        )
+        .await
+        .unwrap();
+    assert_eq!(rev.total_count, Some(3));
+    assert_eq!(rev.points.len(), 2);
+    assert_eq!(rev.points[0].as_f64(), Some(20.0));
+    assert_eq!(rev.points[1].as_f64(), Some(10.0));
+
+    let latest = store
+        .query_latest("device:s1", "temp")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(latest.timestamp, 1_701_000_000);
+    assert_eq!(latest.as_f64(), Some(30.0));
+
+    let agg = store
+        .aggregate_range("device:s1", "temp", 1_699_000_000, 1_702_000_000)
+        .await
+        .unwrap();
+    assert_eq!(agg.count, 3);
+    assert_eq!(agg.sum, Some(60.0));
+    assert_eq!(agg.min, Some(10.0));
+    assert_eq!(agg.max, Some(30.0));
+}
+
+#[tokio::test]
+async fn weekly_sharding_splits_files_and_o1_retention_drops_expired_closed_shards() {
+    let dir = tempfile::tempdir().unwrap();
+    let db_path = dir.path().join("sharded_ret.redb");
+
+    let now = Utc::now().timestamp();
+    let wk_old1 = now - 60 * 86_400; // ~8.5 weeks ago (closed shard)
+    let wk_old2 = now - 30 * 86_400; // ~4.3 weeks ago (closed shard)
+    let wk_cur = now - 60; // current week
+
+    let mut policy = RetentionPolicy::new(Some(24 * 7)); // 7 days default
+    policy.set_metric_retention("forever_metric".to_string(), None);
+    let cfg = TimeSeriesConfig {
+        retention_policy: policy,
+        ..Default::default()
+    };
+
+    let store = TimeSeriesStore::with_config(&db_path, cfg).unwrap();
+
+    // Old week 1 contains only expirable metric -> entire shard must be unlinked in O(1).
+    store
+        .write("device:d1", "temp", DataPoint::new(wk_old1, 11.0))
+        .await
+        .unwrap();
+    store
+        .write("device:d1", "temp", DataPoint::new(wk_old1 + 10, 12.0))
+        .await
+        .unwrap();
+    // Old week 2 contains a `None` (forever) series -> closed shard must NOT be unlinked!
+    store
+        .write("device:d1", "temp", DataPoint::new(wk_old2, 21.0))
+        .await
+        .unwrap();
+    store
+        .write(
+            "device:d1",
+            "forever_metric",
+            DataPoint::new(wk_old2, 999.0),
+        )
+        .await
+        .unwrap();
+    // Current week data stays untouched.
+    store
+        .write("device:d1", "temp", DataPoint::new(wk_cur, 31.0))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    let shard_dir = dir.path().join("sharded_ret_shards");
+    let shard_name_1 = WeekKey::from_timestamp(wk_old1).unwrap().filename();
+    let shard_name_2 = WeekKey::from_timestamp(wk_old2).unwrap().filename();
+    let shard_name_cur = WeekKey::from_timestamp(wk_cur).unwrap().filename();
+    assert!(shard_dir.join(&shard_name_1).exists());
+    assert!(shard_dir.join(&shard_name_2).exists());
+    assert!(shard_dir.join(&shard_name_cur).exists());
+
+    let res = store.apply_retention().await.unwrap();
+    assert!(
+        res.points_removed >= 3,
+        "expected at least 3 old points removed, got {}",
+        res.points_removed
+    );
+
+    // Closed shard 1 was dropped in O(1) at file level.
+    assert!(
+        !shard_dir.join(&shard_name_1).exists(),
+        "expired closed shard should be unlinked"
+    );
+    // Closed shard 2 survived because `forever_metric` has retention=None, while its `temp` was purged.
+    assert!(
+        shard_dir.join(&shard_name_2).exists(),
+        "shard with forever series must stay"
+    );
+    assert!(
+        shard_dir.join(&shard_name_cur).exists(),
+        "current week shard must stay"
+    );
+
+    let temp_pts = store
+        .query_range("device:d1", "temp", 0, now + 1000, None)
+        .await
+        .unwrap();
+    assert_eq!(temp_pts.points.len(), 1);
+    assert_eq!(temp_pts.points[0].as_f64(), Some(31.0));
+
+    let forever_pts = store
+        .query_range("device:d1", "forever_metric", 0, now + 1000, None)
+        .await
+        .unwrap();
+    assert_eq!(forever_pts.points.len(), 1);
+    assert_eq!(forever_pts.points[0].as_f64(), Some(999.0));
+}
+
+#[tokio::test]
+async fn telemetry_storage_stats_reports_legacy_and_shards() {
+    let mem = TimeSeriesStore::memory().unwrap();
+    assert_eq!(mem.storage_stats(), TelemetryStorageStats::default());
+
+    let dir = tempfile::TempDir::new().unwrap();
+    let db_path = dir.path().join("telemetry.redb");
+    let store = TimeSeriesStore::open(&db_path).unwrap();
+    let ts_old = WeekKey {
+        year: 2026,
+        week: 10,
+    }
+    .bounds()
+    .unwrap()
+    .0 + 3600;
+    let ts_new = WeekKey {
+        year: 2026,
+        week: 12,
+    }
+    .bounds()
+    .unwrap()
+    .0 + 3600;
+    store
+        .write("device:d1", "temp", DataPoint::new(ts_old, 21.5))
+        .await
+        .unwrap();
+    store
+        .write("device:d1", "temp", DataPoint::new(ts_new, 22.5))
+        .await
+        .unwrap();
+    store.flush().unwrap();
+
+    let stats = store.storage_stats();
+    assert!(stats.legacy_bytes > 0);
+    assert_eq!(stats.shard_count, 2);
+    assert!(stats.shard_bytes > 0);
+    assert_eq!(stats.total_bytes, stats.legacy_bytes + stats.shard_bytes);
+    assert_eq!(stats.oldest_shard.as_deref(), Some("2026-W10"));
+    assert_eq!(stats.newest_shard.as_deref(), Some("2026-W12"));
+}

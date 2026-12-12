@@ -387,7 +387,7 @@ export function migrateToUnified(ds: DataSource): DataSource {
       field: mappedField,
       property: mappedField,
       metricId: mappedField,
-      systemMetric: mappedField as any,
+      systemMetric: mappedField as DataSource['systemMetric'],
       mode,
     }
   }

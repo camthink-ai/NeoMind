@@ -80,6 +80,10 @@ export function useTelemetrySource(
   const maxLoadingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const prevTelemetryKeyRef = useRef('')
   const fetchGenerationRef = useRef(0)
+  const telemetrySourcesRef = useRef(telemetrySources)
+  telemetrySourcesRef.current = telemetrySources
+  const stateRef = useRef(state)
+  stateRef.current = state
 
   // ============================================================================
   // Devices loading watcher
@@ -95,12 +99,13 @@ export function useTelemetrySource(
 
       if (!s.devicesLoading && deferredByDevicesLoadingRef.current) {
         deferredByDevicesLoadingRef.current = false
-        state.readDataFromStore()
+        const currentState = stateRef.current
+        currentState.readDataFromStore()
         // readDataFromStore may return early for telemetry-only sources
         // without calling finishLoading — do it here to unblock loading.
         if (!retryInProgressRef.current) {
-          if (state.sourceAdapters) state.sourceAdapters.finishLoading()
-          else state.setLoading(false)
+          if (currentState.sourceAdapters) currentState.sourceAdapters.finishLoading()
+          else currentState.setLoading(false)
         }
       }
     })
@@ -113,6 +118,9 @@ export function useTelemetrySource(
   // ============================================================================
 
   useEffect(() => {
+    const currentSources = telemetrySourcesRef.current
+    const currentState = stateRef.current
+
     if (!hasTelemetrySource || !enabled) {
       if (telemetryIntervalRef.current) { clearInterval(telemetryIntervalRef.current); telemetryIntervalRef.current = null }
       return
@@ -135,10 +143,10 @@ export function useTelemetrySource(
     const fetchTelemetryData = async () => {
       const isInitialFetch = !initialTelemetryFetchDoneRef.current
       if (isInitialFetch) {
-        if (state.sourceAdapters) state.sourceAdapters.startLoading()
-        else state.setLoading(true)
+        if (currentState.sourceAdapters) currentState.sourceAdapters.startLoading()
+        else currentState.setLoading(true)
       }
-      state.setError(null)
+      currentState.setError(null)
 
       // Track timeout so it can be cleaned up on unmount
       if (fetchTimeoutRef.current) clearTimeout(fetchTimeoutRef.current)
@@ -152,7 +160,7 @@ export function useTelemetrySource(
       try {
         const results = await Promise.race([
           Promise.all(
-            telemetrySources.map(async (ds) => {
+            currentSources.map(async (ds) => {
               const dsMetricId = getUnifiedField(ds)
               // getEventDeviceId returns the prefixed id ("transform:{id}", "ai:{id}")
               // for transform/ai sources, or the bare id for devices.
@@ -195,10 +203,10 @@ export function useTelemetrySource(
         const latestCandidates = results
           .map(r => r.latestTimestamp)
           .filter((ts): ts is number => typeof ts === 'number' && ts > 0)
-        state.setLatestTimestamp?.(latestCandidates.length > 0 ? Math.max(...latestCandidates) : null)
+        currentState.setLatestTimestamp?.(latestCandidates.length > 0 ? Math.max(...latestCandidates) : null)
 
         let finalData: unknown
-        const pm = state.optionsRef.current.preserveMultiple
+        const pm = currentState.optionsRef.current.preserveMultiple
         if (results.length > 1) {
           if (pm) {
             const hasRawData = results.some((r) => r.raw !== undefined)
@@ -213,9 +221,9 @@ export function useTelemetrySource(
         }
 
         // Sort and dedup
-        finalData = sortTelemetryResults(finalData, telemetrySources, pm)
+        finalData = sortTelemetryResults(finalData, currentSources, pm)
 
-        state.setData((prevData: unknown) => {
+        currentState.setData((prevData: unknown) => {
           // No previous data — just set fetched data
           if (prevData == null) return finalData
 
@@ -233,14 +241,14 @@ export function useTelemetrySource(
 
           const sixtySecondsAgo = Math.floor(Date.now() / 1000) - 60
           const cutoffTs = Math.max(newestFetchedTs, sixtySecondsAgo)
-          const livePoints = extractPointsNewerThan(prevData, cutoffTs, getTs, pm, telemetrySources.length)
+          const livePoints = extractPointsNewerThan(prevData, cutoffTs, getTs, pm, currentSources.length)
 
           if (livePoints.length === 0) return finalData
 
           // Merge live points into fetched data
-          return mergeLiveData(finalData, livePoints, getTs, pm, telemetrySources)
+          return mergeLiveData(finalData, livePoints, getTs, pm, currentSources)
         })
-        state.setLastUpdate(Date.now())
+        currentState.setLastUpdate(Date.now())
         initialTelemetryFetchDoneRef.current = true
 
         // Empty result — quick retry then accept empty state.
@@ -284,23 +292,23 @@ export function useTelemetrySource(
         // Discard stale error if config changed while fetching
         if (fetchGenerationRef.current !== currentGeneration) return
         logError(err, { operation: 'Fetch telemetry data' })
-        state.setError(err instanceof Error ? err.message : 'Failed to fetch telemetry')
+        currentState.setError(err instanceof Error ? err.message : 'Failed to fetch telemetry')
         // Preserve previous data on error
         if (initialTelemetryFetchDoneRef.current) {
-          const { transform: transformFn } = state.optionsRef.current
-          state.setData((prev: unknown) => {
+          const { transform: transformFn } = currentState.optionsRef.current
+          currentState.setData((prev: unknown) => {
             if (prev == null || (Array.isArray(prev) && (prev as unknown[]).length === 0)) return (transformFn ? transformFn([]) : [])
             return prev
           })
         } else {
-          state.setDataRaw([])
+          currentState.setDataRaw([])
         }
         initialTelemetryFetchDoneRef.current = true
       } finally {
         // Only clear loading when not retrying for empty results and not deferred
         if (fetchGenerationRef.current === currentGeneration && !deferredByDevicesLoadingRef.current && !retryInProgressRef.current) {
-          if (state.sourceAdapters) state.sourceAdapters.finishLoading()
-          else state.setLoading(false)
+          if (currentState.sourceAdapters) currentState.sourceAdapters.finishLoading()
+          else currentState.setLoading(false)
         }
       }
     }
@@ -311,7 +319,7 @@ export function useTelemetrySource(
     // Always start polling as a safety net. WS delivers real-time updates,
     // but if a device hasn't sent data yet or data was missed, polling fills the gap.
     // Use a longer interval when WS is connected (just a backup) vs disconnected (primary source).
-    const refreshIntervals = telemetrySources.map((ds) => ds.refresh).filter(Boolean) as number[]
+    const refreshIntervals = currentSources.map((ds) => ds.refresh).filter(Boolean) as number[]
     const baseRefresh = refreshIntervals.length > 0 ? refreshIntervals.reduce((a, b) => Math.min(a, b), Infinity) : 30
     const pollingInterval = wsConnected ? baseRefresh * 2 : baseRefresh
     telemetryIntervalRef.current = setInterval(fetchTelemetryData, pollingInterval * 1000)
@@ -325,8 +333,8 @@ export function useTelemetrySource(
       if (fetchGenerationRef.current === currentGeneration) {
         retryInProgressRef.current = false
         deferredByDevicesLoadingRef.current = false
-        if (state.sourceAdapters) state.sourceAdapters.forceFinishLoading()
-        else state.setLoading(false)
+        if (currentState.sourceAdapters) currentState.sourceAdapters.forceFinishLoading()
+        else currentState.setLoading(false)
       }
     }, MAX_LOADING_DURATION)
 
@@ -336,5 +344,5 @@ export function useTelemetrySource(
       if (fetchTimeoutRef.current) { clearTimeout(fetchTimeoutRef.current); fetchTimeoutRef.current = null }
       if (maxLoadingTimerRef.current) { clearTimeout(maxLoadingTimerRef.current); maxLoadingTimerRef.current = null }
     }
-  }, [telemetryKey, enabled, wsConnected])
+  }, [telemetryKey, enabled, wsConnected, hasTelemetrySource])
 }

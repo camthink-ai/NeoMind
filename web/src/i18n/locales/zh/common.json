@@ -7,6 +7,7 @@
     "title": "告警",
     "noAlerts": "暂无告警",
     "acknowledge": "确认",
+    "markAllRead": "全部已读",
     "moreAlerts": "还有{{count}}条"
   },
   "messages": {
@@ -291,7 +292,9 @@
     "messages": "消息",
     "extensions": "扩展",
     "settings": "设置",
-    "mobilePrimary": "主要导航"
+    "mobilePrimary": "主要导航",
+    "toggleSidebar": "切换导航",
+    "collapseSidebar": "收起侧边栏"
   },
   "add": "添加",
   "edit": "编辑",
@@ -874,5 +877,9 @@
   "viewMode": "视图模式",
   "listView": "列表视图",
   "gridView": "卡片视图",
-  "noResults": "没有匹配的结果"
+  "noResults": "没有匹配的结果",
+  "latest": "最新",
+  "average": "平均",
+  "min": "最小",
+  "max": "最大"
 }

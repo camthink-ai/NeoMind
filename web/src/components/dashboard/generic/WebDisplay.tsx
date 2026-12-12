@@ -16,6 +16,7 @@ import { dashboardCardBase, dashboardComponentSize } from '@/design-system/token
 import { ExternalLink, RefreshCw, Globe, Lock, Maximize2 } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
 import { EmptyState } from '../shared'
+import { sanitizeHttpUrl } from './webDisplayUrl'
 
 // Check if running in Tauri environment
 const isTauri =
@@ -23,25 +24,6 @@ const isTauri =
   ('__TAURI__' in window || '__TAURI_INTERNALS__' in window)
 
 const DEFAULT_SAFE_SANDBOX = 'allow-scripts allow-forms allow-popups'
-
-/**
- * Strictly validate that a URL uses http: or https: protocol.
- * Rejects javascript:, data:, vbscript:, file:, and malformed/relative URLs.
- */
-export function sanitizeHttpUrl(raw: string | undefined): string | null {
-  if (!raw) return null
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href
-    }
-    return null
-  } catch {
-    return null
-  }
-}
 
 export interface WebDisplayProps {
   dataSource?: DataSource

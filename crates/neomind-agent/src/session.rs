@@ -2715,6 +2715,14 @@ Assistant: {ar}\n"
             return Err(e);
         }
         agent.clear_pending_accept_rollback().await;
+        if let Some(skills) = selected_skills {
+            if !skills.is_empty() {
+                let guard = self.skill_registry.read().await;
+                for skill_id in skills {
+                    guard.record_usage(skill_id);
+                }
+            }
+        }
 
         // Move the scopeguard into the returned stream so the cancel sender is
         // removed on both natural-end and early-drop paths.
@@ -3145,6 +3153,14 @@ Assistant: {ar}\n"
             return Err(e);
         }
         agent.clear_pending_accept_rollback().await;
+        if let Some(skills) = selected_skills {
+            if !skills.is_empty() {
+                let guard = self.skill_registry.read().await;
+                for skill_id in skills {
+                    guard.record_usage(skill_id);
+                }
+            }
+        }
 
         // Move scopeguard into the returned stream so cancel sender is removed
         // on both natural stream end and early drop (matches text streaming path).

@@ -171,6 +171,11 @@
   "cleanupFailed": "Cleanup failed",
   "retentionUpdated": "Retention settings updated",
   "retentionUpdateFailed": "Failed to update retention settings",
+  "telemetryStorage": "Telemetry Storage",
+  "telemetryStorageDesc": "On-disk footprint across weekly shard files and the legacy telemetry store",
+  "telemetryStorageShards": "{{count}} weekly shards ({{size}}, {{range}})",
+  "telemetryStorageNoShards": "0 weekly shards yet",
+  "telemetryStorageLegacy": "Legacy DB {{size}}",
   "broker": {
     "settings": "Embedded Broker Settings",
     "settingsDescription": "Configure the built-in MQTT broker for device connections",
@@ -526,5 +531,6 @@
   "processUptime": "Process uptime",
   "disk": "Disk",
   "free": "free",
-  "network": "Network"
+  "network": "Network",
+  "cpu": "CPU"
 }

@@ -53,8 +53,7 @@ import type {
   LlmBackendInstance,
   NotifyPolicy,
 } from '@/types'
-import { emptyDraft, specToDraft } from './defaults'
-import { normalizeNotify } from './NotifyPolicySection'
+import { emptyDraft, normalizeNotify, specToDraft } from './defaults'
 import { EffectivePlanPreview } from './EffectivePlanPreview'
 import { ModelPicker } from './ModelPicker'
 import { SourcePickerDialog, UnifiedInputsSection } from './SourcePickerDialog'

@@ -168,6 +168,10 @@ pub struct EntityBlackboard {
     pub image_captured_this_turn: bool,
     /// Durable image URLs already inspected via `vision` across turns in this session.
     pub analyzed_image_urls: HashSet<String>,
+    /// Consecutive failed / `--help` / empty `neomind` CLI probes during THIS turn.
+    pub neomind_empty_or_err_probes: u8,
+    /// True once the `memory` tool succeeded during THIS turn.
+    pub memory_read_this_turn: bool,
 }
 
 const MAX_ENTITIES_PER_KIND: usize = 256;
@@ -368,7 +372,19 @@ impl EntityBlackboard {
                         if let Some(p) = path_arg {
                             self.files_read.insert(p.to_string());
                             self.push_entity(EntityKind::FilePath, p.to_string());
+                            if let Some(ref edited) = self.last_edited_file {
+                                let edited_name = std::path::Path::new(edited).file_name();
+                                let read_name = std::path::Path::new(p).file_name();
+                                if edited == p
+                                    || (edited_name.is_some() && edited_name == read_name)
+                                {
+                                    self.last_edited_file = None;
+                                }
+                            }
                         }
+                    }
+                    "memory" => {
+                        self.memory_read_this_turn = true;
                     }
                     "file_write" | "file_edit" => {
                         if let Some(p) = path_arg {
@@ -418,9 +434,32 @@ impl EntityBlackboard {
 
         let parsed_actions = parse_all_neomind_actions(command);
         if parsed_actions.is_empty() {
-            if ok && is_readonly_host_diag_command(command) {
-                self.host_diag_checked = true;
-                self.completed_nodes.insert("host:diag".to_string());
+            if ok {
+                if let Some(ref edited) = self.last_edited_file {
+                    if let Some(fname) = std::path::Path::new(edited)
+                        .file_name()
+                        .and_then(|s| s.to_str())
+                        .filter(|s| !s.is_empty())
+                    {
+                        if contains_shell_token_fragment(command, fname) {
+                            self.last_edited_file = None;
+                        }
+                    }
+                }
+                if is_readonly_host_diag_command(command) {
+                    self.host_diag_checked = true;
+                    self.completed_nodes.insert("host:diag".to_string());
+                }
+            }
+            let stdout_low = stdout.to_ascii_lowercase();
+            if has_raw_neomind_cli_segment(command)
+                && (!ok
+                    || stdout_low.contains("usage: neomind")
+                    || stdout_low.contains("unrecognized subcommand")
+                    || stdout_low.contains("unknown subcommand"))
+            {
+                self.neomind_empty_or_err_probes =
+                    self.neomind_empty_or_err_probes.saturating_add(1);
             }
             return;
         }
@@ -500,6 +539,12 @@ impl EntityBlackboard {
 
         let low = stdout.to_ascii_lowercase();
         let parsed_json = serde_json::from_str::<serde_json::Value>(stdout).ok();
+
+        if is_empty_or_help_neomind_response(rest, ok, parsed_json.as_ref()) {
+            self.neomind_empty_or_err_probes = self.neomind_empty_or_err_probes.saturating_add(1);
+        } else if ok {
+            self.neomind_empty_or_err_probes = 0;
+        }
 
         if let Some(ref v) = parsed_json {
             self.extract_unknown_operation(v);
@@ -1723,4 +1768,74 @@ pub fn is_readonly_host_diag_command(cmd: &str) -> bool {
         }
     }
     saw_diag
+}
+
+fn contains_shell_token_fragment(command: &str, fname: &str) -> bool {
+    command
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | '\'' | '"' | ';' | '&' | '|' | ')'))
+        .any(|tok| tok == fname)
+}
+
+/// True if any shell segment executes the `neomind` CLI (even with bare `--help` or unknown subcommands).
+pub(super) fn has_raw_neomind_cli_segment(cmd: &str) -> bool {
+    for segment in split_shell_segments(cmd) {
+        let tokens = split_shell_tokens(&segment);
+        let start = skip_wrapper_prefixes(&tokens);
+        if let Some(first) = tokens.get(start) {
+            let unquoted = first.trim_matches(|c| matches!(c, '"' | '\''));
+            if unquoted == "neomind" || unquoted.ends_with("/neomind") {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn is_empty_or_help_neomind_response(
+    rest: &[String],
+    ok: bool,
+    parsed_json: Option<&serde_json::Value>,
+) -> bool {
+    if !ok || rest.iter().any(|t| t == "--help" || t == "-h") {
+        return true;
+    }
+    let Some(v) = parsed_json else {
+        return false;
+    };
+    if v.pointer("/data/help").is_some() {
+        return true;
+    }
+    if v.pointer("/data/total").and_then(|x| x.as_u64()) == Some(0)
+        || v.pointer("/data/summary/total").and_then(|x| x.as_u64()) == Some(0)
+    {
+        return true;
+    }
+    if v.pointer("/data/hits")
+        .and_then(|x| x.as_array())
+        .is_some_and(|arr| arr.is_empty())
+    {
+        return true;
+    }
+    let array_ptrs = [
+        "/data/devices",
+        "/data/agents",
+        "/data/rules",
+        "/data/extensions",
+        "/data/transforms",
+        "/data/operations",
+        "/data/messages",
+        "/data/dashboards",
+    ];
+    let mut saw_empty_array = false;
+    let mut saw_nonempty_array = false;
+    for ptr in array_ptrs {
+        if let Some(arr) = v.pointer(ptr).and_then(|x| x.as_array()) {
+            if arr.is_empty() {
+                saw_empty_array = true;
+            } else {
+                saw_nonempty_array = true;
+            }
+        }
+    }
+    saw_empty_array && !saw_nonempty_array
 }

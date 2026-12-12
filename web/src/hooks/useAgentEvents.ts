@@ -199,7 +199,7 @@ export function useAgentEvents(
       const eventData = event.data as { agent_id?: string }
       if (eventData.agent_id !== agentId) return
 
-      if (eventTypes && !eventTypes.includes(event.type as any)) return
+      if (eventTypes && !(eventTypes as readonly string[]).includes(event.type)) return
 
       // Incrementally update execution state
       switch (event.type) {

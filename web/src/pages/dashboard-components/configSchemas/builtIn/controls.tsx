@@ -2,11 +2,27 @@ import React from 'react'
 import { Field } from '@/components/ui/field'
 import { Label } from '@/components/ui/label'
 import { Input } from '@/components/ui/input'
+import type { DataSourceOrList } from '@/types/dashboard'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
 
-export function getToggleSwitchSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+interface ControlsSchemaConfig {
+  controlMode?: string
+  size?: string
+  paramName?: string
+  onValue?: unknown
+  offValue?: unknown
+  min?: number
+  max?: number
+  step?: number
+  unit?: string
+  dataSource?: DataSourceOrList
+  [key: string]: unknown
+}
+
+export function getToggleSwitchSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as ControlsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   const controlMode = config.controlMode || 'dialog'

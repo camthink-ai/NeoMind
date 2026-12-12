@@ -9,37 +9,9 @@
 import { useTranslation } from 'react-i18next'
 import { Database, X, Zap } from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import type { DataSource, DataSourceOrList } from '@/types/dashboard'
+import type { DataSourceOrList } from '@/types/dashboard'
 import { normalizeDataSource } from '@/types/dashboard'
-
-// ============================================================================
-// Source Summary Utility
-// ============================================================================
-
-export function getSourceSummary(ds: DataSource): string {
-  const sourceId = ds.sourceId ?? ''
-  switch (ds.type) {
-    case 'device':
-    case 'telemetry':
-    case 'metric':
-      return sourceId ? `${sourceId}:${ds.metricId ?? ds.property ?? ''}` : 'device'
-    case 'device-info':
-      return sourceId ? `${sourceId}:${ds.infoProperty ?? ''}` : 'device-info'
-    case 'command':
-      return sourceId ? `${sourceId}:${ds.command ?? ''}` : 'command'
-    case 'system':
-      return `sys:${ds.systemMetric ?? ''}`
-    case 'extension':
-    case 'extension-metric':
-      return ds.extensionId ? `ext:${ds.extensionId}:${ds.extensionMetric ?? ''}` : 'ext'
-    case 'extension-command':
-      return ds.extensionId ? `cmd:${ds.extensionId}:${ds.extensionCommand ?? ''}` : 'cmd'
-    case 'transform':
-      return `tf:${ds.transformId ?? ''}`
-    default:
-      return sourceId || 'source'
-  }
-}
+import { getSourceSummary } from './sourceSummary'
 
 // ============================================================================
 // DataSourceIndicator Component

@@ -3,7 +3,7 @@ import * as DropdownMenuPrimitive from "@radix-ui/react-dropdown-menu"
 import { Check, ChevronRight, Circle } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { getPortalRoot } from "@/lib/portal"
+import { getPortalRoot } from "@/lib/portalRoot"
 
 // Default `modal={false}` so opening a row/card action menu does not mount
 // react-remove-scroll on `document.body` (which injects `body[data-scroll-locked]`

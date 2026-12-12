@@ -21,8 +21,13 @@ import type {
   Message,
   StreamEndReason,
   SystemGoalStatus,
+  ToolCall,
   UserInfo,
 } from "@/types"
+import {
+  isGoalStatusDebugChromeEnabled,
+  shouldShowGoalStatusCallout,
+} from "./goalStatusHelpers"
 import { cn } from "@/lib/utils"
 import { textMini } from "@/design-system/tokens/typography"
 import { formatTimestamp, formatElapsedMs } from "@/lib/utils/format"
@@ -49,7 +54,7 @@ interface ChatMessagesProps {
   streamingThinking: string
   /** Completed rounds' thinking, keyed by round number. */
   streamingRoundThinking: Record<number, string>
-  streamingToolCalls: any[]
+  streamingToolCalls: ToolCall[]
   roundContents: Record<number, string>
   currentRound: number
   /** Id the streaming message will keep once persisted (smooth transition). */
@@ -155,10 +160,12 @@ export function ChatMessages({
     return isStreaming ? dropInFlightTurn(merged) : merged
   }, [messages, isStreaming])
 
+  type DisplayMessage = Message & { _isStreaming?: boolean }
+
   // Build display list including the streaming message (same loop = same
   // React key = no flicker between streaming and saved states).
   const allMessages = useMemo(() => {
-    const list = [...displayMessages]
+    const list: DisplayMessage[] = [...displayMessages]
     if (isStreaming) {
       // Build per-round thinking: completed rounds + current round
       const mergedRoundThinking = { ...streamingRoundThinking }
@@ -187,7 +194,7 @@ export function ChatMessages({
         round_thinking: Object.keys(mergedRoundThinking).length > 0 ? mergedRoundThinking : undefined,
         round_contents: cleanedStreamingRoundContents,
         _isStreaming: true,
-      } as Message & { _isStreaming?: boolean })
+      } as DisplayMessage)
     }
     return list
   }, [displayMessages, isStreaming, streamingContent, streamingThinking, streamingRoundThinking, streamingToolCalls, roundContents, currentRound, streamingMessageId])
@@ -227,7 +234,7 @@ export function ChatMessages({
         </div>
       )}
       {allMessages.map((message, idx) => {
-        const isCurrentlyStreaming = !!(message as any)._isStreaming
+        const isCurrentlyStreaming = Boolean(message._isStreaming)
         // Copy the message as the user sees it: user messages verbatim;
         // assistant messages with tool calls strip embedded JSON.
         const copyContent = message.role === "user"
@@ -490,40 +497,6 @@ const END_REASON_KEYS: Record<StreamEndReason, string> = {
   error: "chat:goalStatus.endReason.error",
   cancelled: "chat:goalStatus.endReason.cancelled",
   cannot_continue: "chat:goalStatus.endReason.cannot_continue",
-}
-
-/** Default End payload on ordinary turns — not operator-facing chrome. */
-export function isDefaultGoalStatusNoise(
-  status: SystemGoalStatus,
-  endReason?: StreamEndReason,
-): boolean {
-  const noiseStatus = status.status === "not_applicable"
-  const noiseReason = !endReason || endReason === "normal"
-  return noiseStatus && noiseReason
-}
-
-/**
- * Hide the default "no constrained goal" / "ended normally" footer for users.
- * Meaningful goal outcomes and abnormal end reasons stay visible. Optional
- * `showDebugChrome` restores the default payload for harness debug.
- */
-export function shouldShowGoalStatusCallout(
-  status: SystemGoalStatus,
-  endReason?: StreamEndReason,
-  showDebugChrome = false,
-): boolean {
-  if (!isDefaultGoalStatusNoise(status, endReason)) return true
-  return showDebugChrome
-}
-
-/** Opt-in only: `localStorage.neomind.debug.goalStatus = "1"`. */
-export function isGoalStatusDebugChromeEnabled(): boolean {
-  if (typeof window === "undefined") return false
-  try {
-    return window.localStorage.getItem("neomind.debug.goalStatus") === "1"
-  } catch {
-    return false
-  }
 }
 
 /** Display-only system goal status; never rewrites assistant content. */

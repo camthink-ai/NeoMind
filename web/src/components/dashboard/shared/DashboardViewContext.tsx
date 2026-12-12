@@ -1,25 +1,12 @@
-import { createContext, useContext, useMemo, useState, useCallback, type ReactNode } from 'react'
+import { useMemo, useState, useCallback, type ReactNode } from 'react'
 import { bumpTelemetryRefreshEpoch } from '@/hooks/useDataSource/fetch'
+import {
+  DashboardViewContext,
+  type DashboardDensity,
+  type DashboardViewContextValue,
+} from './dashboardView'
 
-export type DashboardDensity = 'compact' | 'normal' | 'spacious'
-
-export interface DashboardViewContextValue {
-  density: DashboardDensity
-  setDensity: (density: DashboardDensity) => void
-  refreshEpoch: number
-  bumpRefreshEpoch: () => void
-}
-
-const noop = () => {}
-
-const DEFAULT_VIEW_CONTEXT: DashboardViewContextValue = {
-  density: 'normal',
-  setDensity: noop,
-  refreshEpoch: 0,
-  bumpRefreshEpoch: noop,
-}
-
-const DashboardViewContext = createContext<DashboardViewContextValue>(DEFAULT_VIEW_CONTEXT)
+export type { DashboardDensity, DashboardViewContextValue }
 
 export interface DashboardViewProviderProps {
   children: ReactNode
@@ -68,8 +55,4 @@ export function DashboardViewProvider({
       {children}
     </DashboardViewContext.Provider>
   )
-}
-
-export function useDashboardView(): DashboardViewContextValue {
-  return useContext(DashboardViewContext)
 }

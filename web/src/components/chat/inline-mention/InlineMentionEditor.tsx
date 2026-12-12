@@ -12,7 +12,6 @@ import type { SuggestionKeyDownProps, SuggestionProps } from "@tiptap/suggestion
 import { cn } from "@/lib/utils"
 import type { ChatContentNode, ChatReference } from "@/types"
 import type { InlineDoc } from "@/lib/chat/inlineDoc"
-import { emptyDoc } from "@/lib/chat/inlineDoc"
 import {
   EntityMention,
   type EntityMentionAttrs,
@@ -504,9 +503,4 @@ export function InlineMentionEditor({
       <EditorContent editor={editor} />
     </div>
   )
-}
-
-export function emptyMentionPayload() {
-  const doc = emptyDoc()
-  return { ...inlineDocToChatPayload(doc), doc }
 }

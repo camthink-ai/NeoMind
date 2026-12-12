@@ -1,6 +1,11 @@
 /** agents api — split from api.ts 2026-09. */
 import type { AiAgentDetail, AgentMemory, AgentToolCatalogItem, AgentStats, AgentExecutionDetail, ExecuteAgentRequest, ValidateLlmRequest, ValidateLlmResponse, AgentListResponse, AgentExecutionsResponse, ParsedIntent, AgentAvailableResources, UserMessage, DashboardResponse, CreateDashboardRequest, UpdateDashboardRequest, DashboardTemplateResponse, MemorySystemConfig, AgentSpec, AgentSpecDraft, AgentSpecPatch, EffectivePlan, ExplainLastResponse } from '@/types'
-import type { SkillSummary, SkillDetail } from '@/types/skill'
+import type {
+  SkillSummary,
+  SkillDetail,
+  MatchTestResponse,
+  ValidateSkillResponse,
+} from '@/types/skill'
 import { fetchAPI } from "./client"
 
 export const agentsApi = {
@@ -342,6 +347,19 @@ export const agentsApi = {
   deleteSkill: (id: string) =>
     fetchAPI<{ message: string }>(`/skills/${id}`, {
       method: 'DELETE',
+    }),
+  matchSkills: (query: string, contextSize?: number) =>
+    fetchAPI<MatchTestResponse>('/skills/match', {
+      method: 'POST',
+      body: JSON.stringify({
+        query,
+        ...(contextSize !== undefined ? { context_size: contextSize } : {}),
+      }),
+    }),
+  validateSkill: (content: string) =>
+    fetchAPI<ValidateSkillResponse>('/skills/validate', {
+      method: 'POST',
+      body: JSON.stringify({ content }),
     }),
 
   // ==========================================================================

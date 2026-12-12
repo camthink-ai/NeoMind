@@ -111,12 +111,15 @@ export function useDashboardRealtime(params: UseDashboardRealtimeParams): void {
         }
       }
       // Device-bound community/extension components (e.g. NE101 camera) & DeviceCard config.deviceId
-      const deviceBindingId = (genericComponent.config as any)?.deviceBinding?.deviceId as string | undefined
+      const config = genericComponent.config as
+        | { deviceBinding?: { deviceId?: string }; deviceId?: string; bindings?: MapBinding[] }
+        | undefined
+      const deviceBindingId = config?.deviceBinding?.deviceId
       if (deviceBindingId) deviceIds.add(deviceBindingId)
-      const directConfigDeviceId = (genericComponent.config as any)?.deviceId as string | undefined
+      const directConfigDeviceId = config?.deviceId
       if (directConfigDeviceId) deviceIds.add(directConfigDeviceId)
       if (genericComponent.type === 'map-display') {
-        const bindings = (genericComponent.config as any)?.bindings as MapBinding[] || []
+        const bindings = config?.bindings ?? []
         for (const binding of bindings) {
           const ds = binding.dataSource as DataSource | undefined
           if (ds && getSourceId(ds)) {
@@ -175,7 +178,7 @@ export function useDashboardRealtime(params: UseDashboardRealtimeParams): void {
   // Fix 3: Update devicesRef only when devices actually change (not on every render)
   useEffect(() => {
     devicesRef.current = useStore.getState().devices
-  }, [devicesLength])
+  }, [devicesLength, devicesRef])
 
   // NOTE: there is deliberately NO "clear polling on dashboard switch" effect
   // here. The batch-refresh effect above owns its full lifecycle: its cleanup

@@ -42,21 +42,30 @@ mod tests {
     async fn test_readiness_handler() {
         let state = create_test_server_state().await;
         let result = readiness_handler(State(state)).await;
-        // Readiness is now REAL: it gates on the verifiable dependencies
-        // (database reachable && LLM configured). In the bare test state
-        // there is no active LLM backend, so ready must be false and a
-        // note must explain why — previously everything was hardcoded
-        // true and a broker outage was invisible (2026-08-14 eval).
-        assert!(!result.0.ready);
-        assert!(!result.0.dependencies.llm);
+        // Readiness is REAL: it gates on verifiable dependencies (database
+        // reachable && active LLM). LLM status comes from the process-global
+        // instance manager, so assert the gating contract rather than host state,
+        // and confirm the bare test state's missing embedded broker is noted.
+        let status = result.0;
         assert!(
-            result.0.dependencies.database,
+            status.dependencies.database,
             "test state storage should be reachable"
         );
-        assert!(
-            !result.0.notes.is_empty(),
-            "unready dependencies must be explained by notes"
+        assert_eq!(
+            status.ready,
+            status.dependencies.database && status.dependencies.llm
         );
+        if !status.dependencies.llm {
+            assert!(status
+                .notes
+                .iter()
+                .any(|n| n.contains("no active LLM backend")));
+        }
+        assert!(!status.dependencies.mqtt);
+        assert!(status
+            .notes
+            .iter()
+            .any(|n| n.contains("embedded broker not present")));
     }
 
     #[tokio::test]

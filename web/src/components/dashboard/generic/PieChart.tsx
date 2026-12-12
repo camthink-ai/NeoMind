@@ -26,10 +26,10 @@ import { parseStrictNumber } from '@/lib/safeValueFormat'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { indicatorFontWeight } from '@/design-system/tokens/indicator'
 import { chartColors as designChartColors, chartColorsHex } from '@/design-system/tokens/color'
-import type { DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
+import type { DataSource, DataSourceOrList, TelemetryAggregate, TimeWindowType } from '@/types/dashboard'
 import { getSourceId } from '@/types/dashboard'
 import { ChartContainer, ChartTooltip, EmptyState, ErrorState, useChartDimensions, useStaggeredData, createMemoRenderer, useChartPipeline } from '../shared'
-import { useShareMode } from '../ShareModeContext'
+import { useShareMode } from '../shareMode'
 import { isNameValueData, isNumberArray, isMultiSourceData, isMultiSourceScalarData } from '../shared'
 import {
   aggregateData,
@@ -201,7 +201,7 @@ export const PieChart = memo(function PieChart({
 
   const effectiveDataSource = useMemo<DataSourceOrList | undefined>(() => {
     if (!dataSource || !timeWindow) return dataSource
-    const applyTw = (ds: any) => (ds && !ds.timeWindow ? { ...ds, timeWindow: { type: timeWindow } } : ds)
+    const applyTw = (ds: DataSource) => (ds && !ds.timeWindow ? { ...ds, timeWindow: { type: timeWindow } } : ds)
     return Array.isArray(dataSource) ? dataSource.map(applyTw) : applyTw(dataSource)
   }, [dataSource, timeWindow])
 

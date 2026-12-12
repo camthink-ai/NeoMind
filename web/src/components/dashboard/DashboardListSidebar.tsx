@@ -8,7 +8,7 @@
 
 import { useState, useRef, useEffect } from 'react'
 import { createPortal } from 'react-dom'
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { handleWindowDragMouseDown } from "@/lib/windowDrag"
 import {
   LayoutDashboard,

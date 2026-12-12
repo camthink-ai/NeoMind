@@ -7,6 +7,5 @@ declare global {
     }
   }
 
-  // eslint-disable-next-line no-var -- ambient global declaration; let/const don't merge into globalThis types
-  var fetch: any
+  function fetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response>
 }

@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, vi } from 'vitest'
 import { useStore } from '@/store'
 import { processNonTelemetryEvent } from '../eventProcessors'
 import type { DataSource } from '@/types/dashboard'
+import type { Device } from '@/types'
 
 describe('multi-source refresh & WS slot preservation', () => {
   beforeEach(() => {
@@ -11,11 +12,13 @@ describe('multi-source refresh & WS slot preservation', () => {
           id: 'dev-1',
           device_id: 'dev-1',
           name: 'Sensor 1',
+          device_type: 'sensor',
+          adapter_type: 'mqtt',
           status: 'online',
           online: true,
-          last_seen: 0,
+          last_seen: '',
           current_values: { temp: 21.5 },
-        } as any,
+        } satisfies Device,
       ],
       deviceTelemetry: {
         'dev-1': { temp: 21.5 },
@@ -86,11 +89,13 @@ describe('multi-source refresh & WS slot preservation', () => {
           id: 'dev-1',
           device_id: 'dev-1',
           name: 'Sensor 1',
+          device_type: 'sensor',
+          adapter_type: 'mqtt',
           status: 'online',
           online: true,
-          last_seen: 0,
+          last_seen: '',
           current_values: { humidity: 58 },
-        } as any,
+        } satisfies Device,
       ],
       deviceTelemetry: {
         'dev-1': { humidity: 58 },

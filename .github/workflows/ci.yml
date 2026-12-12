@@ -45,25 +45,9 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      # Errors are fatal; the ~1100 pre-existing warnings are tracked for a
-      # dedicated cleanup — tighten to `npm run lint` (--max-warnings 0) once
-      # that lands.
-      - name: Lint (error-level only)
-        run: npm run lint:ci
-
-      # Warning ratchet: the legacy warning count is frozen in .eslint-baseline
-      # and may only go DOWN. New warnings fail CI immediately; cleanup lowers
-      # the baseline in the same PR that removes them.
-      - name: Lint warning ratchet (must not exceed baseline)
-        run: |
-          BASELINE=$(cat .eslint-baseline)
-          COUNT=$(npx eslint . --ext ts,tsx --report-unused-disable-directives --format json \
-            | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const r=JSON.parse(d);console.log(r.reduce((s,f)=>s+f.warningCount,0))})")
-          echo "ESLint warnings: $COUNT (baseline: $BASELINE)"
-          if [ "$COUNT" -gt "$BASELINE" ]; then
-            echo "::error::ESLint warnings grew past the frozen baseline ($COUNT > $BASELINE). Fix the new warnings; lower .eslint-baseline only as part of warning cleanup."
-            exit 1
-          fi
+      # Zero errors and zero warnings (--max-warnings 0).
+      - name: Lint (0 errors, 0 warnings)
+        run: npm run lint
 
       - name: Typecheck
         run: npx tsc --noEmit
@@ -288,11 +272,7 @@ jobs:
             --ignore RUSTSEC-2026-0099 \
             --ignore RUSTSEC-2026-0049 \
             --ignore RUSTSEC-2026-0382 \
-            --ignore RUSTSEC-2024-0437 \
-            --ignore RUSTSEC-2026-0002 \
-            --ignore RUSTSEC-2026-0367 \
-            --ignore RUSTSEC-2026-0368 \
-            --ignore RUSTSEC-2026-0369
+            --ignore RUSTSEC-2024-0437
           # webpki 0.102 (0104/0098/0099/0049/0382): upstream-blocked — rumqttc
           #   0.25.1 pins webpki 0.102 and is itself the latest 0.x; re-check on
           #   each rumqttc release. 0382 (distrusted intermediates accepted) only
@@ -301,11 +281,3 @@ jobs:
           #   reqwest was updated to webpki 0.103.16 in the same commit.
           # protobuf RUSTSEC-2024-0437: prometheus output-only (encodes, never
           #   parses external protobuf) -> unexploitable; re-check if we parse untrusted input.
-          # lru RUSTSEC-2026-0002 (unsound IterMut under Stacked Borrows):
-          #   we never call IterMut on the LRU (plain get/put hot paths only),
-          #   and 0.13 still carries the advisory; re-check on each lru release.
-          # zip 2.x 0367/0368/0369: all three are extract()-path privilege
-          #   escalations (SUID bits, symlink escape, perms-through-symlinks).
-          #   We NEVER call ZipArchive::extract — runtime.rs/frontend_components
-          #   open entries by name and copy bytes explicitly. Blocked at zip
-          #   "^2.1" (workspace pin); revisit on the zip 9 migration.

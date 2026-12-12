@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -180,26 +180,35 @@ export function ExecutionDetailDialog({
   const [loading, setLoading] = useState(false)
   const [expandedDataIndices, setExpandedDataIndices] = useState<Set<number>>(new Set())
   const [previewImage, setPreviewImage] = useState<{ src: string; title: string } | null>(null)
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   useEffect(() => {
     if (!open) {
       setPreviewImage(null)
-    } else if (agentId && executionId) {
-      loadExecution()
+      return
+    }
+    if (!agentId || !executionId) return
+
+    let cancelled = false
+    const loadExecution = async () => {
+      setLoading(true)
+      try {
+        const data = await api.getExecution(agentId, executionId)
+        if (!cancelled) setExecution(data)
+      } catch (error) {
+        if (!cancelled) {
+          handleErrorRef.current(error, { operation: 'Load execution', showToast: false })
+        }
+      } finally {
+        if (!cancelled) setLoading(false)
+      }
+    }
+    void loadExecution()
+    return () => {
+      cancelled = true
     }
   }, [open, agentId, executionId])
-
-  const loadExecution = async () => {
-    setLoading(true)
-    try {
-      const data = await api.getExecution(agentId, executionId)
-      setExecution(data)
-    } catch (error) {
-      handleError(error, { operation: 'Load execution', showToast: false })
-    } finally {
-      setLoading(false)
-    }
-  }
 
   const getStatusIcon = (status: string) => {
     switch (status) {

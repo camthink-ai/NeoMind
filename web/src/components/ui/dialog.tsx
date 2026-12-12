@@ -2,7 +2,7 @@ import * as React from "react"
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { ChevronLeft, X } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { getPortalRoot } from "@/lib/portal"
+import { getPortalRoot } from "@/lib/portalRoot"
 import { useIsMobile, useSafeAreaInsets } from "@/hooks/useMobile"
 
 // Symbol to mark DialogHeader components for reliable detection
@@ -50,13 +50,18 @@ const DialogContent = React.forwardRef<
   // Check if DialogHeader exists in children
   const hasDialogHeader = React.Children.toArray(children).some((child) => {
     if (!React.isValidElement(child)) return false
-    const type = child.type as any
+    if (typeof child.type === 'string') return false
+    const type = child.type as {
+      _DIALOG_HEADER_SYMBOL?: symbol
+      displayName?: string
+      name?: string
+    }
     // Check by Symbol marker (most reliable)
-    if (type?._DIALOG_HEADER_SYMBOL === DIALOG_HEADER_SYMBOL) return true
+    if (type._DIALOG_HEADER_SYMBOL === DIALOG_HEADER_SYMBOL) return true
     // Check by displayName
-    if (type?.displayName === "DialogHeader") return true
+    if (type.displayName === "DialogHeader") return true
     // Check by type name (for named functions)
-    if (type?.name === "DialogHeader") return true
+    if (type.name === "DialogHeader") return true
     return false
   })
 
@@ -153,7 +158,12 @@ DialogContent.displayName = DialogPrimitive.Content.displayName
  *
  * The close button is rendered here (not in DialogContent) for unified layout
  */
-const DialogHeader = function DialogHeader({
+type DialogHeaderComponent = React.FC<React.HTMLAttributes<HTMLDivElement>> & {
+  displayName?: string
+  _DIALOG_HEADER_SYMBOL?: symbol
+}
+
+const DialogHeader: DialogHeaderComponent = function DialogHeader({
   className,
   children,
   ...props
@@ -194,7 +204,7 @@ const DialogHeader = function DialogHeader({
 }
 DialogHeader.displayName = "DialogHeader"
 // Add Symbol marker for reliable detection
-;(DialogHeader as any)._DIALOG_HEADER_SYMBOL = DIALOG_HEADER_SYMBOL
+DialogHeader._DIALOG_HEADER_SYMBOL = DIALOG_HEADER_SYMBOL
 
 const DialogFooter = ({
   className,

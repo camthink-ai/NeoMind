@@ -88,9 +88,10 @@ describe('api surface (post-split composition)', () => {
   // 287 -> 289 when AgentDetailPanel added `explainLastAgent` and `latestExecution`.
   // 289 -> 291 when Chat file preview added `previewChatFile` and `downloadChatFile`.
   // 291 -> 292 when Cloud AI capability preview added `lookupModelCapabilities`.
-  it('member count grows only by deliberate additions (292)', () => {
+  // 292 -> 294 when Phase 5 Skills workflow added `matchSkills` and `validateSkill`.
+  it('member count grows only by deliberate additions (294)', () => {
     const keys = Object.keys(api)
-    expect(keys.length).toBe(292)
+    expect(keys.length).toBe(294)
   })
 })
 

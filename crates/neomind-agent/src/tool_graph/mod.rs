@@ -18,7 +18,7 @@ pub use router::{
     assess_intent_clarity, assess_intent_clarity_with_history, build_frontier_hint,
     build_frontier_hint_for_turn, build_frontier_hint_with_history, check_precondition_gate,
     classify_intent_tier, classify_intent_tier_with_history, is_agent_no_tools_config_request,
-    is_enabled,
+    is_enabled, is_pure_local_workspace_file_task,
 };
 pub use types::{
     ActionEffect, ActionNode, DynamicExtensionNode, EntityBlackboard, EntityKind, IntentClarity,
@@ -1482,6 +1482,266 @@ mod tests {
                 )
                 .is_some(),
                 "wrapped/aliased device control bypassed Gate 3: {gated_control}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_platform_local_file_guard_blocks_stray_neomind_and_allows_hybrid_platform_tasks() {
+        let bb = EntityBlackboard::default();
+        let pure_local_prompts = [
+            "工作区里的 `decode_payload.py` 算出来的温度大了 10 倍，请先阅读该文件，用 `file_edit` 修复换算公式，然后运行 `python3 decode_payload.py` 确认输出为 `temp=24.50`。",
+            "Fix the temperature scaling bug in workspace `decode_payload.py` using `file_edit` and run `python3 decode_payload.py` to confirm `temp=24.50`.",
+            "请先读取工作区里的 `retention.yaml`，再用 `file_edit` 把 `telemetry_days: 30` 改成 `telemetry_days: 180`，注意保留原有注释 `# Storage policy` 和 `alerts_days: 90` 不要覆盖丢失。",
+            "Read `retention.yaml` in the workspace and update `telemetry_days: 30` to `telemetry_days: 180` while keeping `alerts_days: 90` intact.",
+            "工作区里已经提供了本厂自定义网关 `device_spec.json` 说明书，帮我查一下默认波特率和温度寄存器十六进制地址分别是什么？（注意：直接读本地文件，不要去网上搜）。",
+            "Read local `device_spec.json` in the workspace and report the baud rate and register_temp_hex without web search.",
+        ];
+
+        for prompt in pure_local_prompts {
+            assert!(
+                is_pure_local_workspace_file_task(prompt),
+                "expected pure local file task: {prompt}"
+            );
+            for neomind_cmd in [
+                "neomind device list --help",
+                "neomind device history 7 --metric baud_rate",
+                "neomind --help",
+                "neomind list",
+            ] {
+                assert!(
+                    check_precondition_gate(
+                        "shell",
+                        &serde_json::json!({"command": neomind_cmd}),
+                        &bb,
+                        IntentTier::T2ScopedJourneyWrite,
+                        prompt,
+                    )
+                    .is_some(),
+                    "expected Gate 3 to block stray `{neomind_cmd}` on pure local prompt: {prompt}"
+                );
+            }
+            for native_cmd in [
+                "python3 decode_payload.py",
+                "bash -n health_probe.sh",
+                "cat retention.yaml",
+            ] {
+                assert!(
+                    check_precondition_gate(
+                        "shell",
+                        &serde_json::json!({"command": native_cmd}),
+                        &bb,
+                        IntentTier::T2ScopedJourneyWrite,
+                        prompt,
+                    )
+                    .is_none(),
+                    "native shell `{native_cmd}` must not be blocked on pure local prompt: {prompt}"
+                );
+            }
+        }
+
+        // Inverse: hybrid local-file + platform prompts and pure platform queries must NOT block `neomind`.
+        for allow_prompt in [
+            "Read payload.json and create a webhook device on NeoMind",
+            "把 local_rule.json 导入为告警规则",
+            "对比平台 retention 设置和工作区 retention.yaml",
+            "分析设备 9999 的图片并把结论写到 report.md",
+            "读取 my_skill.md 并注册一个 skill",
+            "帮我查一下平台设备列表，没有的话查本机网络",
+            "列出所有设备",
+        ] {
+            assert!(
+                !is_pure_local_workspace_file_task(allow_prompt),
+                "hybrid/platform prompt falsely classified as pure local file task: {allow_prompt}"
+            );
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": "neomind device list"}),
+                    &bb,
+                    IntentTier::T2ScopedJourneyWrite,
+                    allow_prompt,
+                )
+                .is_none(),
+                "`neomind device list` must not be blocked on hybrid/platform prompt: {allow_prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn empty_platform_probes_trigger_memory_fallback_and_verify_edit_clears() {
+        // 1. Unknown `neomind list` or empty `device list` on a contact/memory query fires fallback ONCE.
+        let mut bb = EntityBlackboard::default();
+        let mem_q = "全新会话提问：查一下冷库应急联系人现在是谁？只报当前有效的联系邮箱。";
+        bb.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind list 2>&1 | head -50"}),
+            false,
+            "error: unrecognized subcommand 'list'\nUsage: neomind [OPTIONS] <COMMAND>",
+        );
+        assert_eq!(bb.neomind_empty_or_err_probes, 1);
+        let hint1 = build_frontier_hint_for_turn(mem_q, &mut bb, false, false);
+        assert!(
+            hint1.as_deref().is_some_and(|h| h.contains("memory(")),
+            "expected memory fallback hint after failed neomind probe, got {hint1:?}"
+        );
+        // Single-emission: does not repeat in the same turn.
+        assert!(build_frontier_hint_for_turn(mem_q, &mut bb, false, false).is_none());
+
+        // Same behavior for empty JSON `neomind device list` (total: 0).
+        let mut bb_empty = EntityBlackboard::default();
+        bb_empty.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind device list"}),
+            true,
+            r#"{"success":true,"data":{"devices":[],"summary":{"total":0,"returned":0}}}"#,
+        );
+        assert_eq!(bb_empty.neomind_empty_or_err_probes, 1);
+        let hint2 = build_frontier_hint_for_turn(mem_q, &mut bb_empty, false, false);
+        assert!(hint2.as_deref().is_some_and(|h| h.contains("memory(")));
+
+        // Stops firing on future turns / fresh hint states once `memory` has succeeded this turn.
+        let mut bb_mem_done = EntityBlackboard::default();
+        bb_mem_done.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind device list"}),
+            true,
+            r#"{"success":true,"data":{"devices":[],"summary":{"total":0,"returned":0}}}"#,
+        );
+        bb_mem_done.observe_tool_result(
+            "memory",
+            &serde_json::json!({"action": "read", "target": "knowledge"}),
+            true,
+            r#"{"target":"knowledge","content":"lin@coldchain.local"}"#,
+        );
+        assert!(bb_mem_done.memory_read_this_turn);
+        assert!(build_frontier_hint_for_turn(mem_q, &mut bb_mem_done, false, false).is_none());
+
+        // Inverse: J6 host fallback wins on network/host questions (must NOT emit memory fallback).
+        let mut bb_host = EntityBlackboard::default();
+        bb_host.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind device list"}),
+            true,
+            r#"{"success":true,"data":{"devices":[],"summary":{"total":0,"returned":0}}}"#,
+        );
+        let host_hint = build_frontier_hint_for_turn(
+            "平台设备为空，排查宿主机网卡和 DNS",
+            &mut bb_host,
+            false,
+            false,
+        );
+        assert!(
+            host_hint.as_deref().is_some_and(|h| h.contains("J6")),
+            "expected J6 host fallback instead of memory fallback, got {host_hint:?}"
+        );
+
+        // Inverse: populated inventory keeps probe counter at 0 and emits no memory fallback.
+        let mut bb_pop = EntityBlackboard::default();
+        bb_pop.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "neomind device list"}),
+            true,
+            r#"{"success":true,"data":{"devices":[{"id":"dev-1"}],"summary":{"total":1,"returned":1}}}"#,
+        );
+        assert_eq!(bb_pop.neomind_empty_or_err_probes, 0);
+        assert!(build_frontier_hint_for_turn(mem_q, &mut bb_pop, false, false).is_none());
+
+        // 2. `last_edited_file` clears cleanly on `file_read` readback or running the edited script.
+        let mut bb_edit = EntityBlackboard::default();
+        bb_edit.observe_tool_result(
+            "file_edit",
+            &serde_json::json!({"path": "retention.yaml"}),
+            true,
+            "ok",
+        );
+        assert_eq!(bb_edit.last_edited_file.as_deref(), Some("retention.yaml"));
+        bb_edit.observe_tool_result(
+            "file_read",
+            &serde_json::json!({"path": "/tmp/ws/retention.yaml"}),
+            true,
+            "telemetry_days: 180",
+        );
+        assert!(bb_edit.last_edited_file.is_none());
+        assert!(
+            build_frontier_hint_for_turn("Edit retention.yaml", &mut bb_edit, false, false)
+                .is_none()
+        );
+
+        bb_edit.observe_tool_result(
+            "file_edit",
+            &serde_json::json!({"path": "/tmp/ws/decode_payload.py"}),
+            true,
+            "ok",
+        );
+        bb_edit.observe_tool_result(
+            "shell",
+            &serde_json::json!({"command": "cd /tmp/ws && python3 decode_payload.py"}),
+            true,
+            "temp=24.50\n",
+        );
+        assert!(bb_edit.last_edited_file.is_none());
+    }
+
+    #[test]
+    fn guardrail_inverse_regression_matrix_no_false_positives() {
+        let bb = EntityBlackboard::default();
+
+        // 1. Host Gate 3 inverse: read-only diagnostics and non-shell heredoc files must pass.
+        for safe_host_cmd in [
+            "grep reboot /var/log/syslog",
+            "cat <<EOF > /tmp/note.txt\nreboot\nEOF",
+            "systemctl status sshd",
+            "ip route show",
+            "ip -br addr",
+            "iptables -L -n",
+        ] {
+            assert!(
+                check_precondition_gate(
+                    "shell",
+                    &serde_json::json!({"command": safe_host_cmd}),
+                    &bb,
+                    IntentTier::T2ScopedJourneyWrite,
+                    "检查本机网络和日志",
+                )
+                .is_none(),
+                "Host Gate 3 falsely blocked safe cmd: {safe_host_cmd}"
+            );
+        }
+
+        // 2. Bulk-delete Turn-1 inverse: single-target deletes & negations stay false,
+        //    and non-delete reads remain unblocked even on advisory "delete all" questions.
+        for non_bulk in [
+            "删除设备 sensor-01",
+            "不要删除所有设备，只查看设备列表",
+            "Delete sensor-01 only, do not remove other devices",
+            "确认一下设备总数，先别删",
+        ] {
+            assert!(
+                !crate::agent::streaming::tool_exec::user_requests_bulk_delete(non_bulk),
+                "user_requests_bulk_delete falsely triggered on: {non_bulk}"
+            );
+        }
+        assert!(
+            crate::agent::streaming::tool_exec::bulk_delete_confirmation_block(
+                "shell",
+                &serde_json::json!({"command": "neomind device list"}),
+                &["How do I delete all devices safely?".to_string()],
+            )
+            .is_none(),
+            "read-only `device list` must never be blocked on advisory bulk-delete question"
+        );
+
+        // 3. T0 classifier inverse: no-tools agent config and explain-then-inspect prompts must keep tools.
+        for keep_tools in [
+            "创建一个 agent，系统提示词是：纯文字回答，不要调用工具",
+            "List agents configured with no tools",
+            "先解释再帮我查一下 device list",
+        ] {
+            assert_ne!(
+                classify_intent_tier(keep_tools, false),
+                IntentTier::T0PureAdvisory,
+                "T0 classifier falsely stripped tools on: {keep_tools}"
             );
         }
     }

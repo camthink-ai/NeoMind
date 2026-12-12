@@ -677,6 +677,14 @@ async fn task_guidance_requires_unambiguous_domain_evidence() {
         ("查询历史", None),
         ("What is the current configuration?", None),
         ("Show photosensor metadata", None),
+        (
+            "工作区里的 decode_payload.py 算出来的温度大了 10 倍，用 file_edit 修复",
+            None,
+        ),
+        (
+            "读取工作区里的 retention.yaml，把 telemetry_days: 30 改成 180",
+            None,
+        ),
         ("List devices", Some("Device Management")),
         ("读取设备历史", Some("Device Management")),
         ("Read temperature telemetry", Some("Data Analysis")),

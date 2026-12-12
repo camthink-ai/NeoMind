@@ -6,11 +6,12 @@ import { textMini, textNano } from "@/design-system/tokens/typography"
 import { Badge } from "@/components/ui/badge"
 import { ErrorBoundary } from "@/components/shared/ErrorBoundary"
 import { DashboardGrid } from "@/components/dashboard/DashboardGrid"
-import { renderDashboardComponent } from "@/pages/dashboard-components/Renderers"
+import { renderDashboardComponent } from "@/pages/dashboard-components/renderWidget"
 import { fromDashboardDTO, type DashboardDTO } from "@/store/persistence/types"
 import { useIsMobile } from "@/hooks/useMobile"
 import { useStore } from "@/store"
-import { CopyIdPill, InfoCell, SegmentedTabs, formatLastSeen } from "./shared"
+import { CopyIdPill, InfoCell, SegmentedTabs } from "./shared"
+import { formatLastSeen } from "./inspectorFormatters"
 
 const DESKTOP_PREVIEW_CANVAS_WIDTH = 1280
 

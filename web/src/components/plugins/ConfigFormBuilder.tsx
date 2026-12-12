@@ -1,4 +1,5 @@
-import { useForm, Controller, useWatch } from 'react-hook-form'
+import { useForm, Controller, useWatch, type Control, type FieldErrors, type UseFormRegister, type UseFormSetValue } from 'react-hook-form'
+import type { TFunction } from 'i18next'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
 import { useState, useMemo, useCallback, useRef } from 'react'
@@ -37,7 +38,7 @@ interface ConfigFormBuilderProps {
 /**
  * Build a Zod schema from a PluginConfigSchema
  */
-function buildZodSchema(schema: PluginConfigSchema): z.ZodType<Record<string, unknown>> {
+function buildZodSchema(schema: PluginConfigSchema) {
   const shape: Record<string, z.ZodTypeAny> = {}
 
   for (const [fieldName, prop] of Object.entries(schema.properties)) {
@@ -100,7 +101,7 @@ function buildZodSchema(schema: PluginConfigSchema): z.ZodType<Record<string, un
     shape[fieldName] = fieldSchema
   }
 
-  return z.object(shape) as any
+  return z.object(shape)
 }
 
 /**
@@ -199,15 +200,17 @@ function isFieldVisible(
 /**
  * Form field component - renders individual fields without causing parent re-renders
  */
+type ConfigFormValues = Record<string, unknown>
+
 interface FormFieldProps {
   fieldName: string
   prop: PluginConfigSchema['properties'][string]
   schema: PluginConfigSchema
-  control: any
-  register: any
-  errors: Record<string, any>
-  setValue: (name: string, value: any) => void
-  t: (key: string, options?: any) => string
+  control: Control<ConfigFormValues>
+  register: UseFormRegister<ConfigFormValues>
+  errors: FieldErrors<ConfigFormValues>
+  setValue: UseFormSetValue<ConfigFormValues>
+  t: TFunction<['plugins', 'common']>
 }
 
 function FormField({
@@ -226,7 +229,7 @@ function FormField({
   const displayName = getFieldDisplayName(fieldName, schema.ui_hints)
   const helpText = getFieldHelpText(fieldName, schema.ui_hints, prop)
   const isSecret = prop.secret
-  const isMultiline = (prop as any).format === 'multiline'
+  const isMultiline = prop.format === 'multiline'
   const error = errors[fieldName]
 
   // Handle file upload for certificate fields
@@ -306,7 +309,7 @@ function FormField({
             />
           )}
         />
-      ) : prop.type === 'object' || (prop.type as any) === 'record' ? (
+      ) : prop.type === 'object' || prop.type === 'record' ? (
         <Controller
           name={fieldName}
           control={control}
@@ -338,7 +341,7 @@ function FormField({
               id={fieldName}
               type="number"
               inputMode="numeric"
-              value={field.value ?? ''}
+              value={typeof field.value === 'number' || typeof field.value === 'string' ? field.value : ''}
               onChange={(e) => {
                 const value = e.target.value
                 // Allow empty string or convert to number
@@ -456,8 +459,8 @@ export function ConfigFormBuilder({
     ...initialValues,
   }), [schemaDefaults, initialValues])
 
-  const { register, handleSubmit, control, formState: { errors }, setValue } = useForm({
-    resolver: zodResolver(zodSchema as any),
+  const { register, handleSubmit, control, formState: { errors }, setValue } = useForm<ConfigFormValues>({
+    resolver: zodResolver(zodSchema),
     defaultValues,
   })
 
@@ -477,9 +480,12 @@ export function ConfigFormBuilder({
   // Build visibility values object from watched array
   const visibilityValues = useMemo(() => {
     if (!visibilityFieldNames.length) return {}
+    const watchedList: unknown[] = Array.isArray(watchedVisibilityValues)
+      ? watchedVisibilityValues
+      : []
     const values: Record<string, unknown> = {}
     visibilityFieldNames.forEach((field: string, index: number) => {
-      values[field] = watchedVisibilityValues?.[index]
+      values[field] = watchedList[index]
     })
     return values
   }, [watchedVisibilityValues, visibilityFieldNames])

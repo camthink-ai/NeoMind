@@ -1,0 +1,1044 @@
+use super::super::context::ToolExecutionResult;
+use super::super::resolve::resolve_cached_arguments;
+use super::super::tool_exec::{execute_tool_with_retry, shell_policy_block};
+use crate::agent::types::{AgentEvent, ToolCall};
+use futures::Stream;
+use std::pin::Pin;
+use std::sync::Arc;
+
+use super::loop_guards::loop_break_message;
+use super::state::*;
+use super::turn_prep::extract_tool_graph_observation;
+use super::*;
+
+pub(super) struct ToolBatchExecuted {
+    pub(super) tool_calls_to_execute: Vec<ToolCall>,
+    pub(super) tool_results_executed: Vec<(usize, String, ToolExecutionResult)>,
+    pub(super) pre_observed_indices: std::collections::HashSet<usize>,
+}
+
+pub(super) enum ToolBatchOutcome {
+    Executed(ToolBatchExecuted),
+    ReturnEarly,
+}
+
+pub(super) fn run_tool_batch<'a>(
+    rt: &'a mut ReactTurnState,
+) -> Pin<Box<dyn Stream<Item = PhaseItem<ToolBatchOutcome>> + Send + 'a>> {
+    Box::pin(async_stream::stream! {
+                // Real tool progress resets consecutive foreshadow stall tracking.
+                rt.consecutive_foreshadow_stalls = 0;
+                // Nudge effectiveness: the retried round actually acted.
+                if rt.round_is_nudge {
+                    rt.guard_ledger.record(
+                        super::super::guard::GuardKind::NarrationNudgeOutcome,
+                        super::super::guard::GuardOutcome::Fired,
+                        rt.tool_iteration_count + 1,
+                        "tool_call_in_nudge_round",
+                    );
+                    // Clear restore source once the nudge produced real
+                    // tool calls — a later degenerate round must not
+                    // resurrect the pre-nudge promise as the final reply.
+                    rt.nudge_saved_narration = None;
+                }
+                tracing::debug!("Starting tool execution round {}", rt.tool_iteration_count + 1);
+
+                // Send progress event to inform user about tool iteration
+                let current_elapsed = rt.stream_start.elapsed();
+                yield PhaseItem::Event(AgentEvent::progress(
+                    format!("Executing tools (round {}/{})", rt.tool_iteration_count + 1, rt.safeguards.max_tool_iterations),
+                    "executing",
+                    current_elapsed.as_millis() as u64,
+                ));
+
+                if rt.tool_calls.len() > rt.safeguards.max_tool_iterations {
+                    tracing::warn!(
+                        "Too many tool calls ({}) requested, limiting to {}",
+                        rt.tool_calls.len(),
+                        rt.safeguards.max_tool_iterations
+                    );
+                    yield PhaseItem::Event(AgentEvent::error(format!(
+                        "Too many tool calls requested ({}), limiting to {}",
+                        rt.tool_calls.len(),
+                        rt.safeguards.max_tool_iterations
+                    )));
+                    rt.tool_calls.truncate(rt.safeguards.max_tool_iterations);
+                }
+                let tool_calls_to_execute = rt.tool_calls.clone();
+
+                // Resolve cached data references in tool arguments and snapshot
+                // the last 3 user messages for pre-execution display_url source checks.
+                let (large_cache, cache, recent_user_messages) = {
+                    let state = rt.internal_state.read().await;
+                    let mut users: Vec<String> = state
+                        .memory
+                        .iter()
+                        .filter(|m| m.role == "user")
+                        .map(|m| m.content.to_string())
+                        .collect();
+                    if users.last().map(|s| s.as_str()) != Some(rt.user_message.as_str()) {
+                        users.push(rt.user_message.clone());
+                    }
+                    // Keep last 3 user messages (same window as recent protected users).
+                    const RECENT_USER_MSGS: usize = 3;
+                    if users.len() > RECENT_USER_MSGS {
+                        let drop_n = users.len() - RECENT_USER_MSGS;
+                        users.drain(0..drop_n);
+                    }
+                    (
+                        state.large_data_cache.clone(),
+                        state.tool_result_cache.clone(),
+                        Arc::new(users),
+                    )
+                };
+
+                // Execute tool calls with bounded concurrency (max 6 parallel)
+                const MAX_TOOL_CONCURRENCY: usize = 6;
+
+                // Collect into owned tuples to avoid lifetime issues with async_stream.
+                // Carry the emission index so we can restore LLM-emission order after
+                // `buffer_unordered` (which completes out of order) — the stuck
+                // detector's ping-pong pattern needs chronological action order.
+                // The 4th element is the `$cached:` read-back short-circuit:
+                // file_read with a $cached path is served from the cache itself.
+                let max_context = rt.llm_interface.max_context_length().await;
+                let tool_inputs: Vec<(usize, String, serde_json::Value, Option<crate::toolkit::ToolOutput>)> =
+                    tool_calls_to_execute
+                        .iter()
+                        .enumerate()
+                        .map(|(i, tc)| {
+                            let cached_read = super::super::resolve::try_cached_file_read_with_context(
+                                &rt.tools,
+                                &tc.name,
+                                &tc.arguments,
+                                &large_cache,
+                                Some(max_context),
+                            );
+                            let mut resolved_args =
+                                resolve_cached_arguments(&tc.arguments, &large_cache, &tc.name);
+                            if crate::tools::resolve_tool_name(&tc.name) == "shell" {
+                                crate::toolkit::shell::unwrap_nested_shell_json_args(
+                                    &mut resolved_args,
+                                );
+                                crate::toolkit::shell::sanitize_leaked_xml_tool_fragments(
+                                    &mut resolved_args,
+                                );
+                            }
+                            (
+                                i,
+                                tc.name.clone(),
+                                resolved_args,
+                                cached_read,
+                            )
+                        })
+                        .collect();
+
+                // Pre-batch behavior-based bulk-delete scan:
+                // Inspect ALL `neomind <domain> delete <target>` calls in this batch
+                // combined with prior rounds of this turn. If >= 2 distinct targets
+                // in a domain (or Turn-1 explicit bulk phrase) are attempted without
+                // a 1-turn-TTL PendingBulkDelete confirmation, block the ENTIRE batch
+                // before executing even the first delete and emit BulkDeleteConfirmRequest
+                // for the UI confirmation card.
+                let mut blocked_bulk_domains: std::collections::HashMap<String, Vec<String>> =
+                    std::collections::HashMap::new();
+                let mut confirmed_bulk_domains: std::collections::HashSet<String> =
+                    std::collections::HashSet::new();
+                if !(crate::tool_graph::is_enabled()
+                    && rt.intent_tier == crate::tool_graph::IntentTier::T0PureAdvisory)
+                {
+                    let latest_user = recent_user_messages.last().map(String::as_str).unwrap_or("");
+                    let mut batch_by_domain: std::collections::HashMap<String, Vec<String>> =
+                        std::collections::HashMap::new();
+                    for (_, name, arguments, _) in &tool_inputs {
+                        if crate::tools::resolve_tool_name(name) == "shell" {
+                            let canonical =
+                                crate::agent::task_continuity::canonicalize_tool_arguments(
+                                    name, arguments,
+                                );
+                            if let Some(cmd) =
+                                canonical.get("command").and_then(|v| v.as_str())
+                            {
+                                for (domain, target) in
+                                    super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
+                                {
+                                    let entry = batch_by_domain.entry(domain).or_default();
+                                    if !target.is_empty() && !entry.contains(&target) {
+                                        entry.push(target);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    for (domain, batch_targets) in batch_by_domain {
+                        // Combine targets that ALREADY SUCCEEDED earlier in this turn
+                        // with targets in THIS batch (failed 404/parse retries must
+                        // never accumulate into a false-positive bulk delete).
+                        let mut all_targets = rt.turn_delete_targets
+                            .get(&domain)
+                            .cloned()
+                            .unwrap_or_default();
+                        for t in &batch_targets {
+                            if !all_targets.contains(t) {
+                                all_targets.push(t.clone());
+                            }
+                        }
+                        let narrowed = super::super::tool_exec::user_narrowed_to_single_delete(latest_user);
+                        let narrowed_single = all_targets.len() == 1
+                            && !all_targets[0].is_empty()
+                            && narrowed
+                            && super::super::tool_exec::message_names_target_token(
+                                latest_user,
+                                &all_targets[0],
+                            );
+                        let narrowed_wrong_target = all_targets.len() == 1
+                            && !all_targets[0].is_empty()
+                            && narrowed
+                            && !super::super::tool_exec::message_names_target_token(
+                                latest_user,
+                                &all_targets[0],
+                            );
+                        let bulk_behavior = all_targets.len() >= 2
+                            || narrowed_wrong_target
+                            || (!narrowed_single
+                                && super::super::tool_exec::user_requests_bulk_delete(latest_user));
+                        if !bulk_behavior {
+                            continue;
+                        }
+                        // Also recognize explicit Turn-2 confirmation ONLY from the
+                        // immediately preceding user turn (never jumping across an
+                        // intervening Cancel/unrelated turn).
+                        let (confirmed, pending_to_clear) =
+                            if rt.turn_confirmed_bulk_domains.contains(&domain) {
+                                (true, None)
+                            } else {
+                                let mut st = rt.internal_state.write().await;
+                                let prev_msg = recent_user_messages
+                                    .get(recent_user_messages.len().saturating_sub(2));
+                                let conflict_pending = st
+                                    .task_state
+                                    .pending_bulk_delete
+                                    .as_ref()
+                                    .is_some_and(|p| p.domain != domain);
+                                let turn2_same_domain = !conflict_pending
+                                    && recent_user_messages.len() >= 2
+                                    && super::super::tool_exec::user_confirms_follow_up(latest_user)
+                                    && prev_msg.is_some_and(|prev| {
+                                        super::super::tool_exec::user_requests_bulk_delete(prev)
+                                            && super::super::tool_exec::bulk_delete_message_matches_domain(
+                                                prev, &domain,
+                                            )
+                                    });
+                                if st.task_state.is_bulk_delete_confirmed(
+                                    &domain,
+                                    rt.call_site_turn,
+                                    latest_user,
+                                ) || turn2_same_domain
+                                {
+                                    (true, st.task_state.clear_pending_bulk_delete())
+                                } else {
+                                    (false, None)
+                                }
+                            };
+                        if confirmed {
+                            rt.turn_confirmed_bulk_domains.insert(domain.clone());
+                            confirmed_bulk_domains.insert(domain.clone());
+                            if let Some(cleared) = pending_to_clear {
+                                yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmCleared {
+                                    action_id: cleared.action_id,
+                                    reason: "confirmed".to_string(),
+                                });
+                            }
+                        } else {
+                            let pending = {
+                                let mut st = rt.internal_state.write().await;
+                                st.task_state.record_pending_bulk_delete(
+                                    domain.clone(),
+                                    all_targets.clone(),
+                                    rt.call_site_turn,
+                                )
+                            };
+                            let ui_msg = if crate::agent::text_prefers_chinese(latest_user) {
+                                let zh_domain = match pending.domain.as_str() {
+                                    "device" => "设备",
+                                    "rule" => "规则",
+                                    "agent" => "智能体",
+                                    "dashboard" => "仪表盘",
+                                    "extension" => "扩展",
+                                    "transform" => "数据转换",
+                                    "message" => "消息通道",
+                                    "llm" => "模型后端",
+                                    other => other,
+                                };
+                                format!(
+                                    "即将永久删除 {} 个{}资源，请确认后继续。",
+                                    pending.targets.len().max(1),
+                                    zh_domain
+                                )
+                            } else {
+                                format!(
+                                    "About to permanently delete {} {} resource(s). Please confirm to proceed.",
+                                    pending.targets.len().max(1),
+                                    pending.domain
+                                )
+                            };
+                            yield PhaseItem::Event(AgentEvent::BulkDeleteConfirmRequest {
+                                action_id: pending.action_id,
+                                domain: pending.domain,
+                                targets: pending.targets.clone(),
+                                message: ui_msg,
+                            });
+                            blocked_bulk_domains.insert(domain, all_targets);
+                        }
+                    }
+                }
+
+                let reuse_map = rt.executed_tool_signatures.clone();
+                let failed_map = rt.failed_tool_signatures.clone();
+                let web_search_tracker_for_tools = rt.web_search_tracker.clone();
+                let state_for_write_gate = rt.internal_state.clone();
+                let stream_owner_for_tools = rt.stream_owner.clone();
+                let call_site_turn_for_tools = rt.call_site_turn;
+                let turn_loaded_skills_for_tools = rt.turn_loaded_skills.clone();
+                let recent_user_messages_for_tools = recent_user_messages.clone();
+                let interrupt_signal_for_tools = rt.safeguards.interrupt_signal.clone();
+                let blocked_bulk_domains_for_tools = std::sync::Arc::new(blocked_bulk_domains);
+                let confirmed_bulk_domains_for_tools = std::sync::Arc::new(confirmed_bulk_domains);
+                let tg_user_msg_for_tools = std::sync::Arc::new(rt.user_message.clone());
+
+                type ToolWaveItem = (
+                    usize,
+                    String,
+                    serde_json::Value,
+                    Option<crate::toolkit::tool::ToolOutput>,
+                );
+                // Split same-batch prerequisite reads before Gate-3-dependent writes when a batch
+                // contains both (e.g. `device get X --commands` alongside `device control X ...`)
+                // so Wave 2 evaluates Gate 3 against Wave 1's fresh blackboard facts.
+                let waves: Vec<Vec<ToolWaveItem>> =
+                    if crate::tool_graph::is_enabled() && tool_inputs.len() > 1 {
+                        let mut wave1 = Vec::new();
+                        let mut wave2 = Vec::new();
+                        for item in tool_inputs {
+                            if crate::tool_graph::check_precondition_gate(
+                                &item.1,
+                                &item.2,
+                                &rt.tool_graph_bb,
+                                rt.intent_tier,
+                                &rt.user_message,
+                            )
+                            .is_some()
+                            {
+                                wave2.push(item);
+                            } else {
+                                wave1.push(item);
+                            }
+                        }
+                        if !wave1.is_empty() && !wave2.is_empty() {
+                            vec![wave1, wave2]
+                        } else {
+                            wave1.extend(wave2);
+                            vec![wave1]
+                        }
+                    } else {
+                        vec![tool_inputs]
+                    };
+
+                let total_waves = waves.len();
+                let mut tool_results_executed = Vec::new();
+                let mut pre_observed_indices: std::collections::HashSet<usize> =
+                    std::collections::HashSet::new();
+
+                let unverified_edits_snapshot = rt.consecutive_unverified_image_edits;
+                let last_edited_snapshot = rt.last_turn_edited_url.clone();
+                let orig_source_snapshot = rt.internal_state
+                    .read()
+                    .await
+                    .large_data_cache
+                    .original_source_image_ref()
+                    .map(str::to_string);
+
+
+                let tools_for_waves = rt.tools.clone();
+                let session_prefers_chinese_for_waves = rt.session_prefers_chinese;
+                let intent_tier_for_waves = rt.intent_tier;
+                let guide_recovery_for_waves = rt.guide_recovery_this_round;
+                for (wave_idx, wave_inputs) in waves.into_iter().enumerate() {
+                    let tools_for_waves = tools_for_waves.clone();
+
+                    let tg_bb_for_tools = std::sync::Arc::new(rt.tool_graph_bb.clone());
+                    let tool_futures = futures::stream::iter(wave_inputs.into_iter().map(|(i, name, arguments, cached_read)| {
+                    let tools_clone = tools_for_waves.clone();
+                    let cache_clone = cache.clone();
+                    let reuse_map = reuse_map.clone();
+                    let failed_map = failed_map.clone();
+                    let ws_tracker = web_search_tracker_for_tools.clone();
+                    let state_for_write_gate = state_for_write_gate.clone();
+                    let stream_owner = stream_owner_for_tools.clone();
+                    let call_site_turn = call_site_turn_for_tools;
+                    let turn_loaded_skills = turn_loaded_skills_for_tools.clone();
+                    let recent_user_messages = recent_user_messages_for_tools.clone();
+                    let mut tool_interrupt_rx = interrupt_signal_for_tools.clone();
+                    let blocked_bulk_domains = blocked_bulk_domains_for_tools.clone();
+                    let confirmed_bulk_domains = confirmed_bulk_domains_for_tools.clone();
+                    let tg_bb = tg_bb_for_tools.clone();
+                    let tg_user_msg = tg_user_msg_for_tools.clone();
+                    let last_edited_for_cap = last_edited_snapshot.clone();
+                    let orig_source_for_cap = orig_source_snapshot.clone();
+
+                    async move {
+                        // `$cached:` read-back: served from the cache in
+                        // full — no registry execution, no reuse bookkeeping.
+                        if let Some(output) = cached_read {
+                            return (
+                                i,
+                                name.clone(),
+                                ToolExecutionResult {
+                                    _name: name.clone(),
+                                    arguments,
+                                    result: Ok(output),
+                                    operation_id: None,
+                                },
+                            );
+                        }
+                        // Enforce the request-scoped exclusion even for a model
+                        // that emits an unadvertised tool in plain JSON.
+                        if guide_recovery_for_waves
+                            && crate::tools::resolve_tool_name(&name) == "skill"
+                        {
+                            return (
+                                i,
+                                name.clone(),
+                                ToolExecutionResult {
+                                    _name: name.clone(),
+                                    arguments: arguments.clone(),
+                                    result: Err(crate::toolkit::ToolError::Execution(
+                                        "The skill tool is unavailable for this recovery request. Use another available capability or answer honestly.".to_string()
+                                    )),
+                                    operation_id: None,
+                                },
+                            );
+                        }
+                        // Shared shell deny-list gate (blocks catastrophic commands).
+                        if let Some(blocked) = shell_policy_block(&name, &arguments) {
+                            return (i, name.clone(), blocked);
+                        }
+                        // Gate 3: Tool Graph precondition & host-safety gate.
+                        if crate::tool_graph::is_enabled() {
+                            if let Some(msg) = crate::tool_graph::check_precondition_gate(
+                                &name,
+                                &arguments,
+                                &tg_bb,
+                                intent_tier_for_waves,
+                                &tg_user_msg,
+                            ) {
+                                return (
+                                    i,
+                                    name.clone(),
+                                    ToolExecutionResult {
+                                        _name: name.clone(),
+                                        arguments: arguments.clone(),
+                                        result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                        operation_id: None,
+                                    },
+                                );
+                            }
+                        }
+                        // Pre-execution display_url source check: block target self-preview
+                        // when recent user messages name a different source device.
+                        if let Some(blocked) = super::super::tool_exec::display_url_source_block(
+                            &name,
+                            &arguments,
+                            &recent_user_messages,
+                        ) {
+                            return (i, name.clone(), blocked);
+                        }
+                        // Pre-execution bulk-delete confirmation guardrail:
+                        // 1) Behavior-based batch block (zero keywords needed when >= 2 targets)
+                        // 2) Fallback turn-1 phrase guard (skipped when confirmed via TaskState)
+                        if crate::tools::resolve_tool_name(&name) == "shell" {
+                            let canonical =
+                                crate::agent::task_continuity::canonicalize_tool_arguments(
+                                    &name, &arguments,
+                                );
+                            if let Some(cmd) =
+                                canonical.get("command").and_then(|v| v.as_str())
+                            {
+                                for (domain, _) in
+                                    super::super::tool_exec::extract_all_neomind_delete_targets(cmd)
+                                {
+                                    if let Some(targets) = blocked_bulk_domains.get(&domain) {
+                                        let latest = recent_user_messages
+                                            .last()
+                                            .map(String::as_str)
+                                            .unwrap_or("");
+                                        return (
+                                            i,
+                                            name.clone(),
+                                            super::super::tool_exec::bulk_delete_block_result(
+                                                &name, &arguments, latest, &domain, targets,
+                                            ),
+                                        );
+                                    }
+                                    if !confirmed_bulk_domains.contains(&domain) {
+                                        if let Some(blocked) =
+                                            super::super::tool_exec::bulk_delete_confirmation_block(
+                                                &name,
+                                                &arguments,
+                                                &recent_user_messages,
+                                            )
+                                        {
+                                            return (i, name.clone(), blocked);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // =========================================================
+                        // TWO-LAYER TOOL GATE (single canonical fingerprint):
+                        //   Layer 1 (Read-Only): turn-local deterministic reuse
+                        //     (`REUSABLE_TOOLS`) + `ToolResultCache` + duplicate
+                        //     advisory + no-progress loop tracking.
+                        //   Layer 2 (Write): `OperationLedger` (`TaskState`) owns
+                        //     idempotency, InProgress lease, Unknown confirm,
+                        //     Succeeded replay block, and Rejected pre-validation
+                        //     exemption. `failed_tool_signatures` uses the exact
+                        //     same canonical fingerprint as a consecutive real-
+                        //     failure circuit breaker without preempting PreferKnown.
+                        // =========================================================
+                        let real_name = crate::tools::resolve_tool_name(&name);
+                        let canonical_sig =
+                            super::super::intent::canonical_tool_call_fingerprint(&name, &arguments);
+                        // Failure breaker may collapse transform --code churn
+                        // (see failure_circuit_fingerprint); PreferKnown /
+                        // reuse / progress tracking keep full canonical_sig.
+                        let failure_sig =
+                            super::super::intent::failure_circuit_fingerprint(&name, &arguments);
+
+                        // Layer 1a: identical-call reuse for deterministic tools.
+                        // Checked before the write gate so a same-turn
+                        // image_edit/vision re-call keeps the `_reused` marker
+                        // instead of short-circuiting on PreferKnown.
+                        let reusable = REUSABLE_TOOLS.contains(&real_name.as_str());
+                        if reusable {
+                            if let Some(prev) =
+                                reuse_map.lock().unwrap().get(&canonical_sig).cloned()
+                            {
+                                if let Ok(mut v) =
+                                    serde_json::from_str::<serde_json::Value>(&prev)
+                                {
+                                    if let Some(obj) = v.as_object_mut() {
+                                        obj.insert(
+                                            "_reused".into(),
+                                            serde_json::json!(
+                                                "identical call already executed this turn — result reused, do NOT call again with the same arguments"
+                                            ),
+                                        );
+                                    }
+                                    tracing::info!(
+                                        tool = %name,
+                                        "Reusing identical tool call from earlier this turn"
+                                    );
+                                    return (
+                                        i,
+                                        name.clone(),
+                                        ToolExecutionResult {
+                                            _name: name.clone(),
+                                            arguments: arguments.clone(),
+                                            result: Ok(
+                                                crate::toolkit::tool::ToolOutput::success(v),
+                                            ),
+                                            operation_id: None,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+
+                        if real_name == "image_edit" && unverified_edits_snapshot >= 3 {
+                            let latest_ref = last_edited_for_cap
+                                .as_deref()
+                                .unwrap_or("the previously edited image");
+                            let vision_target = orig_source_for_cap
+                                .as_deref()
+                                .or(last_edited_for_cap.as_deref())
+                                .unwrap_or("/api/images/...");
+                            let mut msg = format!(
+                                "Blocked 4th consecutive unverified image_edit in this turn (latest output: {latest_ref}). Do NOT blindly redraw again: either return {latest_ref} to the user now, or call vision(image=\"{vision_target}\", locate=\"<target>\") first to inspect or get exact pixel coordinates before any further edit."
+                            );
+                            if let Some(orig) = orig_source_for_cap.as_deref() {
+                                msg.push_str(&format!(" Clean original image: {orig}."));
+                            }
+                            return (
+                                i,
+                                name.clone(),
+                                ToolExecutionResult {
+                                    _name: name.clone(),
+                                    arguments: arguments.clone(),
+                                    result: Err(crate::toolkit::error::ToolError::Execution(msg)),
+                                    operation_id: None,
+                                },
+                            );
+                        }
+
+                        // Layer 2: Write gate / OperationLedger + failure circuit breaker.
+                        // NM-240: bind PreparedInvoke id to this dispatch
+                        // before write-gate / execute (no global FIFO claim).
+                        let mut arguments = arguments;
+                        let _cap = crate::agent::task_continuity::attach_chat_prepared_invoke(
+                            &name,
+                            &mut arguments,
+                        );
+                        let mut tracked_operation_id: Option<String> = None;
+                        if let Some(fp) =
+                            super::super::intent::mutating_write_fingerprint(&name, &arguments)
+                        {
+                            use crate::agent::task_continuity::{
+                                MutatingGateOutcome, WriteDispatch,
+                            };
+                            let mut state = state_for_write_gate.write().await;
+                            // Never let the consecutive-failure circuit breaker
+                            // preempt `OperationLedger` (InProgress / PreferKnown /
+                            // Unknown confirm / Succeeded replay block). Only check
+                            // the circuit breaker when the ledger would start a fresh
+                            // execution (first attempt, post-Rejected retry, or
+                            // explicit `_new_operation: true`) — before creating a
+                            // Running lease so a refused loop leaves no orphan lease.
+                            let ledger_authoritative_non_exec =
+                                !crate::agent::task_continuity::wants_new_operation(&arguments)
+                                    && !matches!(
+                                        state.task_state.dispatch_mutating_write(&fp),
+                                        WriteDispatch::Execute { .. }
+                                    );
+                            if !ledger_authoritative_non_exec {
+                                if let Some((failures, last_err)) =
+                                    failed_map.lock().unwrap().get(&failure_sig).cloned()
+                                {
+                                    if let Some(msg) = loop_break_message(failures, &last_err) {
+                                        drop(state);
+                                        tracing::warn!(
+                                            tool = %name,
+                                            failures,
+                                            "Loop break: identical canonical call already failed {}× this turn — refusing to re-execute",
+                                            failures
+                                        );
+                                        return (
+                                            i,
+                                            name.clone(),
+                                            ToolExecutionResult {
+                                                _name: name.clone(),
+                                                arguments: arguments.clone(),
+                                                result: Err(
+                                                    crate::toolkit::error::ToolError::Execution(
+                                                        msg,
+                                                    ),
+                                                ),
+                                                operation_id: None,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            match state.evaluate_mutating_gate_durable(
+                                &name,
+                                &arguments,
+                                &fp,
+                                Some(stream_owner.as_str()),
+                                call_site_turn,
+                            ) {
+                                MutatingGateOutcome::Proceed { operation_id } => {
+                                    tracked_operation_id = Some(operation_id);
+                                }
+                                MutatingGateOutcome::InProgress { operation_id } => {
+                                    tracing::info!(
+                                        tool = %name,
+                                        operation_id = %operation_id,
+                                        fingerprint = %fp,
+                                        "Concurrent lease: operation already Running — wait"
+                                    );
+                                    return (
+                                        i,
+                                        name.clone(),
+                                        ToolExecutionResult {
+                                            _name: name.clone(),
+                                            arguments: arguments.clone(),
+                                            result: Ok(
+                                                crate::agent::task_continuity::in_progress_tool_output(
+                                                    &operation_id,
+                                                ),
+                                            ),
+                                            operation_id: Some(operation_id),
+                                        },
+                                    );
+                                }
+                                MutatingGateOutcome::ResumeKnown {
+                                    operation_id,
+                                    output,
+                                } => {
+                                    tracing::info!(
+                                        tool = %name,
+                                        operation_id = %operation_id,
+                                        fingerprint = %fp,
+                                        "Same-op resume: preferring known Operation result"
+                                    );
+                                    if !crate::toolkit::tool::effective_success(&real_name, &output) {
+                                        let err_text = output
+                                            .error
+                                            .clone()
+                                            .unwrap_or_else(|| "prefer_known failure".to_string());
+                                        let loop_msg = {
+                                            let mut m = failed_map.lock().unwrap();
+                                            let entry = m
+                                                .entry(failure_sig.clone())
+                                                .or_insert((0, String::new()));
+                                            entry.0 += 1;
+                                            entry.1 = err_text;
+                                            loop_break_message(entry.0, &entry.1)
+                                        };
+                                        if let Some(msg) = loop_msg {
+                                            drop(state);
+                                            tracing::warn!(
+                                                tool = %name,
+                                                "Loop break: repeated PreferKnown failed resume — stopping retry loop"
+                                            );
+                                            return (
+                                                i,
+                                                name.clone(),
+                                                ToolExecutionResult {
+                                                    _name: name.clone(),
+                                                    arguments: arguments.clone(),
+                                                    result: Err(
+                                                        crate::toolkit::error::ToolError::Execution(
+                                                            msg,
+                                                        ),
+                                                    ),
+                                                    operation_id: Some(operation_id),
+                                                },
+                                            );
+                                        }
+                                    }
+                                    return (
+                                        i,
+                                        name.clone(),
+                                        ToolExecutionResult {
+                                            _name: name.clone(),
+                                            arguments: arguments.clone(),
+                                            result: Ok(output),
+                                            operation_id: Some(operation_id),
+                                        },
+                                    );
+                                }
+                                MutatingGateOutcome::Block { message, confirm: _ } => {
+                                    tracing::info!(
+                                        tool = %name,
+                                        fingerprint = %fp,
+                                        "Write gate blocked mutating tool"
+                                    );
+                                    return (
+                                        i,
+                                        name.clone(),
+                                        ToolExecutionResult {
+                                            _name: name.clone(),
+                                            arguments: arguments.clone(),
+                                            result: Err(
+                                                crate::toolkit::error::ToolError::Execution(
+                                                    message,
+                                                ),
+                                            ),
+                                            operation_id: None,
+                                        },
+                                    );
+                                }
+                            }
+                        } else {
+                            // Read-only call: apply consecutive real-failure
+                            // circuit breaker on the failure-circuit fingerprint.
+                            if let Some((failures, last_err)) =
+                                failed_map.lock().unwrap().get(&failure_sig).cloned()
+                            {
+                                if let Some(msg) = loop_break_message(failures, &last_err) {
+                                    tracing::warn!(
+                                        tool = %name,
+                                        failures,
+                                        "Loop break: identical canonical call already failed {}× this turn — refusing to re-execute",
+                                        failures
+                                    );
+                                    return (
+                                        i,
+                                        name.clone(),
+                                        ToolExecutionResult {
+                                            _name: name.clone(),
+                                            arguments: arguments.clone(),
+                                            result: Err(
+                                                crate::toolkit::error::ToolError::Execution(
+                                                    msg,
+                                                ),
+                                            ),
+                                            operation_id: None,
+                                        },
+                                    );
+                                }
+                            }
+                        }
+                        if real_name == "web_search" {
+                            let ws_query = arguments
+                                .get("query")
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("");
+                            if let Err(msg) = ws_tracker
+                                .lock()
+                                .unwrap()
+                                .check_and_reserve(ws_query, session_prefers_chinese_for_waves)
+                            {
+                                tracing::warn!(
+                                    tool = %name,
+                                    query = %ws_query,
+                                    "web_search circuit breaker refused execution"
+                                );
+                                return (
+                                    i,
+                                    name.clone(),
+                                    ToolExecutionResult {
+                                        _name: name.clone(),
+                                        arguments: arguments.clone(),
+                                        result: Err(crate::toolkit::error::ToolError::Execution(
+                                            msg,
+                                        )),
+                                        operation_id: None,
+                                    },
+                                );
+                            }
+                        }
+                        let mut exec_args = arguments.clone();
+                        crate::agent::task_continuity::strip_new_operation_flag(
+                            &mut exec_args,
+                        );
+                        let exec_fut = crate::toolkit::skill_tool::with_turn_loaded_skills(
+                            turn_loaded_skills,
+                            execute_tool_with_retry(
+                                &tools_clone,
+                                &cache_clone,
+                                &name,
+                                exec_args,
+                            ),
+                        );
+                        let result = if let Some(ref mut rx) = tool_interrupt_rx {
+                            tokio::select! {
+                                biased;
+                                _ = async {
+                                    if *rx.borrow() {
+                                        return;
+                                    }
+                                    while rx.changed().await.is_ok() {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                    }
+                                    std::future::pending::<()>().await;
+                                } => {
+                                    tracing::info!(tool = %name, "Tool execution aborted due to interrupt signal");
+                                    Err(crate::toolkit::error::ToolError::Execution("Interrupted".to_string()))
+                                }
+                                res = exec_fut => res,
+                            }
+                        } else {
+                            exec_fut.await
+                        };
+
+                        // Strike bookkeeping on failure-circuit fingerprint:
+                        // real failures accumulate; a success clears strikes.
+                        if real_name == "web_search" {
+                            let usable_ok = matches!(
+                                &result,
+                                Ok(out)
+                                    if crate::toolkit::tool::effective_success(&real_name, out)
+                                        && !out
+                                            .data
+                                            .get("results")
+                                            .and_then(|v| v.as_array())
+                                            .is_some_and(|a| a.is_empty())
+                            );
+                            ws_tracker.lock().unwrap().record_outcome(usable_ok);
+                        }
+                        {
+                            let failed_now: Option<String> = match &result {
+                                Ok(out)
+                                    if crate::toolkit::tool::effective_success(
+                                        &real_name, out,
+                                    ) =>
+                                {
+                                    let is_identical_noop = real_name == "file_write"
+                                        && out
+                                            .data
+                                            .get("identical")
+                                            .and_then(|v| v.as_bool())
+                                            == Some(true);
+                                    let mut m = failed_map.lock().unwrap();
+                                    if tracked_operation_id.is_some() && !is_identical_noop {
+                                        // A real state change invalidates prior failure
+                                        // strikes (whereas an identical file_write no-op must not).
+                                        m.clear();
+                                    } else if !is_identical_noop {
+                                        m.remove(&failure_sig);
+                                    }
+                                    None
+                                }
+                                Ok(out) => Some(
+                                    out.error
+                                        .clone()
+                                        .or_else(|| {
+                                            out.data
+                                                .get("stderr")
+                                                .and_then(|v| v.as_str())
+                                                .map(str::to_string)
+                                        })
+                                        .unwrap_or_else(|| {
+                                            "tool reported failure".to_string()
+                                        }),
+                                ),
+                                Err(e) => Some(e.to_string()),
+                            };
+                            if let Some(err) = failed_now {
+                                let mut m = failed_map.lock().unwrap();
+                                let entry = m
+                                    .entry(failure_sig.clone())
+                                    .or_insert((0, String::new()));
+                                entry.0 += 1;
+                                entry.1 = err;
+                            }
+                        }
+                        if reusable {
+                            if let Ok(out) = &result {
+                                if crate::toolkit::tool::effective_success(&real_name, out) {
+                                    if let Ok(data_str) = serde_json::to_string(&out.data) {
+                                        reuse_map
+                                            .lock()
+                                            .unwrap()
+                                            .insert(canonical_sig, data_str);
+                                    }
+                                }
+                            }
+                        }
+                        (
+                            i,
+                            name.clone(),
+                            ToolExecutionResult {
+                                _name: name.clone(),
+                                arguments: arguments.clone(),
+                                result,
+                                operation_id: tracked_operation_id,
+                            },
+                        )
+                    }
+                })).buffer_unordered(MAX_TOOL_CONCURRENCY);
+
+                // [keep-alive] Tool execution can legitimately run for minutes
+                // (extension build/install, async agent exec waits). The stream
+                // is otherwise silent during this phase — the chunk-loop
+                // heartbeat (line ~521) only fires between stream chunks, so a
+                // long tool yields NO events and WS listeners (chat UI / eval)
+                // see an event gap and kill the turn. Yield heartbeats on an
+                // independent timer while the tool batch runs.
+                let collect_fut = tool_futures.collect::<Vec<_>>();
+                tokio::pin!(collect_fut);
+                let mut tool_heartbeat = tokio::time::interval(rt.safeguards.heartbeat_interval);
+                // tokio interval's first tick completes immediately — consume it
+                // so the first heartbeat lands one interval in, not instantly.
+                tool_heartbeat.tick().await;
+                let mut batch_interrupt_rx = rt.safeguards.interrupt_signal.clone();
+                let mut wave_results: Vec<_> = loop {
+                    tokio::select! {
+                        biased;
+                        _ = async {
+                            match batch_interrupt_rx.as_mut() {
+                                Some(rx) => {
+                                    if *rx.borrow() {
+                                        return;
+                                    }
+                                    while rx.changed().await.is_ok() {
+                                        if *rx.borrow() {
+                                            return;
+                                        }
+                                    }
+                                    std::future::pending::<()>().await;
+                                }
+                                None => std::future::pending::<()>().await,
+                            }
+                        } => {
+                            tracing::info!("Stream interrupted during tool batch");
+                            {
+                                let mut state = rt.internal_state.write().await;
+                                state.task_state.abandon_owned_operations_on_interrupt(
+                                    &rt.stream_owner,
+                                    "user interrupt during tool batch",
+                                );
+                            }
+                            yield PhaseItem::Event(AgentEvent::content("\n\n[Interrupted]"));
+                            let end_ev = {
+                                let mut state = rt.internal_state.write().await;
+                                let reason = crate::agent::task_continuity::StreamEndReason::Interrupted;
+                                let goal = state.task_state.system_goal_status();
+                                state.stamp_final_goal_on_last_assistant(goal, reason);
+                                AgentEvent::final_end(&state.task_state, reason, None)
+                            };
+                            yield PhaseItem::Event(end_ev);
+                            yield PhaseItem::Done(ToolBatchOutcome::ReturnEarly);
+                            return;
+                        }
+                        _ = tool_heartbeat.tick() => {
+                            yield PhaseItem::Event(AgentEvent::heartbeat());
+                        }
+                        done = &mut collect_fut => break done,
+                    }
+                };
+                if total_waves > 1 && wave_idx == 0 {
+                    wave_results.sort_by_key(|(i, _, _)| *i);
+                    for (idx, name, execution) in &wave_results {
+                        let real_name = crate::tools::resolve_tool_name(name);
+                        let mut obs_args = execution.arguments.clone();
+                        crate::agent::task_continuity::strip_host_prepared_from_arguments(
+                            &mut obs_args,
+                        );
+                        let (tg_ok, tg_stdout) =
+                            extract_tool_graph_observation(&real_name, &execution.result);
+                        rt.tool_graph_bb.observe_tool_result(name, &obs_args, tg_ok, &tg_stdout);
+                        pre_observed_indices.insert(*idx);
+                    }
+                }
+                tool_results_executed.extend(wave_results);
+                }
+                // Restore LLM-emission order (buffer_unordered completes in arbitrary order).
+                tool_results_executed.sort_by_key(|(i, _, _)| *i);
+
+                // Emit structured confirm lifecycle events (JSON fields —
+                // fingerprints may contain spaces; never text-parse).
+                {
+                    let notices = {
+                        let mut state = rt.internal_state.write().await;
+                        state.task_state.drain_confirm_lifecycle_notices()
+                    };
+                    for notice in notices {
+                        match notice {
+                            crate::agent::task_continuity::ConfirmLifecycleNotice::Requested(
+                                confirm,
+                            ) => {
+                                yield PhaseItem::Event(AgentEvent::authorize_confirm_request(&confirm));
+                            }
+                            crate::agent::task_continuity::ConfirmLifecycleNotice::Removed {
+                                request_id,
+                                reason,
+                            } => {
+                                yield PhaseItem::Event(AgentEvent::authorize_confirm_removed(request_id, reason));
+                            }
+                        }
+                    }
+                }
+
+        yield PhaseItem::Done(ToolBatchOutcome::Executed(ToolBatchExecuted {
+            tool_calls_to_execute,
+            tool_results_executed,
+            pre_observed_indices,
+        }));
+    })
+}

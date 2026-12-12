@@ -106,7 +106,9 @@
     "status": "状态",
     "lastReport": "最近上报",
     "lastOnline": "最后上线",
-    "actions": "操作"
+    "actions": "操作",
+    "metrics": "指标",
+    "commands": "命令"
   },
   "detail": {
     "deviceInfo": "设备ID: {{deviceId}} | 类型: {{deviceType}}",
@@ -225,7 +227,8 @@
     "adapterLabel_mqtt": "MQTT 接入",
     "adapterDesc_mqtt": "通过内置 MQTT 服务器接入设备",
     "adapterLabel_webhook": "Webhook 接入",
-    "adapterDesc_webhook": "通过 HTTP Webhook 上报数据"
+    "adapterDesc_webhook": "通过 HTTP Webhook 上报数据",
+    "commandTopicHint": "设备接收控制指令所订阅的 Topic；若设备无下行控制可留空。"
   },
   "edit": {
     "title": "编辑设备",
@@ -1197,5 +1200,6 @@
   "searchNoResults": "没有匹配的设备",
   "searchNoResultsHint": "尝试其他名称、类型或适配器",
   "overwriteTitle": "替换已有设备？",
+  "overwriteConfirm": "设备「{{id}}」（{{name}}）已存在。保存将覆盖其名称与配置。",
   "detailTitle": "设备详情"
 }

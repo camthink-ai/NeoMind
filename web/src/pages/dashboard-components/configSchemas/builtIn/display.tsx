@@ -6,11 +6,55 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { IconPicker } from '@/components/ui/icon-picker'
 import { DualModeSourceField } from '@/components/dashboard/config'
+import type { DataSourceOrList } from '@/types/dashboard'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
 
-export function getImageDisplaySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+interface DisplaySchemaConfig {
+  src?: string
+  alt?: string
+  caption?: string
+  fit?: string
+  rounded?: boolean
+  showShadow?: boolean
+  showFullscreen?: boolean
+  zoomable?: boolean
+  loadingState?: string
+  timeRange?: number
+  limit?: number | string
+  showHeader?: boolean
+  variant?: string
+  allowFullscreen?: boolean
+  allowFullScreen?: boolean
+  sandbox?: boolean
+  content?: string
+  type?: string
+  autoplay?: boolean
+  controls?: boolean
+  muted?: boolean
+  loop?: boolean
+  poster?: string
+  size?: string
+  accentColor?: string
+  icon?: string
+  subtitle?: string
+  badgeText?: string
+  tableMode?: string
+  cardStyle?: string
+  warningThreshold?: number
+  dangerThreshold?: number
+  showSparkline?: boolean
+  hourFormat?: string
+  showSeconds?: boolean
+  showDate?: boolean
+  showSystemSummary?: boolean
+  dataSource?: DataSourceOrList
+  [key: string]: unknown
+}
+
+export function getImageDisplaySchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -119,7 +163,8 @@ export function getImageDisplaySchema(config: any, ctx: SchemaContext, u: Update
         }
 }
 
-export function getImageHistorySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getImageHistorySchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -216,7 +261,8 @@ export function getImageHistorySchema(config: any, ctx: SchemaContext, u: Update
         }
 }
 
-export function getWebDisplaySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getWebDisplaySchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -286,7 +332,8 @@ export function getWebDisplaySchema(config: any, ctx: SchemaContext, u: Updaters
         }
 }
 
-export function getMarkdownDisplaySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getMarkdownDisplaySchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   const activeVariant = config.variant || 'default'
@@ -356,7 +403,8 @@ export function getMarkdownDisplaySchema(config: any, ctx: SchemaContext, u: Upd
         }
 }
 
-export function getVideoDisplaySchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getVideoDisplaySchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -486,7 +534,8 @@ export function getVideoDisplaySchema(config: any, ctx: SchemaContext, u: Update
         }
 }
 
-export function getSectionHeaderSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getSectionHeaderSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig } = u
   return {
@@ -548,7 +597,8 @@ export function getSectionHeaderSchema(config: any, ctx: SchemaContext, u: Updat
   }
 }
 
-export function getStatusTableSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getStatusTableSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   const tableMode = config.tableMode || 'metrics'
@@ -638,7 +688,8 @@ export function getStatusTableSchema(config: any, ctx: SchemaContext, u: Updater
   }
 }
 
-export function getClockBannerSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getClockBannerSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as DisplaySchemaConfig
   const { t } = ctx
   const { updateConfig } = u
   return {

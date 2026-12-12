@@ -75,7 +75,7 @@ export function CenterPickerDialog({
       preventCloseOnSubmit={false}
       footer={
         <>
-          <Button variant="outline" onClick={() => onSave(undefined as any)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
           <Button onClick={handleConfirm} disabled={!hasSelected}>

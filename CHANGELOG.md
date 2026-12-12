@@ -7,6 +7,52 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
+## [1.5.0] - 2026-12-12 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
+
+Major quality, extensibility, and storage-hardening release following `v1.4.9`. Elevates in-chat Skill authoring, matching, and validation end-to-end across agent, API, and UI, introduces backward-compatible weekly `redb` telemetry sharding with compact binary encoding, removes legacy non-streaming and V1 dead code, splits oversized Rust and React monoliths, eliminates external CDN font dependencies, and clears all 471 legacy ESLint warnings. Version **1.5.0** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
+
+### Upgrade notes
+- **Telemetry sharding (`data/telemetry.redb` + `data/telemetry_shards/YYYY-Www.redb`)**: Historical data in `data/telemetry.redb` remains readable in place and is never deleted before retention expiry; new writes route to weekly shard files (`telemetry_shards/`), so rolling back to `v1.4.9` leaves post-upgrade shard data unread in that directory.
+- **Standalone ESLint `--max-warnings 0`**: `.eslint-baseline` was removed; `npm run lint` fails on any warning and enforces a `500`-line `max-lines` ratchet across all non-exempt frontend files.
+
+### Added
+- **Self-evolving Skill workflow (`neomind-agent/src/skills/{distill,matcher,validate,registry}.rs`, `handlers/skills.rs`, `SkillsPanel.tsx`, `SkillMatchTesterDialog.tsx`)**:
+  - Upgraded `distill.rs` with chronological recovery of compacted `Succeeded` operations for LLM-driven in-chat skill authoring, structured `SkillLintIssue` validation (`validate_user_skill` / `POST /api/skills/validate` blocking raw secrets), `match_skills_detailed` explainability with `SkillOrigin::User` replay recall boost, live editor validation, Match Tester dialog (`UnifiedFormDialog`), `.md`/`.zip` import-export, and persisted skill usage hit counts (`data/skills/.usage.json`, `hit_count` / `last_used_at`) surfaced in `SkillsPanel`.
+- **Weekly sharded compact binary telemetry & storage stats (`neomind-storage/src/timeseries/{mod,codec,shards,query,write,retention,backup}.rs`, `handlers/settings.rs`, `TelemetryStorageRow.tsx`)**:
+  - Added compact binary v1 encoding (`0x01`), `SERIES_CATALOG_TABLE`, transparent weekly sharding (`telemetry_shards/YYYY-Www.redb`) with backward-compatible dual reads from legacy `telemetry.redb`, `O(1)` closed-shard retention deletion, incremental shard backup support, and live shard/legacy byte footprint stats in `GET /api/settings/retention` and `Settings → Data & Maintenance`.
+
+### Changed
+- **Legacy cleanup & unified chat streaming (`neomind-agent`, `neomind-devices`, `neomind-storage`, `.github/workflows/ci.yml`)**:
+  - Unified `SessionManager::process_message` onto the streaming pipeline, deleted legacy non-streaming chat, dead V1 memory/vector remnants (`vector.rs`, legacy system memory / unused V1 executors), and unused `DeviceConfig::is_stale`, and removed the unmaintained `.github/workflows/ci.yml` security-audit suppression bloat.
+- **Core Rust & frontend monolith modularization (`stream_core/`, `task_continuity/`, `shell/`, `narration_guard/`, `chat/`, `llm/`, `automation/`)**:
+  - Split the top Rust monoliths (`stream_core`, `task_continuity`, `toolkit/shell`, `narration_guard`) cleanly below `1,200` lines per production file and split `chat.tsx`, `UnifiedLLMBackendsTab.tsx`, `SimpleRuleBuilderSplit.tsx`, `TransformBuilderSplit.tsx`, and `SkillsPanel.tsx` cleanly below `500` effective lines.
+- **True offline frontend, lazy i18n, `api/client.ts` hardening & zero ESLint/i18n warnings (`web/`)**:
+  - Bundled `@fontsource-variable/plus-jakarta-sans` locally (removing all `fonts.googleapis.com` / `fonts.gstatic.com` CSP/HTML links), converted 15 i18n namespaces to on-demand dynamic `import()` (tightening `entry.gzip` budget to `380 KB`), added `ApiError` / timeouts / `429 Retry-After` backoff in `api/client.ts`, eliminated all 471 legacy ESLint warnings (`0` errors, `0` warnings), and cleared all remaining missing EN/ZH i18n keys (`keys.test.ts` `FROZEN = 0`).
+
+### Fixed
+- **Repository documentation & bilingual Wiki alignment (`CLAUDE.md`, `README.md`, `README.zh.md`, `wiki-documents`)**:
+  - Updated workspace docs and bilingual user/developer Wiki guides for `neomind-ai-agent` V2, Phase 2 split paths, sharded telemetry, offline assets, Settings IA, and Skill workflow.
+
+### Verification
+- **Rust / Tauri / Audit / Drift / Eval Schema Gate** (run under isolated `NEOMIND_STRICT_DATA_DIR=1` + temporary `NEOMIND_DATA_DIR`):
+  - `cargo fmt --all -- --check`: passed
+  - `cargo clippy --workspace --all-targets --locked -- -D warnings -D clippy::nonminimal_bool` (Rust `1.92.0`): passed (0 warnings)
+  - `cargo test --workspace --locked --features neomind-agent/test-utils`: `5,385 passed, 0 failed, 86 ignored` (`#[ignore]` live-LLM/network/hardware suites skipped by default)
+  - `cargo test -p neomind-messages --all-features --locked`: `257 passed, 0 failed, 0 ignored`
+  - `(cd web/src-tauri && cargo check --locked)`: passed
+  - `cargo audit` (with documented 6 `RUSTSEC-*` ignores): exited `0` (`20 allowed warnings`, 0 unignored vulnerabilities)
+  - `scripts/check_skill_cli_drift.py` (`157` commands / `15` skills) + `skill_cli_drift` (`2/2` ok), `scripts/check_skill_flag_syntax.py` (`788` commands, `0` problems), `scripts/check_cli_api_drift.py` (`0` orphans, `494` declared / `51` written), `scripts/check_llama_pin_sync.py` (`b12977`): passed
+  - `eval/run_eval.py validate-all --root eval/cases`: `validated 1248 cases, 0 failed`
+- **Web & Bilingual Wiki Gate**:
+  - `(cd web && npm run lint && npx tsc --noEmit && npx vitest run && npm run build:check)`: ESLint `0` errors / `0` warnings, `tsc` clean, Vitest `141` test files / `879` tests passed (including `keys.test.ts` `FROZEN = 0`), bundle check `entry 273 / 380 KB` gzip & `chat 572 / 720 KB` gzip
+  - Built bundle audit: zero `fonts.googleapis` / `fonts.gstatic` links in `dist/`, `web/scripts/smoke-chunks.mjs`: `11/11` routes ok
+  - `(cd ../Marketing/wiki-documents && yarn build)`: exited `0` (only pre-existing unrelated `neoeyes-ne301-series/quick-start` anchor warning)
+- **Live `v1.4.9 → v1.5.0` Upgrade Smoke & Local `sparkx2.6-1.7b` Eval (`llama.cpp`)**:
+  - Live HTTP smoke against an isolated copy of `v1.4.9` `data/` (`NEOMIND_STRICT_DATA_DIR=1`): `GET /api/health` reported `"version": "1.5.0"`, `GET /api/settings/retention` read existing `telemetry.redb` (`1,589,248` B), webhook metric write created `telemetry_shards/2026-W50.redb` (`1,589,248` B) and surfaced `shard_count: 1` (`total_bytes: 3,178,496`) over `/api/settings/retention` + readable telemetry query, `POST /api/skills/validate` passed clean skills and blocked `SECRET_LEAK`, and `GET /api/skills` returned `hit_count`.
+  - Local `sparkx2.6-1.7b` (`llama.cpp`, official sampling `temperature=1.0`, `top_p=0.95`, `top_k=0`, `thinking=true`, `--parallel 1`, `-c 131072`, no `--reasoning-budget`, `--case-timeout 300`): `canary` (`--lang mixed --rounds 1`, 24 case-variants) scored `16/24 = 66.7%` product (`en 7/12 = 58.3%`, `zh 9/12 = 75.0%`; `simple 12/12 = 100.0%`, `multi 4/12 = 33.3%`), `16/21 = 76.2%` diagnostic excl. 3 timeouts, `false_success=0`, median KV-cache hit `0.822` (max `0.984`); `skill_distillation` (`--lang both --rounds 1`, 12 case-variants) scored `3/12 = 25.0%` product (`en 1/6 = 16.7%`, `zh 2/6 = 33.3%`), `3/6 = 50.0%` diagnostic excl. 6 timeouts, `state_mismatch=3`, `false_success=2`, median KV-cache hit `0.730` (max `0.983`). The full 138-case / multi-round cloud & model-gate regression suite was not run locally.
+
+---
+
 ## [1.4.9] - 2026-12-11 — Settings & sidebar IA overhaul, live LLM health & capability preview, standalone Linux self-upgrade & RKNN3 KV-cache alignment
 
 UX, platform-settings, and reliability release following `v1.4.8`. Reorganizes Settings into categorized navigation with quick search, integrates onboarding and instance management, adds live LLM health tracking and cloud model capability previews, extends web self-upgrade to standalone Linux installs, and aligns RKNN3 KV-cache prompts. Version **1.4.9** (SDK stays **0.8.1**).

@@ -55,7 +55,6 @@ export function PendingDevicesList({
   // Use external pagination state if provided, otherwise use internal state
   const [internalPage, setInternalPage] = useState(externalPage || 1)
   const page = externalPage ?? internalPage
-  const setPage = externalOnPageChange ?? setInternalPage
   const itemsPerPage = externalItemsPerPage || 10
 
   const [processing, setProcessing] = useState<string | null>(null)
@@ -227,7 +226,7 @@ export function PendingDevicesList({
   // Reset pagination when data changes (only if using internal pagination)
   useEffect(() => {
     if (!externalOnPageChange) {
-      setPage(1)
+      setInternalPage(1)
     }
   }, [activeDrafts.length, externalOnPageChange])
 
@@ -235,6 +234,9 @@ export function PendingDevicesList({
   useEffect(() => {
     onDraftsCountChange?.(activeDrafts.length)
   }, [activeDrafts.length, onDraftsCountChange])
+
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
 
   // Fetch drafts
   const fetchDrafts = useCallback(async () => {
@@ -247,20 +249,18 @@ export function PendingDevicesList({
       setDrafts(sortedDrafts)
 
       // Update selectedDraftForApproval if dialog is open
-      if (selectedDraftForApproval) {
-        const updatedDraft = sortedDrafts.find(d => d.id === selectedDraftForApproval.id)
-        if (updatedDraft) {
-          setSelectedDraftForApproval(updatedDraft)
-        }
-      }
+      setSelectedDraftForApproval((prev) => {
+        if (!prev) return prev
+        return sortedDrafts.find(d => d.id === prev.id) ?? prev
+      })
     } catch (error) {
-      handleError(error, { operation: 'Fetch draft devices', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch draft devices', showToast: false })
       // Don't show error toast - endpoint might not be implemented yet
       setDrafts([])
     } finally {
       setLoading(false)
     }
-  }, [selectedDraftForApproval])
+  }, [])
 
   // Fetch type signatures for type reuse
   const fetchTypeSignatures = useCallback(async () => {
@@ -306,7 +306,7 @@ export function PendingDevicesList({
     }, 30000)
 
     return () => clearInterval(interval)
-  }, [isConnected])
+  }, [isConnected, fetchDrafts, fetchTypeSignatures])
 
   const openAssociationDialog = (draft: DraftDevice) => {
     setAssocDraft(draft)

@@ -21,7 +21,7 @@ use utoipa::OpenApi;
 #[openapi(
     info(
         title = "NeoMind API",
-        version = "1.4.9",
+        version = "1.5.0",
         description = "Edge AI/IoT platform API. All responses use the \
 {success, data|error:{code,message}} envelope. Timestamps are Unix seconds \
 unless a field is documented otherwise. Interactive docs: /api/docs; full \
@@ -193,6 +193,7 @@ route index (including not-yet-schematized endpoints): /api/docs/routes.json."
         // ---- skills ----
         crate::handlers::skills::list_skills_handler,
         crate::handlers::skills::match_skills_handler,
+        crate::handlers::skills::validate_skill_handler,
         crate::handlers::skills::get_skill_handler,
         crate::handlers::skills::create_skill_handler,
         crate::handlers::skills::reload_skills_handler,
@@ -543,6 +544,7 @@ crate::handlers::dashboards::AddComponentsRequest,
     crate::handlers::settings::MarketSourceRequest,
     crate::handlers::extensions::MarketplaceInstallRequest,
     crate::handlers::skills::MatchTestRequest,
+    crate::handlers::skills::ValidateSkillRequest,
     crate::handlers::mqtt::models::MqttSubscribeRequest,
     crate::handlers::mqtt::models::MqttUnsubscribeRequest,
     crate::handlers::automations::ProcessDataRequest,

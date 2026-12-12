@@ -69,14 +69,14 @@ function createCommandDS(deviceId: string, command: string): DataSource {
 }
 
 function createDeviceInfoDS(deviceId: string, property: string): DataSource {
-  return { type: 'device-info', sourceId: deviceId, infoProperty: property as any, source: 'device', id: deviceId, field: property, mode: 'info' }
+  return { type: 'device-info', sourceId: deviceId, infoProperty: property as DataSource['infoProperty'], source: 'device', id: deviceId, field: property, mode: 'info' }
 }
 
 function createSystemDS(metric: string, scope: 'host' | 'neomind' = 'host', suggestedMode?: DataSourceMode): DataSource {
   const mode: DataSourceMode = suggestedMode === 'timeseries' ? 'timeseries' : 'latest'
   return {
     type: 'system',
-    systemMetric: metric as any,
+    systemMetric: metric as DataSource['systemMetric'],
     refresh: DEFAULT_REFRESH,
     source: 'system',
     id: scope,
@@ -97,15 +97,15 @@ function createExtensionMetricDS(extId: string, metricName: string, suggestedMod
     type: 'extension', extensionId: extId, extensionMetric: extMetric,
     refresh: DEFAULT_REFRESH, timeRange: DEFAULT_TIME_RANGE, limit: DEFAULT_LIMIT, aggregate: DEFAULT_AGGREGATE,
     params: { includeRawPoints: true }, transform: 'raw',
-    source: 'extension', id: extId, field: extMetric, mode: (suggestedMode ?? 'timeseries') as DataSourceMode,
-  } as any
+    source: 'extension', id: extId, field: extMetric, mode: suggestedMode ?? 'timeseries',
+  }
 }
 
 function createExtensionCommandDS(extId: string, command: string): DataSource {
   return {
     type: 'extension-command', extensionId: extId, command, extensionCommand: command,
     source: 'extension', id: extId, field: command, mode: 'command',
-  } as any
+  }
 }
 
 function createTransformDS(transformId: string, field: string, suggestedMode?: DataSourceMode): DataSource {
@@ -198,10 +198,14 @@ export function UnifiedDataSourceConfig({
   suggestedMode,
 }: UnifiedDataSourceConfigProps) {
   const { t } = useTranslation('dashboardComponents')
-  const devices = useStore((s) => s.devices) ?? []
-  const deviceTypes = useStore((s) => s.deviceTypes) ?? []
-  const extensions = useStore((s) => s.extensions) ?? []
-  const extensionDataSources = useStore((s) => s.extensionDataSources) ?? []
+  const storeDevices = useStore((s) => s.devices)
+  const storeDeviceTypes = useStore((s) => s.deviceTypes)
+  const storeExtensions = useStore((s) => s.extensions)
+  const storeExtensionDataSources = useStore((s) => s.extensionDataSources)
+  const devices = useMemo(() => storeDevices ?? [], [storeDevices])
+  const deviceTypes = useMemo(() => storeDeviceTypes ?? [], [storeDeviceTypes])
+  const extensions = useMemo(() => storeExtensions ?? [], [storeExtensions])
+  const extensionDataSources = useMemo(() => storeExtensionDataSources ?? [], [storeExtensionDataSources])
   const extensionsLoading = useStore((s) => s.extensionsLoading)
   const isMobile = useIsMobile()
   const insets = useSafeAreaInsets()
@@ -446,7 +450,7 @@ export function UnifiedDataSourceConfig({
     // Find first extension or extension-command data source
     const extensionSource = dataSources.find(ds =>
       ds.type === 'extension' || ds.type === 'extension-command'
-    ) as any
+    )
 
     if (extensionSource?.extensionId) {
       // Check if this extension exists in the loaded extensions
@@ -577,14 +581,17 @@ export function UnifiedDataSourceConfig({
   // Clear all selections
   const handleClearSelection = () => setSelectedDataSources([])
 
+  const onChangeRef = useRef(onChange)
+  onChangeRef.current = onChange
+
   // Notify parent of data source changes via effect (avoids setState-during-render warning)
   useEffect(() => {
     if (selectedDataSources.length === 0) {
-      onChange(undefined)
+      onChangeRef.current(undefined)
     } else if (multiple) {
-      onChange(selectedDataSources)
+      onChangeRef.current(selectedDataSources)
     } else {
-      onChange(selectedDataSources[0])
+      onChangeRef.current(selectedDataSources[0])
     }
   }, [selectedDataSources, multiple])
 

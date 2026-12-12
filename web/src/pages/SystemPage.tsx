@@ -6,7 +6,7 @@ import { useStore } from "@/store"
 import { version as appVersion } from "../../package.json"
 import { MobilePageHeader } from "@/components/layout/MobilePageHeader"
 import { useExtensionPages } from "@/hooks/useExtensionPages"
-import { useTheme } from "@/components/ui/theme"
+import { useTheme } from "@/components/ui/themeContext"
 import { cn } from "@/lib/utils"
 
 interface MoreRowProps {

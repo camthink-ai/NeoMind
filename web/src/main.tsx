@@ -3,9 +3,12 @@ import * as React from "react"
 import { createRoot } from "react-dom/client"
 import { BrowserRouter } from "react-router-dom"
 import * as jsxRuntime from "react/jsx-runtime"
+import "@fontsource-variable/plus-jakarta-sans"
+import "@fontsource-variable/plus-jakarta-sans/wght-italic.css"
 import "./index.css"
 import "./i18n/config"
 import App from "./App"
+import type { TransformAutomation } from "@/types"
 import { ThemeProvider } from "@/components/ui/theme"
 import { ThemeColorSync } from "@/hooks/useThemeColor"
 import { initVisualViewport } from "@/hooks/useVisualViewport"
@@ -19,15 +22,15 @@ import { purgeLegacyCredentials } from "@/lib/auth"
 purgeLegacyCredentials()
 
 // Expose React and JSX runtime as globals for community component bundles (IIFE)
-;(window as any).React = React
-;(window as any).jsxRuntime = jsxRuntime
+window.React = React
+window.jsxRuntime = jsxRuntime
 
 // Tauri desktop: keep the top edge of the window draggable even when a
 // fullscreen dialog/overlay is on top of the per-element drag strips.
 installGlobalTauriWindowDrag()
 
 // Expose NeoMind API for community/extension components
-;(window as any).neomind = {
+const neomindBridge = {
   /**
    * Call an extension command from a frontend component.
    * POST /api/extensions/:id/command
@@ -164,7 +167,7 @@ installGlobalTauriWindowDrag()
   listTransforms: async (_filter?: { scope?: string; extension_id?: string }) => {
     const { api } = await import('@/lib/api')
     const result = await api.listAutomations({ type: 'transform' })
-    return result.automations.map((a: any) => ({
+    return result.automations.map((a: TransformAutomation & { extension_id?: string; rule?: Record<string, unknown> }) => ({
       id: a.id,
       name: a.name,
       description: a.description || '',
@@ -253,7 +256,7 @@ installGlobalTauriWindowDrag()
     const { api } = await import('@/lib/api')
     try {
       const result = await api.getDevices()
-      return (result.devices || []).map((d: any) => ({
+      return (result.devices || []).map((d) => ({
         id: d.id,
         name: d.name || d.id,
         device_type: d.device_type || '',
@@ -275,7 +278,7 @@ installGlobalTauriWindowDrag()
   } | null> => {
     const { api } = await import('@/lib/api')
     try {
-      const t: any = await api.getDeviceType(deviceType)
+      const t = await api.getDeviceType(deviceType)
       return {
         metrics: Array.isArray(t?.metrics) ? t.metrics : [],
         commands: Array.isArray(t?.commands) ? t.commands : [],
@@ -285,6 +288,7 @@ installGlobalTauriWindowDrag()
     }
   },
 }
+window.neomind = neomindBridge
 
 // Initialize global VisualViewport tracking for mobile keyboard handling
 initVisualViewport()

@@ -28,7 +28,7 @@ import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"
 import { BrandLogo, BrandLogoHorizontal } from "@/components/shared/BrandName"
-import { useTheme } from "@/components/ui/theme"
+import { useTheme } from "@/components/ui/themeContext"
 import {
   Tooltip,
   TooltipContent,

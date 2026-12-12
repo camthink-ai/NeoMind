@@ -1,97 +1,100 @@
-import i18n from 'i18next';
+import i18n, { type BackendModule } from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 
-// Import translation files
+// Core namespaces loaded synchronously for first paint (auth, shell, errors).
+// Feature namespaces load on demand via Vite dynamic imports.
 import en_common from './locales/en/common.json';
-import en_devices from './locales/en/devices.json';
-import en_alerts from './locales/en/alerts.json';
-import en_automation from './locales/en/automation.json';
-import en_plugins from './locales/en/plugins.json';
-import en_extensions from './locales/en/extensions.json';
-import en_settings from './locales/en/settings.json';
 import en_auth from './locales/en/auth.json';
-import en_validation from './locales/en/validation.json';
-import en_dashboard from './locales/en/dashboard.json';
-import en_agents from './locales/en/agents.json';
-import en_dashboard_components from './locales/en/dashboard-components.json';
-import en_chat from './locales/en/chat.json';
-import en_setup from './locales/en/setup.json';
-import en_data from './locales/en/data.json';
-import en_instances from './locales/en/instances.json';
-import en_ui from './locales/en/ui.json';
-
 import zh_common from './locales/zh/common.json';
-import zh_devices from './locales/zh/devices.json';
-import zh_alerts from './locales/zh/alerts.json';
-import zh_automation from './locales/zh/automation.json';
-import zh_plugins from './locales/zh/plugins.json';
-import zh_extensions from './locales/zh/extensions.json';
-import zh_settings from './locales/zh/settings.json';
 import zh_auth from './locales/zh/auth.json';
-import zh_validation from './locales/zh/validation.json';
-import zh_dashboard from './locales/zh/dashboard.json';
-import zh_agents from './locales/zh/agents.json';
-import zh_dashboard_components from './locales/zh/dashboard-components.json';
-import zh_chat from './locales/zh/chat.json';
-import zh_setup from './locales/zh/setup.json';
-import zh_data from './locales/zh/data.json';
-import zh_instances from './locales/zh/instances.json';
-import zh_ui from './locales/zh/ui.json';
+
+type LocaleLoader = () => Promise<{ default: Record<string, unknown> }>;
+
+const NAMESPACE_LOADERS: Record<'en' | 'zh', Record<string, LocaleLoader>> = {
+  en: {
+    common: () => import('./locales/en/common.json'),
+    auth: () => import('./locales/en/auth.json'),
+    devices: () => import('./locales/en/devices.json'),
+    alerts: () => import('./locales/en/alerts.json'),
+    automation: () => import('./locales/en/automation.json'),
+    plugins: () => import('./locales/en/plugins.json'),
+    extensions: () => import('./locales/en/extensions.json'),
+    settings: () => import('./locales/en/settings.json'),
+    validation: () => import('./locales/en/validation.json'),
+    dashboard: () => import('./locales/en/dashboard.json'),
+    agents: () => import('./locales/en/agents.json'),
+    dashboardComponents: () => import('./locales/en/dashboard-components.json'),
+    chat: () => import('./locales/en/chat.json'),
+    setup: () => import('./locales/en/setup.json'),
+    data: () => import('./locales/en/data.json'),
+    instances: () => import('./locales/en/instances.json'),
+    ui: () => import('./locales/en/ui.json'),
+  },
+  zh: {
+    common: () => import('./locales/zh/common.json'),
+    auth: () => import('./locales/zh/auth.json'),
+    devices: () => import('./locales/zh/devices.json'),
+    alerts: () => import('./locales/zh/alerts.json'),
+    automation: () => import('./locales/zh/automation.json'),
+    plugins: () => import('./locales/zh/plugins.json'),
+    extensions: () => import('./locales/zh/extensions.json'),
+    settings: () => import('./locales/zh/settings.json'),
+    validation: () => import('./locales/zh/validation.json'),
+    dashboard: () => import('./locales/zh/dashboard.json'),
+    agents: () => import('./locales/zh/agents.json'),
+    dashboardComponents: () => import('./locales/zh/dashboard-components.json'),
+    chat: () => import('./locales/zh/chat.json'),
+    setup: () => import('./locales/zh/setup.json'),
+    data: () => import('./locales/zh/data.json'),
+    instances: () => import('./locales/zh/instances.json'),
+    ui: () => import('./locales/zh/ui.json'),
+  },
+};
+
+const lazyLocaleBackend: BackendModule = {
+  type: 'backend',
+  init: () => {},
+  read(language, namespace, callback) {
+    const lang: 'en' | 'zh' = language.startsWith('zh') ? 'zh' : 'en';
+    const loader = NAMESPACE_LOADERS[lang][namespace] ?? NAMESPACE_LOADERS.en[namespace];
+    if (!loader) {
+      callback(new Error(`Unknown i18n namespace: ${language}/${namespace}`), false);
+      return;
+    }
+    loader()
+      .then((mod) => callback(null, mod.default))
+      .catch((err) => callback(err instanceof Error ? err : new Error(String(err)), false));
+  },
+};
 
 const resources = {
   en: {
     common: en_common,
-    devices: en_devices,
-    alerts: en_alerts,
-    automation: en_automation,
-    plugins: en_plugins,
-    extensions: en_extensions,
-    settings: en_settings,
     auth: en_auth,
-    validation: en_validation,
-    dashboard: en_dashboard,
-    agents: en_agents,
-    dashboardComponents: en_dashboard_components,
-    chat: en_chat,
-    setup: en_setup,
-    data: en_data,
-    instances: en_instances,
-    ui: en_ui,
   },
   zh: {
     common: zh_common,
-    devices: zh_devices,
-    alerts: zh_alerts,
-    automation: zh_automation,
-    plugins: zh_plugins,
-    extensions: zh_extensions,
-    settings: zh_settings,
     auth: zh_auth,
-    validation: zh_validation,
-    dashboard: zh_dashboard,
-    agents: zh_agents,
-    dashboardComponents: zh_dashboard_components,
-    chat: zh_chat,
-    setup: zh_setup,
-    data: zh_data,
-    instances: zh_instances,
-    ui: zh_ui,
   },
 };
 
 i18n
+  .use(lazyLocaleBackend)
   .use(LanguageDetector)
   .use(initReactI18next)
   .init({
     resources,
+    partialBundledLanguages: true,
+    load: 'languageOnly',
     fallbackLng: 'en',
     defaultNS: 'common',
-    ns: ['common', 'devices', 'alerts', 'automation',
-         'plugins', 'extensions', 'settings', 'auth',
-         'validation', 'dashboard', 'agents', 'dashboardComponents', 'chat', 'setup', 'data', 'instances', 'ui'],
+    ns: ['common', 'auth'],
     interpolation: {
       escapeValue: false,
+    },
+    react: {
+      useSuspense: false,
     },
     detection: {
       order: ['querystring', 'localStorage', 'navigator'],
@@ -103,8 +106,9 @@ i18n
 // Keep <html lang> in sync with the active language — index.html ships a
 // static zh-CN and it was never updated, so screen readers and translation
 // tools saw Chinese on an English UI (and vice versa after any switch).
-const applyHtmlLang = (lng: string) => {
-  document.documentElement.lang = lng.startsWith('zh') ? 'zh-CN' : lng || 'en';
+const applyHtmlLang = (lng: string | undefined) => {
+  if (typeof document === 'undefined') return;
+  document.documentElement.lang = lng?.startsWith('zh') ? 'zh-CN' : lng || 'en';
 };
 applyHtmlLang(i18n.language);
 i18n.on('languageChanged', applyHtmlLang);

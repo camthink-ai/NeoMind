@@ -12,7 +12,7 @@ import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import { ZoomIn, ZoomOut, Download, X, Image as ImageIcon, Video } from 'lucide-react'
 import { cn } from '@/lib/utils'
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 
 export interface MediaLightboxProps {
   open: boolean

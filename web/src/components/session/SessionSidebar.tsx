@@ -4,7 +4,7 @@
  * - Mobile: Slide-out drawer (rendered via Portal to avoid stacking context issues)
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { handleWindowDragMouseDown } from "@/lib/windowDrag"
 import { useState, useEffect, useRef, useMemo } from "react"
 import { useTranslation } from "react-i18next"

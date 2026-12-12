@@ -46,15 +46,8 @@ fi
 if [ "$SKIP_WEB" -eq 0 ]; then
   cd web || FAIL "cd web"
 
-  GATE "web: eslint errors"
-  npm run lint:ci || FAIL "eslint errors"
-
-  GATE "web: eslint warning ratchet (baseline .eslint-baseline)"
-  BASELINE=$(cat .eslint-baseline)
-  COUNT=$(npx eslint . --ext ts,tsx --report-unused-disable-directives --format json \
-    | node -e "let d='';process.stdin.on('data',c=>d+=c);process.stdin.on('end',()=>{const r=JSON.parse(d);console.log(r.reduce((s,f)=>s+f.warningCount,0))})")
-  echo "ESLint warnings: $COUNT (baseline: $BASELINE)"
-  [ "$COUNT" -le "$BASELINE" ] || FAIL "eslint ratchet ($COUNT > $BASELINE)"
+  GATE "web: eslint (0 errors, 0 warnings)"
+  npm run lint || FAIL "eslint"
 
   GATE "web: tsc --noEmit"
   npx tsc --noEmit || FAIL "tsc"

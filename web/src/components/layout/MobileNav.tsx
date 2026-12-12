@@ -14,7 +14,7 @@
  * Desktop layout is unchanged.
  */
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo } from "react"
 import { useExtensionPages as useExtensionPagesHook } from "@/hooks/useExtensionPages"
 import { mergeExtensionNavItems } from "./navItems"
 import { useNavigate, useLocation } from "react-router-dom"
@@ -42,7 +42,7 @@ import { useStore } from "@/store"
 import { useMobileNav } from "@/store/mobileNav"
 import { cn } from "@/lib/utils"
 import { useIsMobile } from "@/hooks/useMobile"
-import { useTheme } from "@/components/ui/theme"
+import { useTheme } from "@/components/ui/themeContext"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
 import { Avatar, AvatarFallback } from "@/components/ui/avatar"

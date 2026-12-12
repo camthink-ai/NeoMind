@@ -329,6 +329,46 @@ struct RawInvocation {
     op_status: Option<OperationStatus>,
 }
 
+/// Recover any succeeded operation ledger entries whose calls were pruned from
+/// `history` (e.g., by compaction) in chronological execution order.
+fn recover_compacted_operations(
+    operations: &[OperationRecord],
+    used_op_indices: &HashSet<usize>,
+) -> Vec<RawInvocation> {
+    let mut missing: Vec<(usize, &OperationRecord)> = operations
+        .iter()
+        .enumerate()
+        .filter(|(idx, op)| {
+            !used_op_indices.contains(idx) && op.status == OperationStatus::Succeeded
+        })
+        .collect();
+    missing.sort_by_key(|(idx, op)| (op.created_at_ms, op.origin_turn_id, *idx));
+
+    missing
+        .into_iter()
+        .map(|(_, op)| {
+            let args: Value = serde_json::from_str(&op.arguments).unwrap_or(Value::Null);
+            let output_text = op
+                .result
+                .as_ref()
+                .map(|r| {
+                    if r.body.trim().is_empty() {
+                        r.summary.clone()
+                    } else {
+                        r.body.clone()
+                    }
+                })
+                .unwrap_or_default();
+            RawInvocation {
+                tool: op.tool_name.clone(),
+                args,
+                output_text,
+                op_status: Some(op.status.clone()),
+            }
+        })
+        .collect()
+}
+
 /// Extract a clean, deduplicated, dead-end-pruned trajectory from full history
 /// and the turn/session operation ledger.
 pub fn distill_session_trajectory(
@@ -347,7 +387,7 @@ pub fn distill_session_trajectory(
     }
 
     let mut used_op_indices: HashSet<usize> = HashSet::new();
-    let mut raw_invocations: Vec<RawInvocation> = Vec::new();
+    let mut history_invocations: Vec<RawInvocation> = Vec::new();
 
     for msg in history {
         if msg.role != "assistant" {
@@ -378,7 +418,7 @@ pub fn distill_session_trajectory(
                 }
             }
 
-            raw_invocations.push(RawInvocation {
+            history_invocations.push(RawInvocation {
                 tool: tc.name.clone(),
                 args: tc.arguments.clone(),
                 output_text,
@@ -386,6 +426,9 @@ pub fn distill_session_trajectory(
             });
         }
     }
+
+    let mut raw_invocations = recover_compacted_operations(operations, &used_op_indices);
+    raw_invocations.extend(history_invocations);
 
     let total_raw_tool_calls = raw_invocations.len();
     let mut consulted_skills: Vec<String> = Vec::new();
@@ -3355,5 +3398,196 @@ mod tests {
         ] {
             assert_eq!(redact_secrets(safe), safe, "placeholder `{safe}` mutated");
         }
+    }
+
+    #[test]
+    fn post_compaction_recovers_dropped_operations_in_order_and_prunes_dead_ends() {
+        use crate::agent::task_continuity::StructuredResult;
+
+        // Compacted history retains only a summary and a final verification call.
+        let history = vec![
+            AgentMessage::user("Summary of earlier onboarding work..."),
+            AgentMessage::assistant_with_tools(
+                "Checking device.",
+                vec![ToolCall {
+                    id: "c-final".into(),
+                    name: "shell".into(),
+                    arguments: serde_json::json!({"command": "neomind device get lab-mqtt-01"}),
+                    result: None,
+                    round: Some(0),
+                }],
+            ),
+            tool_msg(
+                "c-final",
+                "shell",
+                r#"{"exit_code":0,"stdout":"{\"id\":\"lab-mqtt-01\"}"}"#,
+            ),
+        ];
+
+        let ops = vec![
+            OperationRecord {
+                operation_id: "op-probe-miss".into(),
+                origin_turn_id: 1,
+                tool_name: "shell".into(),
+                domain: Some("device".into()),
+                action: Some("create".into()),
+                target: Some("lab-mqtt-01".into()),
+                arguments: serde_json::json!({
+                    "command": "neomind device create lab-mqtt-01 --bad-flag"
+                })
+                .to_string(),
+                status: OperationStatus::Failed,
+                result: Some(StructuredResult {
+                    success: false,
+                    summary: "unknown flag".into(),
+                    body: r#"{"exit_code":2,"stderr":"error: unexpected argument '--bad-flag'"}"#.into(),
+                    details_ref: None,
+                }),
+                evidence: vec![],
+                write_fingerprint: None,
+                replay_invalidated: false,
+                capability: None,
+                owner_id: None,
+                created_at_ms: 100,
+                updated_at_ms: 110,
+            },
+            OperationRecord {
+                operation_id: "op-types".into(),
+                origin_turn_id: 1,
+                tool_name: "shell".into(),
+                domain: Some("device".into()),
+                action: Some("types".into()),
+                target: None,
+                arguments: serde_json::json!({"command": "neomind device types"}).to_string(),
+                status: OperationStatus::Succeeded,
+                result: Some(StructuredResult {
+                    success: true,
+                    summary: "listed types".into(),
+                    body: r#"{"exit_code":0,"stdout":"[\"ne101_camera\"]"}"#.into(),
+                    details_ref: None,
+                }),
+                evidence: vec![],
+                write_fingerprint: None,
+                replay_invalidated: false,
+                capability: None,
+                owner_id: None,
+                created_at_ms: 200,
+                updated_at_ms: 210,
+            },
+            OperationRecord {
+                operation_id: "op-create".into(),
+                origin_turn_id: 1,
+                tool_name: "shell".into(),
+                domain: Some("device".into()),
+                action: Some("create".into()),
+                target: Some("lab-mqtt-01".into()),
+                arguments: serde_json::json!({
+                    "command": "neomind device create --id lab-mqtt-01 --type ne101_camera --adapter mqtt"
+                })
+                .to_string(),
+                status: OperationStatus::Succeeded,
+                result: Some(StructuredResult {
+                    success: true,
+                    summary: "created device".into(),
+                    body: r#"{"exit_code":0,"stdout":"{\"success\":true}"}"#.into(),
+                    details_ref: None,
+                }),
+                evidence: vec![],
+                write_fingerprint: None,
+                replay_invalidated: false,
+                capability: None,
+                owner_id: None,
+                created_at_ms: 300,
+                updated_at_ms: 310,
+            },
+            // Same call present in surviving final turn (matched by used_op_indices)
+            OperationRecord {
+                operation_id: "op-get".into(),
+                origin_turn_id: 2,
+                tool_name: "shell".into(),
+                domain: Some("device".into()),
+                action: Some("get".into()),
+                target: Some("lab-mqtt-01".into()),
+                arguments: serde_json::json!({"command": "neomind device get lab-mqtt-01"})
+                    .to_string(),
+                status: OperationStatus::Succeeded,
+                result: Some(StructuredResult {
+                    success: true,
+                    summary: "verified device".into(),
+                    body: r#"{"exit_code":0,"stdout":"{\"id\":\"lab-mqtt-01\"}"}"#.into(),
+                    details_ref: None,
+                }),
+                evidence: vec![],
+                write_fingerprint: None,
+                replay_invalidated: false,
+                capability: None,
+                owner_id: None,
+                created_at_ms: 400,
+                updated_at_ms: 410,
+            },
+        ];
+
+        let traj = distill_session_trajectory(&history, &ops);
+        assert!(traj.pitfalls.is_empty());
+        assert_eq!(traj.verified_steps.len(), 3);
+        assert_eq!(
+            traj.verified_steps[0].command_or_action,
+            "neomind device types"
+        );
+        assert!(traj.verified_steps[1]
+            .command_or_action
+            .starts_with("neomind device create"));
+        assert_eq!(
+            traj.verified_steps[2].command_or_action,
+            "neomind device get lab-mqtt-01"
+        );
+        assert!(traj
+            .parameterize_candidates
+            .iter()
+            .any(|(lit, _)| lit == "lab-mqtt-01"));
+    }
+
+    #[test]
+    fn uncompacted_history_does_not_duplicate_matched_operations() {
+        use crate::agent::task_continuity::StructuredResult;
+
+        let history = vec![
+            AgentMessage::assistant_with_tools(
+                "Listing types.",
+                vec![ToolCall {
+                    id: "c1".into(),
+                    name: "shell".into(),
+                    arguments: serde_json::json!({"command": "neomind device types"}),
+                    result: None,
+                    round: Some(0),
+                }],
+            ),
+            tool_msg("c1", "shell", r#"{"exit_code":0,"stdout":"[\"cam\"]"}"#),
+        ];
+        let ops = vec![OperationRecord {
+            operation_id: "op-1".into(),
+            origin_turn_id: 1,
+            tool_name: "shell".into(),
+            domain: Some("device".into()),
+            action: Some("types".into()),
+            target: None,
+            arguments: serde_json::json!({"command": "neomind device types"}).to_string(),
+            status: OperationStatus::Succeeded,
+            result: Some(StructuredResult {
+                success: true,
+                summary: "ok".into(),
+                body: r#"{"exit_code":0,"stdout":"[\"cam\"]"}"#.into(),
+                details_ref: None,
+            }),
+            evidence: vec![],
+            write_fingerprint: None,
+            replay_invalidated: false,
+            capability: None,
+            owner_id: None,
+            created_at_ms: 10,
+            updated_at_ms: 20,
+        }];
+        let traj = distill_session_trajectory(&history, &ops);
+        assert_eq!(traj.verified_steps.len(), 1);
     }
 }

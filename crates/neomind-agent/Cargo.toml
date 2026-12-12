@@ -68,7 +68,6 @@ ab_glyph = "0.2"
 
 # Memory system dependencies (merged from neomind-memory)
 reqwest = { workspace = true }
-lru = { workspace = true }
 dashmap = { workspace = true }
 parking_lot = { workspace = true }
 anyhow = { workspace = true }

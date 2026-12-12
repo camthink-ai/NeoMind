@@ -9,8 +9,9 @@ import * as React from 'react'
 import * as ReactDOM from 'react-dom'
 import * as jsxRuntime from 'react/jsx-runtime'
 import { dynamicIconMap } from '@/lib/dynamicIcons'
-import { ComponentMeta } from './types'
+import { ComponentMeta, ComponentCategory } from './types'
 import type { DashboardComponentDto } from '@/types'
+import type { ComponentSizeConstraints } from '@/types/dashboard'
 import { isTauriEnv, getServerOrigin } from '@/lib/api'
 
 
@@ -512,7 +513,7 @@ export class DynamicComponentRegistry {
           || oldDef?.export_name !== comp.export_name
         if (changed) {
           if (oldDef?.global_name) {
-            try { delete (window as any)[oldDef.global_name] } catch { /* property may be non-configurable */ }
+            try { delete registryWindow()[oldDef.global_name] } catch { /* property may be non-configurable */ }
           }
           delete this.state.loadedModules[comp.type]
           delete this.state.loadingPromises[comp.type]
@@ -654,16 +655,28 @@ export function dtoToComponentMeta(dto: DashboardComponentDto): ComponentMeta {
   const iconName = dto.icon || 'Box'
   const IconComponent = dynamicIconMap[iconName] || dynamicIconMap.Box
 
+  const sizeConstraints: ComponentSizeConstraints = dto.size_constraints
+    ? {
+        minW: dto.size_constraints.min_w,
+        minH: dto.size_constraints.min_h,
+        defaultW: dto.size_constraints.default_w,
+        defaultH: dto.size_constraints.default_h,
+        maxW: dto.size_constraints.max_w,
+        maxH: dto.size_constraints.max_h,
+        preserveAspect: dto.size_constraints.preserve_aspect,
+      }
+    : { minW: 1, minH: 1, defaultW: 4, defaultH: 3, maxW: 12, maxH: 12 }
+
   return {
-    type: dto.type as any, // Extension component types are dynamic
+    type: dto.type as ComponentMeta['type'], // Extension component types are dynamic
     name: dto.name,
     description: dto.description,
     // Extensions may omit or null the category — default them into the
     // canonical "custom" (Extension Components) group instead of letting
     // a null key fall through the grouping logic.
-    category: (dto.category || 'custom') as any,
+    category: (dto.category || 'custom') as ComponentCategory,
     icon: IconComponent,
-    sizeConstraints: dto.size_constraints as any, // Convert SizeConstraints to ComponentSizeConstraints
+    sizeConstraints,
     hasDataSource: dto.has_data_source,
     maxDataSources: dto.max_data_sources,
     hasDisplayConfig: dto.has_display_config,

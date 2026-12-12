@@ -1,5 +1,5 @@
 /** extensions api — split from api.ts 2026-09. */
-import type { Extension, ExtensionTypeDto, ExtensionLogEntry, ExtensionCapabilityDto, ExtensionHealthResponse, ExtensionCommandDescriptor, ExtensionExecuteRequest, ExtensionExecuteResponse, ExtensionDataSourceInfo, ExtensionQueryParams, ExtensionQueryResult, TransformDataSourceInfo, UnifiedDataSourceInfo } from '@/types'
+import type { Extension, ExtensionTypeDto, ExtensionLogEntry, ExtensionCapabilityDto, ExtensionHealthResponse, ExtensionCommandDescriptor, ExtensionExecuteRequest, ExtensionExecuteResponse, ExtensionDataSourceInfo, ExtensionDataType, ExtensionQueryParams, ExtensionQueryResult, TransformDataSourceInfo, UnifiedDataSourceInfo } from '@/types'
 import { fetchAPI, getApiBase, tokenManager } from "./client"
 
 export const extensionsApi = {
@@ -265,8 +265,15 @@ export const extensionsApi = {
    * Get historical data for an extension metric
    * GET /api/extensions/:id/metrics/:metric/data?start=&end=&limit=
    */
-  getMetricData: (extensionId: string, metric: string, params?: { start?: number; end?: number; limit?: number }) =>
-    fetchAPI<{
+  getMetricData: (extensionId: string, metric: string, params?: { start?: number; end?: number; limit?: number }) => {
+    const query = params
+      ? new URLSearchParams(
+          Object.entries(params)
+            .filter(([, v]) => v !== undefined)
+            .map(([k, v]) => [k, String(v)]),
+        ).toString()
+      : ''
+    return fetchAPI<{
       source_id: string
       extension_id: string
       metric: string
@@ -274,7 +281,8 @@ export const extensionsApi = {
       end: number
       count: number
       data: Array<{ timestamp: number; value: unknown; quality: string }>
-    }>(`/extensions/${extensionId}/metrics/${metric}/data${params ? `?${new URLSearchParams(params as any).toString()}` : ''}`),
+    }>(`/extensions/${extensionId}/metrics/${metric}/data${query ? `?${query}` : ''}`)
+  },
 
   /**
    * Query data from an extension
@@ -288,6 +296,13 @@ export const extensionsApi = {
       const start_sec = start_time !== undefined ? Math.floor(start_time / 1000) : undefined
       const end_sec = end_time !== undefined ? Math.floor(end_time / 1000) : undefined
 
+      const searchParams = new URLSearchParams()
+      if (start_sec !== undefined) searchParams.set('start', start_sec.toString())
+      if (end_sec !== undefined) searchParams.set('end', end_sec.toString())
+      if (limit !== undefined) searchParams.set('limit', limit.toString())
+      if (bucketed) searchParams.set('bucketed', 'true')
+      const queryStr = searchParams.toString()
+
       const result = await fetchAPI<{
         source_id: string
         extension_id: string
@@ -297,19 +312,14 @@ export const extensionsApi = {
         count: number
         latest_timestamp?: number | null
         data: Array<{ timestamp: number; value: unknown; quality: string }>
-      }>(`/extensions/${extension_id}/metrics/${metric}/data${start_sec !== undefined || end_sec !== undefined || limit !== undefined || bucketed ? `?${new URLSearchParams({
-          ...(start_sec !== undefined && { start: start_sec.toString() }),
-          ...(end_sec !== undefined && { end: end_sec.toString() }),
-          ...(limit !== undefined && { limit: limit.toString() }),
-          ...(bucketed && { bucketed: 'true' }),
-        } as any).toString()}` : ''}`)
+      }>(`/extensions/${extension_id}/metrics/${metric}/data${queryStr ? `?${queryStr}` : ''}`)
 
       return {
         source_id: result.source_id,
         latest_timestamp: result.latest_timestamp ?? null,
         data_points: result.data.map(p => ({
           timestamp: p.timestamp,
-          value: p.value as any,
+          value: p.value,
         })),
       }
     } catch (err) {
@@ -338,7 +348,7 @@ export const extensionsApi = {
             command: '',
             field: ds.field,
             display_name: ds.source_display_name + ': ' + ds.field_display_name,
-            data_type: (ds.data_type as any) || 'float',
+            data_type: (ds.data_type || 'float') as ExtensionDataType,
             unit: ds.unit,
             description: ds.description || ds.field_display_name,
             aggregatable: true,

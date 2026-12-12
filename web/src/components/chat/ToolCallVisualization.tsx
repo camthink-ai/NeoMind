@@ -185,10 +185,10 @@ export function ToolCallItem({
 
 // ─── Legacy exports (keep for backward compat if other files import them) ───
 
-export function PerRoundBlocks(_props: any) {
+export function PerRoundBlocks(_props: Record<string, unknown>) {
   return null // Deprecated: use TurnTimeline + MarkdownMessage instead
 }
 
-export function ToolCallVisualization(_props: any) {
+export function ToolCallVisualization(_props: Record<string, unknown>) {
   return null // Deprecated: use TurnTimeline instead
 }

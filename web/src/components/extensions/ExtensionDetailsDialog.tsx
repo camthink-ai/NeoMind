@@ -56,7 +56,7 @@ import { formatTimestamp } from "@/lib/utils/format"
 import { copyToClipboard } from "@/lib/clipboard"
 import { useToast } from "@/hooks/use-toast"
 import { api } from "@/lib/api"
-import type { Extension, ExtensionConfigResponse, ExtensionLogEntry } from "@/types"
+import type { Extension, ExtensionConfigParameter, ExtensionConfigResponse, ExtensionLogEntry } from "@/types"
 import { useIsMobile } from "@/hooks/useMobile"
 import { cn } from "@/lib/utils"
 import { textMini, textNano } from "@/design-system/tokens/typography"
@@ -71,6 +71,16 @@ interface ExtensionDetailsDialogProps {
 
 type SectionId = "overview" | "config" | "commands" | "metrics" | "logs"
 type LogLevelFilter = "all" | "error" | "warn" | "info"
+
+interface CommandParamSchema {
+  type?: string
+  title?: string
+  description?: string
+  default?: unknown
+  enum?: string[]
+  minimum?: number
+  maximum?: number
+}
 
 export function ExtensionDetailsDialog({
   extension,
@@ -128,20 +138,28 @@ export function ExtensionDetailsDialog({
   const [metricHistoryError, setMetricHistoryError] = useState<Record<string, string | null>>({})
   const [metricTimeRange, setMetricTimeRange] = useState<Record<string, '1h' | '24h' | '7d' | '30d'>>({})
 
+  const extensionId = extension?.id
+  const getExtensionHealthRef = useRef(getExtensionHealth)
+  getExtensionHealthRef.current = getExtensionHealth
+  const getExtensionLogsRef = useRef(getExtensionLogs)
+  getExtensionLogsRef.current = getExtensionLogs
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
+
   // Load extension details when dialog opens
   const loadDetails = useCallback(async () => {
-    if (!extension) return
+    if (!extensionId) return
 
     setLoading(true)
     try {
-      const healthData = await getExtensionHealth(extension.id)
+      const healthData = await getExtensionHealthRef.current(extensionId)
       setHealth(healthData)
     } catch (error) {
-      handleError(error, { operation: "Load extension details", showToast: false })
+      handleErrorRef.current(error, { operation: "Load extension details", showToast: false })
     } finally {
       setLoading(false)
     }
-  }, [extension, getExtensionHealth, handleError])
+  }, [extensionId])
 
   // Load config
   const loadConfig = useCallback(async () => {
@@ -156,8 +174,8 @@ export function ExtensionDetailsDialog({
       const defaults: Record<string, unknown> = {}
       const props = response.config_schema?.properties || {}
       for (const [key, schema] of Object.entries(props)) {
-        if (saved[key] === undefined && (schema as any).default !== undefined) {
-          defaults[key] = (schema as any).default
+        if (saved[key] === undefined && schema.default !== undefined) {
+          defaults[key] = schema.default
         }
       }
       setConfigValues({ ...defaults, ...saved })
@@ -230,28 +248,28 @@ export function ExtensionDetailsDialog({
 
   // Load logs (with loading spinner for initial load)
   const loadLogs = useCallback(async () => {
-    if (!extension) return
+    if (!extensionId) return
     setLogsLoading(true)
     try {
-      const logEntries = await getExtensionLogs(extension.id)
+      const logEntries = await getExtensionLogsRef.current(extensionId)
       setLogs(logEntries)
     } catch (error) {
-      handleError(error, { operation: "Load extension logs", showToast: false })
+      handleErrorRef.current(error, { operation: "Load extension logs", showToast: false })
     } finally {
       setLogsLoading(false)
     }
-  }, [extension, getExtensionLogs, handleError])
+  }, [extensionId])
 
   // Silent refresh for auto-polling (no loading state to avoid re-render cascade)
   const silentRefreshLogs = useCallback(async () => {
-    if (!extension) return
+    if (!extensionId) return
     try {
-      const logEntries = await getExtensionLogs(extension.id)
+      const logEntries = await getExtensionLogsRef.current(extensionId)
       setLogs(logEntries)
     } catch {
       // Silent refresh — ignore errors
     }
-  }, [extension, getExtensionLogs])
+  }, [extensionId])
 
   // Handle section change — lazy load config
   const handleSectionChange = (section: SectionId) => {
@@ -354,10 +372,10 @@ export function ExtensionDetailsDialog({
 
   // Load details when dialog opens
   useEffect(() => {
-    if (open && extension) {
+    if (open && extensionId) {
       loadDetails()
     }
-  }, [open, extension?.id])
+  }, [open, extensionId, loadDetails])
 
   // Reset section on open
   useEffect(() => {
@@ -375,7 +393,7 @@ export function ExtensionDetailsDialog({
 
   // Auto-refresh logs when viewing the logs section
   useEffect(() => {
-    if (activeSection !== "logs" || !extension || !open) return
+    if (activeSection !== "logs" || !extensionId || !open) return
 
     loadLogs()
     const interval = setInterval(() => {
@@ -383,7 +401,7 @@ export function ExtensionDetailsDialog({
     }, 3000)
 
     return () => clearInterval(interval)
-  }, [activeSection, extension?.id, open, loadLogs, silentRefreshLogs])
+  }, [activeSection, extensionId, open, loadLogs, silentRefreshLogs])
 
   // Auto-scroll log list to bottom when new logs arrive (latest at bottom) —
   // but only when the user is already pinned to the bottom. If they've scrolled
@@ -396,7 +414,7 @@ export function ExtensionDetailsDialog({
   }, [logs, activeSection])
 
   // Render config input based on type
-  const renderConfigInput = (paramName: string, param: any) => {
+  const renderConfigInput = (paramName: string, param: ExtensionConfigParameter) => {
     const value = configValues[paramName] ?? param.default
 
     switch (param.type) {
@@ -485,7 +503,7 @@ export function ExtensionDetailsDialog({
   }
 
   // Render dynamic input for command parameters
-  const renderCommandInput = (commandId: string, paramName: string, param: any) => {
+  const renderCommandInput = (commandId: string, paramName: string, param: CommandParamSchema) => {
     const value = commandArgs[commandId]?.[paramName] ?? param.default ?? ""
 
     switch (param.type) {
@@ -802,7 +820,7 @@ export function ExtensionDetailsDialog({
         {(() => {
           const props = configData!.config_schema.properties || {}
           const order = configData!.config_schema.propertyOrder as string[] | undefined
-          const entries: [string, any][] = order
+          const entries: [string, ExtensionConfigParameter][] = order
             ? order.filter((name) => props[name]).map((name) => [name, props[name]])
             : Object.entries(props)
 
@@ -877,7 +895,7 @@ export function ExtensionDetailsDialog({
           const isExpanded = expandedCommand === command.id
           const isExecuting = executingCommand === command.id
           const result = commandResults[command.id]
-          const inputProps = (command.input_schema?.properties || {}) as Record<string, any>
+          const inputProps = (command.input_schema?.properties || {}) as Record<string, CommandParamSchema>
           const hasParams = Object.keys(inputProps).length > 0
           const cmdEnabled = masterEnabled && !command.disabled
           const resultText = result

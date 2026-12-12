@@ -46,7 +46,6 @@ pub mod memory;
 pub mod prompts;
 pub mod session;
 pub mod skills;
-pub mod smart_conversation;
 pub mod testing_helpers;
 pub mod tool_graph;
 pub mod toolkit;

@@ -10,6 +10,7 @@ import { getErrorMessage, isNetworkError } from '@/lib/errors'
 
 interface ApiErrorLike {
   status?: number;
+  statusCode?: number;
   message?: string;
 }
 
@@ -34,8 +35,8 @@ function isApiError(error: unknown): error is ApiErrorLike {
 export function getUserFriendlyError(error: unknown): string {
   // Handle API errors with status codes
   if (isApiError(error)) {
-    const status = (error as ApiErrorLike).status || (error as any).statusCode;
-    const serverMessage = (error as ApiErrorLike).message;
+    const status = error.status || error.statusCode;
+    const serverMessage = error.message;
     switch (status) {
       case 400:
         return serverMessage || "Invalid request. Please check your input.";
@@ -113,7 +114,7 @@ export function getUserFriendlyError(error: unknown): string {
  * @param title - Optional title, defaults to "Error"
  */
 export function showErrorToast(
-  toastFn: (opts: any) => any,
+  toastFn: (opts: { title?: string; description?: string; variant?: 'default' | 'destructive' }) => unknown,
   error: unknown,
   title = "Error"
 ) {

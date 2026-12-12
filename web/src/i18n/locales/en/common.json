@@ -7,6 +7,7 @@
     "title": "Alerts",
     "noAlerts": "No alerts",
     "acknowledge": "Acknowledge",
+    "markAllRead": "Mark all read",
     "moreAlerts": "+{{count}} more alerts"
   },
   "messages": {
@@ -291,7 +292,9 @@
     "messages": "Messages",
     "extensions": "Extensions",
     "settings": "Settings",
-    "mobilePrimary": "Primary navigation"
+    "mobilePrimary": "Primary navigation",
+    "toggleSidebar": "Toggle navigation",
+    "collapseSidebar": "Collapse sidebar"
   },
   "add": "Add",
   "edit": "Edit",
@@ -874,5 +877,9 @@
   "viewMode": "View mode",
   "listView": "List view",
   "gridView": "Card view",
-  "noResults": "No matching results"
+  "noResults": "No matching results",
+  "latest": "Latest",
+  "average": "Avg",
+  "min": "Min",
+  "max": "Max"
 }

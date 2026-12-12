@@ -66,6 +66,9 @@ export class ExtensionPageHost extends Component<ExtensionPageHostProps, HostSta
   private cancelled = false
 
   componentDidMount() {
+    void i18n.loadNamespaces('extensions').then(() => {
+      if (!this.cancelled) this.forceUpdate()
+    })
     this.load()
   }
 

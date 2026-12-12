@@ -13,7 +13,7 @@ import { Label } from '@/components/ui/label'
 import { Checkbox } from '@/components/ui/checkbox'
 import { SetupBackground } from './SetupBackground'
 import { SetupHeader } from './SetupHeader'
-import { getBrowserTimezone, COMMON_TIMEZONE_IDS } from '@/lib/time/format'
+import { getBrowserTimezone, COMMON_TIMEZONE_IDS, type CommonTimezoneId } from '@/lib/time/format'
 import { notifySuccess } from '@/lib/notify'
 
 // Mailchimp subscription function
@@ -34,6 +34,9 @@ function mcSubscribe(email: string, username?: string): Promise<{ result: string
   if (username) params.append("FNAME", username)
 
   return new Promise((resolve, reject) => {
+    type MailchimpCallback = (data: { result: string; msg: string }) => void
+    const jsonpWindow = window as unknown as Record<string, MailchimpCallback | undefined>
+
     const timeout = setTimeout(() => {
       cleanup()
       reject(new Error("Mailchimp JSONP timeout"))
@@ -41,11 +44,11 @@ function mcSubscribe(email: string, username?: string): Promise<{ result: string
 
     function cleanup() {
       clearTimeout(timeout)
-      try { delete (window as any)[cb] } catch (_) { /* ignore */ }
+      try { delete jsonpWindow[cb] } catch { /* ignore */ }
       if (script && script.parentNode) script.parentNode.removeChild(script)
     }
 
-    ;(window as any)[cb] = function (data: { result: string; msg: string }) {
+    jsonpWindow[cb] = function (data: { result: string; msg: string }) {
       cleanup()
       resolve(data)
     }
@@ -89,7 +92,7 @@ export function AccountStep({ getApiUrl, onAccountCreated }: AccountStepProps) {
   // Timezone (auto-detected from browser, saved silently on submit; the user
   // can adjust it on the next step — no need to clutter the registration form.)
   const browserTz = getBrowserTimezone()
-  const selectedTimezone = COMMON_TIMEZONE_IDS.includes(browserTz as any) ? browserTz : "Asia/Shanghai"
+  const selectedTimezone = COMMON_TIMEZONE_IDS.includes(browserTz as CommonTimezoneId) ? browserTz : "Asia/Shanghai"
 
   // Password validation
   const getPasswordErrors = (pwd: string): string[] => {

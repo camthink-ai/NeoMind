@@ -34,7 +34,7 @@ const envNum = (...names) => {
 const LIMITS = {
   entry: {
     raw: envNum('BUNDLE_ENTRY_RAW_KB', 'BUDGET_ENTRY_RAW_KB') ?? 1400,
-    gzip: envNum('BUNDLE_ENTRY_GZIP_KB', 'BUDGET_ENTRY_GZIP_KB') ?? 430,
+    gzip: envNum('BUNDLE_ENTRY_GZIP_KB', 'BUDGET_ENTRY_GZIP_KB') ?? 380,
   },
   chat: {
     raw: envNum('BUNDLE_CHAT_RAW_KB', 'BUDGET_CHAT_RAW_KB') ?? 2300,

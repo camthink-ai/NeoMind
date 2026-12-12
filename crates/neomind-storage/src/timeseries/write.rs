@@ -209,40 +209,105 @@ impl TimeSeriesStore {
         failed
     }
 }
+fn write_encoded_groups_to_db(
+    db: &parking_lot::RwLock<Database>,
+    groups: &[(&str, &str, Vec<(i64, Vec<u8>)>)],
+) -> Result<(), Error> {
+    if groups.is_empty() {
+        return Ok(());
+    }
+    let db_guard = db.read();
+    let write_txn = db_guard.begin_write()?;
+    {
+        let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
+        for (source_id, metric, encoded) in groups {
+            for (ts, value) in encoded {
+                table.insert((*source_id, *metric, *ts), value.as_slice())?;
+            }
+        }
+    }
+    {
+        let mut catalog = write_txn.open_table(SERIES_CATALOG_TABLE)?;
+        for (source_id, metric, encoded) in groups {
+            if let Some(batch_max_ts) = encoded.iter().map(|(ts, _)| *ts).max() {
+                let merged = match catalog.get((*source_id, *metric))? {
+                    Some(prev) => prev.value().max(batch_max_ts),
+                    None => batch_max_ts,
+                };
+                catalog.insert((*source_id, *metric), merged)?;
+            }
+        }
+    }
+    write_txn.commit()?;
+    Ok(())
+}
+
 impl TimeSeriesStore {
-    /// Write ALL buffered groups in a single redb transaction — the fast path
-    /// used by `flush_buffer` to turn N per-group fsyncs into one. Updates
-    /// `metrics_info` for every group exactly like `write_batch_sync` would.
+    fn resolve_target_db(
+        &self,
+        wk: Option<WeekKey>,
+    ) -> Result<Arc<parking_lot::RwLock<Database>>, Error> {
+        match (wk, &self.shards) {
+            (Some(week), Some(sm)) => sm.get_or_create_shard(week),
+            _ => Ok(Arc::clone(&self.db)),
+        }
+    }
+
+    fn week_for_timestamp(&self, ts: i64) -> Option<WeekKey> {
+        if self.shards.is_some() {
+            WeekKey::from_timestamp(ts)
+        } else {
+            None
+        }
+    }
+
+    /// Write ALL buffered groups across their target weekly shards / legacy DB.
+    /// Updates `metrics_info` for every group once persisted.
     /// On any error the caller falls back to per-group (then per-point)
     /// isolation, so poison payloads are still contained to their own group.
     fn write_all_groups_sync(
         &self,
         groups: &std::collections::HashMap<(String, String), Vec<DataPoint>>,
     ) -> Result<(), Error> {
-        let db_guard = self.db.read();
-        let write_txn = db_guard.begin_write()?;
-        {
-            let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-            for ((source_id, metric), points) in groups.iter() {
-                for point in points.iter() {
-                    let key = (source_id.as_str(), metric.as_str(), point.timestamp);
-                    let value = serde_json::to_vec(point)?;
-                    table.insert(key, value.as_slice())?;
-                }
+        // Group encoded points by target Option<WeekKey> first so each DB sees at most one write txn.
+        let mut by_week: std::collections::BTreeMap<
+            Option<WeekKey>,
+            Vec<(&str, &str, Vec<(i64, Vec<u8>)>)>,
+        > = std::collections::BTreeMap::new();
+
+        for ((source_id, metric), points) in groups {
+            let mut per_week_pts: std::collections::BTreeMap<Option<WeekKey>, Vec<(i64, Vec<u8>)>> =
+                std::collections::BTreeMap::new();
+            for point in points {
+                let wk = self.week_for_timestamp(point.timestamp);
+                let encoded = encode_datapoint(point)?;
+                per_week_pts
+                    .entry(wk)
+                    .or_default()
+                    .push((point.timestamp, encoded));
+            }
+            for (wk, encoded) in per_week_pts {
+                by_week
+                    .entry(wk)
+                    .or_default()
+                    .push((source_id.as_str(), metric.as_str(), encoded));
             }
         }
-        write_txn.commit()?;
-        drop(db_guard);
+
+        for (wk, db_groups) in &by_week {
+            let db = self.resolve_target_db(*wk)?;
+            write_encoded_groups_to_db(&db, db_groups)?;
+        }
 
         // Update metrics info for every group (mirrors write_batch_sync).
         for ((source_id, metric), points) in groups.iter() {
             let metric_key = format!("{}:{}", source_id, metric);
-            let last_ts = points.last().map(|p| p.timestamp).unwrap_or(0);
+            let last_ts = points.iter().map(|p| p.timestamp).max().unwrap_or(0);
             let n = points.len() as u64;
             self.metrics_info
                 .entry(metric_key)
                 .and_modify(|entry| {
-                    entry.last_update = last_ts;
+                    entry.last_update = entry.last_update.max(last_ts);
                     entry.point_count += n;
                 })
                 .or_insert_with(|| MetricInfo {
@@ -263,26 +328,29 @@ impl TimeSeriesStore {
         metric: &str,
         points: &[DataPoint],
     ) -> Result<(), Error> {
-        let db_guard = self.db.read();
-        let write_txn = db_guard.begin_write()?;
-        {
-            let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-            for point in points {
-                let key = (source_id, metric, point.timestamp);
-                let value = serde_json::to_vec(point)?;
-                table.insert(key, value.as_slice())?;
-            }
+        let mut by_week: std::collections::BTreeMap<Option<WeekKey>, Vec<(i64, Vec<u8>)>> =
+            std::collections::BTreeMap::new();
+        for point in points {
+            let wk = self.week_for_timestamp(point.timestamp);
+            let encoded = encode_datapoint(point)?;
+            by_week
+                .entry(wk)
+                .or_default()
+                .push((point.timestamp, encoded));
         }
-        write_txn.commit()?;
-        drop(db_guard);
+
+        for (wk, encoded) in by_week {
+            let db = self.resolve_target_db(wk)?;
+            write_encoded_groups_to_db(&db, &[(source_id, metric, encoded)])?;
+        }
 
         // Update metrics info
         let metric_key = format!("{}:{}", source_id, metric);
-        let last_ts = points.last().map(|p| p.timestamp).unwrap_or(0);
+        let last_ts = points.iter().map(|p| p.timestamp).max().unwrap_or(0);
         self.metrics_info
             .entry(metric_key)
             .and_modify(|entry| {
-                entry.last_update = last_ts;
+                entry.last_update = entry.last_update.max(last_ts);
                 entry.point_count += points.len() as u64;
             })
             .or_insert_with(|| MetricInfo {
@@ -347,19 +415,27 @@ impl TimeSeriesStore {
         let last_ts = newest.as_ref().map(|p| p.timestamp).unwrap_or(now);
         let count = points.len();
         let (src, met) = (source_id.to_string(), metric.to_string());
-        let db = self.db.clone();
+        let mut week_buckets: std::collections::BTreeMap<Option<WeekKey>, Vec<(i64, Vec<u8>)>> =
+            std::collections::BTreeMap::new();
+        for point in &points {
+            let wk = self.week_for_timestamp(point.timestamp);
+            let encoded = encode_datapoint(point)?;
+            week_buckets
+                .entry(wk)
+                .or_default()
+                .push((point.timestamp, encoded));
+        }
+
+        let mut dbs_and_points: Vec<(Arc<parking_lot::RwLock<Database>>, Vec<(i64, Vec<u8>)>)> =
+            Vec::with_capacity(week_buckets.len());
+        for (wk, encoded) in week_buckets {
+            dbs_and_points.push((self.resolve_target_db(wk)?, encoded));
+        }
+
         tokio::task::spawn_blocking(move || -> Result<(), Error> {
-            let db_guard = db.read();
-            let write_txn = db_guard.begin_write()?;
-            {
-                let mut table = write_txn.open_table(TIMESERIES_TABLE)?;
-                for point in &points {
-                    let key = (src.as_str(), met.as_str(), point.timestamp);
-                    let value = serde_json::to_vec(point)?;
-                    table.insert(key, value.as_slice())?;
-                }
+            for (db, encoded) in dbs_and_points {
+                write_encoded_groups_to_db(&db, &[(&src, &met, encoded)])?;
             }
-            write_txn.commit()?;
             Ok(())
         })
         .await

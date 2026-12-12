@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react"
+import React, { useState, useEffect, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { UnifiedFormDialog } from "@/components/dialog/UnifiedFormDialog"
 import { Button } from "@/components/ui/button"
@@ -1803,8 +1803,100 @@ interface ViewDeviceTypeDialogProps {
   deviceType: DeviceType | null
 }
 
+// Parse transform JS code to extract output metrics
+function parseTransformOutputs(
+  jsCode: string,
+  prefix: string,
+  fallbackDisplayName: string
+): Array<{ name: string; display_name: string; data_type: string; unit?: string }> {
+  const outputs: Array<{ name: string; display_name: string; data_type: string; unit?: string }> = []
+
+  // Try to infer data type from the value/expression
+  const inferType = (_propName: string, value: string): string => {
+    const lowerVal = value.toLowerCase()
+
+    // Boolean checks
+    if (lowerVal === 'true' || lowerVal === 'false' || lowerVal.includes('!') || lowerVal.includes('===') || lowerVal.includes('&&') || lowerVal.includes('||')) {
+      return 'boolean'
+    }
+
+    // Number checks - arithmetic operations or numeric literals
+    if (/^[\d\s+\-*/().]+$/.test(value) || lowerVal.includes('parsefloat') || lowerVal.includes('parseint') || lowerVal.includes('math.') || lowerVal.includes('number(')) {
+      return 'float'
+    }
+
+    // String checks
+    if (value.startsWith('"') || value.startsWith("'") || value.includes('toString()') || value.includes('string(')) {
+      return 'string'
+    }
+
+    // Array checks
+    if (value.includes('[') || value.includes('Array(') || value.includes('push(')) {
+      return 'array'
+    }
+
+    // Object checks
+    if (value.includes('{') || value.includes('Object.create')) {
+      return 'object'
+    }
+
+    // Check if accessing a metric from input - might inherit its type
+    if (lowerVal.includes('input.') || lowerVal.includes('values.')) {
+      // Default to float for telemetry data
+      return 'float'
+    }
+
+    return 'unknown'
+  }
+
+  try {
+    // Look for return statement patterns
+    const returnMatch = jsCode.match(/return\s+({[\s\S]*?});?\s*(?:\/\/.*)?$/m)
+    if (returnMatch) {
+      const returnObj = returnMatch[1]
+      // Extract property names and their values from return object
+      const propMatches = returnObj.matchAll(/(\w+)\s*:\s*([^,}]+)/g)
+      for (const match of propMatches) {
+        const propName = match[1]
+        const propValue = match[2]?.trim()
+        if (propName !== 'input' && propName !== '_raw') {
+          const inferredType = inferType(propName, propValue)
+          outputs.push({
+            name: `${prefix}.${propName}`,
+            display_name: propName,
+            data_type: inferredType,
+          })
+        }
+      }
+    }
+
+    // If no return object found, look for single value return
+    if (outputs.length === 0) {
+      const singleMatch = jsCode.match(/return\s+([^;{}]+);/)
+      if (singleMatch) {
+        const value = singleMatch[1]?.trim()
+        outputs.push({
+          name: `${prefix}.value`,
+          display_name: 'Value',
+          data_type: inferType('value', value),
+        })
+      }
+    }
+  } catch {
+    // Fallback to generic output
+  }
+
+  return outputs.length > 0 ? outputs : [{
+    name: `${prefix}.*`,
+    display_name: fallbackDisplayName,
+    data_type: 'float',
+  }]
+}
+
 export function ViewDeviceTypeDialog({ open, onOpenChange, deviceType }: ViewDeviceTypeDialogProps) {
   const { t } = useTranslation(['common', 'devices'])
+  const tRef = useRef(t)
+  tRef.current = t
   // Hooks must be called before any early returns
   // Fetch transforms that apply to this device type
   const [virtualMetrics, setVirtualMetrics] = React.useState<Array<{
@@ -1848,7 +1940,11 @@ export function ViewDeviceTypeDialog({ open, onOpenChange, deviceType }: ViewDev
             .map((t) => {
               // Parse js_code to extract output metrics
               const prefix = t.output_prefix || 'transform'
-              const outputs = parseTransformOutputs(t.js_code || '', prefix)
+              const outputs = parseTransformOutputs(
+                t.js_code || '',
+                prefix,
+                tRef.current('devices:types.virtualMetric')
+              )
               return outputs.map((out) => ({
                 name: out.name ?? '',
                 display_name: out.display_name ?? out.name ?? '',
@@ -1870,92 +1966,6 @@ export function ViewDeviceTypeDialog({ open, onOpenChange, deviceType }: ViewDev
   if (!deviceType) return null
 
   const isRawMode = deviceType.mode === 'simple'
-
-  // Parse transform JS code to extract output metrics
-  const parseTransformOutputs = (jsCode: string, prefix: string) => {
-    const outputs: Array<{ name: string; display_name: string; data_type: string; unit?: string }> = []
-
-    // Try to infer data type from the value/expression
-    const inferType = (_propName: string, value: string): string => {
-      const lowerVal = value.toLowerCase()
-
-      // Boolean checks
-      if (lowerVal === 'true' || lowerVal === 'false' || lowerVal.includes('!') || lowerVal.includes('===') || lowerVal.includes('&&') || lowerVal.includes('||')) {
-        return 'boolean'
-      }
-
-      // Number checks - arithmetic operations or numeric literals
-      if (/^[\d\s+\-*/().]+$/.test(value) || lowerVal.includes('parsefloat') || lowerVal.includes('parseint') || lowerVal.includes('math.') || lowerVal.includes('number(')) {
-        return 'float'
-      }
-
-      // String checks
-      if (value.startsWith('"') || value.startsWith("'") || value.includes('toString()') || value.includes('string(')) {
-        return 'string'
-      }
-
-      // Array checks
-      if (value.includes('[') || value.includes('Array(') || value.includes('push(')) {
-        return 'array'
-      }
-
-      // Object checks
-      if (value.includes('{') || value.includes('Object.create')) {
-        return 'object'
-      }
-
-      // Check if accessing a metric from input - might inherit its type
-      if (lowerVal.includes('input.') || lowerVal.includes('values.')) {
-        // Default to float for telemetry data
-        return 'float'
-      }
-
-      return 'unknown'
-    }
-
-    try {
-      // Look for return statement patterns
-      const returnMatch = jsCode.match(/return\s+({[\s\S]*?});?\s*(?:\/\/.*)?$/m)
-      if (returnMatch) {
-        const returnObj = returnMatch[1]
-        // Extract property names and their values from return object
-        const propMatches = returnObj.matchAll(/(\w+)\s*:\s*([^,}]+)/g)
-        for (const match of propMatches) {
-          const propName = match[1]
-          const propValue = match[2]?.trim()
-          if (propName !== 'input' && propName !== '_raw') {
-            const inferredType = inferType(propName, propValue)
-            outputs.push({
-              name: `${prefix}.${propName}`,
-              display_name: propName,
-              data_type: inferredType,
-            })
-          }
-        }
-      }
-
-      // If no return object found, look for single value return
-      if (outputs.length === 0) {
-        const singleMatch = jsCode.match(/return\s+([^;{}]+);/)
-        if (singleMatch) {
-          const value = singleMatch[1]?.trim()
-          outputs.push({
-            name: `${prefix}.value`,
-            display_name: 'Value',
-            data_type: inferType('value', value),
-          })
-        }
-      }
-    } catch {
-      // Fallback to generic output
-    }
-
-    return outputs.length > 0 ? outputs : [{
-      name: `${prefix}.*`,
-      display_name: t('devices:types.virtualMetric'),
-      data_type: 'float',
-    }]
-  }
 
   return (
     <UnifiedFormDialog
@@ -2251,40 +2261,48 @@ export function CloudImportDialog({ open, onOpenChange, onImportComplete }: Clou
   const [importing, setImporting] = useState(false)
   const [deviceTypes, setDeviceTypes] = useState<CloudDeviceType[]>([])
   const [selectedIds, setSelectedIds] = useState<Set<string>>(new Set())
+  const tRef = useRef(t)
+  tRef.current = t
+  const toastRef = useRef(toast)
+  toastRef.current = toast
 
   // Load device types from cloud repository
   useEffect(() => {
-    if (open) {
-      loadDeviceTypes()
-    }
-  }, [open])
+    if (!open) return
+    let cancelled = false
+    const loadDeviceTypes = async () => {
+      setLoading(true)
+      try {
+        const res = await fetchAPI<CloudImportResponse & { error?: string; message?: string }>("/device-types/cloud/list")
+        if (cancelled) return
+        setDeviceTypes(res.device_types || [])
 
-  const loadDeviceTypes = async () => {
-    setLoading(true)
-    try {
-      const res = await fetchAPI<CloudImportResponse & { error?: string; message?: string }>("/device-types/cloud/list")
-      setDeviceTypes(res.device_types || [])
-
-      if (res.error && res.device_types?.length === 0) {
-        toast({
-          title: res.message || t('devices:cloud.loadFailed', "加载失败"),
-          description: res.error === 'network_error'
-            ? t('devices:cloud.networkError', "无法连接到 GitHub，请检查网络连接")
-            : t('devices:cloud.loadFailedDesc', "无法加载云端设备类型"),
+        if (res.error && res.device_types?.length === 0) {
+          toastRef.current({
+            title: res.message || tRef.current('devices:cloud.loadFailed', "加载失败"),
+            description: res.error === 'network_error'
+              ? tRef.current('devices:cloud.networkError', "无法连接到 GitHub，请检查网络连接")
+              : tRef.current('devices:cloud.loadFailedDesc', "无法加载云端设备类型"),
+            variant: "destructive"
+          })
+        }
+      } catch (e) {
+        if (cancelled) return
+        console.error("Failed to load device types:", e)
+        toastRef.current({
+          title: tRef.current('devices:cloud.loadFailed', "加载失败"),
+          description: tRef.current('devices:cloud.loadFailedDesc', "无法加载云端设备类型"),
           variant: "destructive"
         })
+      } finally {
+        if (!cancelled) setLoading(false)
       }
-    } catch (e) {
-      console.error("Failed to load device types:", e)
-      toast({
-        title: t('devices:cloud.loadFailed', "加载失败"),
-        description: t('devices:cloud.loadFailedDesc', "无法加载云端设备类型"),
-        variant: "destructive"
-      })
-    } finally {
-      setLoading(false)
     }
-  }
+    void loadDeviceTypes()
+    return () => {
+      cancelled = true
+    }
+  }, [open])
 
   const toggleSelection = (id: string) => {
     const newSelected = new Set(selectedIds)

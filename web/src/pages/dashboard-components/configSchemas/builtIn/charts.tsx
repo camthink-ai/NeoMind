@@ -6,10 +6,38 @@ import { Input } from '@/components/ui/input'
 import { Checkbox } from '@/components/ui/checkbox'
 import { ColorPicker } from '@/components/ui/color-picker'
 import { DataMappingConfig } from '@/components/dashboard/config/UIConfigSections'
+import type { DataSourceOrList } from '@/types/dashboard'
 import type { TimeSeriesMappingConfig } from '@/lib/dataMapping'
 import type { ComponentConfigSchema } from '@/components/dashboard/config/ComponentConfigBuilder'
 import { SelectField } from '../../ConfigFieldComponents'
 import type { SchemaContext, Updaters } from '../types'
+
+interface ChartsSchemaConfig {
+  color?: string
+  size?: string
+  cardStyle?: string
+  smooth?: boolean
+  fillArea?: boolean
+  unit?: string
+  yMin?: number
+  yMax?: number
+  warningThreshold?: number
+  dangerThreshold?: number
+  showGrid?: boolean
+  showLegend?: boolean
+  showTooltip?: boolean
+  showSummary?: boolean
+  showPoints?: boolean
+  layout?: string
+  stacked?: boolean
+  variant?: string
+  innerRadius?: string
+  outerRadius?: string
+  showLabels?: boolean
+  dataSource?: DataSourceOrList
+  dataMapping?: TimeSeriesMappingConfig
+  [key: string]: unknown
+}
 
 function parseOptionalNumber(raw: string): number | undefined {
   if (raw.trim() === '') return undefined
@@ -17,7 +45,7 @@ function parseOptionalNumber(raw: string): number | undefined {
   return Number.isFinite(num) ? num : undefined
 }
 
-function renderTimeSeriesStyleFields(config: any, ctx: SchemaContext, u: Updaters, includeFillArea: boolean) {
+function renderTimeSeriesStyleFields(config: ChartsSchemaConfig, ctx: SchemaContext, u: Updaters, includeFillArea: boolean) {
   const { t } = ctx
   const { updateConfig } = u
   return (
@@ -76,7 +104,7 @@ function renderTimeSeriesStyleFields(config: any, ctx: SchemaContext, u: Updater
   )
 }
 
-function renderTimeSeriesDisplayFields(config: any, ctx: SchemaContext, u: Updaters) {
+function renderTimeSeriesDisplayFields(config: ChartsSchemaConfig, ctx: SchemaContext, u: Updaters) {
   const { t } = ctx
   const { updateConfig } = u
   return (
@@ -176,7 +204,8 @@ function renderTimeSeriesDisplayFields(config: any, ctx: SchemaContext, u: Updat
   )
 }
 
-export function getLineChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getLineChartSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as ChartsSchemaConfig
   const { updateDataSource } = u
   return {
           styleSections: [
@@ -206,7 +235,8 @@ export function getLineChartSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
-export function getAreaChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getAreaChartSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as ChartsSchemaConfig
   const { t } = ctx
   const { updateDataSource, updateDataMapping } = u
   return {
@@ -249,7 +279,8 @@ export function getAreaChartSchema(config: any, ctx: SchemaContext, u: Updaters)
         }
 }
 
-export function getBarChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getBarChartSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as ChartsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {
@@ -346,7 +377,8 @@ export function getBarChartSchema(config: any, ctx: SchemaContext, u: Updaters):
         }
 }
 
-export function getPieChartSchema(config: any, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+export function getPieChartSchema(rawConfig: Record<string, unknown>, ctx: SchemaContext, u: Updaters): ComponentConfigSchema {
+  const config = rawConfig as ChartsSchemaConfig
   const { t } = ctx
   const { updateConfig, updateDataSource } = u
   return {

@@ -7,7 +7,7 @@
  * Data binding support similar to Map component with typed bindings.
  */
 
-import { getPortalRoot } from '@/lib/portal'
+import { getPortalRoot } from '@/lib/portalRoot'
 import { findDevice } from '@/lib/deviceUtils'
 import { useState, useCallback, useRef, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -19,7 +19,7 @@ import { MediaLightbox } from '@/components/shared/MediaLightbox'
 import { normalizeImageUrl } from '@/lib/imageUtils'
 import { dashboardCardBase, dashboardComponentSize } from '@/design-system/tokens/size'
 import { useDataSource } from '@/hooks/useDataSource'
-import { useShareMode } from '@/components/dashboard/ShareModeContext'
+import { useShareMode } from '@/components/dashboard/shareMode'
 import {
   Layers,
   Plus,
@@ -45,7 +45,15 @@ import {
 } from 'lucide-react'
 import type { DataSource } from '@/types/dashboard'
 import { useStore } from '@/store'
+import type { RootState } from '@/store/types'
 import { shallow } from 'zustand/shallow'
+
+type LegacyDataSource = DataSource & { deviceId?: string }
+
+function getBindingDeviceId(ds: DataSource | undefined): string | undefined {
+  if (!ds) return undefined
+  return ds.id || ds.sourceId || (ds as LegacyDataSource).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+}
 
 // ============================================================================
 // Types
@@ -300,6 +308,7 @@ function LayerItemComponent({
   }, [isDragging, dragStartMouse, dragStartItem, item, onDrag])
 
   // Handle click to show details (for non-text items)
+  const onItemClick = item.onClick
   const handleClick = useCallback((e: React.MouseEvent) => {
     // Only show details if we didn't drag (hasMoved would be true if we dragged)
     if (hasMoved) return
@@ -307,11 +316,11 @@ function LayerItemComponent({
       // Show details popup for non-text items
       setShowDetails(true)
     }
-    if (item.onClick) {
+    if (onItemClick) {
       e.stopPropagation()
-      item.onClick()
+      onItemClick()
     }
-  }, [hasMoved, isTextOnly, item.onClick])
+  }, [hasMoved, isTextOnly, onItemClick])
 
   // Helper functions (must be after all hooks)
   const getFontSizeClass = () => {
@@ -753,23 +762,28 @@ function findMetricValue(currentValues: Record<string, unknown> | undefined, met
 
   // 3. Try nested path like "values.image"
   const parts = metricId.split('.')
-  let nested: any = currentValues
+  let nested: unknown = currentValues
   for (const part of parts) {
-    if (nested && typeof nested === 'object' && part in nested) {
-      nested = nested[part]
-    } else {
-      // Try case-insensitive nested access
-      let found = false
-      for (const key of Object.keys(nested || {})) {
-        if (key.toLowerCase() === part.toLowerCase()) {
-          nested = nested[key]
-          found = true
-          break
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const record = nested as Record<string, unknown>
+      if (part in record) {
+        nested = record[part]
+      } else {
+        // Try case-insensitive nested access
+        let found = false
+        for (const key of Object.keys(record)) {
+          if (key.toLowerCase() === part.toLowerCase()) {
+            nested = record[key]
+            found = true
+            break
+          }
+        }
+        if (!found) {
+          return undefined
         }
       }
-      if (!found) {
-        return undefined
-      }
+    } else {
+      return undefined
     }
   }
   return nested
@@ -808,10 +822,10 @@ export function CustomLayer({
   const boundDeviceIds = useMemo(() => {
     if (!bindings || bindings.length === 0) return [] as string[]
     return bindings
-      .map(b => b.dataSource?.id || b.dataSource?.sourceId || (b.dataSource as any)?.deviceId || (b.dataSource?.metricId ? b.dataSource.metricId.split(':')[0] : undefined))
+      .map(b => getBindingDeviceId(b.dataSource))
       .filter((id): id is string => !!id)
   }, [bindings])
-  const deviceTelemetry = useStore(useCallback((state: any) => {
+  const deviceTelemetry = useStore(useCallback((state: RootState) => {
     if (boundDeviceIds.length === 0) return {} as Record<string, Record<string, unknown>>
     const result: Record<string, Record<string, unknown>> = {}
     for (const id of boundDeviceIds) {
@@ -863,7 +877,7 @@ export function CustomLayer({
         : binding.position
 
       const ds = binding.dataSource
-      const deviceId = ds.id || ds.sourceId || (ds as any).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+      const deviceId = getBindingDeviceId(ds)
 
       const item: LayerItem = {
         id: binding.id,
@@ -897,9 +911,9 @@ export function CustomLayer({
         item.deviceName = getDeviceName(deviceId || '')
         item.status = getDeviceStatus(deviceId || '')
       } else if (binding.type === 'text') {
-        item.value = (ds as any)?.text || ''
+        item.value = ds?.text || ''
       } else if (binding.type === 'icon') {
-        item.icon = (ds as any)?.icon || ''
+        item.icon = ds?.icon || ''
       }
 
       return item
@@ -1002,7 +1016,7 @@ export function CustomLayer({
     // Update items with fresh data from store
     const updateItemFromDevice = (binding: LayerBinding) => {
       const ds = binding.dataSource
-      const deviceId = ds.id || ds.sourceId || (ds as any).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+      const deviceId = getBindingDeviceId(ds)
 
       if (binding.type === 'metric' && deviceId) {
         const metricId = ds.metricId || ds.property

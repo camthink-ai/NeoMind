@@ -22,7 +22,6 @@ import type {
   ToolPolicy,
   TriggerSpec,
 } from '@/types'
-import { normalizeNotify } from './NotifyPolicySection'
 
 const QUIET_NOTIFY: NotifyPolicy = {
   channels: [],
@@ -434,4 +433,46 @@ export function draftToUpdatePatch(
     patch.controlled_actions = draft.controlled_actions
   }
   return patch
+}
+
+const DEFAULT_NOTIFY: NotifyPolicy = {
+  channels: [],
+  on_complete: false,
+  on_alert: false,
+  alert_depends_on: [],
+  on_failure: true,
+  pending_confirmation: false,
+}
+
+export function normalizeNotify(value?: NotifyPolicy | AgentNotify | null): NotifyPolicy {
+  if (!value || typeof value !== 'object') {
+    return { ...DEFAULT_NOTIFY, channels: [], alert_depends_on: [] }
+  }
+  if ('on' in value) {
+    const channels = Array.isArray(value.channels) ? [...value.channels] : []
+    return {
+      channels,
+      on_complete: value.on === 'always',
+      on_alert: false,
+      alert_depends_on: [],
+      on_failure: value.on === 'failure' || value.on === 'always',
+      pending_confirmation: value.on === 'judgment',
+    }
+  }
+  return {
+    ...DEFAULT_NOTIFY,
+    ...value,
+    channels: Array.isArray(value.channels) ? [...value.channels] : [],
+    alert_depends_on: Array.isArray(value.alert_depends_on) ? [...value.alert_depends_on] : [],
+  }
+}
+
+export type SimpleWhenMode = 'daily' | 'interval' | 'event' | 'manual'
+
+export function modeFromTrigger(trigger?: TriggerSpec | null): SimpleWhenMode {
+  const safe = normalizeTrigger(trigger)
+  if (safe.kind === 'cron') return 'daily'
+  if (safe.kind === 'interval') return 'interval'
+  if (safe.kind === 'event') return 'event'
+  return 'manual'
 }

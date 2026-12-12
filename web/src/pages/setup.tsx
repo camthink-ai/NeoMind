@@ -6,7 +6,7 @@
  *
  * LLM configuration is deferred — users configure it when they first use AI features.
  */
-import { useState, useEffect } from "react"
+import { useState, useEffect, useRef } from "react"
 import { useNavigate } from "react-router-dom"
 import { useTranslation } from "react-i18next"
 import { useStore } from "@/store"
@@ -34,43 +34,51 @@ export function SetupPage() {
   } | null>(null)
 
   const getApiUrl = (path: string) => `${getApiBase()}${path}`
+  const withErrorHandlingRef = useRef(withErrorHandling)
+  withErrorHandlingRef.current = withErrorHandling
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
 
   // Check if setup is already completed
   useEffect(() => {
-    checkSetupStatus()
-  }, [])
+    let cancelled = false
+    const checkSetupStatus = async () => {
+      const result = await withErrorHandlingRef.current(
+        async () => {
+          const maxRetries = isTauriEnv() ? 15 : 3
+          const initialDelay = isTauriEnv() ? 500 : 100
 
-  const checkSetupStatus = async () => {
-    const result = await withErrorHandling(
-      async () => {
-        const maxRetries = isTauriEnv() ? 15 : 3
-        const initialDelay = isTauriEnv() ? 500 : 100
-
-        for (let i = 0; i < maxRetries; i++) {
-          try {
-            const response = await fetch(getApiUrl('/setup/status'), {
-              signal: AbortSignal.timeout(3000),
-            })
-            if (!response.ok) throw new Error(`HTTP ${response.status}`)
-            return await response.json() as { setup_required: boolean }
-          } catch {
-            if (i < maxRetries - 1) {
-              await new Promise(resolve => setTimeout(resolve, initialDelay * (1 + i * 0.5)))
-            } else {
-              throw new Error(`Failed after ${maxRetries} retries`)
+          for (let i = 0; i < maxRetries; i++) {
+            try {
+              const response = await fetch(`${getApiBase()}/setup/status`, {
+                signal: AbortSignal.timeout(3000),
+              })
+              if (!response.ok) throw new Error(`HTTP ${response.status}`)
+              return await response.json() as { setup_required: boolean }
+            } catch {
+              if (i < maxRetries - 1) {
+                await new Promise(resolve => setTimeout(resolve, initialDelay * (1 + i * 0.5)))
+              } else {
+                throw new Error(`Failed after ${maxRetries} retries`)
+              }
             }
           }
-        }
-        throw new Error('Failed to check setup status')
-      },
-      { operation: 'Check setup status', showToast: false }
-    )
+          throw new Error('Failed to check setup status')
+        },
+        { operation: 'Check setup status', showToast: false }
+      )
 
-    setChecking(false)
-    if (result && !result.setup_required) {
-      navigate('/')
+      if (cancelled) return
+      setChecking(false)
+      if (result && !result.setup_required) {
+        navigateRef.current('/')
+      }
     }
-  }
+    void checkSetupStatus()
+    return () => {
+      cancelled = true
+    }
+  }, [])
 
   const handleAccountCreated = async (username: string, password: string, token: string, timezone: string) => {
     setAccountInfo({ username, password, token, timezone })

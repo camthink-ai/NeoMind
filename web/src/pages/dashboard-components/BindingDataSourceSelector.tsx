@@ -4,9 +4,11 @@ import { Plus, Database } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
-import { UnifiedDataSourceConfig } from '@/components/dashboard/config'
+import { UnifiedDataSourceConfig, type UnifiedDataSourceConfigProps } from '@/components/dashboard/config'
 import type { DataSourceOrList } from '@/types/dashboard'
 import { normalizeDataSource } from '@/types/dashboard'
+
+type AllowedDataSourceType = NonNullable<UnifiedDataSourceConfigProps['allowedTypes']>[number]
 
 export function BindingDataSourceSelector({
   dataSource,
@@ -18,7 +20,7 @@ export function BindingDataSourceSelector({
 }: {
   dataSource?: DataSourceOrList
   onConfirm: (ds: DataSourceOrList | undefined) => void
-  allowedTypes: string[]
+  allowedTypes: AllowedDataSourceType[]
   multiple?: boolean
   maxSources?: number
   title: string
@@ -92,7 +94,7 @@ export function BindingDataSourceSelector({
           <UnifiedDataSourceConfig
             value={stagedDataSource}
             onChange={setStagedDataSource}
-            allowedTypes={allowedTypes as any}
+            allowedTypes={allowedTypes}
             multiple={multiple}
             maxSources={maxSources}
             className="border-0 h-full"

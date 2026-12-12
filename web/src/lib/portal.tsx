@@ -17,19 +17,3 @@ export function Portal({ children }: PortalProps) {
 
   return createPortal(children, document.body)
 }
-
-// Get portal root element for dialogs/popovers
-export function getPortalRoot(): HTMLElement {
-  // Use dedicated dialog container for proper z-index stacking
-  const dialogRoot = document.getElementById('dialog-root')
-  if (dialogRoot) {
-    return dialogRoot
-  }
-  return document.body
-}
-
-// Clean up portal content (utility function)
-export function cleanupPortalContent(): void {
-  // Portal content is automatically cleaned up by React
-  // This is a placeholder for any manual cleanup if needed
-}

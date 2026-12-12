@@ -221,7 +221,7 @@ export default function MessagesPage() {
         min_severity: null,
       })
     }
-  }, [api])
+  }, [])
 
   // Handle saving filter configuration
   const handleSaveFilter = async () => {
@@ -436,6 +436,9 @@ export default function MessagesPage() {
     }
   }
 
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
+
   // Fetch messages using the unified messages API
   const fetchMessages = useCallback(async () => {
     setLoading(true)
@@ -495,11 +498,11 @@ export default function MessagesPage() {
       setMobileLoadedPages(messagePage)
       setTotalCount(serverTotal)
     } catch (error) {
-      handleError(error, { operation: 'Fetch messages', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch messages', showToast: false })
     } finally {
       setLoading(false)
     }
-  }, [messagePage, selectedSeverities, selectedStatuses, selectedCategories, messagesPerPage])
+  }, [messagePage, selectedSeverities, selectedStatuses, selectedCategories, messagesPerPage, isMobile])
 
   // Fetch channels
   const fetchChannels = useCallback(async () => {
@@ -508,7 +511,7 @@ export default function MessagesPage() {
       const response = await api.listMessageChannels()
       setChannels(response.channels || [])
     } catch (error) {
-      handleError(error, { operation: 'Fetch channels', showToast: false })
+      handleErrorRef.current(error, { operation: 'Fetch channels', showToast: false })
     } finally {
       setLoading(false)
     }

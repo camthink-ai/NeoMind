@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from "react"
+import React, { useState, useEffect, useCallback, useRef } from "react"
 import { useTranslation } from "react-i18next"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -131,6 +131,10 @@ export function MarketplaceDialog({
 }: MarketplaceDialogProps) {
   const { t } = useTranslation(["extensions", "common"])
   const { toast } = useToast()
+  const tRef = useRef(t)
+  tRef.current = t
+  const toastRef = useRef(toast)
+  toastRef.current = toast
   const extensions = useStore((state) => state.extensions)
   const fetchExtensions = useStore((state) => state.fetchExtensions)
   const isMobile = useIsMobile()
@@ -146,12 +150,40 @@ export function MarketplaceDialog({
   const [searchQuery, setSearchQuery] = useState("")
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null)
 
+  const loadMarketplaceExtensions = useCallback(async () => {
+    setLoading(true)
+    try {
+      const res = await api.get<MarketplaceListResponse>("/extensions/market/list")
+      setExtensionsList(res.extensions || [])
+      setFilteredExtensions(res.extensions || [])
+
+      if (res.error && (res.extensions?.length === 0)) {
+        toastRef.current({
+          title: res.message || tRef.current("extensions:market.loadFailed", "Failed to load"),
+          description: res.error === "network_error"
+            ? tRef.current("extensions:market.networkError", "Unable to connect to GitHub. Please check your internet connection.")
+            : tRef.current("extensions:market.loadFailedDesc", "Unable to load marketplace extensions"),
+          variant: "destructive",
+        })
+      }
+    } catch (e) {
+      console.error("Failed to load marketplace extensions:", e)
+      toastRef.current({
+        title: tRef.current("extensions:market.loadFailed", "Failed to load"),
+        description: tRef.current("extensions:market.loadFailedDesc", "Unable to load marketplace extensions"),
+        variant: "destructive",
+      })
+    } finally {
+      setLoading(false)
+    }
+  }, [])
+
   // Load extensions when dialog opens
   useEffect(() => {
     if (open) {
       loadMarketplaceExtensions()
     }
-  }, [open])
+  }, [open, loadMarketplaceExtensions])
 
   // Filter extensions based on search and category
   useEffect(() => {
@@ -175,34 +207,6 @@ export function MarketplaceDialog({
 
     setFilteredExtensions(filtered)
   }, [extensionsList, searchQuery, selectedCategory])
-
-  const loadMarketplaceExtensions = async () => {
-    setLoading(true)
-    try {
-      const res = await api.get<MarketplaceListResponse>("/extensions/market/list")
-      setExtensionsList(res.extensions || [])
-      setFilteredExtensions(res.extensions || [])
-
-      if (res.error && (res.extensions?.length === 0)) {
-        toast({
-          title: res.message || t("extensions:market.loadFailed", "Failed to load"),
-          description: res.error === "network_error"
-            ? t("extensions:market.networkError", "Unable to connect to GitHub. Please check your internet connection.")
-            : t("extensions:market.loadFailedDesc", "Unable to load marketplace extensions"),
-          variant: "destructive",
-        })
-      }
-    } catch (e) {
-      console.error("Failed to load marketplace extensions:", e)
-      toast({
-        title: t("extensions:market.loadFailed", "Failed to load"),
-        description: t("extensions:market.loadFailedDesc", "Unable to load marketplace extensions"),
-        variant: "destructive",
-      })
-    } finally {
-      setLoading(false)
-    }
-  }
 
   const loadExtensionDetails = async (id: string) => {
     try {

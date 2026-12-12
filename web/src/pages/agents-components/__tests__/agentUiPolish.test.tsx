@@ -4,6 +4,7 @@ import { visualCharWidth } from '../structuredOutputUtils'
 import { AgentDetailPanel } from '../AgentDetailPanel'
 import { ExecutionDetailDialog } from '../ExecutionDetailDialog'
 import { specToDraft } from '@/components/agents/editor/defaults'
+import type { AiAgentDetail } from '@/types'
 
 const mockGetExecution = vi.fn()
 
@@ -54,11 +55,14 @@ describe('AI Agent UI Polish', () => {
   })
 
   it('AgentDetailPanel separates output field description from the name/value row and aligns Trigger & Model card spacing', () => {
-    const fakeAgent = {
+    const fakeAgent: AiAgentDetail = {
       id: 'agent-1',
       name: 'Thermal Guard',
-      status: 'active',
+      status: 'Active',
       user_prompt: 'Monitor cabinet temperature',
+      created_at: 0,
+      updated_at: 0,
+      last_execution_at: null,
       execution_count: 3,
       success_count: 3,
       error_count: 0,
@@ -78,7 +82,7 @@ describe('AI Agent UI Polish', () => {
       latest_output: {
         risk_level: 'low',
       },
-    } as any
+    }
 
     const { container } = render(
       <AgentDetailPanel
@@ -147,11 +151,14 @@ describe('AI Agent UI Polish', () => {
   })
 
   it('renders output field write_targets badges in AgentDetailPanel and preserves them in normalizeAgentDraft', () => {
-    const fakeAgent = {
+    const fakeAgent: AiAgentDetail & { created_at: number; updated_at: number } = {
       id: 'agent-write',
       name: 'Zone Counter',
-      status: 'active',
+      status: 'Active',
       user_prompt: 'Analyze zones and write metrics back to devices',
+      created_at: 0,
+      updated_at: 0,
+      last_execution_at: null,
       execution_count: 1,
       success_count: 1,
       error_count: 0,
@@ -179,7 +186,7 @@ describe('AI Agent UI Polish', () => {
         ],
       },
       latest_output: { zone_a_people: 3, risk_level: 'low' },
-    } as any
+    }
 
     render(
       <AgentDetailPanel

@@ -40,7 +40,7 @@ export type DataMappingType = 'single' | 'time-series' | 'categorical'
 
 export interface DataMappingConfigProps {
   dataMapping?: SingleValueMappingConfig | TimeSeriesMappingConfig | CategoricalMappingConfig
-  onChange?: (config: any) => void
+  onChange?: (config: SingleValueMappingConfig) => void
   mappingType: DataMappingType
   label?: string
   readonly?: boolean
@@ -59,8 +59,13 @@ export function DataMappingConfig({
 }: DataMappingConfigProps) {
   const { t } = useTranslation('dashboardComponents')
 
-  const updateField = (field: string, value: any) => {
-    const updated = { ...dataMapping, [field]: value }
+  const config = dataMapping as SingleValueMappingConfig | undefined
+
+  const updateField = <K extends keyof SingleValueMappingConfig>(
+    field: K,
+    value: SingleValueMappingConfig[K],
+  ) => {
+    const updated: SingleValueMappingConfig = { ...config, [field]: value }
     onChange?.(updated)
   }
 
@@ -68,8 +73,6 @@ export function DataMappingConfig({
   if (mappingType !== 'single') {
     return null // Charts use auto-detection
   }
-
-  const config = dataMapping as SingleValueMappingConfig
 
   return (
     <div className="space-y-3">
@@ -80,7 +83,7 @@ export function DataMappingConfig({
         <Label className="text-xs">{t('formatConfig.type')}</Label>
         <Select
           value={config?.format || 'auto'}
-          onValueChange={(v) => updateField('format', v)}
+          onValueChange={(v) => updateField('format', v as SingleValueMappingConfig['format'])}
           disabled={readonly}
         >
           <SelectTrigger>
@@ -112,7 +115,7 @@ export function DataMappingConfig({
           <Label className="text-xs">{t('formatConfig.unitPosition')}</Label>
           <Select
             value={config?.unitPosition || 'suffix'}
-            onValueChange={(v) => updateField('unitPosition', v)}
+            onValueChange={(v) => updateField('unitPosition', v as SingleValueMappingConfig['unitPosition'])}
             disabled={readonly}
           >
             <SelectTrigger>

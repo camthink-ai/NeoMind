@@ -29,10 +29,12 @@ const ExtensionsSettingsTab = lazy(() =>
 )
 import {
   SettingsNav,
-  getSettingsNavGroups,
-  getSettingsSections,
   type CanonicalSettingsSection,
 } from "@/pages/settings/SettingsNav"
+import {
+  getSettingsNavGroups,
+  getSettingsSections,
+} from "@/pages/settings/settingsNavConfig"
 import { normalizeSettingsSection } from "@/store/slices/settingsSlice"
 
 export function SettingsDialog() {
@@ -85,7 +87,9 @@ export function SettingsDialog() {
   const groups = getSettingsNavGroups(t, { isAdmin })
   const sections = getSettingsSections(t, { isAdmin })
   const effectiveSection: CanonicalSettingsSection =
-    !isAdmin && activeSection === "web-search" ? "general" : activeSection
+    !isAdmin && activeSection === "web-search"
+      ? "general"
+      : activeSection
   const activeMeta = sections.find((s) => s.value === effectiveSection)
 
   const dialogRoot =

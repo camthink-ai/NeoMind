@@ -143,6 +143,10 @@ export function DashboardGrid({
   // layouts as immutable and clones internally, so sharing the reference is
   // safe and avoids a triple allocation on every width change.
   const layouts = useMemo(() => {
+    // Reference width so react-grid-layout recalculates positions on container resize
+    if (width < 0) {
+      return { lg: [], md: [], sm: [], xs: [] }
+    }
     const layout: Layout = components.map((c) => {
       const constraints = c.type
         ? COMPONENT_SIZE_CONSTRAINTS[c.type as keyof typeof COMPONENT_SIZE_CONSTRAINTS]
@@ -162,8 +166,7 @@ export function DashboardGrid({
     })
     const mobile = buildMobileLayout(components)
     return { lg: layout, md: layout, sm: layout, xs: mobile }
-    // width in deps: forces react-grid-layout to recalculate on container resize
-  }, [componentIdKey, width, components])
+  }, [width, components])
 
   const dragConfig = useMemo(
     () => ({ enabled: editMode && !isMobile, bounded: false }),

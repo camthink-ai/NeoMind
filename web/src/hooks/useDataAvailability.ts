@@ -178,12 +178,16 @@ export function useDataAvailability(): UseDataAvailabilityResult {
  */
 export function useDeviceDataAvailability(deviceId: string, metricIds: string[]) {
   const { availability, loading, checkDevice } = useDataAvailability()
+  const metricIdsKey = metricIds.join(',')
+  const metricIdsRef = useRef(metricIds)
+  metricIdsRef.current = metricIds
 
   useEffect(() => {
-    if (deviceId && metricIds.length > 0) {
-      checkDevice(deviceId, metricIds)
+    const currentMetricIds = metricIdsRef.current
+    if (deviceId && currentMetricIds.length > 0) {
+      checkDevice(deviceId, currentMetricIds)
     }
-  }, [deviceId, metricIds.join(',')])
+  }, [deviceId, metricIdsKey, checkDevice])
 
   const deviceAvailability: Record<string, MetricAvailability> = {}
   for (const metricId of metricIds) {

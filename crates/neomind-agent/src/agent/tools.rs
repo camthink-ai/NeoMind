@@ -5,8 +5,87 @@ use super::*;
 use serde_json::Value;
 
 use crate::error::Result;
+use crate::tools::mapper::map_tool_parameters;
 
 impl Agent {
+    /// Map simplified parameter names to actual tool parameter names.
+    ///
+    /// This bridges the gap between the user-friendly simplified interface
+    /// and the actual tool implementation parameters.
+    pub(crate) fn map_simplified_parameters(&self, tool_name: &str, arguments: &Value) -> Value {
+        if let Some(args_obj) = arguments.as_object() {
+            // Special handling for create_rule: convert simplified (name, condition, action) to DSL
+            if tool_name == "create_rule" || tool_name == "rule_from_context" {
+                let has_condition = args_obj.contains_key("condition");
+                let has_action = args_obj.contains_key("action");
+                let has_description = args_obj.contains_key("description");
+                let has_dsl = args_obj.contains_key("dsl");
+
+                if (has_condition || has_description) && !has_dsl {
+                    let name = args_obj
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("未命名规则");
+
+                    let dsl = if has_description {
+                        let description = args_obj
+                            .get("description")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("");
+                        format!(
+                            r#"RULE "{name}"
+WHEN sensor.temperature > 30
+DO
+  NOTIFY "{description}"
+END"#
+                        )
+                    } else if has_condition && has_action {
+                        let condition = args_obj
+                            .get("condition")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("sensor.temperature > 30");
+                        let action = args_obj
+                            .get("action")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("通知管理员");
+                        format!(
+                            r#"RULE "{name}"
+WHEN {condition}
+DO
+  NOTIFY "{action}"
+END"#
+                        )
+                    } else {
+                        format!(
+                            r#"RULE "{name}"
+WHEN sensor.temperature > 30
+DO
+  NOTIFY "规则触发"
+END"#
+                        )
+                    };
+
+                    let mut mapped = serde_json::Map::new();
+                    mapped.insert("name".to_string(), serde_json::json!(name));
+                    mapped.insert("dsl".to_string(), serde_json::json!(dsl));
+                    if let Some(desc) = args_obj.get("description") {
+                        mapped.insert("description".to_string(), desc.clone());
+                    }
+                    return serde_json::Value::Object(mapped);
+                }
+            }
+
+            map_tool_parameters(tool_name, arguments)
+        } else {
+            arguments.clone()
+        }
+    }
+
+    /// Map simplified tool names to real tool names via the unified mapper.
+    pub(crate) fn resolve_tool_name(&self, simplified_name: &str) -> String {
+        crate::tools::resolve_tool_name(simplified_name)
+    }
+
     fn sanitize_tool_output_for_llm(&self, tool_name: &str, data: &serde_json::Value) -> String {
         const MAX_SIZE: usize = 10_240; // 10KB
         const MAX_PREVIEW_ITEMS: usize = 5; // Keep first 5 array items

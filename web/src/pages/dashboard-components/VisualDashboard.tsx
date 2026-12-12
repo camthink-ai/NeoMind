@@ -8,8 +8,9 @@
 import { useEffect, useState, useCallback, useRef, useMemo, memo } from 'react'
 import '@/lib/debug-scroll' // Auto-inits if DEBUG_SCROLL=true in localStorage
 import { createPortal } from 'react-dom'
-import { getPortalRoot } from '@/lib/portal'
-import { usePageSidebarSlot, PageSidebarColumn } from '@/components/layout/PageSidebarSlot'
+import { getPortalRoot } from '@/lib/portalRoot'
+import { PageSidebarColumn } from '@/components/layout/PageSidebarSlot'
+import { usePageSidebarSlot } from '@/hooks/usePageSidebarSlot'
 import { useTranslation } from 'react-i18next'
 import { useStore } from '@/store'
 import { shallow } from 'zustand/shallow'
@@ -76,8 +77,8 @@ import { api } from '@/lib/api'
 import { confirm } from '@/hooks/use-confirm'
 import { useServerUrl } from '@/lib/server-url'
 
-// Renderers extracted to Renderers.tsx
-import { renderDashboardComponent, ComponentWrapper } from './Renderers'
+import { ComponentWrapper } from './Renderers'
+import { renderDashboardComponent } from './renderWidget'
 
 // Extracted sub-modules
 import { getComponentLibrary } from './componentLibraryUtils'
@@ -193,7 +194,10 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   )
 
   // Memoize component library with refreshVersion dependency to trigger re-renders
-  const componentLibrary = useMemo(() => getComponentLibrary(t), [t, refreshVersion, installedComponents.length])
+  const componentLibrary = useMemo(() => {
+    if (refreshVersion < 0 || installedComponents.length < 0) return []
+    return getComponentLibrary(t)
+  }, [t, refreshVersion, installedComponents.length])
   const defaultMapCenter = useMemo(() => resolveDefaultMapRegion().center, [])
 
   // Component library search
@@ -561,37 +565,52 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   // URL ↔ Store Sync
   // ==========================================================================
 
+  // Refs to keep URL ↔ Store sync and async error reporting effects free of extra re-triggers
+  const handleErrorRef = useRef(handleError)
+  handleErrorRef.current = handleError
+  const currentDashboardIdRef = useRef(currentDashboardId)
+  currentDashboardIdRef.current = currentDashboardId
+  const dashboardIdRef = useRef(dashboardId)
+  dashboardIdRef.current = dashboardId
+  const dashboardsLengthRef = useRef(dashboards.length)
+  dashboardsLengthRef.current = dashboards.length
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
+  const setCurrentDashboardRef = useRef(setCurrentDashboard)
+  setCurrentDashboardRef.current = setCurrentDashboard
+
   // URL → Store: When URL dashboardId changes, load that dashboard into store.
   // Uses lastSyncedIdRef to skip when this direction already handled the ID.
   useEffect(() => {
     if (dashboards.length === 0) return
 
+    const activeDashboardId = currentDashboardIdRef.current
     if (dashboardId) {
       const exists = dashboards.some(d => d.id === dashboardId)
-      if (exists && dashboardId !== currentDashboardId && dashboardId !== lastSyncedIdRef.current) {
+      if (exists && dashboardId !== activeDashboardId && dashboardId !== lastSyncedIdRef.current) {
         lastSyncedIdRef.current = dashboardId
-        setCurrentDashboard(dashboardId)
-      } else if (!exists && currentDashboardId) {
-        navigate(`/visual-dashboard/${currentDashboardId}`, { replace: true })
+        setCurrentDashboardRef.current(dashboardId)
+      } else if (!exists && activeDashboardId) {
+        navigateRef.current(`/visual-dashboard/${activeDashboardId}`, { replace: true })
       } else if (!exists && dashboards.length > 0) {
         const defaultDashboard = dashboards.find(d => d.isDefault) || dashboards[0]
-        navigate(`/visual-dashboard/${defaultDashboard.id}`, { replace: true })
+        navigateRef.current(`/visual-dashboard/${defaultDashboard.id}`, { replace: true })
       }
-    } else if (currentDashboardId) {
+    } else if (activeDashboardId) {
       // No dashboardId in URL but store has one — sync to URL (initial load)
-      lastSyncedIdRef.current = currentDashboardId
-      navigate(`/visual-dashboard/${currentDashboardId}`, { replace: true })
+      lastSyncedIdRef.current = activeDashboardId
+      navigateRef.current(`/visual-dashboard/${activeDashboardId}`, { replace: true })
     }
   }, [dashboardId, dashboards])
 
   // Store → URL: When store currentDashboardId changes (e.g. sidebar click),
   // update URL. Skips when the ID was already synced from the URL direction.
   useEffect(() => {
-    if (dashboards.length === 0 || !currentDashboardId) return
-    if (currentDashboardId === dashboardId) return
+    if (dashboardsLengthRef.current === 0 || !currentDashboardId) return
+    if (currentDashboardId === dashboardIdRef.current) return
     if (currentDashboardId === lastSyncedIdRef.current) return
     lastSyncedIdRef.current = currentDashboardId
-    navigate(`/visual-dashboard/${currentDashboardId}`, { replace: true })
+    navigateRef.current(`/visual-dashboard/${currentDashboardId}`, { replace: true })
   }, [currentDashboardId])
 
   // Handle edge case: no dashboards exist yet
@@ -634,11 +653,12 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   })
 
   // Load agents — preload on mount, refresh when config opens for agent-monitor-widget
+  const selectedComponentType = selectedComponent?.type
   useEffect(() => {
     // When the config dialog opens for an agent-monitor-widget, force a fresh
     // fetch so newly created agents (e.g. from the Agents page) appear in the
     // dropdown immediately, bypassing the 10s fetchCache TTL.
-    if (configOpen && selectedComponent?.type === 'agent-monitor-widget') {
+    if (configOpen && selectedComponentType === 'agent-monitor-widget') {
       fetchCache.invalidate('agents-list')
     }
     const loadAgents = async () => {
@@ -650,7 +670,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
         setAgents(data.agents || [])
         fetchCache.markFetched('agents-list')
       } catch (error) {
-        handleError(error, { operation: 'Load agents for dashboard', showToast: false })
+        handleErrorRef.current(error, { operation: 'Load agents for dashboard', showToast: false })
         setAgents([])
         fetchCache.invalidate('agents-list')
       } finally {
@@ -658,11 +678,10 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
       }
     }
     // Preload on mount, or reload when config opens for agent-monitor-widget
-    if (!configOpen || selectedComponent?.type === 'agent-monitor-widget') {
+    if (!configOpen || selectedComponentType === 'agent-monitor-widget') {
       loadAgents()
     }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [configOpen, selectedComponent])
+  }, [configOpen, selectedComponentType])
 
   // NOTE: agents are accessed directly via the `agents` state variable in
   // generateConfigSchema closure — no need to inject them into componentConfig.
@@ -690,7 +709,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
           }
           setVisionModels(models)
         } catch (error) {
-          handleError(error, { operation: 'Load analysis models for dashboard', showToast: false })
+          handleErrorRef.current(error, { operation: 'Load analysis models for dashboard', showToast: false })
           setVisionModels([])
         } finally {
           setVisionModelsLoading(false)
@@ -943,18 +962,47 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
   // devices.length is deliberately excluded from deps — it changes every 3s due to
   // batch polling and is NOT used in this callback (component data comes via useDataSource).
   // IMPORTANT: Use currentDashboard from props (reactive) to ensure updates are reflected
+  const gridComponentsRef = useRef({
+    components: currentDashboard?.components,
+    handleOpenConfig,
+    removeComponent,
+    duplicateComponent,
+    updateComponent,
+    openExtFullscreen,
+    closeExtFullscreen,
+  })
+  gridComponentsRef.current = {
+    components: currentDashboard?.components,
+    handleOpenConfig,
+    removeComponent,
+    duplicateComponent,
+    updateComponent,
+    openExtFullscreen,
+    closeExtFullscreen,
+  }
+
   const gridComponents = useMemo(() => {
-    return (currentDashboard?.components ?? []).map((component) => {
+    if (componentsStableKey === '__never__' || installedComponents.length < 0) return []
+    const {
+      components,
+      handleOpenConfig: openConfig,
+      removeComponent: removeComp,
+      duplicateComponent: duplicateComp,
+      updateComponent: updateComp,
+      openExtFullscreen: openFullscreen,
+      closeExtFullscreen: closeFullscreen,
+    } = gridComponentsRef.current
+    return (components ?? []).map((component) => {
       // Get dataSource from component (it should be a separate property, not in config)
       const _componentDataSource = (component as GenericComponent).dataSource
 
       // Create callbacks for this component to persist configuration changes
       const handleDataSourceChange = (newDataSource: Record<string, unknown>) => {
-        updateComponent(component.id, { dataSource: newDataSource as unknown as DataSource }, false)
+        updateComp(component.id, { dataSource: newDataSource as unknown as DataSource }, false)
       }
 
       const handleConfigChange = (newConfig: Record<string, unknown>) => {
-        updateComponent(component.id, { config: newConfig }, false)
+        updateComp(component.id, { config: newConfig }, false)
       }
 
       return {
@@ -966,9 +1014,9 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
             key={component.id}
             component={component}
             editMode={editMode}
-            onOpenConfig={handleOpenConfig}
-            onRemove={removeComponent}
-            onDuplicate={duplicateComponent}
+            onOpenConfig={openConfig}
+            onRemove={removeComp}
+            onDuplicate={duplicateComp}
             onSelect={isMobile ? (comp) => {
               if (comp) {
                 setMobileSelectedId(comp.id)
@@ -978,7 +1026,7 @@ const VisualDashboardMemo = memo(function VisualDashboard() {
             selectedComponentId={mobileSelectedId}
             isMobile={isMobile}
           >
-            {renderDashboardComponent(component, editMode, handleDataSourceChange, handleConfigChange, openExtFullscreen, closeExtFullscreen)}
+            {renderDashboardComponent(component, editMode, handleDataSourceChange, handleConfigChange, openFullscreen, closeFullscreen)}
           </ComponentWrapper>
         ),
       }

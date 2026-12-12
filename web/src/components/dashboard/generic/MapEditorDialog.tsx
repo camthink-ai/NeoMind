@@ -8,7 +8,7 @@
  * - Drag to reposition markers
  */
 
-import { useState, useCallback, useEffect } from 'react'
+import { useState, useCallback, useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useIsMobile } from '@/hooks/useMobile'
 import { Button } from '@/components/ui/button'
@@ -98,23 +98,28 @@ function findMetricValue(currentValues: Record<string, unknown> | undefined, met
 
   // 3. Try nested path like "values.image"
   const parts = metricId.split('.')
-  let nested: any = currentValues
+  let nested: unknown = currentValues
   for (const part of parts) {
-    if (nested && typeof nested === 'object' && part in nested) {
-      nested = nested[part]
-    } else {
-      // Try case-insensitive nested access
-      let found = false
-      for (const key of Object.keys(nested || {})) {
-        if (key.toLowerCase() === part.toLowerCase()) {
-          nested = nested[key]
-          found = true
-          break
+    if (nested && typeof nested === 'object' && !Array.isArray(nested)) {
+      const record = nested as Record<string, unknown>
+      if (part in record) {
+        nested = record[part]
+      } else {
+        // Try case-insensitive nested access
+        let found = false
+        for (const key of Object.keys(record)) {
+          if (key.toLowerCase() === part.toLowerCase()) {
+            nested = record[key]
+            found = true
+            break
+          }
+        }
+        if (!found) {
+          return undefined
         }
       }
-      if (!found) {
-        return undefined
-      }
+    } else {
+      return undefined
     }
   }
   return nested
@@ -131,7 +136,7 @@ export function MapEditorDialog({
 }: MapEditorDialogProps) {
   const { t } = useTranslation('dashboardComponents')
   const isMobile = useIsMobile()
-  const typeConfig = getTypeConfig(t)
+  const typeConfig = useMemo(() => getTypeConfig(t), [t])
 
   const [bindings, setBindings] = useState<MapBinding[]>(initialBindings)
   const [selectedBinding, setSelectedBinding] = useState<string | null>(null)
@@ -165,7 +170,7 @@ export function MapEditorDialog({
     const markers = bindings.map((binding): MapMarker => {
       const _itemConfig = typeConfig[binding.icon || binding.type]
       const ds = binding.dataSource
-      const sourceId = ds.sourceId || (ds as any).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
+      const sourceId = ds.sourceId || (ds as typeof ds & { deviceId?: string }).deviceId || (ds.metricId ? ds.metricId.split(':')[0] : undefined)
       const lat = binding.position === 'auto' || !binding.position
         ? center.lat
         : binding.position.lat
@@ -206,7 +211,7 @@ export function MapEditorDialog({
       }
     })
     return markers
-  }, [bindings, center, devices])
+  }, [bindings, center, devices, deviceTelemetry, typeConfig])
 
   const mapMarkers = convertToMarkers()
 
@@ -314,7 +319,7 @@ export function MapEditorDialog({
       preventCloseOnSubmit={false}
       footer={
         <>
-          <Button variant="outline" onClick={() => onSave(undefined as any)}>
+          <Button variant="outline" onClick={() => onOpenChange(false)}>
             {t('common.cancel')}
           </Button>
           <Button onClick={handleSave}>

@@ -167,7 +167,7 @@ export interface AnimationSection {
   props: {
     duration?: number
     animated?: boolean
-    onChange?: (key: 'duration' | 'animated', value: any) => void
+    onChange?: (key: 'duration' | 'animated', value: number | boolean) => void
     label?: string
   }
 }
