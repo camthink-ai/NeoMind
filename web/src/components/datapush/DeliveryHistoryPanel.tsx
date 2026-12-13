@@ -5,7 +5,7 @@
 import { useEffect, useState, useCallback } from 'react'
 import { useStore } from '@/store'
 import { useTranslation } from 'react-i18next'
-import { FileText, CheckCircle2, XCircle, Clock, AlertTriangle, Copy, Eye } from 'lucide-react'
+import { FileText, CheckCircle2, XCircle, Clock, AlertTriangle, Copy, Eye, RefreshCw } from 'lucide-react'
 import { ResponsiveTable, type TableColumn, EmptyState, Pagination } from '@/components/shared'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -30,18 +30,32 @@ interface DeliveryHistoryPanelProps {
   onOpenChange: (open: boolean) => void
 }
 
-const STATUS_CONFIG: Record<DeliveryStatus, { color: string; bg: string; icon: typeof CheckCircle2; label: string }> = {
-  success: { color: 'text-success', bg: 'bg-success-light', icon: CheckCircle2, label: 'SUCCESS' },
-  failed: { color: 'text-error', bg: 'bg-error-light', icon: XCircle, label: 'FAILED' },
-  pending: { color: 'text-warning', bg: 'bg-warning-light', icon: Clock, label: 'PENDING' },
-  retrying: { color: 'text-warning', bg: 'bg-warning-light', icon: AlertTriangle, label: 'RETRYING' },
+const STATUS_CONFIG: Record<DeliveryStatus, { color: string; bg: string; icon: typeof CheckCircle2 }> = {
+  success: { color: 'text-success', bg: 'bg-success-light', icon: CheckCircle2 },
+  failed: { color: 'text-error', bg: 'bg-error-light', icon: XCircle },
+  pending: { color: 'text-warning', bg: 'bg-warning-light', icon: Clock },
+  retrying: { color: 'text-warning', bg: 'bg-warning-light', icon: AlertTriangle },
 }
 
 export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryHistoryPanelProps) {
   const { t } = useTranslation()
-  const { deliveryLogs, deliveryLogsTotal, deliveryLogsLoading, fetchDeliveryLogs } = useStore()
+  const { deliveryLogs, deliveryLogsTotal, deliveryLogsLoading, fetchDeliveryLogs, clearDeliveryLogs } = useStore()
   const [page, setPage] = useState(1)
-  const [previewPayload, setPreviewPayload] = useState<string | null>(null)
+  const [previewLog, setPreviewLog] = useState<{ payload: string; error?: string } | null>(null)
+
+  const getStatusLabel = (status: DeliveryStatus) => {
+    switch (status) {
+      case 'success':
+        return t('common:dataPush.statusSuccess', 'Success')
+      case 'failed':
+        return t('common:dataPush.statusFailed', 'Failed')
+      case 'retrying':
+        return t('common:dataPush.statusRetrying', 'Retrying')
+      case 'pending':
+      default:
+        return t('common:dataPush.statusPending', 'Pending')
+    }
+  }
 
   const copyPayload = useCallback(
     async (text: string) => {
@@ -64,22 +78,30 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
 
   useEffect(() => {
     if (open && targetId) {
+      clearDeliveryLogs()
       setPage(1)
+      setPreviewLog(null)
       fetchDeliveryLogs(targetId, PAGE_SIZE, 0)
+    } else {
+      clearDeliveryLogs()
+      setPreviewLog(null)
     }
-  }, [open, targetId, fetchDeliveryLogs])
+    return () => {
+      clearDeliveryLogs()
+    }
+  }, [open, targetId, fetchDeliveryLogs, clearDeliveryLogs])
 
   const columns: TableColumn[] = [
     { key: 'status', label: t('common:dataPush.status', 'Status'), width: '12%' },
     { key: 'source', label: t('common:dataPush.source', 'Source'), width: '30%' },
     { key: 'payload', label: t('common:dataPush.payload', 'Payload'), width: '35%' },
     { key: 'attempts', label: t('common:dataPush.attemptsLabel', 'Attempts'), width: '10%' },
-    { key: 'time', label: t('common:dataPush.updated', 'Time'), width: '13%' },
+    { key: 'time', label: t('common:dataPush.time', 'Time'), width: '13%' },
   ]
 
   // Payload copy/preview actions — shared by the desktop cell and the mobile
   // card body so both render paths keep the same affordances.
-  const renderPayloadActions = (raw: string) => (
+  const renderPayloadActions = (raw: string, error?: string) => (
     <>
       <button
         type="button"
@@ -91,7 +113,7 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
       </button>
       <button
         type="button"
-        onClick={() => setPreviewPayload(raw)}
+        onClick={() => setPreviewLog({ payload: raw, error })}
         title={t('common:dataPush.preview', 'Preview')}
         className="text-muted-foreground hover:text-foreground shrink-0 p-1 rounded"
       >
@@ -109,7 +131,7 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
         return (
           <Badge variant="outline" className={cn(textNano, "h-5 gap-1 px-1.5 border-0", cfg.bg, cfg.color)}>
             <Icon className="h-3 w-3" />
-            {cfg.label}
+            {getStatusLabel(log.status)}
           </Badge>
         )
       }
@@ -118,18 +140,31 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
           <span className={cn(textMini, "truncate block max-w-[250px]")}>{log.data_source_id}</span>
         )
       case 'payload': {
-        if (!log.payload_sent) return <span className={cn(textMini, "text-muted-foreground")}>-</span>
+        if (!log.payload_sent && !log.error) {
+          return <span className={cn(textMini, "text-muted-foreground")}>-</span>
+        }
         const raw = log.payload_sent
         let preview = raw
-        try {
-          preview = JSON.stringify(JSON.parse(raw))
-        } catch { /* use raw */ }
+        if (raw) {
+          try {
+            preview = JSON.stringify(JSON.parse(raw))
+          } catch { /* use raw */ }
+        }
         return (
-          <div className="flex items-center gap-1 min-w-0">
-            <code className={cn(textNano, "text-muted-foreground font-mono truncate block flex-1 min-w-0 max-w-[200px]")}>
-              {preview.length > 120 ? preview.slice(0, 117) + '...' : preview}
-            </code>
-            {renderPayloadActions(raw)}
+          <div className="space-y-1 min-w-0">
+            {raw ? (
+              <div className="flex items-center gap-1 min-w-0">
+                <code className={cn(textNano, "text-muted-foreground font-mono truncate block flex-1 min-w-0 max-w-[200px]")}>
+                  {preview.length > 120 ? preview.slice(0, 117) + '...' : preview}
+                </code>
+                {renderPayloadActions(raw, log.error)}
+              </div>
+            ) : null}
+            {log.error && (
+              <p className={cn(textNano, "text-error break-words")} title={log.error}>
+                {log.error}
+              </p>
+            )}
           </div>
         )
       }
@@ -154,6 +189,18 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
         iconColor="text-info"
         title={t('common:dataPush.deliveryHistory', 'Delivery History')}
         onClose={() => onOpenChange(false)}
+        actions={
+          <Button
+            variant="outline"
+            size="sm"
+            onClick={() => loadPage(page)}
+            disabled={deliveryLogsLoading || !targetId}
+            aria-label={t('common:dataPush.refreshLogs', 'Refresh')}
+          >
+            <RefreshCw className={cn("h-4 w-4 md:mr-1.5", deliveryLogsLoading && "animate-spin")} />
+            <span>{t('common:dataPush.refreshLogs', 'Refresh')}</span>
+          </Button>
+        }
       />
       <FullScreenDialogContent>
         <FullScreenDialogMain className="overflow-hidden">
@@ -194,10 +241,15 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
                           <code className={cn(textNano, "text-muted-foreground font-mono truncate min-w-0 flex-1")}>
                             {preview.length > 80 ? preview.slice(0, 77) + '...' : preview}
                           </code>
-                          {renderPayloadActions(raw)}
+                          {renderPayloadActions(raw, log.error)}
                         </div>
-                      ) : (
+                      ) : !log.error ? (
                         <span className={cn(textMini, "text-muted-foreground")}>-</span>
+                      ) : null}
+                      {log.error && (
+                        <p className={cn(textNano, "text-error break-words")}>
+                          {log.error}
+                        </p>
                       )}
                     </div>
                   )
@@ -225,9 +277,9 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
         </FullScreenDialogMain>
       </FullScreenDialogContent>
       <UnifiedFormDialog
-        open={previewPayload !== null}
+        open={previewLog !== null}
         onOpenChange={(o) => {
-          if (!o) setPreviewPayload(null)
+          if (!o) setPreviewLog(null)
         }}
         title={t('common:dataPush.payloadPreview', 'Payload Preview')}
         icon={<Eye className="h-5 w-5" />}
@@ -239,27 +291,32 @@ export function DeliveryHistoryPanel({ targetId, open, onOpenChange }: DeliveryH
             <Button
               variant="outline"
               size="sm"
-              onClick={() => previewPayload && copyPayload(previewPayload)}
+              onClick={() => previewLog && copyPayload(previewLog.payload)}
             >
               <Copy className="mr-2 h-4 w-4" /> {t('common:copy', 'Copy')}
             </Button>
-            <Button variant="secondary" size="sm" onClick={() => setPreviewPayload(null)}>
+            <Button variant="secondary" size="sm" onClick={() => setPreviewLog(null)}>
               {t('common:close', 'Close')}
             </Button>
           </div>
         }
       >
-        {previewPayload !== null &&
+        {previewLog !== null &&
           (() => {
-            let pretty = previewPayload
+            let pretty = previewLog.payload
             try {
-              pretty = JSON.stringify(JSON.parse(previewPayload), null, 2)
+              pretty = JSON.stringify(JSON.parse(previewLog.payload), null, 2)
             } catch {
               /* raw payload is not JSON — show as-is */
             }
-            const bytes = new Blob([previewPayload]).size
+            const bytes = new Blob([previewLog.payload]).size
             return (
               <div className="space-y-2">
+                {previewLog.error && (
+                  <div className="rounded-md bg-error-light px-3 py-2 text-xs text-error break-words">
+                    {previewLog.error}
+                  </div>
+                )}
                 <div className={cn(textNano, 'text-muted-foreground')}>
                   {new Intl.NumberFormat().format(bytes)} {t('common:dataPush.bytes', 'bytes')}
                 </div>

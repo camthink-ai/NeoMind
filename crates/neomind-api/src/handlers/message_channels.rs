@@ -532,7 +532,7 @@ pub async fn update_channel_handler(
             info.channel_type.clone(),
             info.enabled,
             info.config.clone(),
-            info.recipients.clone().unwrap_or_default(),
+            info.recipients.clone(),
         )
     };
 
@@ -552,11 +552,17 @@ pub async fn update_channel_handler(
         }
         (_, incoming) => incoming,
     };
-    // Include recipients in config for email channels
-    if channel_type == "email" && !recipients.is_empty() {
-        if let Some(obj) = config.as_object_mut() {
-            obj.entry("recipients".to_string())
-                .or_insert_with(|| serde_json::json!(recipients));
+    // Sync authoritative recipients from the registry for email channels when
+    // the update payload does not specify `recipients`, so partial SMTP edits
+    // never keep or revert to stale `existing_config["recipients"]`.
+    if channel_type == "email" && req.config.get("recipients").is_none() {
+        if let Some(ref registry_recipients) = recipients {
+            if let Some(obj) = config.as_object_mut() {
+                obj.insert(
+                    "recipients".to_string(),
+                    serde_json::json!(registry_recipients),
+                );
+            }
         }
     }
 
@@ -948,7 +954,7 @@ pub async fn update_channel_filter_handler(
             let parsed = neomind_messages::MessageSeverity::from_string(sev);
             if parsed.is_none() {
                 return Err(ErrorResponse::bad_request(format!(
-                    "Invalid min_severity '{}'. Valid values: info, warning, error, critical",
+                    "Invalid min_severity '{}'. Valid values: info, warning, critical, emergency",
                     sev
                 )));
             }

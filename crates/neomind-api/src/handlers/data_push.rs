@@ -158,6 +158,13 @@ fn mask_target_config(config: &mut serde_json::Value) {
         return;
     };
 
+    // Webhook URL (userinfo / secret query params)
+    if let Some(serde_json::Value::String(url)) = obj.get_mut("url") {
+        if !url.is_empty() {
+            *url = neomind_data_push::scheduler::scrub_credentials(url);
+        }
+    }
+
     // Webhook Bearer token
     if let Some(serde_json::Value::String(tok)) = obj.get_mut("auth_token") {
         if !tok.is_empty() {
@@ -211,6 +218,18 @@ fn restore_masked_secrets(new_config: &mut serde_json::Value, existing_config: &
     else {
         return;
     };
+
+    if let (Some(serde_json::Value::String(new_url)), Some(serde_json::Value::String(old_url))) =
+        (new_obj.get("url"), old_obj.get("url"))
+    {
+        let scrubbed_old = neomind_data_push::scheduler::scrub_credentials(old_url);
+        if new_url == &scrubbed_old && old_url != &scrubbed_old {
+            new_obj.insert(
+                "url".to_string(),
+                serde_json::Value::String(old_url.clone()),
+            );
+        }
+    }
 
     for field in ["auth_token", "password"] {
         if new_obj.get(field).and_then(|v| v.as_str()) == Some(SECRET_MASK) {
@@ -624,5 +643,49 @@ mod tests {
         assert_eq!(masked_mqtt["password"], SECRET_MASK);
         restore_masked_secrets(&mut masked_mqtt, &existing_mqtt);
         assert_eq!(masked_mqtt["password"], "mqtt-secret-password");
+    }
+
+    #[test]
+    fn mask_and_restore_webhook_url_secrets_and_explicit_clear() {
+        let existing = serde_json::json!({
+            "url": "https://user:pass123@example.com/hook?token=tok-xyz&key=k-999&mode=fast",
+            "auth_token": "bearer-secret",
+        });
+
+        let mut masked = existing.clone();
+        mask_target_config(&mut masked);
+        assert_eq!(
+            masked["url"],
+            "https://***@example.com/hook?token=***&key=***&mode=fast"
+        );
+        assert_eq!(masked["auth_token"], SECRET_MASK);
+
+        // Untouched scrubbed URL + SECRET_MASK restores original secrets.
+        let mut untouched = masked.clone();
+        restore_masked_secrets(&mut untouched, &existing);
+        assert_eq!(
+            untouched["url"],
+            "https://user:pass123@example.com/hook?token=tok-xyz&key=k-999&mode=fast"
+        );
+        assert_eq!(untouched["auth_token"], "bearer-secret");
+
+        // Changing the URL preserves the user's new URL instead of restoring old.
+        let mut updated_url = masked.clone();
+        updated_url["url"] = serde_json::json!("https://new.example.com/hook?mode=fast");
+        restore_masked_secrets(&mut updated_url, &existing);
+        assert_eq!(updated_url["url"], "https://new.example.com/hook?mode=fast");
+
+        // Explicitly omitting MQTT password clears it rather than restoring old.
+        let existing_mqtt = serde_json::json!({
+            "broker": "mqtt.example.com",
+            "username": "u",
+            "password": "mqtt-secret-password"
+        });
+        let mut cleared_mqtt = serde_json::json!({
+            "broker": "mqtt.example.com",
+            "username": "u"
+        });
+        restore_masked_secrets(&mut cleared_mqtt, &existing_mqtt);
+        assert!(cleared_mqtt.get("password").is_none());
     }
 }

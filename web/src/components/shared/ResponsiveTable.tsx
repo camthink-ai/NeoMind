@@ -28,10 +28,10 @@ export interface TableColumn {
 
 export interface TableRowAction<T = Record<string, unknown>> {
   label: string
-  icon?: ReactNode
+  icon?: ReactNode | ((rowData: T) => ReactNode)
   onClick: (rowData: T) => void
   variant?: 'default' | 'destructive'
-  disabled?: boolean
+  disabled?: boolean | ((rowData: T) => boolean)
   show?: (rowData: T) => boolean
 }
 
@@ -78,6 +78,14 @@ function columnWidth(width?: string) {
  */
 function renderColumnLabel(label: string | ReactNode): ReactNode {
   return label
+}
+
+function resolveActionIcon<T>(action: TableRowAction<T>, rowData: T): ReactNode {
+  return typeof action.icon === 'function' ? action.icon(rowData) : action.icon
+}
+
+function resolveActionDisabled<T>(action: TableRowAction<T>, rowData: T): boolean | undefined {
+  return typeof action.disabled === 'function' ? action.disabled(rowData) : action.disabled
 }
 
 /**
@@ -285,23 +293,26 @@ export function ResponsiveTable<T extends object>({
                             </IconButton>
                           </DropdownMenuTrigger>
                           <DropdownMenuContent align="end" className="w-[160px]">
-                            {visibleActions.map((action, idx) => (
-                              <DropdownMenuItem
-                                key={idx}
-                                onClick={(e) => {
-                                  e.stopPropagation()
-                                  action.onClick(rowData)
-                                }}
-                                className={cn(
-                                  "gap-2",
-                                  action.variant === 'destructive' && 'text-error focus:text-error'
-                                )}
-                                disabled={action.disabled}
-                              >
-                                {action.icon && <span className="h-4 w-4 shrink-0">{action.icon}</span>}
-                                <span>{action.label}</span>
-                              </DropdownMenuItem>
-                            ))}
+                            {visibleActions.map((action, idx) => {
+                              const icon = resolveActionIcon(action, rowData)
+                              return (
+                                <DropdownMenuItem
+                                  key={idx}
+                                  onClick={(e) => {
+                                    e.stopPropagation()
+                                    action.onClick(rowData)
+                                  }}
+                                  className={cn(
+                                    "gap-2",
+                                    action.variant === 'destructive' && 'text-error focus:text-error'
+                                  )}
+                                  disabled={resolveActionDisabled(action, rowData)}
+                                >
+                                  {icon && <span className="h-4 w-4 shrink-0">{icon}</span>}
+                                  <span>{action.label}</span>
+                                </DropdownMenuItem>
+                              )
+                            })}
                           </DropdownMenuContent>
                         </DropdownMenu>}
                       </td>
@@ -365,11 +376,11 @@ export function ResponsiveTable<T extends object>({
                           e.stopPropagation()
                           visibleActions[0].onClick(rowData)
                         }}
-                        disabled={visibleActions[0].disabled}
+                        disabled={resolveActionDisabled(visibleActions[0], rowData)}
                         aria-label={visibleActions[0].label}
                         title={visibleActions[0].label}
                       >
-                        {visibleActions[0].icon}
+                        {resolveActionIcon(visibleActions[0], rowData)}
                       </IconButton>
                     ) : visibleActions && visibleActions.length > 1 ? (
                       <DropdownMenu>
@@ -384,23 +395,26 @@ export function ResponsiveTable<T extends object>({
                           </IconButton>
                         </DropdownMenuTrigger>
                         <DropdownMenuContent align="end" className="w-[160px]">
-                          {visibleActions.map((action, idx) => (
-                            <DropdownMenuItem
-                              key={idx}
-                              onClick={(e) => {
-                                e.stopPropagation()
-                                action.onClick(rowData)
-                              }}
-                              className={cn(
-                                "gap-2",
-                                action.variant === 'destructive' && 'text-error focus:text-error'
-                              )}
-                              disabled={action.disabled}
-                            >
-                              {action.icon && <span className="h-4 w-4 shrink-0">{action.icon}</span>}
-                              <span>{action.label}</span>
-                            </DropdownMenuItem>
-                          ))}
+                          {visibleActions.map((action, idx) => {
+                            const icon = resolveActionIcon(action, rowData)
+                            return (
+                              <DropdownMenuItem
+                                key={idx}
+                                onClick={(e) => {
+                                  e.stopPropagation()
+                                  action.onClick(rowData)
+                                }}
+                                className={cn(
+                                  "gap-2",
+                                  action.variant === 'destructive' && 'text-error focus:text-error'
+                                )}
+                                disabled={resolveActionDisabled(action, rowData)}
+                              >
+                                {icon && <span className="h-4 w-4 shrink-0">{icon}</span>}
+                                <span>{action.label}</span>
+                              </DropdownMenuItem>
+                            )
+                          })}
                         </DropdownMenuContent>
                       </DropdownMenu>
                     ) : renderMobileHeaderExtra ? (

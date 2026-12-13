@@ -9,7 +9,7 @@ import { useDataVersion } from '@/hooks/useDataVersion'
 import { useTranslation } from 'react-i18next'
 import { useIsMobile } from '@/hooks/useMobile'
 import { ResponsiveTable, type TableColumn, type TableRowAction, EmptyState, Pagination } from '@/components/shared'
-import { Play, FlaskConical, FileText, Pencil, Trash2, Loader2, Globe, Radio } from 'lucide-react'
+import { Play, Square, FlaskConical, FileText, Pencil, Trash2, Loader2, Globe, Radio } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { textMini } from '@/design-system/tokens/typography'
 import { cn } from '@/lib/utils'
@@ -39,6 +39,7 @@ export function PushTargetsTab({ searchQuery = '' }: { searchQuery?: string } = 
 
   const [logsTargetId, setLogsTargetId] = useState<string | null>(null)
   const [testingId, setTestingId] = useState<string | null>(null)
+  const [togglingId, setTogglingId] = useState<string | null>(null)
   const [page, setPage] = useState(1)
 
   const dataVersion = useDataVersion('data-push')
@@ -47,46 +48,55 @@ export function PushTargetsTab({ searchQuery = '' }: { searchQuery?: string } = 
   }, [fetchPushTargets, dataVersion])
 
   const handleToggle = useCallback(async (target: PushTarget) => {
-    if (target.enabled) {
-      // Stop interrupts the downstream data stream — confirm before executing.
-      // Start is harmless and runs immediately (no confirm, asymmetric by design).
-      const ok = await confirm({
-        title: t('common:dataPush.confirmStop', 'Stop this push target?'),
-        description: target.name,
-        confirmText: t('common:dataPush.stop', 'Stop'),
-        cancelText: t('common:cancel', 'Cancel'),
-        variant: 'default',
-      })
-      if (!ok) return
-      const success = await stopPushTarget(target.id)
-      if (success) {
-        notifySuccess(t('common:dataPush.stopped', 'Stopped'), target.name)
+    if (togglingId === target.id) return
+    setTogglingId(target.id)
+    try {
+      if (target.enabled) {
+        // Stop interrupts the downstream data stream — confirm before executing.
+        // Start is harmless and runs immediately (no confirm, asymmetric by design).
+        const ok = await confirm({
+          title: t('common:dataPush.confirmStop', 'Stop this push target?'),
+          description: target.name,
+          confirmText: t('common:dataPush.stop', 'Stop'),
+          cancelText: t('common:cancel', 'Cancel'),
+          variant: 'default',
+        })
+        if (!ok) return
+        const success = await stopPushTarget(target.id)
+        if (success) {
+          notifySuccess(t('common:dataPush.stopped', 'Stopped'), target.name)
+        } else {
+          notifyError(t('common:dataPush.stopFailed', 'Stop failed'), target.name)
+        }
       } else {
-        notifyError(t('common:dataPush.stopFailed', 'Stop failed'), target.name)
+        const success = await startPushTarget(target.id)
+        if (success) {
+          notifySuccess(t('common:dataPush.started', 'Started'), target.name)
+        } else {
+          notifyError(t('common:dataPush.startFailed', 'Start failed'), target.name)
+        }
       }
-    } else {
-      const success = await startPushTarget(target.id)
-      if (success) {
-        notifySuccess(t('common:dataPush.started', 'Started'), target.name)
-      } else {
-        notifyError(t('common:dataPush.startFailed', 'Start failed'), target.name)
-      }
+    } finally {
+      setTogglingId((curr) => (curr === target.id ? null : curr))
     }
-  }, [startPushTarget, stopPushTarget, t])
+  }, [togglingId, startPushTarget, stopPushTarget, t])
 
   const handleTest = useCallback(async (id: string, name: string) => {
     setTestingId(id)
     try {
       const result = await testPushTarget(id)
-      if (result) {
+      if (result && result.status === 'success') {
         notifySuccess(
           t('common:dataPush.testSuccess', 'Test Successful'),
           t('common:dataPush.testSuccessDesc', { defaultValue: '{{name}} responded successfully', name })
         )
       } else {
+        const errorDesc = result?.error
+          ? `${name}: ${result.error}`
+          : t('common:dataPush.testFailedDesc', { defaultValue: '{{name}} test returned no response', name })
         notifyError(
           t('common:dataPush.testFailed', 'Test Failed'),
-          t('common:dataPush.testFailedDesc', { defaultValue: '{{name}} test returned no response', name })
+          errorDesc
         )
       }
     } catch {
@@ -196,13 +206,24 @@ export function PushTargetsTab({ searchQuery = '' }: { searchQuery?: string } = 
     ...(isAdmin
       ? [
           {
-            label: t('common:dataPush.toggle', 'Start / Stop'),
+            label: t('common:dataPush.start', 'Start'),
             icon: <Play className="h-4 w-4" />,
+            show: (row: PushTarget) => !row.enabled,
+            disabled: (row: PushTarget) => togglingId === row.id,
+            onClick: (target: PushTarget) => handleToggle(target),
+          },
+          {
+            label: t('common:dataPush.stop', 'Stop'),
+            icon: <Square className="h-4 w-4" />,
+            show: (row: PushTarget) => row.enabled,
+            disabled: (row: PushTarget) => togglingId === row.id,
             onClick: (target: PushTarget) => handleToggle(target),
           },
           {
             label: t('common:dataPush.test', 'Test'),
-            icon: testingId ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />,
+            icon: (row: PushTarget) =>
+              testingId === row.id ? <Loader2 className="h-4 w-4 animate-spin" /> : <FlaskConical className="h-4 w-4" />,
+            disabled: (row: PushTarget) => testingId === row.id,
             onClick: (target: PushTarget) => handleTest(target.id, target.name),
           },
         ]
@@ -243,8 +264,11 @@ export function PushTargetsTab({ searchQuery = '' }: { searchQuery?: string } = 
     if (!q) return pushTargets
     return pushTargets.filter((target) => {
       const endpoint = typeof target.config?.endpoint === 'string' ? target.config.endpoint : ''
+      const url = typeof target.config?.url === 'string' ? target.config.url : ''
+      const broker = typeof target.config?.broker === 'string' ? target.config.broker : ''
+      const topic = typeof target.config?.topic === 'string' ? target.config.topic : ''
       const patterns = target.data_filter?.source_patterns?.join(' ') ?? ''
-      return [target.name, target.target_type, endpoint, patterns]
+      return [target.name, target.target_type, endpoint, url, broker, topic, patterns]
         .some((field) => field?.toLowerCase().includes(q))
     })
   })()

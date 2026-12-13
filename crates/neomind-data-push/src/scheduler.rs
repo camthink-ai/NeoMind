@@ -25,54 +25,73 @@ const DATA_PUSH_MAX_INFLIGHT_DELIVERIES: usize = 4;
 /// batch_size) — bounds memory under event bursts with image-inlined values.
 const DATA_PUSH_MAX_BUFFER_ENTRIES: usize = 1000;
 
-/// Scrub credential-looking substrings from a delivery error before it is
-/// persisted to the delivery log (and read back via the logs API). reqwest
-/// errors embed the full request URL; push targets carry tokens in URL
-/// query params (or userinfo) — an upstream failure used to write the
-/// working credential into the delivery-log database verbatim.
-pub(crate) fn scrub_credentials(text: &str) -> String {
+/// Scrub credential-looking substrings from a delivery error or URL before it is
+/// persisted to the delivery log (and read back via the logs API) or returned
+/// from config GET endpoints. reqwest errors embed the full request URL; push
+/// targets carry tokens in URL query params (or userinfo) — an upstream failure
+/// used to write the working credential into the delivery-log database verbatim.
+pub fn scrub_credentials(text: &str) -> String {
     let mut out = text.to_string();
-    // Redact values of credential-bearing query parameters, and userinfo
-    // (user:pass@host), wherever they appear in the text.
+    // Redact values of credential-bearing query parameters (case-insensitive on
+    // key name with word-boundary guard so e.g. `monkey=` or `my_token=` stays
+    // intact, and `access_token=` doesn't collide with `token=`).
     for key in [
-        "token",
         "access_token",
         "api_key",
         "apikey",
+        "token",
         "secret",
         "sign",
         "key",
         "password",
     ] {
-        let mut search = 0usize;
-        while let Some(i) = out[search..].find(&format!("{key}=")) {
-            let val_start = search + i + key.len() + 1;
+        let needle = format!("{key}=");
+        let lowered_needle = needle.to_ascii_lowercase();
+        let mut cursor = 0usize;
+        while cursor < out.len() {
+            // `to_ascii_lowercase` preserves 1:1 byte offsets.
+            let pos = match out[cursor..].to_ascii_lowercase().find(&lowered_needle) {
+                Some(p) => cursor + p,
+                None => break,
+            };
+            let boundary_ok = pos == 0 || {
+                let prev = out[..pos].chars().next_back().unwrap();
+                !(prev.is_ascii_alphanumeric() || prev == '_')
+            };
+            let val_start = pos + needle.len();
             let val_end = out[val_start..]
-                .find(|c: char| c == '&' || c == '"' || c == '\'' || c.is_whitespace())
+                .find(|c: char| {
+                    c == '&' || c == '#' || c == '"' || c == '\'' || c == ')' || c.is_whitespace()
+                })
                 .map(|e| val_start + e)
                 .unwrap_or(out.len());
-            if val_end > val_start {
-                out.replace_range(val_start..val_end, "***");
+            if !boundary_ok || val_start >= val_end {
+                cursor = val_start;
+                continue;
             }
-            search = val_start + 3; // skip past the inserted "***"
-            if search >= out.len() {
-                break;
-            }
+            out.replace_range(val_start..val_end, "***");
+            cursor = val_start + 3; // skip past the inserted "***"
         }
     }
-    // userinfo credentials: https://user:pass@host
-    if let Some(scheme_end) = out.find("://") {
-        let host_start = scheme_end + 3;
-        if let Some(at) = out[host_start..].find('@') {
-            let at = host_start + at;
-            let creds_start = out[..host_start]
-                .rfind('/')
-                .map(|i| i + 1)
-                .unwrap_or(host_start);
-            if creds_start < at && !out[creds_start..at].contains('/') {
-                out.replace_range(creds_start..at, "***");
+    // Userinfo credentials: https://user:pass@host -> https://***@host
+    let mut scheme_cursor = 0usize;
+    while let Some(rel) = out[scheme_cursor..].find("://") {
+        let host_start = scheme_cursor + rel + 3;
+        if let Some(at_rel) = out[host_start..].find('@') {
+            let at = host_start + at_rel;
+            let authority_prefix = &out[host_start..at];
+            if !authority_prefix.is_empty()
+                && !authority_prefix.contains('/')
+                && !authority_prefix.contains('?')
+                && !authority_prefix.contains('#')
+                && !authority_prefix.chars().any(char::is_whitespace)
+            {
+                out.replace_range(host_start..at, "***");
+                scheme_cursor = host_start + 3;
+                continue;
             }
         }
+        scheme_cursor = host_start;
     }
     out
 }
@@ -548,8 +567,11 @@ impl PushScheduler {
                 return;
             };
 
-            let dest = match create_destination(&target.target_type, &target.config) {
-                Ok(d) => d,
+            let dest: std::sync::Arc<dyn crate::targets::PushDestination> = match create_destination(
+                &target.target_type,
+                &target.config,
+            ) {
+                Ok(d) => std::sync::Arc::from(d),
                 Err(e) => {
                     tracing::error!(target_id = %target.id, error = %e, "Failed to create destination");
                     return;
@@ -653,23 +675,21 @@ impl PushScheduler {
                             let target_c = target.clone();
                             let store_c = store.clone();
                             let renderer_c = renderer.clone();
+                            let dest_c = dest.clone();
                             let cancel_c = cancel.clone();
                             if let Ok(_permit) = delivery_permits().try_acquire() {
                                 tokio::spawn(async move {
                                     let _permit = _permit;
                                     let mut batch = batch;
-                                    // dest is a per-task Box (not shareable) — the
-                                    // flush builds its own connection the same way
-                                    // this task did at startup.
-                                    match create_destination(&target_c.target_type, &target_c.config) {
-                                        Ok(dest) => {
-                                            flush_batch(&target_c, &store_c, &renderer_c, dest.as_ref(), &mut batch, Some(&cancel_c)).await;
-                                        }
-                                        Err(e) => tracing::error!(
-                                            target_id = %target_c.id, error = %e,
-                                            "Interval flush: destination creation failed"
-                                        ),
-                                    }
+                                    flush_batch(
+                                        &target_c,
+                                        &store_c,
+                                        &renderer_c,
+                                        dest_c.as_ref(),
+                                        &mut batch,
+                                        Some(&cancel_c),
+                                    )
+                                    .await;
                                 });
                             } else {
                                 // Cap saturated: put the events back so the
@@ -885,6 +905,23 @@ fn extract_event_data(
         } => Some((
             format!("device:{}:__transport_connected", device_id),
             json!(0),
+            *timestamp,
+            false,
+        )),
+        neomind_core::NeoMindEvent::AlertCreated {
+            alert_id,
+            title,
+            severity,
+            message,
+            timestamp,
+        } => Some((
+            format!("alert:{}", alert_id),
+            json!({
+                "alert_id": alert_id,
+                "title": title,
+                "severity": severity,
+                "message": message,
+            }),
             *timestamp,
             false,
         )),
@@ -1927,5 +1964,60 @@ mod tests {
             Some(&[]),
             &mixed_filter
         ));
+    }
+
+    #[test]
+    fn extract_event_data_handles_alert_created() {
+        let alert_ev = neomind_core::NeoMindEvent::AlertCreated {
+            alert_id: "al-42".into(),
+            title: "High Temp".into(),
+            severity: "critical".into(),
+            message: "Temp exceeded 80C".into(),
+            timestamp: 1_700_000_500,
+        };
+        assert!(matches_event_type(&alert_ev, &["alert_created".into()]));
+        let (source_id, value, ts, is_virtual) = extract_event_data(&alert_ev).unwrap();
+        assert_eq!(source_id, "alert:al-42");
+        assert_eq!(
+            value,
+            json!({
+                "alert_id": "al-42",
+                "title": "High Temp",
+                "severity": "critical",
+                "message": "Temp exceeded 80C",
+            })
+        );
+        assert_eq!(ts, 1_700_000_500);
+        assert!(!is_virtual);
+    }
+
+    #[test]
+    fn scrub_credentials_redacts_userinfo_and_case_insensitive_params() {
+        let raw = "error sending request for url (https://alice:s3cr3t@hooks.example.com/in?TOKEN=t1&Access_Token=t2&Api_Key=k1&ApiKey=k2&KEY=k3&Secret=s1&Password=p1&device=d1&monkey=keep&my_token=keep): timeout";
+        let scrubbed = scrub_credentials(raw);
+        for secret in ["alice", "s3cr3t", "t1", "t2", "k1", "k2", "k3", "s1", "p1"] {
+            assert!(!scrubbed.contains(secret), "leaked {secret}: {scrubbed}");
+        }
+        assert!(scrubbed.contains("https://***@hooks.example.com/in?"));
+        assert!(scrubbed.contains("TOKEN=***"));
+        assert!(scrubbed.contains("Access_Token=***"));
+        assert!(scrubbed.contains("Api_Key=***"));
+        assert!(scrubbed.contains("ApiKey=***"));
+        assert!(scrubbed.contains("KEY=***"));
+        assert!(scrubbed.contains("Secret=***"));
+        assert!(scrubbed.contains("Password=***"));
+        assert!(scrubbed.contains("device=d1"));
+        assert!(scrubbed.contains("monkey=keep"));
+        assert!(scrubbed.contains("my_token=keep"));
+        assert!(scrubbed.ends_with("): timeout"));
+        // Idempotent
+        assert_eq!(scrub_credentials(&scrubbed), scrubbed);
+        // Does not treat '@' in query param as userinfo
+        let with_email = "https://example.com/hook?email=alice@example.com&token=secret";
+        let scrubbed_email = scrub_credentials(with_email);
+        assert_eq!(
+            scrubbed_email,
+            "https://example.com/hook?email=alice@example.com&token=***"
+        );
     }
 }

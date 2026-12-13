@@ -116,6 +116,16 @@ impl PushManager {
             }
         };
 
+        let retry_config = config.retry_config.unwrap_or_default();
+        let batch_config = config.batch_config.unwrap_or_default();
+        validate_target_settings(
+            &target_type,
+            &config.config,
+            &config.schedule,
+            &retry_config,
+            &batch_config,
+        )?;
+
         let dest = create_destination(&target_type, &config.config)?;
         dest.validate_config(&config.config)?;
 
@@ -129,8 +139,8 @@ impl PushManager {
             schedule: config.schedule,
             data_filter: config.data_filter,
             template: config.template,
-            retry_config: config.retry_config.unwrap_or_default(),
-            batch_config: config.batch_config.unwrap_or_default(),
+            retry_config,
+            batch_config,
             created_at: now,
             updated_at: now,
         };
@@ -170,10 +180,14 @@ impl PushManager {
                 }
             };
         }
+        let target_type_changed = config.target_type.is_some();
         if let Some(config_val) = config.config {
             let dest = create_destination(&target.target_type, &config_val)?;
             dest.validate_config(&config_val)?;
             target.config = config_val;
+        } else if target_type_changed {
+            let dest = create_destination(&target.target_type, &target.config)?;
+            dest.validate_config(&target.config)?;
         }
         if let Some(schedule) = config.schedule {
             target.schedule = schedule;
@@ -190,6 +204,14 @@ impl PushManager {
         if let Some(batch_config) = config.batch_config {
             target.batch_config = batch_config;
         }
+
+        validate_target_settings(
+            &target.target_type,
+            &target.config,
+            &target.schedule,
+            &target.retry_config,
+            &target.batch_config,
+        )?;
 
         target.updated_at = chrono::Utc::now().timestamp();
 
@@ -210,6 +232,7 @@ impl PushManager {
         self.scheduler.stop(id).await;
         let deleted = self.store.delete_target(id)?;
         if deleted {
+            let _ = self.store.delete_logs_for_target(id);
             tracing::info!(target_id = %id, "Push target deleted");
         }
         Ok(deleted)
@@ -293,7 +316,7 @@ impl PushManager {
             }
             Err(e) => {
                 log.status = DeliveryStatus::Failed;
-                log.error = Some(e.to_string());
+                log.error = Some(crate::scheduler::scrub_credentials(&e.to_string()));
                 log.completed_at = Some(chrono::Utc::now().timestamp());
             }
         }
@@ -338,6 +361,64 @@ impl PushManager {
         let before_ts = chrono::Utc::now().timestamp() - (older_than_days as i64 * 24 * 60 * 60);
         self.store.cleanup_logs(before_ts)
     }
+}
+
+fn validate_target_settings(
+    target_type: &PushTargetType,
+    config: &serde_json::Value,
+    schedule: &PushSchedule,
+    retry_config: &RetryConfig,
+    batch_config: &BatchConfig,
+) -> Result<()> {
+    if let PushSchedule::Interval { interval_secs } = schedule {
+        if *interval_secs < 1 {
+            return Err(anyhow!("Invalid schedule: interval_secs must be >= 1"));
+        }
+    }
+
+    if retry_config.max_retries > 20 {
+        return Err(anyhow!("Invalid retry_config: max_retries must be <= 20"));
+    }
+    if retry_config.max_retries > 0 {
+        if retry_config.backoff_secs < 1 {
+            return Err(anyhow!(
+                "Invalid retry_config: backoff_secs must be >= 1 when max_retries > 0"
+            ));
+        }
+        if retry_config.max_backoff_secs < retry_config.backoff_secs {
+            return Err(anyhow!(
+                "Invalid retry_config: max_backoff_secs must be >= backoff_secs"
+            ));
+        }
+    }
+
+    if batch_config.batch_size < 1 || batch_config.batch_size > 10_000 {
+        return Err(anyhow!(
+            "Invalid batch_config: batch_size must be between 1 and 10000"
+        ));
+    }
+    if batch_config.batch_interval_ms < 100 || batch_config.batch_interval_ms > 300_000 {
+        return Err(anyhow!(
+            "Invalid batch_config: batch_interval_ms must be between 100 and 300000"
+        ));
+    }
+
+    if matches!(target_type, PushTargetType::Webhook) {
+        if let Some(timeout_val) = config.get("timeout_secs") {
+            let Some(secs) = timeout_val.as_u64() else {
+                return Err(anyhow!(
+                    "Invalid webhook config: timeout_secs must be an integer between 1 and 300"
+                ));
+            };
+            if !(1..=300).contains(&secs) {
+                return Err(anyhow!(
+                    "Invalid webhook config: timeout_secs must be between 1 and 300"
+                ));
+            }
+        }
+    }
+
+    Ok(())
 }
 
 fn sample_test_context() -> TemplateContext {
@@ -610,5 +691,172 @@ mod tests {
             .await
             .unwrap();
         assert!(ctx.is_none());
+    }
+
+    fn base_create_req() -> CreateTargetRequest {
+        CreateTargetRequest {
+            name: "test".to_string(),
+            target_type: "webhook".to_string(),
+            config: json!({"url": "https://hooks.example.com/in"}),
+            schedule: PushSchedule::EventDriven {
+                event_types: vec!["device_metric".to_string()],
+            },
+            data_filter: DataSourceFilter {
+                source_patterns: vec![],
+                only_changes: false,
+            },
+            template: None,
+            enabled: Some(false),
+            retry_config: None,
+            batch_config: None,
+        }
+    }
+
+    #[tokio::test]
+    async fn test_create_and_update_reject_invalid_settings() {
+        let mgr = PushManager::memory().unwrap();
+
+        // interval_secs == 0
+        let mut bad_interval = base_create_req();
+        bad_interval.schedule = PushSchedule::Interval { interval_secs: 0 };
+        assert!(mgr.create_target(bad_interval).await.is_err());
+
+        // timeout_secs == 0 and > 300
+        let mut bad_timeout = base_create_req();
+        bad_timeout.config = json!({"url": "https://hooks.example.com/in", "timeout_secs": 0});
+        assert!(mgr.create_target(bad_timeout).await.is_err());
+
+        let mut high_timeout = base_create_req();
+        high_timeout.config = json!({"url": "https://hooks.example.com/in", "timeout_secs": 301});
+        assert!(mgr.create_target(high_timeout).await.is_err());
+
+        // max_retries > 20
+        let mut bad_retries = base_create_req();
+        bad_retries.retry_config = Some(RetryConfig {
+            max_retries: 21,
+            backoff_secs: 1,
+            max_backoff_secs: 60,
+        });
+        assert!(mgr.create_target(bad_retries).await.is_err());
+
+        // backoff_secs < 1 when max_retries > 0
+        let mut bad_backoff = base_create_req();
+        bad_backoff.retry_config = Some(RetryConfig {
+            max_retries: 1,
+            backoff_secs: 0,
+            max_backoff_secs: 60,
+        });
+        assert!(mgr.create_target(bad_backoff).await.is_err());
+
+        // max_backoff_secs < backoff_secs
+        let mut bad_max_backoff = base_create_req();
+        bad_max_backoff.retry_config = Some(RetryConfig {
+            max_retries: 1,
+            backoff_secs: 10,
+            max_backoff_secs: 5,
+        });
+        assert!(mgr.create_target(bad_max_backoff).await.is_err());
+
+        // batch_interval_ms < 100 and batch_size == 0
+        let mut bad_batch_interval = base_create_req();
+        bad_batch_interval.batch_config = Some(BatchConfig {
+            batch_size: 1,
+            batch_interval_ms: 50,
+            format: BatchFormat::Flat,
+        });
+        assert!(mgr.create_target(bad_batch_interval).await.is_err());
+
+        let mut bad_batch_size = base_create_req();
+        bad_batch_size.batch_config = Some(BatchConfig {
+            batch_size: 0,
+            batch_interval_ms: 1000,
+            format: BatchFormat::Flat,
+        });
+        assert!(mgr.create_target(bad_batch_size).await.is_err());
+
+        // Valid creation succeeds, then update_target rejects invalid values
+        let created = mgr.create_target(base_create_req()).await.unwrap();
+        assert!(mgr
+            .update_target(
+                &created.id,
+                UpdateTargetRequest {
+                    schedule: Some(PushSchedule::Interval { interval_secs: 0 }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err());
+        assert!(mgr
+            .update_target(
+                &created.id,
+                UpdateTargetRequest {
+                    config: Some(json!({"url": "https://hooks.example.com/in", "timeout_secs": 0})),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err());
+        assert!(mgr
+            .update_target(
+                &created.id,
+                UpdateTargetRequest {
+                    batch_config: Some(BatchConfig {
+                        batch_size: 10,
+                        batch_interval_ms: 50,
+                        format: BatchFormat::Flat,
+                    }),
+                    ..Default::default()
+                },
+            )
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn test_delete_target_cascades_logs_for_target_only() {
+        let mgr = PushManager::memory().unwrap();
+        let t1 = mgr.create_target(base_create_req()).await.unwrap();
+        let t2 = mgr.create_target(base_create_req()).await.unwrap();
+
+        let mk_log = |id: &str, target_id: &str| DeliveryLog {
+            id: id.to_string(),
+            target_id: target_id.to_string(),
+            status: DeliveryStatus::Success,
+            data_source_id: "device:d1:temp".to_string(),
+            payload_sent: "{}".to_string(),
+            response: None,
+            attempts: 1,
+            created_at: 1000,
+            completed_at: None,
+            error: None,
+        };
+        mgr.store.save_delivery_log(&mk_log("l1", &t1.id)).unwrap();
+        mgr.store.save_delivery_log(&mk_log("l2", &t2.id)).unwrap();
+
+        assert!(mgr.delete_target(&t1.id).await.unwrap());
+        assert_eq!(mgr.list_delivery_logs(&t1.id, 10, 0).unwrap().1, 0);
+        assert_eq!(mgr.list_delivery_logs(&t2.id, 10, 0).unwrap().1, 1);
+    }
+
+    #[tokio::test]
+    async fn test_test_target_scrubs_credentials_from_error() {
+        let mgr = PushManager::memory().unwrap();
+        // Bind and immediately drop so the port refuses connections reliably.
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+
+        let mut req = base_create_req();
+        req.config = json!({
+            "url": format!("http://alice:sup3rsecret@127.0.0.1:{port}/hook?token=tok123&api_key=k456")
+        });
+        let target = mgr.create_target(req).await.unwrap();
+
+        let log = mgr.test_target(&target.id).await.unwrap();
+        assert!(matches!(log.status, DeliveryStatus::Failed));
+        let err = log.error.expect("error must be populated");
+        assert!(!err.contains("sup3rsecret"), "leaked password: {err}");
+        assert!(!err.contains("tok123"), "leaked token: {err}");
+        assert!(!err.contains("k456"), "leaked api_key: {err}");
     }
 }

@@ -2,7 +2,7 @@
 // Dialog for creating new messages/notifications
 // Uses UnifiedFormDialog for consistent styling across mobile and desktop
 
-import { useState, useCallback } from 'react'
+import { useState, useCallback, useEffect } from 'react'
 import { useTranslation } from 'react-i18next'
 import { MessageSquare } from 'lucide-react'
 import { Input } from '@/components/ui/input'
@@ -41,18 +41,27 @@ export function CreateMessageDialog({ open, onOpenChange, onCreate }: CreateMess
   const [titleError, setTitleError] = useState<string | null>(null)
   const [messageError, setMessageError] = useState<string | null>(null)
 
+  const resetForm = useCallback(() => {
+    setTitle('')
+    setMessage('')
+    setSource('')
+    setSourceType('')
+    setTags('')
+    setSeverity('info')
+    setCategory('alert')
+    setTitleError(null)
+    setMessageError(null)
+  }, [])
+
+  useEffect(() => {
+    if (!open) {
+      resetForm()
+    }
+  }, [open, resetForm])
+
   const { isSubmitting, handleSubmit: wrapSubmit } = useFormSubmit({
     onSuccess: () => {
-      // Reset form
-      setTitle('')
-      setMessage('')
-      setSource('')
-      setSourceType('')
-      setTags('')
-      setSeverity('info')
-      setCategory('alert')
-      setTitleError(null)
-      setMessageError(null)
+      resetForm()
       onOpenChange(false)
     },
     errorOperation: 'Create message',

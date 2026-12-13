@@ -7,12 +7,16 @@
 import type { StateCreator } from 'zustand'
 import type { PushTarget, DeliveryLog, PushStats, CreatePushTargetRequest, UpdatePushTargetRequest } from '@/types'
 import { api } from '@/lib/api'
-import { logError } from '@/lib/errors'
+import { logError, formatErrorForUser } from '@/lib/errors'
+
+let pushTargetsReqSeq = 0
+let deliveryLogsReqSeq = 0
 
 export interface DataPushSlice {
   // State
   pushTargets: PushTarget[]
   pushTargetsLoading: boolean
+  pushTargetError: string | null
   pushStats: PushStats | null
   pushStatsLoading: boolean
   pushTargetDialogOpen: boolean
@@ -32,6 +36,7 @@ export interface DataPushSlice {
   testPushTarget: (id: string) => Promise<DeliveryLog | null>
   fetchPushStats: () => Promise<void>
   fetchDeliveryLogs: (targetId: string, limit?: number, offset?: number) => Promise<void>
+  clearDeliveryLogs: () => void
   setPushTargetDialogOpen: (open: boolean) => void
   setEditingPushTarget: (target: PushTarget | null) => void
 }
@@ -45,6 +50,7 @@ export const createDataPushSlice: StateCreator<
   // Initial state
   pushTargets: [],
   pushTargetsLoading: false,
+  pushTargetError: null,
   pushStats: null,
   pushStatsLoading: false,
   pushTargetDialogOpen: false,
@@ -56,37 +62,45 @@ export const createDataPushSlice: StateCreator<
 
   // Actions
   fetchPushTargets: async () => {
-    if (get().pushTargetsLoading) return
+    const reqSeq = ++pushTargetsReqSeq
     set({ pushTargetsLoading: true })
     try {
       const response = await api.listPushTargets()
+      if (reqSeq !== pushTargetsReqSeq) return
       set({ pushTargets: response.targets || [] })
     } catch (error) {
       logError(error, { operation: 'Fetch push targets' })
+      if (reqSeq !== pushTargetsReqSeq) return
       set({ pushTargets: [] })
     } finally {
-      set({ pushTargetsLoading: false })
+      if (reqSeq === pushTargetsReqSeq) {
+        set({ pushTargetsLoading: false })
+      }
     }
   },
 
   createPushTarget: async (data: CreatePushTargetRequest) => {
+    set({ pushTargetError: null })
     try {
       await api.createPushTarget(data)
       await get().fetchPushTargets()
       return true
     } catch (error) {
       logError(error, { operation: 'Create push target' })
+      set({ pushTargetError: formatErrorForUser(error) })
       return false
     }
   },
 
   updatePushTarget: async (id: string, data: UpdatePushTargetRequest) => {
+    set({ pushTargetError: null })
     try {
       await api.updatePushTarget(id, data)
       await get().fetchPushTargets()
       return true
     } catch (error) {
       logError(error, { operation: 'Update push target' })
+      set({ pushTargetError: formatErrorForUser(error) })
       return false
     }
   },
@@ -147,26 +161,41 @@ export const createDataPushSlice: StateCreator<
   },
 
   fetchDeliveryLogs: async (targetId: string, limit?: number, offset?: number) => {
+    const reqSeq = ++deliveryLogsReqSeq
     set({ deliveryLogsLoading: true, deliveryLogsTargetId: targetId })
     try {
       const response = await api.listPushDeliveryLogs(targetId, limit, offset)
+      if (reqSeq !== deliveryLogsReqSeq) return
       set({ deliveryLogs: response.logs || [], deliveryLogsTotal: response.total || 0 })
     } catch (error) {
       logError(error, { operation: 'Fetch delivery logs' })
+      if (reqSeq !== deliveryLogsReqSeq) return
       set({ deliveryLogs: [], deliveryLogsTotal: 0 })
     } finally {
-      set({ deliveryLogsLoading: false })
+      if (reqSeq === deliveryLogsReqSeq) {
+        set({ deliveryLogsLoading: false })
+      }
     }
+  },
+
+  clearDeliveryLogs: () => {
+    deliveryLogsReqSeq += 1
+    set({
+      deliveryLogs: [],
+      deliveryLogsTotal: 0,
+      deliveryLogsLoading: false,
+      deliveryLogsTargetId: null,
+    })
   },
 
   setPushTargetDialogOpen: (open: boolean) => {
     set({ pushTargetDialogOpen: open })
     if (!open) {
-      set({ editingPushTarget: null })
+      set({ editingPushTarget: null, pushTargetError: null })
     }
   },
 
   setEditingPushTarget: (target: PushTarget | null) => {
-    set({ editingPushTarget: target, pushTargetDialogOpen: target !== null })
+    set({ editingPushTarget: target, pushTargetDialogOpen: target !== null, pushTargetError: null })
   },
 })

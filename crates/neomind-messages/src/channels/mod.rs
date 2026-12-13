@@ -760,9 +760,10 @@ impl ChannelRegistry {
             let factory = EmailChannelFactory;
             let new_channel = factory.create(&new_config)?;
 
-            // Replace the old channel
+            // Replace the old channel and keep stored config in sync with recipients/enabled
             let mut state = self.state.write().await;
             state.channels.insert(channel_name.to_string(), new_channel);
+            state.configs.insert(channel_name.to_string(), new_config);
         }
 
         tracing::debug!(
@@ -1793,5 +1794,62 @@ mod tests {
         assert!(schema.is_none());
         let schema = get_channel_schema("memory");
         assert!(schema.is_none());
+    }
+
+    #[cfg(feature = "email")]
+    #[tokio::test]
+    async fn test_recreate_email_channel_updates_stored_config() {
+        let registry = ChannelRegistry::new();
+        let initial_config = serde_json::json!({
+            "name": "alerts-email",
+            "smtp_server": "smtp.example.com",
+            "smtp_port": 587,
+            "username": "bot@example.com",
+            "password": "secret",
+            "from_address": "bot@example.com",
+            "recipients": [],
+        });
+
+        let factory = EmailChannelFactory;
+        let channel = factory.create(&initial_config).unwrap();
+        registry
+            .register_with_config("alerts-email".to_string(), channel, initial_config)
+            .await;
+
+        registry
+            .add_recipient("alerts-email", "ops@example.com")
+            .await
+            .unwrap();
+
+        let info = registry.get_info("alerts-email").await.unwrap();
+        assert_eq!(info.recipients, Some(vec!["ops@example.com".to_string()]));
+        let stored_config = info.config.unwrap();
+        assert_eq!(
+            stored_config.get("recipients"),
+            Some(&serde_json::json!(["ops@example.com"]))
+        );
+        assert_eq!(stored_config.get("enabled"), Some(&serde_json::json!(true)));
+        assert_eq!(
+            registry.get("alerts-email").await.unwrap().get_recipients(),
+            vec!["ops@example.com".to_string()]
+        );
+
+        registry
+            .remove_recipient("alerts-email", "ops@example.com")
+            .await
+            .unwrap();
+
+        let info_after = registry.get_info("alerts-email").await.unwrap();
+        assert_eq!(info_after.recipients, Some(vec![]));
+        assert_eq!(
+            info_after.config.unwrap().get("recipients"),
+            Some(&serde_json::json!([]))
+        );
+        assert!(registry
+            .get("alerts-email")
+            .await
+            .unwrap()
+            .get_recipients()
+            .is_empty());
     }
 }

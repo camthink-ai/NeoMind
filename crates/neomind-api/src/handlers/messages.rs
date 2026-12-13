@@ -59,25 +59,20 @@ pub async fn list_messages_handler(
     let limit = params.limit.unwrap_or(50).min(200);
     let offset = params.offset.unwrap_or(0);
 
+    let status_filter = params
+        .status
+        .as_deref()
+        .map(neomind_messages::MessageStatus::from_string);
+    let severity_filter = params.severity.as_deref().map(MessageSeverity::from_string);
+
     // Use targeted queries when only a single filter is specified
     // to avoid loading all messages into memory
-    let messages = if params.severity.is_none() {
-        match (&params.status, &params.category) {
-            // Single status filter → use indexed query
-            (Some(st), None) => {
-                let status = match st.to_lowercase().as_str() {
-                    "active" => Some(neomind_messages::MessageStatus::Active),
-                    "acknowledged" => Some(neomind_messages::MessageStatus::Acknowledged),
-                    "resolved" => Some(neomind_messages::MessageStatus::Resolved),
-                    "archived" => Some(neomind_messages::MessageStatus::Archived),
-                    _ => None,
-                };
-                if let Some(s) = status {
-                    state.core.message_manager.list_messages_by_status(s).await
-                } else {
-                    state.core.message_manager.list_messages().await
-                }
-            }
+    let messages = if matches!(severity_filter, Some(None)) || matches!(status_filter, Some(None)) {
+        Vec::new()
+    } else if severity_filter.is_none() {
+        match (status_filter, &params.category) {
+            // Status filter (alone or with category) → use indexed status query
+            (Some(Some(s)), _) => state.core.message_manager.list_messages_by_status(s).await,
             // Single category filter → use indexed query
             (None, Some(cat)) => {
                 state
@@ -86,23 +81,9 @@ pub async fn list_messages_handler(
                     .list_messages_by_category(cat)
                     .await
             }
-            // Both status + category → use status query, then filter category
-            (Some(st), Some(_cat)) => {
-                let status = match st.to_lowercase().as_str() {
-                    "active" => Some(neomind_messages::MessageStatus::Active),
-                    "acknowledged" => Some(neomind_messages::MessageStatus::Acknowledged),
-                    "resolved" => Some(neomind_messages::MessageStatus::Resolved),
-                    "archived" => Some(neomind_messages::MessageStatus::Archived),
-                    _ => None,
-                };
-                if let Some(s) = status {
-                    state.core.message_manager.list_messages_by_status(s).await
-                } else {
-                    state.core.message_manager.list_messages().await
-                }
-            }
             // No filters → list all
             (None, None) => state.core.message_manager.list_messages().await,
+            (Some(None), _) => Vec::new(),
         }
     } else {
         state.core.message_manager.list_messages().await
@@ -112,15 +93,13 @@ pub async fn list_messages_handler(
     let filtered: Vec<&Message> = messages
         .iter()
         .filter(|m| {
-            if let Some(ref sev) = params.severity {
-                let msg_sev = format!("{:?}", m.severity).to_lowercase();
-                if msg_sev != sev.to_lowercase().as_str() {
+            if let Some(target_sev) = severity_filter {
+                if Some(m.severity) != target_sev {
                     return false;
                 }
             }
-            if let Some(ref st) = params.status {
-                let msg_st = format!("{:?}", m.status).to_lowercase();
-                if msg_st != st.to_lowercase().as_str() {
+            if let Some(target_st) = status_filter {
+                if Some(m.status) != target_st {
                     return false;
                 }
             }
@@ -702,8 +681,23 @@ pub struct CleanupRequest {
 )]
 pub async fn cleanup_handler(
     State(state): State<ServerState>,
+    admin: axum::extract::Extension<crate::auth_users::SessionInfo>,
     Json(req): Json<CleanupRequest>,
 ) -> HandlerResult<serde_json::Value> {
+    if admin.0.role != crate::auth_users::UserRole::Admin {
+        return Err(ErrorResponse::new(
+            "FORBIDDEN",
+            "Admin access required to cleanup messages",
+            axum::http::StatusCode::FORBIDDEN,
+        ));
+    }
+
+    if req.older_than_days < 1 {
+        return Err(ErrorResponse::bad_request(
+            "older_than_days must be at least 1",
+        ));
+    }
+
     let count = state
         .core
         .message_manager
@@ -740,4 +734,190 @@ pub fn messages_router() -> axum::Router<ServerState> {
         )
         .route("/messages/:id/resolve", post(resolve_message_handler))
         .route("/messages/:id/archive", post(archive_message_handler))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::auth_users::{SessionInfo, UserRole};
+    use axum::extract::Extension;
+    use axum::http::StatusCode;
+
+    fn test_session(role: UserRole) -> SessionInfo {
+        SessionInfo {
+            user_id: "u-test".to_string(),
+            username: "tester".to_string(),
+            role,
+            created_at: 0,
+            expires_at: i64::MAX,
+        }
+    }
+
+    #[tokio::test]
+    async fn list_messages_filters_false_positive_in_indexed_and_scan_paths() {
+        let state = ServerState::new_for_testing().await;
+
+        let active_msg = Message::new(
+            "alert".to_string(),
+            MessageSeverity::Warning,
+            "Active alert".to_string(),
+            "still active".to_string(),
+            "rule".to_string(),
+        );
+        let active_created = state
+            .core
+            .message_manager
+            .create_message(active_msg)
+            .await
+            .expect("create active message");
+
+        let fp_msg = Message::new(
+            "alert".to_string(),
+            MessageSeverity::Critical,
+            "False positive alert".to_string(),
+            "dismissed".to_string(),
+            "rule".to_string(),
+        );
+        let fp_created = state
+            .core
+            .message_manager
+            .create_message(fp_msg)
+            .await
+            .expect("create fp message");
+
+        let _ = mark_message_false_positive_handler(
+            State(state.clone()),
+            Path(fp_created.id.to_string()),
+        )
+        .await
+        .expect("mark false positive");
+
+        // Indexed single-status query path
+        let indexed_res = list_messages_handler(
+            State(state.clone()),
+            Query(ListMessagesQuery {
+                limit: None,
+                offset: None,
+                severity: None,
+                status: Some("false_positive".to_string()),
+                category: None,
+            }),
+        )
+        .await
+        .expect("list false_positive");
+        let indexed_data = indexed_res.0.data.expect("data");
+        assert_eq!(indexed_data["total"], 1);
+        let indexed_msgs = indexed_data["messages"].as_array().expect("messages array");
+        assert_eq!(indexed_msgs.len(), 1);
+        assert_eq!(indexed_msgs[0]["id"], fp_created.id.to_string());
+        assert_eq!(indexed_msgs[0]["status"], "false_positive");
+
+        // Indexed status + category path
+        let cat_res = list_messages_handler(
+            State(state.clone()),
+            Query(ListMessagesQuery {
+                limit: None,
+                offset: None,
+                severity: None,
+                status: Some("false_positive".to_string()),
+                category: Some("alert".to_string()),
+            }),
+        )
+        .await
+        .expect("list false_positive with category");
+        assert_eq!(cat_res.0.data.expect("data")["total"], 1);
+
+        // Fallback scan path when severity is also specified
+        let scan_res = list_messages_handler(
+            State(state.clone()),
+            Query(ListMessagesQuery {
+                limit: None,
+                offset: None,
+                severity: Some("critical".to_string()),
+                status: Some("false_positive".to_string()),
+                category: None,
+            }),
+        )
+        .await
+        .expect("list false_positive with severity");
+        let scan_data = scan_res.0.data.expect("data");
+        assert_eq!(scan_data["total"], 1);
+        assert_eq!(scan_data["messages"][0]["id"], fp_created.id.to_string());
+
+        // Active filter does not include false_positive
+        let active_res = list_messages_handler(
+            State(state.clone()),
+            Query(ListMessagesQuery {
+                limit: None,
+                offset: None,
+                severity: None,
+                status: Some("active".to_string()),
+                category: None,
+            }),
+        )
+        .await
+        .expect("list active");
+        let active_data = active_res.0.data.expect("data");
+        assert_eq!(active_data["total"], 1);
+        assert_eq!(
+            active_data["messages"][0]["id"],
+            active_created.id.to_string()
+        );
+
+        // Unknown status returns empty
+        let unknown_res = list_messages_handler(
+            State(state),
+            Query(ListMessagesQuery {
+                limit: None,
+                offset: None,
+                severity: None,
+                status: Some("not_a_status".to_string()),
+                category: None,
+            }),
+        )
+        .await
+        .expect("unknown status returns empty");
+        assert_eq!(unknown_res.0.data.expect("data")["total"], 0);
+    }
+
+    #[tokio::test]
+    async fn cleanup_handler_enforces_admin_and_validates_days() {
+        let state = ServerState::new_for_testing().await;
+
+        // Non-admin is rejected with 403 FORBIDDEN
+        let err = cleanup_handler(
+            State(state.clone()),
+            Extension(test_session(UserRole::User)),
+            Json(CleanupRequest { older_than_days: 7 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::FORBIDDEN);
+        assert_eq!(err.code, "FORBIDDEN");
+
+        // older_than_days == 0 is rejected with 400 BAD_REQUEST
+        let err = cleanup_handler(
+            State(state.clone()),
+            Extension(test_session(UserRole::Admin)),
+            Json(CleanupRequest { older_than_days: 0 }),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.status, StatusCode::BAD_REQUEST);
+        assert!(
+            err.message.contains("older_than_days must be at least 1"),
+            "{err:?}"
+        );
+
+        // Admin with older_than_days >= 1 succeeds
+        let res = cleanup_handler(
+            State(state),
+            Extension(test_session(UserRole::Admin)),
+            Json(CleanupRequest { older_than_days: 1 }),
+        )
+        .await
+        .expect("admin cleanup should succeed");
+        assert!(res.0.success);
+        assert_eq!(res.0.data.expect("data")["cleaned"], 0);
+    }
 }

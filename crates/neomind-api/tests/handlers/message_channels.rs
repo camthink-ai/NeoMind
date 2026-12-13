@@ -14,7 +14,9 @@ use serde_json::json;
 
 use neomind_api::auth_users::{SessionInfo, UserRole};
 use neomind_api::handlers::message_channels::{
-    create_channel_handler, get_channel_handler, list_channels_handler, CreateChannelRequest,
+    add_recipient_handler, create_channel_handler, get_channel_handler, list_channels_handler,
+    remove_recipient_handler, update_channel_filter_handler, update_channel_handler,
+    AddRecipientRequest, CreateChannelRequest, UpdateChannelRequest, UpdateFilterRequest,
 };
 use neomind_api::handlers::ServerState;
 
@@ -210,4 +212,146 @@ async fn create_channel_rejects_missing_required_fields_with_422_and_hint() {
         hint.contains("neomind message channel-type-schema webhook"),
         "{hint}"
     );
+}
+
+#[tokio::test]
+async fn messages_email_channel_update_preserves_recipients() {
+    let state = create_test_server_state().await;
+    let name = "ops-email".to_string();
+
+    let _ = create_channel_handler(
+        State(state.clone()),
+        Extension(session(UserRole::Admin)),
+        Json(CreateChannelRequest {
+            name: name.clone(),
+            channel_type: "email".to_string(),
+            config: json!({
+                "smtp_server": "smtp.example.com",
+                "smtp_port": 587,
+                "username": "bot@example.com",
+                "password": "secret",
+                "from_address": "bot@example.com",
+            }),
+        }),
+    )
+    .await
+    .expect("create email channel");
+
+    let _ = add_recipient_handler(
+        State(state.clone()),
+        Path(name.clone()),
+        Extension(session(UserRole::Admin)),
+        Json(AddRecipientRequest {
+            email: "ops@example.com".to_string(),
+        }),
+    )
+    .await
+    .expect("add recipient");
+
+    let updated = update_channel_handler(
+        State(state.clone()),
+        Path(name.clone()),
+        Extension(session(UserRole::Admin)),
+        Json(UpdateChannelRequest {
+            config: json!({
+                "smtp_server": "smtp.updated.example.com",
+                "smtp_port": 465,
+            }),
+        }),
+    )
+    .await
+    .expect("update email channel SMTP settings");
+
+    let channel_info = updated.0.data.expect("data")["channel"].clone();
+    assert_eq!(channel_info["recipients"], json!(["ops@example.com"]));
+    assert_eq!(
+        channel_info["config"]["recipients"],
+        json!(["ops@example.com"])
+    );
+    assert_eq!(channel_info["config"]["smtp_port"], json!(465));
+    assert_eq!(
+        channel_info["config"]["smtp_server"],
+        json!("smtp.updated.example.com")
+    );
+
+    {
+        let registry = state.core.message_manager.channels().await;
+        let registry_guard = registry.read().await;
+        let live_channel = registry_guard.get(&name).await.expect("live channel");
+        assert_eq!(
+            live_channel.get_recipients(),
+            vec!["ops@example.com".to_string()]
+        );
+    }
+
+    // Removing the recipient and updating again must not resurrect stale recipients
+    let _ = remove_recipient_handler(
+        State(state.clone()),
+        Path((name.clone(), "ops@example.com".to_string())),
+        Extension(session(UserRole::Admin)),
+    )
+    .await
+    .expect("remove recipient");
+
+    let updated_after_remove = update_channel_handler(
+        State(state.clone()),
+        Path(name.clone()),
+        Extension(session(UserRole::Admin)),
+        Json(UpdateChannelRequest {
+            config: json!({ "smtp_port": 2525 }),
+        }),
+    )
+    .await
+    .expect("update email channel after removing recipient");
+
+    let channel_after = updated_after_remove.0.data.expect("data")["channel"].clone();
+    assert_eq!(channel_after["recipients"], json!([]));
+    assert_eq!(channel_after["config"]["recipients"], json!([]));
+    assert_eq!(channel_after["config"]["smtp_port"], json!(2525));
+
+    let registry = state.core.message_manager.channels().await;
+    let registry_guard = registry.read().await;
+    let live_channel = registry_guard.get(&name).await.expect("live channel");
+    assert!(live_channel.get_recipients().is_empty());
+}
+
+#[tokio::test]
+async fn messages_update_channel_filter_rejects_invalid_min_severity() {
+    let state = create_test_server_state().await;
+    let name = create_channel_with_secret(&state).await;
+
+    let err = update_channel_filter_handler(
+        State(state.clone()),
+        Path(name.clone()),
+        Extension(session(UserRole::Admin)),
+        Json(UpdateFilterRequest {
+            source_types: vec![],
+            categories: vec![],
+            min_severity: Some("error".to_string()),
+        }),
+    )
+    .await
+    .unwrap_err();
+
+    assert_eq!(err.status.as_u16(), 400);
+    assert!(
+        err.message.contains(
+            "Invalid min_severity 'error'. Valid values: info, warning, critical, emergency"
+        ),
+        "{err:?}"
+    );
+
+    let ok_res = update_channel_filter_handler(
+        State(state),
+        Path(name),
+        Extension(session(UserRole::Admin)),
+        Json(UpdateFilterRequest {
+            source_types: vec![],
+            categories: vec![],
+            min_severity: Some("emergency".to_string()),
+        }),
+    )
+    .await
+    .expect("emergency severity should be accepted");
+    assert!(ok_res.0.success);
 }

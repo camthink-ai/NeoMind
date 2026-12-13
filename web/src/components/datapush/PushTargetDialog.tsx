@@ -118,6 +118,7 @@ export function PushTargetDialog() {
   const [targetType, setTargetType] = useState<PushTargetType>('webhook')
   const [webhookUrl, setWebhookUrl] = useState('')
   const [webhookUrlError, setWebhookUrlError] = useState<string | null>(null)
+  const [mqttBrokerError, setMqttBrokerError] = useState<string | null>(null)
   const [mqttTopicError, setMqttTopicError] = useState<string | null>(null)
   const [mqttBroker, setMqttBroker] = useState('')
   const [mqttTopic, setMqttTopic] = useState('')
@@ -173,11 +174,16 @@ export function PushTargetDialog() {
   useEffect(() => {
     if (pushTargetDialogOpen) {
       if (editingPushTarget) {
+        setNameError(null)
+        setWebhookUrlError(null)
+        setMqttBrokerError(null)
+        setMqttTopicError(null)
+        setSourceSearch('')
+        setSelectedBrokerId('')
         setSelectedSources(new Set())
         setShowAdvanced(false)
         setManualPatterns('')
         setPendingPatterns(null)
-        setBatchEnabled(false)
         setName(editingPushTarget.name)
         setTargetType(editingPushTarget.target_type)
         setScheduleType(editingPushTarget.schedule.type)
@@ -206,18 +212,26 @@ export function PushTargetDialog() {
             setWebhookAuthUser('')
             setWebhookAuthPass('')
           }
+          setMqttMode('select')
+          setMqttBroker('')
+          setMqttTopic('')
+          setMqttPort(1883)
+          setMqttUsername('')
+          setMqttPassword('')
+          setMqttQos(1)
         } else {
+          setMqttMode('manual')
           setMqttBroker(editingPushTarget.config?.broker || '')
           setMqttTopic(editingPushTarget.config?.topic || '')
-          setMqttTopicError(null)
           setMqttPort(editingPushTarget.config?.port || 1883)
           setMqttUsername(editingPushTarget.config?.username || '')
-          setMqttPassword(
-            isMaskedSecret(editingPushTarget.config?.password)
-              ? ''
-              : (editingPushTarget.config?.password || '')
-          )
+          setMqttPassword(editingPushTarget.config?.password || '')
           setMqttQos(editingPushTarget.config?.qos ?? 1)
+          setWebhookUrl('')
+          setWebhookAuthType('none')
+          setWebhookAuthToken('')
+          setWebhookAuthUser('')
+          setWebhookAuthPass('')
         }
 
         const patterns = editingPushTarget.data_filter.source_patterns
@@ -231,8 +245,13 @@ export function PushTargetDialog() {
         if (bc && bc.batch_size > 1) {
           setBatchEnabled(true)
           setBatchSize(bc.batch_size)
-          setBatchIntervalMs(bc.batch_interval_ms || 1000)
+          setBatchIntervalMs(bc.batch_interval_ms || 2000)
           setBatchFormat(bc.format === 'nested' ? 'nested' : 'flat')
+        } else {
+          setBatchEnabled(false)
+          setBatchSize(50)
+          setBatchIntervalMs(2000)
+          setBatchFormat('flat')
         }
       } else {
         resetForm()
@@ -311,6 +330,7 @@ export function PushTargetDialog() {
     setName('')
     setNameError(null)
     setWebhookUrlError(null)
+    setMqttBrokerError(null)
     setMqttTopicError(null)
     setTargetType('webhook')
     setWebhookUrl('')
@@ -334,8 +354,8 @@ export function PushTargetDialog() {
     setShowAdvanced(false)
     setManualPatterns('')
     setBatchEnabled(false)
-    setBatchSize(10)
-    setBatchIntervalMs(1000)
+    setBatchSize(50)
+    setBatchIntervalMs(2000)
     setBatchFormat('flat')
     setPendingPatterns(null)
   }
@@ -413,7 +433,21 @@ export function PushTargetDialog() {
     return displaySources.filter(s => selectedSources.has(s.id))
   }, [displaySources, selectedSources])
 
-  const isValid = name.trim() && (targetType !== 'webhook' || webhookUrl.trim())
+  // Resolve MQTT broker from selected external broker
+  const resolvedMqttBroker = useMemo(
+    () =>
+      mqttMode === 'select' && selectedBrokerId
+        ? brokers.find((b) => b.id === selectedBrokerId) ?? null
+        : null,
+    [mqttMode, selectedBrokerId, brokers]
+  )
+
+  const isValid = Boolean(
+    name.trim() &&
+    (targetType === 'webhook'
+      ? webhookUrl.trim()
+      : (resolvedMqttBroker || mqttBroker.trim()) && mqttTopic.trim())
+  )
 
   const handleSave = useCallback(async () => {
     if (!name.trim()) {
@@ -424,49 +458,74 @@ export function PushTargetDialog() {
       setWebhookUrlError(t('common:dataPush.urlRequired', 'URL is required'))
       return
     }
+    if (targetType === 'mqtt' && !resolvedMqttBroker && !mqttBroker.trim()) {
+      setMqttBrokerError(t('common:dataPush.mqttBrokerRequired', 'Broker is required'))
+      return
+    }
+    setMqttBrokerError(null)
     if (targetType === 'mqtt' && !mqttTopic.trim()) {
       setMqttTopicError(t('common:dataPush.topicRequired', 'Topic is required'))
       return
     }
     setMqttTopicError(null)
 
-    // Resolve MQTT broker from selected external broker or manual input
-    const resolvedMqttBroker = mqttMode === 'select' && selectedBrokerId
-      ? brokers.find(b => b.id === selectedBrokerId)
-      : null
-
-    // Never send a masked placeholder (e.g. "*****") as an MQTT password.
+    // Preserve masked placeholder ("*****") on edit so backend restore_masked_secrets
+    // restores the existing password; empty string omits password so cleared passwords stay removed.
     const safeMqttPassword = (() => {
-      if (mqttPassword && !isMaskedSecret(mqttPassword)) return mqttPassword
+      if (mqttPassword) return mqttPassword
       if (resolvedMqttBroker?.password && !isMaskedSecret(resolvedMqttBroker.password)) {
         return resolvedMqttBroker.password
       }
       return ''
     })()
 
-    const config: Record<string, unknown> = targetType === 'webhook'
-      ? {
-          url: webhookUrl,
-          method: 'POST',
-          timeout_secs: 30,
-          ...(webhookAuthType === 'token' && webhookAuthToken.trim()
-            ? { auth_token: webhookAuthToken.trim() }
-            : {}),
-          ...(webhookAuthType === 'basic' && webhookAuthUser.trim()
-            ? { auth_basic: { username: webhookAuthUser.trim(), password: webhookAuthPass } }
-            : {}),
-        }
-      : {
-          broker: resolvedMqttBroker ? resolvedMqttBroker.broker : mqttBroker,
-          // Cleared number input yields NaN/0 — fall back to the MQTT default.
-          port: resolvedMqttBroker
-            ? resolvedMqttBroker.port
-            : Number.isFinite(mqttPort) && mqttPort > 0 ? Math.round(mqttPort) : 1883,
-          topic: mqttTopic,
-          qos: mqttQos,
-          ...(resolvedMqttBroker?.username ? { username: resolvedMqttBroker.username } : mqttUsername.trim() ? { username: mqttUsername } : {}),
-          ...(safeMqttPassword ? { password: safeMqttPassword } : {}),
-        }
+    const baseConfig: Record<string, unknown> =
+      isEditing && editingPushTarget && editingPushTarget.target_type === targetType
+        ? { ...(editingPushTarget.config || {}) }
+        : {}
+
+    let config: Record<string, unknown>
+    if (targetType === 'webhook') {
+      config = {
+        ...baseConfig,
+        url: webhookUrl,
+        method: baseConfig.method ?? 'POST',
+        timeout_secs: baseConfig.timeout_secs ?? 30,
+      }
+      delete config.auth_token
+      delete config.auth_basic
+      if (webhookAuthType === 'token' && webhookAuthToken.trim()) {
+        config.auth_token = webhookAuthToken.trim()
+      } else if (webhookAuthType === 'basic' && webhookAuthUser.trim()) {
+        config.auth_basic = { username: webhookAuthUser.trim(), password: webhookAuthPass }
+      }
+    } else {
+      config = {
+        ...baseConfig,
+        broker: resolvedMqttBroker ? resolvedMqttBroker.broker : mqttBroker,
+        // Cleared number input yields NaN/0 — fall back to the MQTT default.
+        port: resolvedMqttBroker
+          ? resolvedMqttBroker.port
+          : Number.isFinite(mqttPort) && mqttPort > 0 ? Math.round(mqttPort) : 1883,
+        topic: mqttTopic,
+        qos: mqttQos,
+      }
+      const nextUsername = resolvedMqttBroker?.username
+        ? resolvedMqttBroker.username
+        : mqttUsername.trim()
+          ? mqttUsername
+          : undefined
+      if (nextUsername) {
+        config.username = nextUsername
+      } else {
+        delete config.username
+      }
+      if (safeMqttPassword) {
+        config.password = safeMqttPassword
+      } else {
+        delete config.password
+      }
+    }
 
     // Typed number inputs can hold NaN (cleared field) — fall back to the
     // defaults instead of serializing null into the request.
@@ -482,16 +541,20 @@ export function PushTargetDialog() {
       sourcePatterns = derivePatterns(selectedSources, displaySources)
     }
 
-    const dataFilter = {
-      source_patterns: sourcePatterns,
-      only_changes: false,
-    }
+    const dataFilter =
+      isEditing && editingPushTarget
+        ? { ...editingPushTarget.data_filter, source_patterns: sourcePatterns }
+        : { source_patterns: sourcePatterns, only_changes: false }
 
-    const batchConfig = batchEnabled ? {
-      batch_size: Number.isFinite(batchSize) ? Math.min(1000, Math.max(2, Math.round(batchSize))) : 50,
-      batch_interval_ms: Number.isFinite(batchIntervalMs) ? Math.min(60000, Math.max(100, Math.round(batchIntervalMs))) : 2000,
-      format: batchFormat,
-    } : undefined
+    const batchConfig = batchEnabled
+      ? {
+          batch_size: Number.isFinite(batchSize) ? Math.min(1000, Math.max(2, Math.round(batchSize))) : 50,
+          batch_interval_ms: Number.isFinite(batchIntervalMs) ? Math.min(60000, Math.max(100, Math.round(batchIntervalMs))) : 2000,
+          format: batchFormat,
+        }
+      : isEditing
+        ? { batch_size: 1, batch_interval_ms: 1000, format: 'flat' as const }
+        : undefined
 
     await wrapSubmit(async () => {
       if (isEditing && editingPushTarget) {
@@ -504,7 +567,7 @@ export function PushTargetDialog() {
           batch_config: batchConfig,
         }
         const ok = await updatePushTarget(editingPushTarget.id, update)
-        if (!ok) throw new Error('Update failed')
+        if (!ok) throw new Error(useStore.getState().pushTargetError || 'Update failed')
       } else {
         const create: CreatePushTargetRequest = {
           name,
@@ -515,10 +578,10 @@ export function PushTargetDialog() {
           batch_config: batchConfig,
         }
         const ok = await createPushTarget(create)
-        if (!ok) throw new Error('Create failed')
+        if (!ok) throw new Error(useStore.getState().pushTargetError || 'Create failed')
       }
     })()
-  }, [wrapSubmit, isEditing, editingPushTarget, name, targetType, webhookUrl, webhookAuthType, webhookAuthToken, webhookAuthUser, webhookAuthPass, mqttBroker, mqttTopic, mqttPort, mqttUsername, mqttPassword, mqttQos, mqttMode, selectedBrokerId, brokers, scheduleType, eventTypes, intervalSecs, showAdvanced, manualPatterns, selectedSources, displaySources, batchEnabled, batchSize, batchIntervalMs, batchFormat, createPushTarget, updatePushTarget, t])
+  }, [wrapSubmit, isEditing, editingPushTarget, name, targetType, webhookUrl, webhookAuthType, webhookAuthToken, webhookAuthUser, webhookAuthPass, mqttBroker, mqttTopic, mqttPort, mqttUsername, mqttPassword, mqttQos, resolvedMqttBroker, scheduleType, eventTypes, intervalSecs, showAdvanced, manualPatterns, selectedSources, displaySources, batchEnabled, batchSize, batchIntervalMs, batchFormat, createPushTarget, updatePushTarget, t])
 
   return (
     <FullScreenDialog open={pushTargetDialogOpen} onOpenChange={setPushTargetDialogOpen}>
@@ -658,7 +721,7 @@ export function PushTargetDialog() {
               ) : (
                 <div className="space-y-3">
                   {/* MQTT mode: select broker or manual */}
-                  <Select value={mqttMode} onValueChange={(v) => setMqttMode(v as 'select' | 'manual')}>
+                  <Select value={mqttMode} onValueChange={(v) => { setMqttMode(v as 'select' | 'manual'); setMqttBrokerError(null) }}>
                     <SelectTrigger className={isMobile ? "h-12 text-base" : "h-10"}>
                       <SelectValue />
                     </SelectTrigger>
@@ -679,6 +742,7 @@ export function PushTargetDialog() {
                     <div className="space-y-2">
                       <Select value={selectedBrokerId} onValueChange={(id) => {
                         setSelectedBrokerId(id)
+                        setMqttBrokerError(null)
                         const b = brokers.find(br => br.id === id)
                         if (b) {
                           setMqttBroker(b.broker)
@@ -687,7 +751,7 @@ export function PushTargetDialog() {
                           setMqttPassword(isMaskedSecret(b.password) ? '' : (b.password || ''))
                         }
                       }}>
-                        <SelectTrigger className={isMobile ? "h-12 text-base" : "h-10"}>
+                        <SelectTrigger className={cn(isMobile ? "h-12 text-base" : "h-10", mqttBrokerError && "border-error")}>
                           <SelectValue placeholder={t('common:dataPush.mqttSelectBroker')} />
                         </SelectTrigger>
                         <SelectContent>
@@ -707,6 +771,7 @@ export function PushTargetDialog() {
                           )}
                         </SelectContent>
                       </Select>
+                      {mqttBrokerError && <p className="text-sm text-error mt-1">{mqttBrokerError}</p>}
                       {(() => {
                         const selectedBroker = brokers.find(br => br.id === selectedBrokerId)
                         if (!selectedBroker || !isMaskedSecret(selectedBroker.password)) return null
@@ -734,12 +799,16 @@ export function PushTargetDialog() {
                   ) : (
                     <div className="space-y-3">
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <Input
-                          value={mqttBroker}
-                          onChange={(e) => setMqttBroker(e.target.value)}
-                          placeholder="broker.example.com"
-                          className={isMobile ? "h-12 text-base" : "h-10"}
-                        />
+                        <div>
+                          <Input
+                            value={mqttBroker}
+                            onChange={(e) => { setMqttBroker(e.target.value); if (mqttBrokerError) setMqttBrokerError(null) }}
+                            placeholder="broker.example.com"
+                            aria-invalid={!!mqttBrokerError}
+                            className={cn(isMobile ? "h-12 text-base" : "h-10", mqttBrokerError && "border-error")}
+                          />
+                          {mqttBrokerError && <p className="text-sm text-error mt-1">{mqttBrokerError}</p>}
+                        </div>
                         <Input
                           type="number"
                           value={mqttPort}

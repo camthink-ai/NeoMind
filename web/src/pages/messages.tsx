@@ -5,7 +5,7 @@ import { useState, useCallback, useEffect, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useNavigate, useLocation } from 'react-router-dom'
 import { PageLayout } from '@/components/layout/PageLayout'
-import { PageTabsBar, PageTabsContent, Pagination, ResponsiveTable, EmptyState, EmptyStateCard } from '@/components/shared'
+import { PageTabsBar, PageTabsContent, Pagination, ResponsiveTable, EmptyState, EmptyStateCard, LoadingState, EmptyStateCompact } from '@/components/shared'
 import { MessageSquare, Network, Settings, Filter as FilterIcon, Loader2 } from 'lucide-react'
 import { api } from '@/lib/api'
 import { useDataVersion } from '@/hooks/useDataVersion'
@@ -29,14 +29,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-
-
-
-
-
-
-} from '@/components/ui/table'
 import { UnifiedFormDialog } from '@/components/dialog/UnifiedFormDialog'
 import { Label } from '@/components/ui/label'
 import { FormSection } from '@/components/ui/form-section'
@@ -123,8 +115,74 @@ const getCategoryConfig = (category: string) => {
   }
 }
 
+const SENSITIVE_KEY_RE = /(?:^|_)(?:api_?key|secret|token|password|access_?key|private_?key|app_?secret|bot_?token|webhook_?key|hook_?id)$/i
+const SENSITIVE_QUERY_PARAM_RE = /(?:token|secret|password|api_?key|^key$|auth|sig(?:nature)?)/i
+const SENSITIVE_HEADER_KEY_RE = /^(?:authorization|x-api-key)$|(?:token|secret|key|password)/i
+
+function maskSecretValue(raw: string): string {
+  if (!raw) return raw
+  if (raw.includes('***') || raw.includes('••••••')) return raw
+  return raw.length > 6 ? `${raw.slice(0, 3)}••••••${raw.slice(-3)}` : '••••••'
+}
+
+function maskUrlToken(raw: string): string {
+  if (!raw) return raw
+  if (raw.includes('***')) return raw
+  return raw.length > 6 ? `${raw.slice(0, 3)}***${raw.slice(-3)}` : '***'
+}
+
+function maskUrlCredentials(rawUrl: string): string {
+  if (!rawUrl) return rawUrl
+  try {
+    const parsed = new URL(rawUrl)
+    if (parsed.username) parsed.username = '***'
+    if (parsed.password) parsed.password = '***'
+    for (const [k, v] of Array.from(parsed.searchParams.entries())) {
+      if (SENSITIVE_QUERY_PARAM_RE.test(k) && v) {
+        parsed.searchParams.set(k, maskUrlToken(v))
+      }
+    }
+    parsed.pathname = parsed.pathname
+      .replace(/(\/(?:webhook|hook)\/)([^/?#]{8,})/gi, (_, prefix: string, seg: string) => `${prefix}${maskUrlToken(seg)}`)
+      .replace(/(\/services\/[^/?#]+\/[^/?#]+\/)([^/?#]{8,})/gi, (_, prefix: string, seg: string) => `${prefix}${maskUrlToken(seg)}`)
+      .replace(/(\/bot)([^/?#]{8,})/gi, (_, prefix: string, seg: string) => `${prefix}${maskUrlToken(seg)}`)
+    return parsed.toString()
+  } catch {
+    return rawUrl
+      .replace(/(https?:\/\/)([^/@\s]+):([^/@\s]+)@/gi, '$1***:***@')
+      .replace(/(https?:\/\/)([^/@\s]+)@/gi, '$1***@')
+      .replace(/([?&](?:token|key|api_?key|access_?token|secret|password)=)([^&#\s]+)/gi, (_, prefix: string, val: string) => `${prefix}${maskUrlToken(val)}`)
+  }
+}
+
+function maskConfigValue(key: string, value: unknown): string {
+  if (key.toLowerCase() === 'headers' && typeof value === 'object' && value !== null && !Array.isArray(value)) {
+    const maskedHeaders: Record<string, unknown> = {}
+    for (const [hk, hv] of Object.entries(value as Record<string, unknown>)) {
+      if (SENSITIVE_HEADER_KEY_RE.test(hk) && typeof hv === 'string') {
+        const bearerMatch = /^(Bearer|Basic)\s+(.+)$/i.exec(hv)
+        maskedHeaders[hk] = bearerMatch
+          ? `${bearerMatch[1]} ${maskSecretValue(bearerMatch[2])}`
+          : maskSecretValue(hv)
+      } else {
+        maskedHeaders[hk] = hv
+      }
+    }
+    return JSON.stringify(maskedHeaders)
+  }
+
+  const rawStr = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  if (/^https?:\/\//i.test(rawStr) || key === 'url' || key === 'webhook_url') {
+    return maskUrlCredentials(rawStr)
+  }
+  if (SENSITIVE_KEY_RE.test(key) || key === 'key' || key === 'access_token') {
+    return maskSecretValue(rawStr)
+  }
+  return rawStr
+}
+
 export default function MessagesPage() {
-  const { t } = useTranslation()
+  const { t, i18n } = useTranslation()
   const { handleError } = useErrorHandler()
   const navigate = useNavigate()
   const location = useLocation()
@@ -136,7 +194,10 @@ export default function MessagesPage() {
   // Messages state
   const [messages, setMessages] = useState<NotificationMessage[]>([])
   const [totalCount, setTotalCount] = useState(0)
-  const [loading, setLoading] = useState(false)
+  const [messagesLoading, setMessagesLoading] = useState(false)
+  const [channelsLoading, setChannelsLoading] = useState(false)
+  const messagesReqSeqRef = useRef(0)
+  const channelsReqSeqRef = useRef(0)
 
   // Pagination - server-side
   const [messagePage, setMessagePage] = useState(1)
@@ -168,20 +229,28 @@ export default function MessagesPage() {
     setSelectedSeverities(new Set())
     setSelectedStatuses(new Set())
     setSelectedCategories(new Set())
+    setMessagePage(1)
+    setMobileLoadedPages(1)
   }
 
   // Toggle filter — single-select: picking a value replaces the dimension's
   // previous pick; picking the active value clears it.
   const toggleSeverity = (severity: MessageSeverity) => {
     setSelectedSeverities(selectedSeverities.has(severity) ? new Set() : new Set([severity]))
+    setMessagePage(1)
+    setMobileLoadedPages(1)
   }
 
   const toggleStatus = (status: MessageStatus) => {
     setSelectedStatuses(selectedStatuses.has(status) ? new Set() : new Set([status]))
+    setMessagePage(1)
+    setMobileLoadedPages(1)
   }
 
   const toggleCategory = (category: string) => {
     setSelectedCategories(selectedCategories.has(category) ? new Set() : new Set([category]))
+    setMessagePage(1)
+    setMobileLoadedPages(1)
   }
 
   // Get active filter count
@@ -201,35 +270,50 @@ export default function MessagesPage() {
     categories: [],
     min_severity: null,
   })
+  const [loadingFilter, setLoadingFilter] = useState(false)
+  const [filterError, setFilterError] = useState<string | null>(null)
+  const filterReqSeqRef = useRef(0)
   const [savingFilter, setSavingFilter] = useState(false)
 
   // Handle opening filter dialog
   const handleOpenFilterDialog = useCallback(async (channel: MessageChannel) => {
+    const seq = ++filterReqSeqRef.current
     setFilterDialogChannel(channel)
+    setFilterConfig({
+      source_types: [],
+      categories: [],
+      min_severity: null,
+    })
+    setFilterError(null)
+    setLoadingFilter(true)
     try {
       const filter = await api.getChannelFilter(channel.name)
+      if (seq !== filterReqSeqRef.current) return
       setFilterConfig({
         source_types: filter.source_types || [],
         categories: filter.categories || [],
         min_severity: filter.min_severity || null,
       })
-    } catch {
-      // Use default filter on error
-      setFilterConfig({
-        source_types: [],
-        categories: [],
-        min_severity: null,
-      })
+    } catch (error) {
+      if (seq !== filterReqSeqRef.current) return
+      const message = error instanceof Error ? error.message : String(error)
+      setFilterError(message || t('common:messages.channels.filterLoadError', 'Failed to load filter configuration'))
+    } finally {
+      if (seq === filterReqSeqRef.current) {
+        setLoadingFilter(false)
+      }
     }
-  }, [])
+  }, [t])
 
   // Handle saving filter configuration
   const handleSaveFilter = async () => {
-    if (!filterDialogChannel) return
+    if (!filterDialogChannel || loadingFilter || filterError) return
     setSavingFilter(true)
     try {
       await api.updateChannelFilter(filterDialogChannel.name, filterConfig)
       setFilterDialogChannel(null)
+      setLoadingFilter(false)
+      setFilterError(null)
       toast({
         title: t('common:success'),
         description: t('common:messages.channels.filterSaved', 'Filter configuration saved'),
@@ -248,23 +332,40 @@ export default function MessagesPage() {
   const [loadingRecipients, setLoadingRecipients] = useState(false)
   const [addingRecipient, setAddingRecipient] = useState(false)
   const [recipientError, setRecipientError] = useState<string | null>(null)
+  const recipientsReqSeqRef = useRef(0)
 
   // Fetch recipients for a channel
   const fetchRecipients = async (channelName: string) => {
+    const seq = ++recipientsReqSeqRef.current
     setLoadingRecipients(true)
     try {
       const result = await api.listChannelRecipients(channelName)
+      if (seq !== recipientsReqSeqRef.current) return
       setRecipients(result.recipients || [])
     } catch (error) {
+      if (seq !== recipientsReqSeqRef.current) return
       handleError(error, { operation: 'Fetch recipients' })
     } finally {
-      setLoadingRecipients(false)
+      if (seq === recipientsReqSeqRef.current) {
+        setLoadingRecipients(false)
+      }
     }
+  }
+
+  const closeRecipientsDialog = () => {
+    recipientsReqSeqRef.current++
+    setRecipientsDialogChannel(null)
+    setRecipients([])
+    setRecipientError(null)
+    setNewRecipientEmail('')
+    setLoadingRecipients(false)
   }
 
   // Open recipients dialog
   const handleManageRecipients = async (channel: MessageChannel) => {
     setRecipientsDialogChannel(channel)
+    setRecipients([])
+    setRecipientError(null)
     setNewRecipientEmail('')
     await fetchRecipients(channel.name)
   }
@@ -312,13 +413,24 @@ export default function MessagesPage() {
   // Test a channel
   const handleTestChannel = async (channelName: string) => {
     setTestingChannel(channelName)
+    const isZh = i18n.language.toLowerCase().startsWith('zh')
     try {
       const result = await api.testMessageChannel(channelName)
+      const resultMsg = (isZh ? result.message_zh || result.message : result.message)
+        || (result.success
+          ? t('common:messages.channels.testSuccess', 'Test sent successfully')
+          : t('common:messages.channels.testFailed', 'Test failed'))
       if (result.success) {
-        setTestResults(prev => ({ ...prev, [channelName]: { success: true, message: result.message || 'Test sent successfully' } }))
-        toast({ title: t('success'), description: `Channel "${channelName}" test successful` })
+        setTestResults(prev => ({ ...prev, [channelName]: { success: true, message: resultMsg } }))
+        toast({
+          title: t('success'),
+          description: t('common:messages.channels.testSuccessToast', {
+            defaultValue: 'Channel "{{name}}" test successful',
+            name: channelName,
+          }),
+        })
       } else {
-        throw new Error(result.message || 'Test failed')
+        throw new Error(resultMsg)
       }
     } catch (error) {
       const errorMsg = error instanceof Error ? error.message : String(error)
@@ -441,7 +553,8 @@ export default function MessagesPage() {
 
   // Fetch messages using the unified messages API
   const fetchMessages = useCallback(async () => {
-    setLoading(true)
+    const seq = ++messagesReqSeqRef.current
+    setMessagesLoading(true)
     try {
       // Build query params for server-side filtering and pagination
       // Server-side pagination — only fetch current page
@@ -462,6 +575,7 @@ export default function MessagesPage() {
 
       // Fetch messages
       const messagesResponse = await api.getMessages(params)
+      if (seq !== messagesReqSeqRef.current) return
 
       const messagesArray: NotificationMessage[] = messagesResponse.messages || []
       const serverTotal = messagesResponse.total ?? 0
@@ -498,30 +612,32 @@ export default function MessagesPage() {
       setMobileLoadedPages(messagePage)
       setTotalCount(serverTotal)
     } catch (error) {
+      if (seq !== messagesReqSeqRef.current) return
       handleErrorRef.current(error, { operation: 'Fetch messages', showToast: false })
     } finally {
-      setLoading(false)
+      if (seq === messagesReqSeqRef.current) {
+        setMessagesLoading(false)
+      }
     }
   }, [messagePage, selectedSeverities, selectedStatuses, selectedCategories, messagesPerPage, isMobile])
 
   // Fetch channels
   const fetchChannels = useCallback(async () => {
-    setLoading(true)
+    const seq = ++channelsReqSeqRef.current
+    setChannelsLoading(true)
     try {
       const response = await api.listMessageChannels()
+      if (seq !== channelsReqSeqRef.current) return
       setChannels(response.channels || [])
     } catch (error) {
+      if (seq !== channelsReqSeqRef.current) return
       handleErrorRef.current(error, { operation: 'Fetch channels', showToast: false })
     } finally {
-      setLoading(false)
+      if (seq === channelsReqSeqRef.current) {
+        setChannelsLoading(false)
+      }
     }
   }, [])
-
-  // Reset page when filters change (page change is handled by fetchMessages dependency)
-  useEffect(() => {
-    setMessagePage(1)
-    setMobileLoadedPages(1)
-  }, [selectedSeverities, selectedStatuses, selectedCategories])
 
   // Fetch on mount and when page/filters change
   const dataVersion = useDataVersion('messages', 'message-channels')
@@ -624,18 +740,18 @@ export default function MessagesPage() {
   ]
 
   const actions = [
+    {
+      label: t('refresh'),
+      variant: 'outline' as const,
+      onClick: activeTab === 'messages' ? fetchMessages : fetchChannels,
+      disabled: activeTab === 'messages' ? messagesLoading : channelsLoading,
+    },
     ...(activeTab === 'messages' ? [
       { label: t('messages.create'), onClick: () => setCreateDialogOpen(true) },
     ] : []),
     ...(activeTab === 'channels' ? [
       { label: t('messages.channels.create', 'Add Channel'), icon: <Plus className="h-4 w-4" />, onClick: () => { setEditingChannel(null); setChannelEditorOpen(true) } },
     ] : []),
-    {
-      label: t('refresh'),
-      variant: 'outline' as const,
-      onClick: activeTab === 'messages' ? fetchMessages : fetchChannels,
-      disabled: loading,
-    },
   ]
 
   // Filter dropdown for actionsExtra
@@ -811,7 +927,7 @@ export default function MessagesPage() {
               pageSize={messagesPerPage}
               currentPage={messagePage}
               onPageChange={setMessagePage}
-              isLoading={loading}
+              isLoading={messagesLoading}
             />
           ) : undefined
         }
@@ -884,9 +1000,9 @@ export default function MessagesPage() {
           {/* Messages Table - Responsive (Desktop: Table, Mobile: Cards) */}
           {isMobile ? (
             <div className="space-y-2">
-              {messages.length === 0 && loading ? (
+              {messages.length === 0 && messagesLoading ? (
                 Array.from({ length: 4 }).map((_, i) => (
-                  <div key={i} className="rounded-2xl border border-border bg-card p-3.5">
+                  <div key={i} className="rounded-xl border border-border bg-card p-3.5">
                     <div className="space-y-2">
                       <div className="flex items-center gap-2">
                         <div className="flex-1 space-y-1">
@@ -915,7 +1031,7 @@ export default function MessagesPage() {
                       type="button"
                       key={message.id}
                       className={cn(
-                        "block w-full rounded-2xl border border-border bg-card px-4 py-3 text-left transition-[background-color,opacity] active:bg-muted",
+                        "block w-full rounded-xl border border-border bg-card px-4 py-3 text-left transition-[background-color,opacity] active:bg-muted",
                         isDimmed && "opacity-50"
                       )}
                       onClick={() => setSelectedMessage(message)}
@@ -940,7 +1056,7 @@ export default function MessagesPage() {
                 })
               )}
               {/* Loading more indicator - only when appending data */}
-              {messages.length > 0 && loading && (
+              {messages.length > 0 && messagesLoading && (
                 <div className="flex items-center justify-center py-4">
                   <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
                 </div>
@@ -1087,9 +1203,9 @@ export default function MessagesPage() {
                   },
                 },
               ]}
-              loading={loading}
+              loading={messagesLoading}
               emptyState={
-                !loading && messages.length === 0 ? (
+                !messagesLoading && messages.length === 0 ? (
                   <EmptyState
                     title={t('messages.empty.title')}
                     description={t('messages.empty.description')}
@@ -1105,9 +1221,9 @@ export default function MessagesPage() {
           {/* Channels Responsive Table */}
           {isMobile ? (
             <div className="space-y-2">
-              {loading ? (
+              {channelsLoading ? (
                 Array.from({ length: 3 }).map((_, i) => (
-                  <Card key={i} className="overflow-hidden rounded-none border-0 shadow-none">
+                  <Card key={i} className="overflow-hidden rounded-xl border-0 shadow-none">
                     <div className="p-3 space-y-2">
                       <div className="flex items-center gap-2">
                         <div className="w-8 h-8 rounded-lg bg-muted animate-pulse" />
@@ -1120,15 +1236,17 @@ export default function MessagesPage() {
                   </Card>
                 ))
               ) : channels.length === 0 ? (
-                <EmptyState
-                  icon={<Radio className="h-12 w-12" />}
-                  title={t('messages.channels.empty.title')}
-                  description={t('messages.channels.empty.description')}
-                  action={{
-                    label: t('messages.channels.create'),
-                    onClick: () => setCreateDialogOpen(true),
-                  }}
-                />
+                <EmptyStateCard>
+                  <EmptyState
+                    icon={<Radio className="h-12 w-12" />}
+                    title={t('messages.channels.empty.title')}
+                    description={t('messages.channels.empty.description')}
+                    action={{
+                      label: t('messages.channels.create'),
+                      onClick: () => { setEditingChannel(null); setChannelEditorOpen(true) },
+                    }}
+                  />
+                </EmptyStateCard>
               ) : (
                 channels.map((channel) => {
                   const neutralChannelIcon = 'border border-border bg-muted-30 text-foreground'
@@ -1151,7 +1269,7 @@ export default function MessagesPage() {
                     <button
                       type="button"
                       key={channel.name}
-                      className="block w-full rounded-2xl border border-border bg-card px-4 py-3 text-left transition-colors active:bg-muted"
+                      className="block w-full rounded-xl border border-border bg-card px-4 py-3 text-left transition-colors active:bg-muted"
                       onClick={() => handleViewChannel(channel.name)}
                     >
                       <div className="flex items-center gap-3">
@@ -1241,11 +1359,16 @@ export default function MessagesPage() {
                               variant="ghost"
                               size="sm"
                               className="h-6 px-2 text-xs sm:h-6"
-                              onClick={() => handleTestChannel(channel.name)}
+                              onClick={(e) => {
+                                e.stopPropagation()
+                                handleTestChannel(channel.name)
+                              }}
                               disabled={testingChannel === channel.name}
                             >
                               <TestTube className="h-4 w-4 mr-1" />
-                              {testingChannel === channel.name ? 'Testing...' : 'Test'}
+                              {testingChannel === channel.name
+                                ? t('testing', 'Testing...')
+                                : t('messages.channels.test', 'Test')}
                             </Button>
                           )}
                         </div>
@@ -1369,16 +1492,16 @@ export default function MessagesPage() {
                 },
               },
             ]}
-            loading={loading}
+            loading={channelsLoading}
             emptyState={
-              !loading && channels.length === 0 ? (
+              !channelsLoading && channels.length === 0 ? (
                 <EmptyState
                   icon={<Radio className="h-12 w-12" />}
                   title={t('messages.channels.empty.title')}
                   description={t('messages.channels.empty.description')}
                   action={{
                     label: t('messages.channels.create'),
-                    onClick: () => setCreateDialogOpen(true),
+                    onClick: () => { setEditingChannel(null); setChannelEditorOpen(true) },
                   }}
                 />
               ) : undefined
@@ -1392,21 +1515,17 @@ export default function MessagesPage() {
         open={createDialogOpen}
         onOpenChange={setCreateDialogOpen}
         onCreate={async (req) => {
-          try {
-            await api.createMessage({
-              category: req.category || 'alert',
-              severity: req.severity || 'info',
-              title: req.title,
-              message: req.message,
-              source: req.source || 'manual',
-              source_type: req.source_type || 'ui',
-              tags: req.tags || [],
-            })
-            await fetchMessages()
-            toast({ title: t('messages.createSuccess', 'Message created') })
-          } catch {
-            toast({ title: t('messages.createError', 'Failed to create'), variant: 'destructive' })
-          }
+          await api.createMessage({
+            category: req.category || 'alert',
+            severity: req.severity || 'info',
+            title: req.title,
+            message: req.message,
+            source: req.source || 'manual',
+            source_type: req.source_type || 'ui',
+            tags: req.tags || [],
+          })
+          await fetchMessages()
+          toast({ title: t('messages.createSuccess', 'Message created') })
         }}
       />
 
@@ -1724,14 +1843,11 @@ export default function MessagesPage() {
                         from_address: t('messages.channels.emailFrom', 'From'),
                         username: t('auth:username', 'Username'),
                         password: t('auth:password', 'Password'),
-                        chat_id: 'Chat ID',
-                        bot_token: 'Bot Token',
+                        chat_id: t('messages.channels.chatId', 'Chat ID'),
+                        bot_token: t('messages.channels.botToken', 'Bot Token'),
+                        token: t('messages.channels.botToken', 'Bot Token'),
                       }
-                      const isSecret = /(^|_)(api_?key|secret|token|password|access_?key|private_?key|app_?secret)$/i.test(k)
-                      const rawStr = typeof v === 'object' ? JSON.stringify(v) : String(v)
-                      const displayVal = isSecret && rawStr.length > 6 && !rawStr.includes('***')
-                        ? `${rawStr.slice(0, 3)}••••••${rawStr.slice(-3)}`
-                        : rawStr
+                      const displayVal = maskConfigValue(k, v)
                       return (
                         <div key={k} className="flex flex-col sm:flex-row sm:items-baseline sm:justify-between gap-1 sm:gap-4 px-3.5 py-2.5">
                           <span className="text-xs text-muted-foreground shrink-0">{configLabels[k] || k}</span>
@@ -1751,9 +1867,7 @@ export default function MessagesPage() {
         open={!!recipientsDialogChannel}
         onOpenChange={(open) => {
           if (!open) {
-            setRecipientsDialogChannel(null)
-            setRecipientError(null)
-            setNewRecipientEmail('')
+            closeRecipientsDialog()
           }
         }}
         title={t('messages.channels.manageRecipients', 'Manage Recipients')}
@@ -1762,7 +1876,7 @@ export default function MessagesPage() {
         loading={loadingRecipients}
         submitError={recipientError}
         footer={
-          <Button size="sm" onClick={() => setRecipientsDialogChannel(null)}>
+          <Button size="sm" onClick={closeRecipientsDialog}>
             {t('done', 'Done')}
           </Button>
         }
@@ -1799,13 +1913,15 @@ export default function MessagesPage() {
               {t('messages.channels.currentRecipients', 'Current Recipients')} ({recipients.length})
             </Label>
             {loadingRecipients ? (
-              <div className="text-center py-4 text-sm text-muted-foreground">
-                {t('loading')}
+              <div className="border border-dashed border-border rounded-xl bg-muted-20">
+                <LoadingState size="sm" text={t('loading')} className="py-6" />
               </div>
             ) : recipients.length === 0 ? (
-              <div className="text-center py-6 text-muted-foreground border border-dashed border-border rounded-xl bg-muted-20">
-                <Mail className="h-6 w-6 mx-auto mb-2 opacity-50" strokeWidth={1.75} />
-                <p className="text-xs">{t('messages.channels.noRecipients', 'No recipients configured')}</p>
+              <div className="border border-dashed border-border rounded-xl bg-muted-20">
+                <EmptyStateCompact
+                  icon={<Mail className="h-6 w-6 opacity-50" strokeWidth={1.75} />}
+                  title={t('messages.channels.noRecipients', 'No recipients configured')}
+                />
               </div>
             ) : (
               <div className="rounded-xl border border-border bg-card divide-y divide-glass-border max-h-[280px] overflow-y-auto">
@@ -1834,10 +1950,20 @@ export default function MessagesPage() {
       {/* Channel Filter Configuration Dialog */}
       <UnifiedFormDialog
         open={!!filterDialogChannel}
-        onOpenChange={(open) => !open && setFilterDialogChannel(null)}
+        onOpenChange={(open) => {
+          if (!open) {
+            filterReqSeqRef.current++
+            setFilterDialogChannel(null)
+            setLoadingFilter(false)
+            setFilterError(null)
+          }
+        }}
         title={t('messages.channels.filterConfig', 'Filter Configuration')}
         icon={<FilterIcon className="h-4 w-4 text-foreground" strokeWidth={1.75} />}
         width="md"
+        loading={loadingFilter}
+        submitError={filterError}
+        submitDisabled={loadingFilter || !!filterError}
         onSubmit={handleSaveFilter}
         isSubmitting={savingFilter}
         submitLabel={t('save')}

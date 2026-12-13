@@ -186,6 +186,58 @@ impl WebhookTarget {
     }
 }
 
+/// Resolve a webhook URL's hostname fail-closed and verify every returned IP.
+///
+/// Returns `Ok(None)` when the URL already targets a literal IP address
+/// (validated synchronously by [`validate_webhook_url_with_policy`]), or
+/// `Ok(Some((host, addrs)))` for a hostname so the caller can pin `reqwest` to
+/// the validated `SocketAddr` list and prevent DNS-rebinding TOCTOU.
+async fn resolve_and_validate_webhook_host(
+    parsed: &reqwest::Url,
+    allow_loopback: bool,
+) -> std::result::Result<Option<(String, Vec<std::net::SocketAddr>)>, super::DeliveryError> {
+    let host = parsed
+        .host_str()
+        .ok_or_else(|| super::DeliveryError::Other(anyhow!("Webhook URL must include a host")))?;
+    let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
+    if host_unbracketed.parse::<std::net::IpAddr>().is_ok() {
+        return Ok(None);
+    }
+
+    let port = parsed.port_or_known_default().ok_or_else(|| {
+        super::DeliveryError::Other(anyhow!("Webhook URL must include a valid port"))
+    })?;
+    let addrs: Vec<std::net::SocketAddr> = tokio::net::lookup_host((host_unbracketed, port))
+        .await
+        .map_err(|e| {
+            super::DeliveryError::Other(anyhow!(
+                "Webhook host '{}' DNS resolution failed: {}",
+                host,
+                e
+            ))
+        })?
+        .collect();
+
+    if addrs.is_empty() {
+        return Err(super::DeliveryError::Other(anyhow!(
+            "Webhook host '{}' DNS resolution returned no addresses",
+            host
+        )));
+    }
+
+    for addr in &addrs {
+        if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
+            return Err(super::DeliveryError::Other(anyhow!(
+                "Webhook host '{}' resolved to blocked IP {}",
+                host,
+                addr.ip()
+            )));
+        }
+    }
+
+    Ok(Some((host_unbracketed.to_string(), addrs)))
+}
+
 #[async_trait]
 impl PushDestination for WebhookTarget {
     async fn send(&self, payload: &str) -> std::result::Result<(), super::DeliveryError> {
@@ -193,30 +245,28 @@ impl PushDestination for WebhookTarget {
         let parsed = validate_webhook_url_with_policy(&self.config.url, allow_loopback)
             .map_err(super::DeliveryError::Other)?;
 
-        // Resolve DNS before sending so hostnames pointing to blocked loopback
-        // or cloud metadata IPs cannot bypass the literal-IP check.
-        if let Some(host) = parsed.host_str() {
-            let host_unbracketed = host.trim_start_matches('[').trim_end_matches(']');
-            if host_unbracketed.parse::<std::net::IpAddr>().is_err() {
-                if let Some(port) = parsed.port_or_known_default() {
-                    if let Ok(addrs) = tokio::net::lookup_host((host_unbracketed, port)).await {
-                        for addr in addrs {
-                            if is_blocked_webhook_ip(&addr.ip(), allow_loopback) {
-                                return Err(super::DeliveryError::Other(anyhow!(
-                                    "Webhook host '{}' resolved to blocked IP {}",
-                                    host,
-                                    addr.ip()
-                                )));
-                            }
-                        }
-                    }
-                }
-            }
-        }
+        let pinned_client = match resolve_and_validate_webhook_host(&parsed, allow_loopback).await?
+        {
+            Some((host_unbracketed, addrs)) => Some(
+                reqwest::Client::builder()
+                    .timeout(Duration::from_secs(self.config.timeout_secs))
+                    .redirect(reqwest::redirect::Policy::none())
+                    .resolve_to_addrs(&host_unbracketed, &addrs)
+                    .build()
+                    .map_err(|e| {
+                        super::DeliveryError::Other(anyhow!(
+                            "Failed to build pinned webhook client: {}",
+                            e
+                        ))
+                    })?,
+            ),
+            None => None,
+        };
+        let client = pinned_client.as_ref().unwrap_or(&self.client);
 
         let mut builder = match self.config.method.to_uppercase().as_str() {
-            "PUT" => self.client.put(&self.config.url),
-            _ => self.client.post(&self.config.url),
+            "PUT" => client.put(&self.config.url),
+            _ => client.post(&self.config.url),
         };
 
         // Apply custom headers
@@ -371,5 +421,91 @@ mod tests {
         assert!(
             validate_webhook_url_with_policy("https://hooks.example.com/ingest", false).is_ok()
         );
+    }
+
+    #[test]
+    fn webhook_ip_filter_allows_lan_blocks_metadata() {
+        use std::net::IpAddr;
+        for lan in ["192.168.1.50", "10.0.0.5", "172.16.0.10"] {
+            let ip: IpAddr = lan.parse().unwrap();
+            assert!(!is_blocked_webhook_ip(&ip, false), "LAN IP {lan} allowed");
+            assert!(!is_blocked_webhook_ip(&ip, true), "LAN IP {lan} allowed");
+        }
+        for blocked in [
+            "169.254.169.254",
+            "fe80::1",
+            "0.0.0.0",
+            "::ffff:169.254.169.254",
+        ] {
+            let ip: IpAddr = blocked.parse().unwrap();
+            assert!(
+                is_blocked_webhook_ip(&ip, false),
+                "metadata/link-local {blocked} blocked"
+            );
+            assert!(
+                is_blocked_webhook_ip(&ip, true),
+                "metadata/link-local {blocked} always blocked"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn webhook_send_fails_closed_on_dns_error() {
+        let target = WebhookTarget::from_config(&serde_json::json!({
+            "url": "http://nonexistent.neomind.invalid/hook"
+        }))
+        .unwrap();
+        let err = target.send("{\"ok\":true}").await.unwrap_err();
+        let msg = err.to_string();
+        assert!(
+            msg.contains("DNS resolution failed") || msg.contains("returned no addresses"),
+            "expected fail-closed DNS error, got: {msg}"
+        );
+    }
+
+    #[tokio::test]
+    async fn webhook_send_works_for_literal_ip_and_pinned_hostname() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let server = tokio::spawn(async move {
+            for _ in 0..2 {
+                if let Ok((mut sock, _)) = listener.accept().await {
+                    let mut buf = [0u8; 1024];
+                    let _ = sock.read(&mut buf).await;
+                    let _ = sock
+                        .write_all(b"HTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok")
+                        .await;
+                }
+            }
+        });
+
+        // Literal IP reuses self.client
+        let ip_target = WebhookTarget::from_config(&serde_json::json!({
+            "url": format!("http://127.0.0.1:{}/hook", addr.port())
+        }))
+        .unwrap();
+        ip_target.send("{\"via\":\"ip\"}").await.unwrap();
+
+        // Hostname resolves via lookup_host and pins via resolve_to_addrs
+        let host_target = WebhookTarget::from_config(&serde_json::json!({
+            "url": format!("http://localhost:{}/hook", addr.port())
+        }))
+        .unwrap();
+        // localhost might resolve to ::1 on dual-stack hosts; only assert Ok when
+        // 127.0.0.1 is returned, otherwise verify it didn't fail on validation.
+        match host_target.send("{\"via\":\"host\"}").await {
+            Ok(()) => {}
+            Err(e) => {
+                let msg = e.to_string();
+                assert!(
+                    msg.contains("Webhook request failed"),
+                    "unexpected non-transport error for localhost: {msg}"
+                );
+            }
+        }
+
+        server.abort();
     }
 }

@@ -10,6 +10,60 @@ use crate::types::{DeliveryLog, PushTarget};
 const TARGETS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("push_targets");
 const LOGS_TABLE: TableDefinition<&str, &str> = TableDefinition::new("delivery_logs");
 
+const MAX_LOG_PAYLOAD_BYTES: usize = 4096;
+const TRUNCATED_SUFFIX: &str = "... [truncated]";
+
+/// Strip inline base64 image data URIs and cap persisted log payloads at 4 KiB
+/// on a valid UTF-8 boundary so `redb` never bloats with multi-MB images.
+pub fn sanitize_payload_for_log(payload: &str) -> String {
+    let lower = payload.to_ascii_lowercase();
+    let mut out = if lower.contains("data:image/") {
+        let mut buf = String::with_capacity(payload.len().min(MAX_LOG_PAYLOAD_BYTES));
+        let mut cursor = 0usize;
+        while let Some(rel) = lower[cursor..].find("data:image/") {
+            let start = cursor + rel;
+            buf.push_str(&payload[cursor..start]);
+
+            let header_end_limit = payload[start..]
+                .find(|c: char| {
+                    c.is_whitespace() || matches!(c, '"' | '\'' | ')' | ']' | '}' | '<' | '>' | '&')
+                })
+                .map(|i| start + i)
+                .unwrap_or(payload.len());
+
+            if let Some(b64_rel) = lower[start..header_end_limit].find(";base64,") {
+                let blob_start = start + b64_rel + ";base64,".len();
+                let blob_end = payload[blob_start..]
+                    .find(|c: char| {
+                        c.is_whitespace()
+                            || matches!(c, '"' | '\'' | ')' | ']' | '}' | '<' | '>' | '&' | ',')
+                    })
+                    .map(|i| blob_start + i)
+                    .unwrap_or(payload.len());
+                buf.push_str("[image omitted]");
+                cursor = blob_end;
+            } else {
+                buf.push_str(&payload[start..header_end_limit]);
+                cursor = header_end_limit;
+            }
+        }
+        buf.push_str(&payload[cursor..]);
+        buf
+    } else {
+        payload.to_string()
+    };
+
+    if out.len() > MAX_LOG_PAYLOAD_BYTES {
+        let mut end = MAX_LOG_PAYLOAD_BYTES.saturating_sub(TRUNCATED_SUFFIX.len());
+        while end > 0 && !out.is_char_boundary(end) {
+            end -= 1;
+        }
+        out.truncate(end);
+        out.push_str(TRUNCATED_SUFFIX);
+    }
+    out
+}
+
 /// Persistent store for data push configuration and logs.
 #[derive(Clone)]
 pub struct DataPushStore {
@@ -92,11 +146,13 @@ impl DataPushStore {
     // ========== Delivery Logs ==========
 
     pub fn save_delivery_log(&self, log: &DeliveryLog) -> Result<()> {
+        let mut to_store = log.clone();
+        to_store.payload_sent = sanitize_payload_for_log(&log.payload_sent);
         let write_tx = self.db.begin_write()?;
         {
             let mut table = write_tx.open_table(LOGS_TABLE)?;
-            let json = serde_json::to_string(log)?;
-            table.insert(log.id.as_str(), json.as_str())?;
+            let json = serde_json::to_string(&to_store)?;
+            table.insert(to_store.id.as_str(), json.as_str())?;
         }
         write_tx.commit()?;
         Ok(())
@@ -132,8 +188,10 @@ impl DataPushStore {
         Ok((logs, total))
     }
 
-    /// Remove logs older than the given unix timestamp.
-    pub fn cleanup_logs(&self, before_ts: i64) -> Result<usize> {
+    fn remove_logs_where<F>(&self, mut predicate: F) -> Result<usize>
+    where
+        F: FnMut(&DeliveryLog) -> bool,
+    {
         let write_tx = self.db.begin_write()?;
         let count = {
             let mut table = write_tx.open_table(LOGS_TABLE)?;
@@ -141,7 +199,7 @@ impl DataPushStore {
             for entry in table.iter()? {
                 let (key, value) = entry?;
                 if let Ok(l) = serde_json::from_str::<DeliveryLog>(value.value()) {
-                    if l.created_at < before_ts {
+                    if predicate(&l) {
                         to_remove.push(key.value().to_string());
                     }
                 }
@@ -154,6 +212,16 @@ impl DataPushStore {
         };
         write_tx.commit()?;
         Ok(count)
+    }
+
+    /// Remove all delivery logs belonging to a specific push target.
+    pub fn delete_logs_for_target(&self, target_id: &str) -> Result<usize> {
+        self.remove_logs_where(|l| l.target_id == target_id)
+    }
+
+    /// Remove logs older than the given unix timestamp.
+    pub fn cleanup_logs(&self, before_ts: i64) -> Result<usize> {
+        self.remove_logs_where(|l| l.created_at < before_ts)
     }
 }
 
@@ -250,5 +318,67 @@ mod tests {
         assert_eq!(logs[0].id, "b");
         assert_eq!(logs[1].id, "c");
         assert_eq!(logs[2].id, "a");
+    }
+
+    #[test]
+    fn test_delete_logs_for_target_isolates_other_targets() {
+        let store = DataPushStore::memory().unwrap();
+        let mk = |id: &str, target_id: &str| DeliveryLog {
+            id: id.to_string(),
+            target_id: target_id.to_string(),
+            status: DeliveryStatus::Success,
+            data_source_id: "device:s1:temp".to_string(),
+            payload_sent: "{}".to_string(),
+            response: None,
+            attempts: 1,
+            created_at: 1000,
+            completed_at: None,
+            error: None,
+        };
+        store.save_delivery_log(&mk("l1", "t-1")).unwrap();
+        store.save_delivery_log(&mk("l2", "t-1")).unwrap();
+        store.save_delivery_log(&mk("l3", "t-2")).unwrap();
+
+        let removed = store.delete_logs_for_target("t-1").unwrap();
+        assert_eq!(removed, 2);
+        assert_eq!(store.list_delivery_logs("t-1", 10, 0).unwrap().1, 0);
+        let (t2_logs, t2_total) = store.list_delivery_logs("t-2", 10, 0).unwrap();
+        assert_eq!(t2_total, 1);
+        assert_eq!(t2_logs[0].id, "l3");
+    }
+
+    #[test]
+    fn test_save_delivery_log_strips_base64_and_truncates_utf8_safely() {
+        let store = DataPushStore::memory().unwrap();
+        let big_b64 = "A".repeat(20_000);
+        let payload_with_img = format!(
+            "{{\"img\":\"data:image/jpeg;base64,{big_b64}\",\"note\":\"{}\"}}",
+            "中".repeat(2000) // 6000 UTF-8 bytes (3 bytes/char)
+        );
+        let log = DeliveryLog {
+            id: "log-img".to_string(),
+            target_id: "t-img".to_string(),
+            status: DeliveryStatus::Success,
+            data_source_id: "device:cam:frame".to_string(),
+            payload_sent: payload_with_img.clone(),
+            response: None,
+            attempts: 1,
+            created_at: 1700000000,
+            completed_at: Some(1700000001),
+            error: None,
+        };
+
+        store.save_delivery_log(&log).unwrap();
+        // Original caller struct stays unmodified
+        assert_eq!(log.payload_sent, payload_with_img);
+
+        let (logs, total) = store.list_delivery_logs("t-img", 10, 0).unwrap();
+        assert_eq!(total, 1);
+        let stored = &logs[0].payload_sent;
+        assert!(!stored.contains("AAAA"), "base64 blob must be stripped");
+        assert!(stored.contains("[image omitted]"));
+        assert!(stored.len() <= MAX_LOG_PAYLOAD_BYTES);
+        assert!(stored.ends_with(TRUNCATED_SUFFIX));
+        assert!(std::str::from_utf8(stored.as_bytes()).is_ok());
     }
 }

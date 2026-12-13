@@ -183,6 +183,13 @@ function WebhookConfig({ config, onChange }: {
               delete next._apiKeyHeader
               delete next._apiKeyValue
               delete next._customHeaders
+              if (value === 'custom' && prev.headers && typeof prev.headers === 'object' && !Array.isArray(prev.headers)) {
+                const preserved = Object.entries(prev.headers as Record<string, string>)
+                if (preserved.length > 0) {
+                  next._customHeaders = preserved.map(([key, val]) => ({ key, value: val }))
+                  next.headers = {}
+                }
+              }
               return next
             })
           }}
@@ -552,20 +559,50 @@ export function ChannelEditorDialog({
       setChannelType(channel.channel_type)
       const cfg: Record<string, unknown> = channel.config ? { ...channel.config } : {}
       if (channel.channel_type === 'webhook') {
-        const headers = (cfg.headers as Record<string, string>) || {}
-        if (headers['Authorization']?.startsWith('Bearer ')) {
+        const rawHeaders =
+          cfg.headers && typeof cfg.headers === 'object' && !Array.isArray(cfg.headers)
+            ? { ...(cfg.headers as Record<string, string>) }
+            : {}
+        const headerEntries = Object.entries(rawHeaders)
+        const authEntry = headerEntries.find(([k]) => k.toLowerCase() === 'authorization')
+        const nonAuthHeaders: Record<string, string> = {}
+        for (const [k, v] of headerEntries) {
+          if (k.toLowerCase() !== 'authorization') {
+            nonAuthHeaders[k] = v
+          }
+        }
+
+        if (authEntry && authEntry[1]?.startsWith('Bearer ')) {
           cfg._authType = 'bearer'
-          cfg._bearerToken = headers['Authorization'].replace('Bearer ', '')
-        } else if (headers['Authorization']?.startsWith('Basic ')) {
+          cfg._bearerToken = authEntry[1].slice('Bearer '.length)
+          cfg.headers = nonAuthHeaders
+        } else if (authEntry && authEntry[1]?.startsWith('Basic ')) {
           cfg._authType = 'basic'
           try {
-            const decoded = atob(headers['Authorization'].replace('Basic ', ''))
+            const decoded = atob(authEntry[1].slice('Basic '.length))
             const [user, ...passParts] = decoded.split(':')
             cfg._basicUser = user
             cfg._basicPass = passParts.join(':')
           } catch { /* ignore */ }
+          cfg.headers = nonAuthHeaders
         } else {
-          cfg._authType = 'none'
+          const nonAuthEntries = Object.entries(nonAuthHeaders)
+          const apiKeyEntry = !authEntry
+            ? nonAuthEntries.find(([k]) => /^(x-)?api[-_]?key$/i.test(k))
+            : undefined
+          if (apiKeyEntry && nonAuthEntries.length === 1) {
+            cfg._authType = 'apikey'
+            cfg._apiKeyHeader = apiKeyEntry[0]
+            cfg._apiKeyValue = apiKeyEntry[1]
+            cfg.headers = {}
+          } else if (headerEntries.length > 0) {
+            cfg._authType = 'custom'
+            cfg._customHeaders = headerEntries.map(([key, value]) => ({ key, value }))
+            cfg.headers = {}
+          } else {
+            cfg._authType = 'none'
+            cfg.headers = {}
+          }
         }
       }
       setChannelConfig(cfg)
@@ -589,24 +626,27 @@ export function ChannelEditorDialog({
     setCreating(true)
     try {
       const config: Record<string, unknown> = { ...channelConfig }
-      if (channelType === 'webhook' && config._authType) {
-        const headers: Record<string, string> = (config.headers as Record<string, string>) || {}
-        const authType = config._authType as string
-        delete config._authType
+      if (channelType === 'webhook') {
+        const rawPreserved =
+          config.headers && typeof config.headers === 'object' && !Array.isArray(config.headers)
+            ? (config.headers as Record<string, string>)
+            : {}
+        const headers: Record<string, string> = {}
+        for (const [k, v] of Object.entries(rawPreserved)) {
+          if (k.toLowerCase() !== 'authorization') {
+            headers[k] = v
+          }
+        }
+        const authType = (config._authType as string) || 'none'
 
         if (authType === 'bearer' && config._bearerToken) {
           headers['Authorization'] = `Bearer ${config._bearerToken}`
-          delete config._bearerToken
         } else if (authType === 'basic' && config._basicUser && config._basicPass) {
           headers['Authorization'] = `Basic ${btoa(`${config._basicUser}:${config._basicPass}`)}`
-          delete config._basicUser
-          delete config._basicPass
         } else if (authType === 'apikey' && config._apiKeyValue) {
-          const headerName = (config._apiKeyHeader as string) || 'X-API-Key'
+          const headerName = ((config._apiKeyHeader as string) || 'X-API-Key').trim() || 'X-API-Key'
           headers[headerName] = config._apiKeyValue as string
-          delete config._apiKeyHeader
-          delete config._apiKeyValue
-        } else if (authType === 'custom' && config._customHeaders) {
+        } else if (authType === 'custom' && Array.isArray(config._customHeaders)) {
           const customHeaders = config._customHeaders as Array<{ key: string; value: string }>
           for (const h of customHeaders) {
             if (h.key.trim()) {
@@ -616,14 +656,12 @@ export function ChannelEditorDialog({
         }
         config.headers = headers
       }
-      // Remove internal fields
-      delete config._authType
-      delete config._bearerToken
-      delete config._basicUser
-      delete config._basicPass
-      delete config._apiKeyHeader
-      delete config._apiKeyValue
-      delete config._customHeaders
+      // Remove all internal fields
+      for (const key of Object.keys(config)) {
+        if (key.startsWith('_')) {
+          delete config[key]
+        }
+      }
 
       if (editingChannel) {
         await api.updateMessageChannel(editingChannel.name, config)
