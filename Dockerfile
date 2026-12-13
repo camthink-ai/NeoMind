@@ -152,11 +152,11 @@ RUN set -eu; \
 FROM ubuntu:22.04 AS runtime
 
 # Which builtin model to pre-bundle into the image (out-of-box agent use).
-#   lfm25-2.6b | qwen3.5-4b | gemma4-e2b | none
-# `none` skips the ~1.5-3GB download — for deployments that bring their own
+#   sparkx2.6-1.7b | sparkx2.6-4b | lfm3-1.7b | qwen3.5-4b | none
+# `none` skips the ~1.1-3.5GB download — for deployments that bring their own
 # LLM backend or want the smallest image (the in-app wizard can still
 # download a model on demand).
-ARG NEOMIND_BUNDLE_MODEL=lfm25-2.6b
+ARG NEOMIND_BUNDLE_MODEL=sparkx2.6-1.7b
 
 ENV DEBIAN_FRONTEND=noninteractive
 
@@ -212,13 +212,20 @@ RUN set -eu; \
         curl -fsSL -o "$f" https://huggingface.co/XHToken/Spark-X2.6-1.7B-GGUF/resolve/main/Spark-X2.6-1.7B-Q4_K_M.gguf; \
         echo "$sha  $f" | sha256sum -c -; \
         printf '{"id":"sparkx2.6-1.7b","version":"1.0","file_name":"sparkx2.6-1.7b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
-      lfm25-2.6b) \
-        d=/app/data/models/lfm25-2.6b; mkdir -p "$d"; \
-        f="$d/lfm25-2.6b-qad_q4_0.gguf"; \
-        sha="a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03"; \
-        curl -fsSL -o "$f" https://huggingface.co/LiquidAI/LFM2.5-2.6B-GGUF/resolve/main/LFM2.5-2.6B-QAD-Q4_0.gguf; \
+      sparkx2.6-4b) \
+        d=/app/data/models/sparkx2.6-4b; mkdir -p "$d"; \
+        f="$d/sparkx2.6-4b-q4_k_m.gguf"; \
+        sha="91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9"; \
+        curl -fsSL -o "$f" https://huggingface.co/XHToken/Spark-X2.6-4B-GGUF/resolve/main/Spark-X2.6-4B-Q4_K_M.gguf; \
         echo "$sha  $f" | sha256sum -c -; \
-        printf '{"id":"lfm25-2.6b","version":"1.0","file_name":"lfm25-2.6b-qad_q4_0.gguf","sha256":"%s","quant":"qad_q4_0"}' "$sha" > "$d/manifest.json";; \
+        printf '{"id":"sparkx2.6-4b","version":"1.0","file_name":"sparkx2.6-4b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
+      lfm3-1.7b) \
+        d=/app/data/models/lfm3-1.7b; mkdir -p "$d"; \
+        f="$d/lfm3-1.7b-q4_k_m.gguf"; \
+        sha="3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"; \
+        curl -fsSL -o "$f" https://huggingface.co/LiquidAI/LFM3-1.7B-GGUF/resolve/main/LFM3-1.7B-Q4_K_M.gguf; \
+        echo "$sha  $f" | sha256sum -c -; \
+        printf '{"id":"lfm3-1.7b","version":"1.0","file_name":"lfm3-1.7b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
       qwen3.5-4b) \
         d=/app/data/models/qwen3.5-4b; mkdir -p "$d"; \
         f="$d/qwen3.5-4b-q4_k_m.gguf"; \
@@ -226,13 +233,6 @@ RUN set -eu; \
         curl -fsSL -o "$f" https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf; \
         echo "$sha  $f" | sha256sum -c -; \
         printf '{"id":"qwen3.5-4b","version":"1.0","file_name":"qwen3.5-4b-q4_k_m.gguf","sha256":"%s","quant":"q4_k_m"}' "$sha" > "$d/manifest.json";; \
-      gemma4-e2b) \
-        d=/app/data/models/gemma4-e2b; mkdir -p "$d"; \
-        f="$d/gemma-4-E2B_q4_0-it.qat.gguf"; \
-        sha="fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"; \
-        curl -fsSL -o "$f" https://huggingface.co/google/gemma-4-E2B-it-qat-q4_0-gguf/resolve/main/gemma-4-E2B_q4_0-it.gguf; \
-        echo "$sha  $f" | sha256sum -c -; \
-        printf '{"id":"gemma4-e2b","version":"1.0","file_name":"gemma-4-E2B_q4_0-it.qat.gguf","sha256":"%s","quant":"qat_q4_0"}' "$sha" > "$d/manifest.json";; \
       *) echo "Unknown NEOMIND_BUNDLE_MODEL: $id" >&2; exit 1;; \
     esac; \
     chown neomind:neomind /app && chown -R neomind:neomind /app/data

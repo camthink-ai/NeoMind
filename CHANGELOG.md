@@ -7,13 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ---
 
-## [1.5.0] - 2026-12-12 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
+## [1.5.0] - 2026-12-13 — Self-evolving Skill workflow, weekly telemetry sharding, zero-warning offline frontend & core modularization
 
 Major quality, extensibility, and storage-hardening release following `v1.4.9`. Elevates in-chat Skill authoring, matching, and validation end-to-end across agent, API, and UI, introduces backward-compatible weekly `redb` telemetry sharding with compact binary encoding, removes legacy non-streaming and V1 dead code, splits oversized Rust and React monoliths, eliminates external CDN font dependencies, and clears all 471 legacy ESLint warnings. Version **1.5.0** across workspace/Web/Tauri/OpenAPI (Extension SDK stays **0.8.1**, `.nep` ABI stays **v3**).
 
 ### Upgrade notes
 - **Telemetry sharding (`data/telemetry.redb` + `data/telemetry_shards/YYYY-Www.redb`)**: Historical data in `data/telemetry.redb` remains readable in place and is never deleted before retention expiry; new writes route to weekly shard files (`telemetry_shards/`), so rolling back to `v1.4.9` leaves post-upgrade shard data unread in that directory.
 - **Standalone ESLint `--max-warnings 0`**: `.eslint-baseline` was removed; `npm run lint` fails on any warning and enforces a `500`-line `max-lines` ratchet across all non-exempt frontend files.
+- **Curated built-in offline LLM catalog**: Removed 5 legacy models (`MiniCPM5-2B`, `LFM2.5-2.6B`, `Gemma4-E2B`, `Nanbeige4.2-3B`, `Ling-3.0-tiny`) from the compiled-in download catalog and switched the default Docker pre-bundled model (`NEOMIND_BUNDLE_MODEL`) to `sparkx2.6-1.7b`. Existing installs that already have a retired model downloaded on disk keep running it transparently via the on-disk manifest fallback (`installed_model` / `catalog_only_def`), and can switch to `Spark-X2.6-1.7B` or any of the 6 curated models anytime in **Settings → AI & Capabilities → LLM Backends**.
 
 ### Added
 - **Self-evolving Skill workflow (`neomind-agent/src/skills/{distill,matcher,validate,registry}.rs`, `handlers/skills.rs`, `SkillsPanel.tsx`, `SkillMatchTesterDialog.tsx`)**:
@@ -22,6 +23,8 @@ Major quality, extensibility, and storage-hardening release following `v1.4.9`. 
   - Added compact binary v1 encoding (`0x01`), `SERIES_CATALOG_TABLE`, transparent weekly sharding (`telemetry_shards/YYYY-Www.redb`) with backward-compatible dual reads from legacy `telemetry.redb`, `O(1)` closed-shard retention deletion, incremental shard backup support, and live shard/legacy byte footprint stats in `GET /api/settings/retention` and `Settings → Data & Maintenance`.
 
 ### Changed
+- **Curated offline LLM catalog & RKNN3 fallback runtime (`manifest.rs`, `handlers.rs`, `Dockerfile`, `scripts/install.sh`, RKNN3 runtime)**:
+  - Pruned the compiled-in offline LLM catalog to 6 curated models (`Spark-X2.6-1.7B` default, `Spark-X2.6-4B`, `LFM3-1.7B`, `Qwen3.5-4B`, plus VLM companions `MiniCPM-V-4.7-1B` and `LFM3-VL-2B`), aligned `Dockerfile` (`NEOMIND_BUNDLE_MODEL=sparkx2.6-1.7b`) and `scripts/install.sh` with the pruned catalog, and bumped the RKNN3 fallback runtime pin to `v0.5.4`.
 - **Legacy cleanup & unified chat streaming (`neomind-agent`, `neomind-devices`, `neomind-storage`, `.github/workflows/ci.yml`)**:
   - Unified `SessionManager::process_message` onto the streaming pipeline, deleted legacy non-streaming chat, dead V1 memory/vector remnants (`vector.rs`, legacy system memory / unused V1 executors), and unused `DeviceConfig::is_stale`, and removed the unmaintained `.github/workflows/ci.yml` security-audit suppression bloat.
 - **Core Rust & frontend monolith modularization (`stream_core/`, `task_continuity/`, `shell/`, `narration_guard/`, `chat/`, `llm/`, `automation/`)**:

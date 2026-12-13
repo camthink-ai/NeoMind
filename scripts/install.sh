@@ -17,9 +17,9 @@
 #                   crates/neomind-core/src/builtin_llm/runtime.rs — enforced
 #                   by scripts/check_llama_pin_sync.py in CI.
 #   BUILTIN_MODEL - Pre-download a builtin model GGUF + manifest into DATA_DIR:
-#                   sparkx2.6-1.7b (recommended) | lfm25-2.6b | qwen3.5-4b |
-#                   gemma4-e2b | none (default: none — the in-app wizard
-#                   offers the same choices)
+#                   sparkx2.6-1.7b (recommended) | sparkx2.6-4b | lfm3-1.7b |
+#                   qwen3.5-4b | none (default: none — the in-app wizard offers
+#                   the same curated choices)
 #   USE_NGINX      - Configure nginx reverse proxy (default: false)
 #   PORT           - Backend API port (default: 9375)
 
@@ -1002,19 +1002,19 @@ install_builtin_model() {
             repo="XHToken/Spark-X2.6-1.7B-GGUF"; file="Spark-X2.6-1.7B-Q4_K_M.gguf"
             local="sparkx2.6-1.7b-q4_k_m.gguf"
             sha="7abd9859c10924be3c583945456fa9b25d0569484876105a7b7376f7938fffb7"; quant="q4_k_m" ;;
-        lfm25-2.6b)
-            repo="LiquidAI/LFM2.5-2.6B-GGUF"; file="LFM2.5-2.6B-QAD-Q4_0.gguf"
-            local="lfm25-2.6b-qad_q4_0.gguf"
-            sha="a247afd6414918eac8e520a9e6137dc271235461ecbe1180462221d5b8d40b03"; quant="qad_q4_0" ;;
+        sparkx2.6-4b)
+            repo="XHToken/Spark-X2.6-4B-GGUF"; file="Spark-X2.6-4B-Q4_K_M.gguf"
+            local="sparkx2.6-4b-q4_k_m.gguf"
+            sha="91cb2811aebb47ac916aa619d27d4cdd7f4143106b7917accb8ead4cd7f5cbd9"; quant="q4_k_m" ;;
+        lfm3-1.7b)
+            repo="LiquidAI/LFM3-1.7B-GGUF"; file="LFM3-1.7B-Q4_K_M.gguf"
+            local="lfm3-1.7b-q4_k_m.gguf"
+            sha="3793e1e6e2266919d6e015287221b41100175a98eddaba92e111aed3b05c93c4"; quant="q4_k_m" ;;
         qwen3.5-4b)
             repo="unsloth/Qwen3.5-4B-GGUF"; file="Qwen3.5-4B-Q4_K_M.gguf"
             local="qwen3.5-4b-q4_k_m.gguf"
             sha="00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4"; quant="q4_k_m" ;;
-        gemma4-e2b)
-            repo="google/gemma-4-E2B-it-qat-q4_0-gguf"; file="gemma-4-E2B_q4_0-it.gguf"
-            local="gemma-4-E2B_q4_0-it.qat.gguf"
-            sha="fa401b55b07ee70a54c6dae3903c783a6e65064312529ea57175cb5f8dec6634"; quant="qat_q4_0" ;;
-        *) error "Unknown BUILTIN_MODEL: ${id} (sparkx2.6-1.7b | lfm25-2.6b | qwen3.5-4b | gemma4-e2b | none)" ;;
+        *) error "Unknown BUILTIN_MODEL: ${id} (sparkx2.6-1.7b | sparkx2.6-4b | lfm3-1.7b | qwen3.5-4b | none)" ;;
     esac
     dir="${DATA_DIR}/data/models/${id}"
     model_sudo="$SUDO"

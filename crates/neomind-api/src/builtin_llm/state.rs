@@ -20,6 +20,11 @@ use super::runtime::ensure_runtime_for_format;
 use super::server::{health_check, LlamaServerConfig, LlamaServerProcess, Rknn3LaunchFiles};
 
 /// Stable instance id for the builtin bundled model (survives restarts).
+///
+/// NOTE: Keep the literal `"builtin-lfm25-2.6b"` string unchanged even though
+/// `lfm25-2.6b` was retired from the compiled catalog in `v1.5.0` — existing
+/// installations persist this id in `llm_backends.redb` and renaming it would
+/// orphan or reset their active backend configuration on upgrade.
 pub const BUILTIN_INSTANCE_ID: &str = "builtin-lfm25-2.6b";
 
 #[derive(Debug)]
